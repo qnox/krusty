@@ -44,6 +44,17 @@ impl ClassWriter {
         Some(&mut self.method_source_map)
     }
 
+    /// Number a scratch inline lambda against the owning file before copying its lines back.
+    /// Earlier calls in the enclosing method must not influence the scratch map's ranges.
+    pub fn start_inline_lambda_source_map(&mut self, lines: u16) {
+        let Some(map) = self.source_map_for_inlining(lines) else {
+            return;
+        };
+        if let Some(identity) = map.for_method() {
+            *map = identity;
+        }
+    }
+
     /// The map of the method just emitted, when anything was inlined into it, leaving the next
     /// method to start its own.
     pub(super) fn take_method_source_map(&mut self) -> Option<SourceMap> {

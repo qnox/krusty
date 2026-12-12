@@ -362,6 +362,12 @@ impl Reader<'_> {
             if self.at != end {
                 return Err(Unread::AttributeLength(name));
             }
+            if matches!((name.as_str(), scope), ("SourceFile", Scope::Class)) {
+                // ASM visits the filename before it writes the attribute name. Keep the
+                // physical offsets and order these two slots by their constant-pool uses.
+                let count = self.slots.len();
+                self.slots.swap(count - 2, count - 1);
+            }
         }
         Ok(())
     }

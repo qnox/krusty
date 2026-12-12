@@ -20,6 +20,14 @@ fn wasm_official_dependency_constructor_roots_allocate_and_rebind() {
     run_against_official_producer(source, "DependencyConstructorAllocation");
 }
 
+#[test]
+fn wasm_official_dependency_array_initializers_run_once_per_element() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyArrayInitialization.kt"),
+        "DependencyArrayInitialization",
+    );
+}
+
 /// A public final class's members are lowered from the official producer's bodies: the consumer
 /// constructs it, calls its function and reads and writes its properties.
 #[test]
@@ -40,6 +48,14 @@ fn wasm_official_dependency_file_private_interface_dispatches_through_its_instal
             "box_regressions/multimodule/dependencyInstalledInterfaceTypeTestAndMemberCall.kt"
         ),
         "DependencyInstalledInterfaceTypeTestAndMemberCall",
+    );
+}
+
+#[test]
+fn wasm_official_dependency_star_projected_cast_fits_a_generic_constructor_parameter() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/starProjectedCastConstructorArgument.kt"),
+        "StarProjectedCastConstructorArgument",
     );
 }
 

@@ -140,11 +140,42 @@ class Setup(unittest.TestCase):
     def test_an_unmatched_version_pin_stops_before_any_build(self):
         with tempfile.TemporaryDirectory() as work:
             commit = self.upstream(work)
-            result = self.run_corpus(work, commit, 'gradle.properties:kotlin_version')
+            result = self.run_corpus(work, commit, 'gradle.properties:kotlin_version=2.4.21')
             self.assert_stopped_before_building(
                 work, result, "expected exactly one assignment of 'kotlin_version', found 0")
             self.assertEqual(read(f'{work}/corpus/src/p/gradle.properties'),
                              'kotlin.code.style=official\n')
+
+    def test_a_pin_rewrites_to_its_declared_version_not_newest(self):
+        with tempfile.TemporaryDirectory() as work:
+            repo = f'{work}/upstream'
+            write(f'{repo}/gradle.properties', 'kotlin_version=2.1.0\n')
+            git = ['git', '-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t']
+            subprocess.run(['git', 'init', '-q', repo], check=True)
+            subprocess.run(git + ['add', '.'], check=True)
+            subprocess.run(git + ['commit', '-qm', 'init'], check=True)
+            commit = subprocess.run(git + ['rev-parse', 'HEAD'], check=True, capture_output=True,
+                                    text=True).stdout.strip()
+            projects = f'{work}/projects.tsv'
+            write(projects, f'p\tfile://{repo}\t{commit}\t.\t21\tgradle.properties:kotlin_version=2.4.21\n')
+            env = dict(os.environ, CORPUS_PROJECTS=projects)
+            result = subprocess.run(
+                ['bash', os.path.join(HERE, 'checkout.sh'), 'p', f'{work}/checkout'],
+                env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(read(f'{work}/checkout/gradle.properties'), 'kotlin_version=2.4.21\n')
+
+    def test_a_pin_without_a_version_stops_before_any_build(self):
+        with tempfile.TemporaryDirectory() as work:
+            commit = self.upstream(work)
+            result = self.run_corpus(work, commit, 'gradle.properties:kotlin_version')
+            self.assert_stopped_before_building(work, result, 'invalid Kotlin version pin')
+
+    def test_a_pin_with_an_unlisted_kotlin_version_stops_before_any_build(self):
+        with tempfile.TemporaryDirectory() as work:
+            commit = self.upstream(work)
+            result = self.run_corpus(work, commit, 'gradle.properties:kotlin_version=9.9.9')
+            self.assert_stopped_before_building(work, result, 'is not listed in kotlin-versions')
 
 
 class Sampling(unittest.TestCase):

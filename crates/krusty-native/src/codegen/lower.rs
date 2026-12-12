@@ -36,8 +36,8 @@ mod frame_objects;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
+use declared_capabilities::implemented_collections;
 pub use declared_capabilities::ProgramDeclarations;
-use declared_capabilities::{implemented_collections, overrides_a_throwable_accessor};
 mod atomic_accesses;
 mod functions;
 mod implementor_dispatch;
@@ -62,6 +62,7 @@ mod representation;
 mod scope;
 mod statics;
 mod strings;
+mod struct_members;
 mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
@@ -175,6 +176,9 @@ pub struct FileInput<'a> {
     /// include it because stable callable/source ids restart for every independently analyzed
     /// module in one emission session.
     pub module_name: &'a str,
+    /// The module whose declarations this file's module records name: its own module, or the
+    /// program module a support unit is lowered into.
+    pub program_module_name: &'a str,
     /// Support units expose only their exact dependency exports; their internal functions are
     /// object-local and never enter the source module's C ABI.
     pub unit_kind: krusty::backend::CheckedIrUnitKind,
@@ -237,6 +241,7 @@ pub fn lower_file(
         imported_abis,
         source,
         module_name,
+        program_module_name,
         unit_kind,
         dependency_exports,
         dependency_signatures,
@@ -260,6 +265,7 @@ pub fn lower_file(
         slot_plan,
         &mut dependency_interface_numbers.extended,
         laid_out,
+        callables,
     )?;
     let extended = extended_elsewhere(
         ir,
@@ -357,7 +363,6 @@ pub fn lower_file(
         dependency_properties,
         dependency_property_skips: HashMap::default(),
         implemented_collections: implemented_collections(ir, classifiers),
-        overrides_a_throwable_accessor: overrides_a_throwable_accessor(ir),
         // Filled once the class model can be consulted: which classes are walkable is which ones
         // a thunk could be emitted for, and only the model knows that.
         unwalkable_collections: krusty::fx_hash::HashSet::default(),
@@ -366,6 +371,7 @@ pub fn lower_file(
         implemented_dependencies: program_declarations
             .implemented_dependencies_with(ir, |owner| laid_out.get(owner).is_some()),
         module_name,
+        program_module_name,
         unit_kind,
         dependency_signatures,
         dependency_symbols,
@@ -636,9 +642,6 @@ struct FileLowering<'a> {
         &'a krusty::fx_hash::HashMap<u32, super::super::dependency_references::DependencyProperty>,
     /// Why a dependency-property reference was left without an object, keyed by expression site.
     dependency_property_skips: HashMap<u32, String>,
-    /// Whether this file redeclares `Throwable.message` or `Throwable.cause`; see
-    /// [`overrides_a_throwable_accessor`].
-    overrides_a_throwable_accessor: bool,
     /// The classes of THIS FILE the runtime can walk, by their runtime collection shape.
     ///
     /// A class implementing `kotlin.collections.Iterable` or `Iterator` records where its own
@@ -658,6 +661,9 @@ struct FileLowering<'a> {
     declares_its_own_comparable: bool,
     /// Exact source-module identity used only for collision-free target symbol realization.
     module_name: &'a str,
+    /// The module whose declarations the module records of this file name, which defines their
+    /// symbols: [`Self::module_name`] for a source file, the program's module for a support unit.
+    program_module_name: &'a str,
     unit_kind: krusty::backend::CheckedIrUnitKind,
     /// The KLIB identities this file publishes: what its interface members are named by in the
     /// modules that implement them.
@@ -2212,23 +2218,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
                     target,
+                    dispatch,
                     receiver: Some(receiver),
                     ..
                 } = &**checked_op
                     && self.throwable_field(*target).is_some() =>
             {
-                let symbol = self.throwable_field(*target).expect("just matched");
-                if self.file.overrides_a_throwable_accessor {
-                    return Err(declined!(
-                        "a read of `Throwable.{}` in a file that overrides one",
-                        if symbol == "kt_throwable_cause" {
-                            "cause"
-                        } else {
-                            "message"
-                        }
-                    ));
-                }
-                self.throwable_field_read(symbol, *receiver)
+                let member = self.throwable_field(*target).expect("just matched");
+                // A `super` read names the base's own accessor, so what the file overrides does
+                // not change which storage it reads; every other read dispatches, since a class
+                // may override the accessor.
+                let nonvirtual = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
+                self.throwable_field_read(member, nonvirtual, *receiver)
             }
             // A getter the provider realizes as an exact operation reads as its call does.
             IrExpr::Checked(ref checked_op)
@@ -2267,6 +2268,29 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     && self.is_array_size(*target) =>
             {
                 self.intrinsic(IrIntrinsic::ArraySize, *result, Some(*receiver), &[])
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: Some(receiver),
+                    result,
+                    ..
+                } = &**checked_op
+                    && let Some(member) = self.struct_member_getter(*target) =>
+            {
+                self.struct_member_read(member, *receiver, *result)
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    receiver: Some(receiver),
+                    arguments,
+                    ..
+                } = &**checked_op
+                    && let [value] = arguments.as_slice()
+                    && let Some((member, declared)) = self.struct_member_setter(*target) =>
+            {
+                self.struct_member_write(member, declared, *receiver, *value)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
@@ -2331,12 +2355,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     receiver: Some(receiver),
                     ..
                 } = &**checked_op
-                    && (self.lazy_getter(*target, *receiver).is_some()
-                        || self.pair_getter(*target, *receiver).is_some()) =>
+                    && self.pair_getter(*target, *receiver).is_some() =>
             {
                 let name = self
-                    .lazy_getter(*target, *receiver)
-                    .or_else(|| self.pair_getter(*target, *receiver))
+                    .pair_getter(*target, *receiver)
                     .expect("checked by the guard");
                 match self.list_property_member(&name, *receiver, any()) {
                     Some(realized) => realized,

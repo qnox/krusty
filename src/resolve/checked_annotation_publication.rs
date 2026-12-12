@@ -30,15 +30,14 @@ pub(crate) fn publish_checked_declaration_annotations(
     }
     for (file_index, file) in files.iter().enumerate() {
         let declarations = table
-            .classes
-            .values()
+            .class_declarations()
             .filter(|class| class.source_file == file_index as u32)
             .filter_map(|class| {
                 let stable = class.stable_declaration?;
                 index.classifier_header(stable)?;
-                Some((class.internal, class.source_decl?))
+                Some((class.internal, stable, class.source_decl?))
             })
-            .filter(|(_, declaration)| {
+            .filter(|(_, _, declaration)| {
                 matches!(
                     file.decl(*declaration),
                     Decl::Class(class) if classifier_has_resolved_annotations(table, file_index as u32, class)
@@ -48,7 +47,7 @@ pub(crate) fn publish_checked_declaration_annotations(
         let top_level = top_level_annotated_declarations(table, file_index as u32, file);
         let selected = declarations
             .iter()
-            .filter_map(|(_, declaration)| match file.decl(*declaration) {
+            .filter_map(|(_, _, declaration)| match file.decl(*declaration) {
                 Decl::Class(class) => Some(class.span),
                 _ => None,
             })
@@ -64,7 +63,7 @@ pub(crate) fn publish_checked_declaration_annotations(
             file_index: file_index as u32,
             source_files: Some(files),
             syms: table,
-            resolved_index: None,
+            declarations: CheckerDeclarationIndex::AnnotationPublication(index),
             diags,
             captures: CaptureDiscovery::Published,
             selected_declarations: Some(&selected),
@@ -87,7 +86,7 @@ pub(crate) fn publish_checked_declaration_annotations(
             });
         }
         let mut checked = Vec::new();
-        for &(internal, declaration) in &declarations {
+        for &(internal, stable, declaration) in &declarations {
             let Decl::Class(class) = file.decl(declaration) else {
                 continue;
             };
@@ -115,7 +114,7 @@ pub(crate) fn publish_checked_declaration_annotations(
                         || info.discarded_annotation_application(annotation)
                 });
             if fully_checked {
-                checked.push((internal, applications));
+                checked.push((internal, stable, applications));
             } else if !diags.has_errors() {
                 diags.error(
                     class.span,
@@ -123,12 +122,20 @@ pub(crate) fn publish_checked_declaration_annotations(
                 );
             }
         }
-        for (internal, applications) in checked {
-            if let Some(class) = table.classes.get_mut(&internal) {
-                class.applied_annotations = applications;
-            }
+        for (internal, stable, applications) in checked {
+            table
+                .class_with_declaration_mut(internal, stable)
+                .expect("the checked classifier's declaration is collected")
+                .applied_annotations = applications;
         }
-        for &(internal, declaration) in &declarations {
+        for &(internal, stable, declaration) in &declarations {
+            // Targets and retention belong to the annotation classifier's emitted declaration.
+            if !table
+                .class_by_type_name(internal)
+                .is_some_and(|class| class.stable_declaration == Some(stable))
+            {
+                continue;
+            }
             let Decl::Class(class) = file.decl(declaration) else {
                 continue;
             };
@@ -161,15 +168,8 @@ pub(crate) fn publish_checked_declaration_annotations(
                 "an annotation classifier may publish one target policy"
             );
         }
-        for &(internal, declaration) in &declarations {
+        for &(internal, owner, declaration) in &declarations {
             let Decl::Class(class) = file.decl(declaration) else {
-                continue;
-            };
-            let Some(owner) = table
-                .classes
-                .get(&internal)
-                .and_then(|class| class.stable_declaration)
-            else {
                 continue;
             };
             publish_classifier_member_annotations(
@@ -234,7 +234,7 @@ pub(crate) fn publish_checked_declaration_annotations(
     for property in constructor_properties {
         property.publish(index);
     }
-    for class in table.classes.values() {
+    for class in table.class_declarations() {
         if let Some(declaration) = class.stable_declaration {
             index.publish_declaration_applied_annotations(
                 declaration,
@@ -1362,7 +1362,8 @@ impl Checker<'_> {
                 receiver: Some(_),
                 name,
             } if name == "class" => {
-                AnnotationValue::Class(Ty::obj_name(self.class_literal_targets.get(&e).copied()?))
+                let (_, ty) = self.expr_lowers.get(&e)?.class_literal_constant()?;
+                AnnotationValue::Class(ty)
             }
             Expr::Call { callee, args } => match self.selected_array_operation(e) {
                 Some(
@@ -1465,10 +1466,14 @@ impl Checker<'_> {
         let declared = expected.unwrap_or(self.expr_types[e.0 as usize]).non_null();
         // A constant reference was resolved by checking; any other constant expression (`-1`,
         // `LIMIT * 2`) folds through the same checked constant language as a `const val`.
-        let constant = match self.resolved_constants.get(&e) {
-            Some(constant) => constant.clone(),
-            None => self.checked_constant(e, declared)?,
-        };
+        if self.resolved_constant_receivers.contains_key(&e) {
+            return None;
+        }
+        let constant = self
+            .resolved_constants
+            .get(&e)
+            .cloned()
+            .or_else(|| self.checked_constant(e, declared))?;
         let unsigned = unsigned_constant_magnitude(&constant);
         Some(match &constant.value {
             LibConst::Int(value) => match declared {

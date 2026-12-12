@@ -12,8 +12,9 @@ use crate::fx_hash::{HashMap, HashSet};
 use std::collections::VecDeque;
 
 use super::body_lowering::{
-    constant_value, CallLinker, ConstructorRole, EmittedProperty, LinkedAccessor,
-    LinkedAccessorCall, LinkedCallableReference, LinkedCallee, LinkedConstructor, StaticField,
+    constant_value, CallLinker, ConstructorRole, ConstructorTarget, EmittedProperty,
+    LinkedAccessor, LinkedAccessorCall, LinkedCallableReference, LinkedCallee, LinkedConstructor,
+    StaticField,
 };
 use super::callee_facts::{KlibCalleeFact, KlibCalleeFacts};
 use super::decline::{KlibBodyDecline, KlibBodyDeclineReason};
@@ -41,14 +42,19 @@ mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
+mod inherited_defaults;
+#[cfg(test)]
+pub(crate) use fake_overrides::derive_emitted_body;
 pub(crate) use fake_overrides::emitted_body;
 #[cfg(test)]
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
+mod metadata_functions;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
+mod program_linking;
 mod replacement;
 mod sam_placement;
 mod static_properties;
@@ -206,6 +212,13 @@ impl EmittedDependencyCallable {
         )
     }
 
+    fn is_provider_leaf(self) -> bool {
+        matches!(
+            self.realization,
+            DependencyExternalRealization::ProviderLeaf
+        )
+    }
+
     fn is_constructor(self) -> bool {
         matches!(
             self.realization,
@@ -238,6 +251,9 @@ pub struct DependencyBodyUnit {
     /// Classes an earlier unit of the program materialized and exports the constants or the
     /// instance of: this unit reads them through those exports instead of holding a second copy.
     realized_classes: HashSet<TypeName>,
+    /// The classes of the module being compiled that redeclare a library's class, which this
+    /// unit's bodies reach instead of the library's.
+    program: super::ProgramRedeclarations,
     /// Whether the target lays out a class an earlier unit realized from that unit's record, so
     /// this unit may add final members to it ([`crate::ir::ClassOwnership::EarlierUnit`]).
     adds_members_to_realized_classes: bool,
@@ -301,6 +317,7 @@ impl Default for DependencyBodyUnit {
             classes: HashMap::default(),
             constructors: HashMap::default(),
             realized_classes: HashSet::default(),
+            program: super::ProgramRedeclarations::default(),
             adds_members_to_realized_classes: false,
             authenticated_singleton_dispatches: HashMap::default(),
             authenticated_singleton_classifiers: HashMap::default(),
@@ -359,6 +376,8 @@ pub(super) struct MemberClass<'a> {
     pub(super) contract: &'a crate::libraries::KlibBodyClassContract,
     /// An inner class's outer instance, which its bodies read from the field after `fields`.
     pub(super) outer: Option<super::same_library_class::OuterInstance<'a>>,
+    /// The storage of the class holding an inner class's instance, when that class is materialized.
+    pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
 }
 
 impl DependencyBodyUnit {
@@ -779,6 +798,16 @@ impl DependencyBodyUnit {
         unit
     }
 
+    /// This unit linking every library reference to a class the module being compiled redeclares
+    /// to the module's declaration.
+    pub(crate) fn linking_program_redeclarations(
+        mut self,
+        program: super::ProgramRedeclarations,
+    ) -> Self {
+        self.program = program;
+        self
+    }
+
     /// This unit for a target that lays out a class an earlier unit realized from that unit's
     /// record, so a member this unit needs of such a class is added to it here
     /// ([`crate::backend::Backend::adds_members_to_realized_classes`]).
@@ -919,6 +948,7 @@ impl DependencyBodyUnit {
             classes: &mut self.classes,
             constructors: &mut self.constructors,
             realized_classes: &self.realized_classes,
+            program: &self.program,
             adds_members_to_realized_classes: self.adds_members_to_realized_classes,
             authenticated_singleton_dispatches: &mut self.authenticated_singleton_dispatches,
             authenticated_singleton_classifiers: &mut self.authenticated_singleton_classifiers,
@@ -970,6 +1000,7 @@ struct Linker<'u, 's> {
     classes: &'u mut HashMap<KlibDependencyCallable, crate::ir::ClassId>,
     constructors: &'u mut HashMap<KlibDependencyCallable, MaterializedConstructor>,
     realized_classes: &'u HashSet<TypeName>,
+    program: &'u super::ProgramRedeclarations,
     adds_members_to_realized_classes: bool,
     authenticated_singleton_dispatches: &'u mut HashMap<KlibDependencyCallable, Ty>,
     authenticated_singleton_classifiers: &'u mut HashMap<KlibDependencyCallable, TypeName>,
@@ -1004,8 +1035,23 @@ struct Linker<'u, 's> {
 }
 
 impl<'s> CallLinker for Linker<'_, 's> {
+    fn bind_foreign_type_parameters(
+        &self,
+        arena: &KlibIrArena,
+        types: &mut super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        super::foreign_type_parameters::bind(types, arena, self.sources.bodies, &self.active_module)
+    }
+
     fn inline_completion(&self) -> &dyn super::body_lowering::termination::InlineCompletion {
         self
+    }
+
+    fn defaults_supplier(
+        &mut self,
+        callee: &KlibPublicIdSignature,
+    ) -> Result<Option<KlibPublicIdSignature>, KlibBodyDeclineReason> {
+        self.inherited_defaults_supplier(callee)
     }
 
     fn is_suspend_callable(&self, target: ExternalCallableId) -> bool {
@@ -1272,6 +1318,11 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .bodies
             .module_local_function(&self.active_module, callee)
             .is_some()
+            || self
+                .sources
+                .bodies
+                .module_inherited_file_private_function(&self.active_module, callee)
+                .is_some()
             || self.unpublished_internal_function(callee).is_some())
     }
 
@@ -1471,6 +1522,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
         ir: &mut IrFile,
         classifier: TypeName,
     ) -> Result<(), KlibBodyDeclineReason> {
+        if self.program_singleton(ir, classifier)? {
+            return Ok(());
+        }
         // The target realizes the value of an object whose representation it owns, as it does for
         // a source reference of that object.
         // An object an earlier unit materialized is read through that unit's export, as its own
@@ -1597,6 +1651,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
             )
         };
         let identity = self.accessor_identity(callee)?;
+        if let Some(linked) = self.program_accessor(ir, &identity)? {
+            return Ok(linked);
+        }
         // An accessor the unit emits is called as any function of the unit is: a member of a class
         // it materializes, as the class's other members are, or a top-level accessor.
         if let Some(linked) = self.installed_member(ir, &identity)? {
@@ -1740,6 +1797,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
         let signature = KlibDeclarationSignature::Public(callee.clone());
         let identity = self.callee_identity(callee)?;
+        if let Some(linked) = self.program_member(ir, &identity)? {
+            return Ok(linked);
+        }
         // The active selection decides every call, including one of a function an earlier
         // lowering already put in the unit.
         let root = self.root.filter(|root| &identity == root.identity());
@@ -1764,6 +1824,11 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 reason,
             )))
         };
+        if self.sources.bodies.declares_in_metadata(&identity) {
+            return self
+                .metadata_function(&identity, selected)
+                .map_err(callee_declined);
+        }
         let (arena, declaration) = self
             .sources
             .bodies
@@ -2320,9 +2385,19 @@ impl<'s> Linker<'_, 's> {
                     "a call of a member no library serializes, such as a fake override",
                 ))
             }
-            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UndeclaredCallee(Box::new(
-                callee.clone(),
-            ))),
+            KlibCalleeOrigin::Missing => Err(
+                match self
+                    .sources
+                    .bodies
+                    .stock_only_declarer(&self.active_module, &signature)
+                {
+                    Some(module) => KlibBodyDeclineReason::StockOnlyCallee(Box::new((
+                        callee.clone(),
+                        module.to_owned(),
+                    ))),
+                    None => KlibBodyDeclineReason::UndeclaredCallee(Box::new(callee.clone())),
+                },
+            ),
         }
     }
 
@@ -2516,6 +2591,18 @@ impl<'s> Linker<'_, 's> {
             return Ok(declared);
         }
         let statements = block_statements(function)?;
+        // A suspend member of a generic materialized class builds a continuation frame that declares
+        // the class's formals, so the class publishes its signature as an installed class does.
+        if header.suspends() {
+            if let Some(member) = &value_member {
+                self.publish_continuation_owner(
+                    ir,
+                    &identity.module,
+                    ir.classes[member.class as usize].fq_name_id(),
+                    header.type_parameters(),
+                )?;
+            }
+        }
         let declared = declare_function(ir, &header);
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
         callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
@@ -2546,6 +2633,7 @@ impl<'s> Linker<'_, 's> {
             local_body: None,
             static_initialization: None,
             constructor_instance: None,
+            abstract_slot: false,
         });
         Ok(declared)
     }

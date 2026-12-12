@@ -15,6 +15,9 @@ use crate::types::Ty;
 pub(super) struct ConstructorOperands {
     pub(super) declaration: super::super::constructor_calls::ConstructorDeclaration,
     pub(super) external_target: Option<crate::fir::ExternalCallableId>,
+    /// The constructor of the module being compiled the call constructs through, for a class the
+    /// module redeclares.
+    pub(super) program: Option<crate::fir::DeclarationId>,
     pub(super) local_access: Option<crate::ir::IrConstructorAccess>,
     /// The constructor of the class this unit materializes that a dependency constructor call
     /// selects.
@@ -102,15 +105,20 @@ impl BodyLowering<'_> {
                 self.semantic(argument)
             })
             .collect::<Lowered<Vec<_>>>()?;
-        let (declaration, external_target, local_access, materialized, body) =
+        let (declaration, external_target, program, local_access, materialized, body) =
             match &access.symbol.signature {
                 KlibIrSignature::Public(callee)
                     if !self.linker.links_privately(&access.symbol.signature) =>
                 {
                     let linked = self.linker.link_constructor(self.ir, callee, role)?;
+                    let (external, program) = match linked.target {
+                        super::ConstructorTarget::External(target) => (Some(target), None),
+                        super::ConstructorTarget::Program(declaration) => (None, Some(declaration)),
+                    };
                     (
                         linked.declaration,
-                        Some(linked.target),
+                        external,
+                        program,
                         None,
                         linked.materialized,
                         linked.body,
@@ -121,7 +129,14 @@ impl BodyLowering<'_> {
                     if linked.object {
                         return Err(mismatch("a constructor call creates an object's instance"));
                     }
-                    (linked.declaration, None, Some(linked.access), None, None)
+                    (
+                        linked.declaration,
+                        None,
+                        None,
+                        Some(linked.access),
+                        None,
+                        None,
+                    )
                 }
             };
         // An inner class's type applies its outer class's type arguments after its own; the call
@@ -169,6 +184,7 @@ impl BodyLowering<'_> {
         Ok(ConstructorOperands {
             declaration,
             external_target,
+            program,
             local_access,
             materialized,
             body,
@@ -268,6 +284,7 @@ impl BodyLowering<'_> {
         let ConstructorOperands {
             declaration,
             external_target,
+            program,
             local_access,
             materialized,
             body,
@@ -303,27 +320,17 @@ impl BodyLowering<'_> {
                     size: *size,
                 }));
             }
-            Some(crate::types::SemanticCallRole::KotlinArrayInitialization) => {
-                if !(declaration.classifier == crate::types::wk::array()
-                    && ty.is_reference_array()
-                    && ty.type_args().len() == 1)
-                    || params.len() != 2
-                    || params[0] != Ty::Int
-                    || !defaults.is_empty()
-                {
-                    return Err(mismatch(
-                        "an array initialization has another constructor shape",
-                    ));
-                }
-                let [size, initializer] = args.as_slice() else {
-                    return Err(mismatch(
-                        "an array initialization does not supply its size and initializer",
-                    ));
-                };
-                return self.array_initialization(ty, *size, *initializer, params[1]);
-            }
             Some(_) => return unsupported("an unmodelled constructor semantic role"),
             None => {}
+        }
+        if declaration.is_reference_array_initializer() {
+            let ([_, initializer_type], [size, initializer]) = (params.as_slice(), args.as_slice())
+            else {
+                return Err(mismatch(
+                    "an array initialization does not supply its size and initializer",
+                ));
+            };
+            return self.array_initialization(ty, *size, *initializer, *initializer_type);
         }
         // A class the target lays out runs its constructor's own statements in this unit.
         if let Some(function) = body {
@@ -358,6 +365,12 @@ impl BodyLowering<'_> {
             .or(materialized);
         if let Some(target) = target {
             self.ir.construction_targets.insert(site, target);
+        }
+        if let Some(constructor) = program {
+            self.ir
+                .module_constructions
+                .selected
+                .insert(site, constructor);
         }
         Ok(site)
     }

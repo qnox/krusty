@@ -1,0 +1,3 @@
+package = platform.posix
+headers = platform_standin.h
+headerFilter = platform_standin.h

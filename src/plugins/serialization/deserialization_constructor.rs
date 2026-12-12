@@ -118,22 +118,20 @@ fn descriptor_access(
     let instance = ir.add_expr(IrExpr::SingletonValue {
         classifier: ir.classes[serializer_id as usize].fq_name_id(),
     });
-    let descriptor_type = class_ty("kotlinx/serialization/descriptors/SerialDescriptor");
-    let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::realized_virtual(
-            ir.classes[serializer_id as usize].fq_name_id(),
-            "getDescriptor".to_string(),
-            String::new(),
-            Some((Vec::new(), descriptor_type)),
-            false,
-        )),
-        dispatch_receiver: Some(instance),
+    let owner = ir.classes[serializer_id as usize].fq_name_id();
+    let getter = ir
+        .generated_function(owner, super::roles::SerializationFunction::Descriptor)
+        .expect("a declared serializer has its descriptor getter");
+    let (class, index) = ir
+        .method_slot(getter)
+        .expect("the recorded descriptor getter belongs to its serializer class");
+    let call = ir.add_expr(IrExpr::MethodCall {
+        class,
+        index,
+        receiver: instance,
         args: vec![],
     });
-    ir.set_logical_type(
-        call,
-        class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
-    );
+    ir.set_logical_type(call, ir.functions[getter as usize].ret);
     call
 }
 
@@ -758,8 +756,37 @@ pub(crate) fn deserialization_parameter_ty(ty: Ty) -> Ty {
 
 #[cfg(test)]
 mod tests {
-    use super::{initializer_statements, required_masks};
-    use crate::ir::{IrConst, IrExpr, IrFile};
+    use super::{descriptor_access, initializer_statements, required_masks};
+    use crate::ir::{IrClass, IrConst, IrExpr, IrFile, IrFunction};
+
+    #[test]
+    fn a_missing_field_check_calls_its_recorded_descriptor_getter() {
+        let mut ir = IrFile::default();
+        let owner = crate::types::type_name("fixture/Serializer");
+        let mut class = IrClass::synthetic(owner);
+        class.is_object = true;
+        let class = ir.add_class(class);
+        let getter = ir.add_fun(IrFunction {
+            name: "getDescriptor".to_owned(),
+            params: Vec::new(),
+            ret: crate::types::Ty::obj("kotlinx/serialization/descriptors/SerialDescriptor"),
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(owner),
+            param_checks: Vec::new(),
+        });
+        ir.classes[class as usize].methods.push(getter);
+        ir.record_generated_function(
+            owner,
+            super::super::roles::SerializationFunction::Descriptor,
+            getter,
+        );
+        let call = descriptor_access(&mut ir, class, None);
+        let IrExpr::MethodCall { class, index, .. } = ir.expr(call) else {
+            panic!("a generated descriptor call");
+        };
+        assert_eq!(ir.classes[*class as usize].methods[*index as usize], getter);
+    }
 
     /// A copied `init` body gives the constructor the init block's own statements and its value,
     /// and a block nested in it (a scope, an inline call's region) as that block, identity intact.

@@ -14,6 +14,8 @@
 
 use std::path::{Path, PathBuf};
 
+mod ld_script;
+
 use super::library::CinteropError;
 use crate::linker::{Export, ExportKind, ImportLibrary, ProgramLinkError};
 use crate::{Arch, NativeTarget};
@@ -61,39 +63,136 @@ impl LinkerOptions {
     }
 }
 
-/// Find and read each library `options` names, for `target`.
+/// Find and read each library `options` names, for `target`. A library of the target's C library
+/// ([`NativeTarget::c_library_names`]) is not captured: a program gets it from the runtime, or, once
+/// it links another C library, from the target's own C library facts. A `lib<name>.so` that is a
+/// GNU ld script stands for the inputs it names ([`ld_script`]).
 pub(crate) fn capture(
     options: &LinkerOptions,
     target: NativeTarget,
 ) -> Result<Vec<ImportLibrary>, CinteropError> {
-    let dirs: Vec<PathBuf> = options
-        .search_dirs
-        .iter()
-        .cloned()
-        .chain(library_dirs(target.arch))
-        .collect();
-    let mut libraries = Vec::new();
+    let search = Search {
+        dirs: options
+            .search_dirs
+            .iter()
+            .cloned()
+            .chain(library_dirs(target.arch))
+            .collect(),
+        sysroot: Path::new("/"),
+        target,
+    };
+    let mut shared_objects = Vec::new();
     for name in &options.libraries {
+        search.library(name, &mut Vec::new(), &mut shared_objects)?;
+    }
+    shared_objects
+        .iter()
+        .map(|path| read(path, target.arch))
+        .collect()
+}
+
+/// Where the libraries a link names are found.
+struct Search<'a> {
+    /// The `-L` directories, then the target's own library directories.
+    dirs: Vec<PathBuf>,
+    /// The root an absolute path in an ld script is below.
+    sysroot: &'a Path,
+    target: NativeTarget,
+}
+
+impl Search<'_> {
+    /// Append the shared objects `-l<name>` links to `found`. `scripts` are the ld scripts being
+    /// read, outermost first.
+    fn library(
+        &self,
+        name: &str,
+        scripts: &mut Vec<PathBuf>,
+        found: &mut Vec<PathBuf>,
+    ) -> Result<(), CinteropError> {
+        if self.target.c_library_names().contains(&name) {
+            return Ok(());
+        }
         let file = match name.strip_prefix(':') {
             Some(file) => file.to_string(),
             None => format!("lib{name}.so"),
         };
-        let Some(path) = dirs
-            .iter()
-            .map(|dir| dir.join(&file))
-            .find(|path| path.is_file())
-        else {
+        let Some(path) = self.find(&file) else {
             return Err(CinteropError(format!(
                 "cannot find `{file}` for `-l{name}` in {}",
-                dirs.iter()
-                    .map(|dir| dir.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                self.searched()
             )));
         };
-        libraries.push(read(&path, target.arch)?);
+        self.input(path, scripts, found)
     }
-    Ok(libraries)
+
+    fn find(&self, file: &str) -> Option<PathBuf> {
+        self.dirs
+            .iter()
+            .map(|dir| dir.join(file))
+            .find(|path| path.is_file())
+    }
+
+    fn searched(&self) -> String {
+        self.dirs
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Append the shared objects the file `path` links to `found`: itself, when it is one, or
+    /// those of the inputs it names, when it is an ld script.
+    fn input(
+        &self,
+        path: PathBuf,
+        scripts: &mut Vec<PathBuf>,
+        found: &mut Vec<PathBuf>,
+    ) -> Result<(), CinteropError> {
+        let what = path.display().to_string();
+        let bytes = std::fs::read(&path)
+            .map_err(|error| CinteropError(format!("cannot read {what}: {error}")))?;
+        if bytes.starts_with(b"\x7fELF") {
+            found.push(path);
+            return Ok(());
+        }
+        if bytes.starts_with(b"!<arch>\n") {
+            return Err(CinteropError(format!(
+                "{what} is a static archive: krusty links a C library only as a shared object"
+            )));
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Err(CinteropError(format!(
+                "{what} is neither an ELF shared object nor a GNU ld script"
+            )));
+        };
+        if scripts.contains(&path) {
+            return Err(CinteropError(format!(
+                "the ld script {what} includes itself"
+            )));
+        }
+        let inputs = ld_script::inputs(text)
+            .map_err(|detail| CinteropError(format!("the ld script {what} {detail}")))?;
+        scripts.push(path);
+        for input in inputs {
+            match input {
+                ld_script::ScriptInput::Library(name) => self.library(&name, scripts, found)?,
+                ld_script::ScriptInput::File(file) => {
+                    let resolved = match file.strip_prefix('/') {
+                        Some(relative) => self.sysroot.join(relative),
+                        None => self.find(&file).ok_or_else(|| {
+                            CinteropError(format!(
+                                "cannot find `{file}`, which the ld script {what} names, in {}",
+                                self.searched()
+                            ))
+                        })?,
+                    };
+                    self.input(resolved, scripts, found)?;
+                }
+            }
+        }
+        scripts.pop();
+        Ok(())
+    }
 }
 
 /// The directories a C library for `arch` is installed in: the Debian multiarch ones first, then
@@ -235,6 +334,139 @@ mod tests {
         assert_eq!(
             LinkerOptions::parse(&words("-L")).expect_err("refused"),
             CinteropError("linker option `-L` needs an operand".to_string())
+        );
+    }
+
+    /// A directory of library files for one test, removed when it is dropped.
+    struct Libraries(PathBuf);
+
+    impl Libraries {
+        fn new(test: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("krusty-link-facts-{}-{test}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create the library directory");
+            Self(path)
+        }
+
+        /// Write `contents` to the file `name`, creating its directories.
+        fn file(&self, name: &str, contents: &[u8]) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("create directories");
+            std::fs::write(&path, contents).expect("write a library file");
+            path
+        }
+
+        /// A shared object, as far as finding one goes: its ELF magic.
+        fn shared_object(&self, name: &str) -> PathBuf {
+            self.file(name, b"\x7fELF")
+        }
+
+        fn search<'a>(&self, sysroot: &'a Path) -> Search<'a> {
+            Search {
+                dirs: vec![self.0.join("lib")],
+                sysroot,
+                target: NativeTarget::new(Arch::X86_64, crate::Os::Linux),
+            }
+        }
+
+        fn found(&self, sysroot: &Path, name: &str) -> Result<Vec<PathBuf>, CinteropError> {
+            let mut found = Vec::new();
+            self.search(sysroot)
+                .library(name, &mut Vec::new(), &mut found)
+                .map(|()| found)
+        }
+    }
+
+    impl Drop for Libraries {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_target_c_library_posix_def_names_is_not_captured() {
+        // Kotlin/Native's `platformDef/linux_x64/posix.def`, which names glibc's own libraries.
+        let options = LinkerOptions::parse(&words("-lresolv -lm -lpthread -lutil -lcrypt -lrt"))
+            .expect("parses");
+        assert_eq!(
+            capture(&options, NativeTarget::new(Arch::X86_64, crate::Os::Linux)),
+            Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn an_ld_script_links_the_shared_objects_it_names() {
+        let libraries = Libraries::new("script");
+        let foo = libraries.shared_object("lib/libfoo.so.1");
+        let bar = libraries.shared_object("lib/libbar.so.2");
+        let baz = libraries.shared_object("lib/libbaz.so");
+        libraries.file(
+            "lib/libfoo.so",
+            format!(
+                "/* GNU ld script */\nOUTPUT_FORMAT(elf64-x86-64)\n\
+                 GROUP ( {} AS_NEEDED ( libbar.so.2 ) -lbaz -lc )\n",
+                foo.display()
+            )
+            .as_bytes(),
+        );
+        assert_eq!(
+            libraries.found(Path::new("/"), "foo"),
+            Ok(vec![foo, bar, baz])
+        );
+        // A shared object found directly is itself.
+        assert_eq!(
+            libraries.found(Path::new("/"), ":libbar.so.2"),
+            Ok(vec![libraries.0.join("lib/libbar.so.2")])
+        );
+    }
+
+    #[test]
+    fn an_absolute_path_in_an_ld_script_is_below_the_sysroot() {
+        let libraries = Libraries::new("sysroot");
+        let sysroot = libraries.0.join("sysroot");
+        let shared = libraries.shared_object("sysroot/lib64/libq.so.1");
+        libraries.file("lib/libq.so", b"GROUP ( /lib64/libq.so.1 )");
+        assert_eq!(libraries.found(&sysroot, "q"), Ok(vec![shared]));
+    }
+
+    #[test]
+    fn an_ld_script_naming_an_archive_or_itself_is_refused() {
+        let libraries = Libraries::new("refused");
+        libraries.shared_object("lib/libfoo.so.1");
+        let archive = libraries.file("lib/libfoo_nonshared.a", b"!<arch>\n");
+        libraries.file("lib/libfoo.so", b"GROUP ( libfoo.so.1 libfoo_nonshared.a )");
+        assert_eq!(
+            libraries.found(Path::new("/"), "foo"),
+            Err(CinteropError(format!(
+                "{} is a static archive: krusty links a C library only as a shared object",
+                archive.display()
+            )))
+        );
+        let looping = libraries.file("lib/libloop.so", b"INPUT ( -lloop )");
+        assert_eq!(
+            libraries.found(Path::new("/"), "loop"),
+            Err(CinteropError(format!(
+                "the ld script {} includes itself",
+                looping.display()
+            )))
+        );
+        libraries.file("lib/libmissing.so", b"INPUT ( libgone.so.1 )");
+        assert_eq!(
+            libraries.found(Path::new("/"), "missing"),
+            Err(CinteropError(format!(
+                "cannot find `libgone.so.1`, which the ld script {} names, in {}",
+                libraries.0.join("lib/libmissing.so").display(),
+                libraries.0.join("lib").display()
+            )))
+        );
+        libraries.file("lib/libsearch.so", b"SEARCH_DIR(/opt) INPUT(libfoo.so.1)");
+        assert_eq!(
+            libraries.found(Path::new("/"), "search"),
+            Err(CinteropError(format!(
+                "the ld script {} uses the command `SEARCH_DIR`, which krusty does not implement",
+                libraries.0.join("lib/libsearch.so").display()
+            )))
         );
     }
 

@@ -279,7 +279,7 @@ impl Body<'_> {
         let constructor = *self.ir.module_constructions.selected.get(&site)?;
         let function = self.calls.instance(
             &krusty::backend::instance_links::InstanceEntry::Constructor {
-                module: self.module_name.into(),
+                module: self.program_module_name.into(),
                 declaration: constructor,
             },
         )?;
@@ -1091,40 +1091,6 @@ impl Body<'_> {
                 ..
             } => self.super_property(*owner, *property, true, receiver, args),
             Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
-            // A member a plugin synthesized on a class this file declares names no module function;
-            // it is matched among the owner's methods by its signature, as the checked selection
-            // would be, and called directly on a class nothing can override it in.
-            Callee::Virtual {
-                owner,
-                name,
-                params,
-                target: None,
-                ..
-            } => {
-                let class = self
-                    .ir
-                    .class_id_by_name(*owner)
-                    .map(|class| &self.ir.classes[class as usize])
-                    .filter(|class| {
-                        !class.is_interface
-                            && !class.is_abstract
-                            && !class.is_open
-                            && !class.is_sealed
-                    })
-                    .ok_or("a call to a synthesized member of a class that is not final")?;
-                let declared = params.as_ref().map(|(params, _)| params.as_slice());
-                let function = class
-                    .methods
-                    .iter()
-                    .copied()
-                    .find(|&function| {
-                        let function = &self.ir.functions[function as usize];
-                        function.name == *name
-                            && declared.is_none_or(|params| function.params == params)
-                    })
-                    .ok_or("a call to an unknown synthesized member")?;
-                self.direct_member_call(function, receiver, args)
-            }
             _ => Err("a member call through this calling convention".to_string()),
         }
     }
