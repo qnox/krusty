@@ -211,11 +211,15 @@ fn kotlinc_native_runs_a_program_against_krusty_written_class_member_references(
 }
 
 /// A reference is written as kotlinc's rich reference, but not yet with the `@ParameterName` its
-/// function type carries or without the cast of a star-projected receiver; only the lambda's whole
-/// dump is kotlinc's.
+/// function type carries for each parameter; the whole dump of the lambda and of the reference
+/// with no parameter, on a star-projected receiver, is kotlinc's.
 #[test]
 fn kotlinc_reads_krusty_written_class_member_lambdas_as_it_writes_them() {
-    kotlinc_reads_as_it_writes(CLASS_MEMBER_REFERENCES, "class-member-lambdas", &["adder"]);
+    kotlinc_reads_as_it_writes(
+        CLASS_MEMBER_REFERENCES,
+        "class-member-lambdas",
+        &["adder", "totaler"],
+    );
 }
 
 #[test]
