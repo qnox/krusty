@@ -77,6 +77,7 @@ mod property_tests;
 mod receiver_provenance;
 #[cfg(test)]
 mod receiver_tests;
+mod redeclared_members;
 #[cfg(test)]
 mod reference_tests;
 mod references;

@@ -569,11 +569,20 @@ pub fn classes_against_kotlinc_module(sources: &[(&str, &str)]) -> ClassSets {
     classes_against_kotlinc_source_set(sources, 0)
 }
 
+/// Complete output inventory from both compilers for one checked multi-file module under explicit
+/// language and API settings.
+pub fn classes_against_kotlinc_module_with_settings(
+    sources: &[(&str, &str)],
+    language_settings: &krusty::language_settings::LanguageSettings,
+) -> ClassSets {
+    classes_against_kotlinc(sources, 0, true, &[], Some(language_settings))
+}
+
 /// [`classes_against_kotlinc_module`] for a multiplatform JVM module whose first `common` sources
 /// are common sources: kotlinc gets `-Xmulti-platform -Xcommon-sources=…`, krusty marks the same
 /// sources common.
 pub fn classes_against_kotlinc_source_set(sources: &[(&str, &str)], common: usize) -> ClassSets {
-    classes_against_kotlinc(sources, common, true, &[])
+    classes_against_kotlinc(sources, common, true, &[], None)
 }
 
 /// Complete module inventory with the same dependency classpath on both compilers.
@@ -581,7 +590,7 @@ pub fn classes_against_kotlinc_module_cp(
     sources: &[(&str, &str)],
     classpath: &[PathBuf],
 ) -> ClassSets {
-    classes_against_kotlinc(sources, 0, true, classpath)
+    classes_against_kotlinc(sources, 0, true, classpath, None)
 }
 
 /// [`classes_against_kotlinc_module`] on a classpath of the standard library alone, without the
@@ -589,7 +598,7 @@ pub fn classes_against_kotlinc_module_cp(
 pub fn classes_against_kotlinc_module_without_script_runtime(
     sources: &[(&str, &str)],
 ) -> ClassSets {
-    classes_against_kotlinc(sources, 0, false, &[])
+    classes_against_kotlinc(sources, 0, false, &[], None)
 }
 
 /// Compile `sources` as one module with every script compiled against `script_definition`.
@@ -719,6 +728,7 @@ fn classes_against_kotlinc(
     common: usize,
     script_runtime: bool,
     extra_classpath: &[PathBuf],
+    language_settings: Option<&krusty::language_settings::LanguageSettings>,
 ) -> ClassSets {
     let common_root = super::common_core::scratch_dir().expect("allocate module class inventory");
     let output = common_root.join("reference");
@@ -755,6 +765,9 @@ fn classes_against_kotlinc(
         arguments.push("-Xmulti-platform".to_owned());
         arguments.push(format!("-Xcommon-sources={}", common_paths.join(",")));
     }
+    if let Some(settings) = language_settings {
+        arguments.extend(kotlinc_language_options(settings));
+    }
     arguments.extend(paths);
     let (code, diagnostics) = super::common_core::byte_dump::with_recorded_diagnostics(|| {
         super::common_core::kotlinc_compile(&arguments).expect("reference compiler is provisioned")
@@ -784,18 +797,30 @@ fn classes_against_kotlinc(
         .chain(krusty::jvm::kotlin_dist_jar("kotlin-script-runtime.jar").filter(|_| script_runtime))
         .chain(scripting)
         .collect::<Vec<_>>();
-    let krusty = super::e2e_support::compile_in_process_files_common(
-        sources,
-        common,
-        &classpath,
-        Some(jdk.as_path()),
-    )
-    .expect("krusty accepted module inventory fixture")
-    .into_iter()
-    // The in-process emitter also returns `META-INF/<module>.kotlin_module`. The reference
-    // side is class files only, so the inventory comparison is class identity.
-    .filter(|(_, bytes)| bytes.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE]))
-    .collect();
+    let compiled = match language_settings {
+        Some(settings) => super::common_core::source_set_compile::compile_source_set(
+            sources,
+            common,
+            &classpath,
+            Some(jdk.as_path()),
+            None,
+            None,
+            settings,
+        ),
+        None => super::e2e_support::compile_in_process_files_common(
+            sources,
+            common,
+            &classpath,
+            Some(jdk.as_path()),
+        ),
+    };
+    let krusty = compiled
+        .expect("krusty accepted module inventory fixture")
+        .into_iter()
+        // The in-process emitter also returns `META-INF/<module>.kotlin_module`. The reference
+        // side is class files only, so the inventory comparison is class identity.
+        .filter(|(_, bytes)| bytes.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE]))
+        .collect();
     ClassSets { reference, krusty }
 }
 

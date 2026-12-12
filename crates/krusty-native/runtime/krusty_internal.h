@@ -67,6 +67,12 @@ typedef struct KString {
     uint64_t cursor;
 } KString;
 
+#if defined(__linux__)
+typedef long KThreadId;
+#else
+typedef uint64_t KThreadId;
+#endif
+
 /* A thread that runs Kotlin (`krusty_threads.c`). The first two fields are stored by assembly, at
    the offsets that file asserts. */
 struct KThread {
@@ -78,7 +84,7 @@ struct KThread {
     uintptr_t stack_bottom;
     /* While released: its exception in flight, which `kt_pending` holds while it runs. */
     KRef pending;
-    long tid;
+    KThreadId tid;
     bool released;
     KThread *next;
     /* A thread the runtime started, until it first runs: what it runs, and its argument, which is

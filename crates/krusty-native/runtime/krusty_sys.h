@@ -220,6 +220,13 @@ static inline void kt_sys_futex_wake(uint32_t *word, int count) {
     kt_syscall(KT_SYS_FUTEX, (long)word, KT_FUTEX_WAKE_PRIVATE, count, 0, 0, 0);
 }
 
+/* CLOCK_MONOTONIC in nanoseconds, the clock every platform's timed wait is measured on. */
+static inline int64_t kt_os_monotonic_ns(void) {
+    long now[2] = {0, 0};
+    kt_syscall(KT_SYS_CLOCK_GETTIME, 1 /* CLOCK_MONOTONIC */, (long)now, 0, 0, 0, 0);
+    return (int64_t)now[0] * INT64_C(1000000000) + now[1];
+}
+
 #else
 #error "krusty native: unsupported operating system"
 #endif

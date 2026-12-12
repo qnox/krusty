@@ -201,8 +201,8 @@ impl Emitter<'_> {
         Some(wrapper)
     }
 
-    /// The call whose JVM result is already a primitive wrapper, under a coercion that only unboxes
-    /// that same primitive, and that wrapper. A null check stays: it is a throw, not a rename.
+    /// The call whose JVM result is already a primitive wrapper, under coercions that keep
+    /// that carrier or unbox it to the corresponding primitive. Explicit checks are preserved.
     pub(super) fn retained_wrapper_producer(&self, mut expression: ExprId) -> Option<(ExprId, Ty)> {
         let mut targets = [Ty::Error; 4];
         let mut peeled = 0usize;
@@ -231,10 +231,14 @@ impl Emitter<'_> {
                 _ => return None,
             }
         };
+        let wrapper_jvm = ir_ty_to_jvm(&wrapper).non_null();
         let primitive = wrapper.non_null().unboxed_primitive()?;
         targets[..peeled]
             .iter()
-            .all(|target| ir_ty_to_jvm(target).non_null() == primitive)
+            .all(|target| {
+                let carrier = ir_ty_to_jvm(target).non_null();
+                carrier == primitive || carrier == wrapper_jvm
+            })
             .then_some((producer, wrapper))
     }
 

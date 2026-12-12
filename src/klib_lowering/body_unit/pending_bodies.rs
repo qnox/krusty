@@ -68,9 +68,10 @@ pub(super) fn lower_pending_body<'a>(
         symbol: body.symbol,
         function: body.function,
     };
+    let name = ir.functions[body.function as usize].name.clone();
     let declined = |reason| match reason {
         KlibBodyDeclineReason::CalleeDeclined(decline) => *decline,
-        reason => KlibBodyDecline::new(body.identity.declaration.clone(), reason),
+        reason => KlibBodyDecline::new(body.identity.declaration.clone(), reason).named(&name),
     };
     if linker
         .lower_enum_entry_arguments(ir, builtins, &body)
