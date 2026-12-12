@@ -91,3 +91,6 @@ fn is_accessor_shape(declared: &KotlinProperty, accessor: &KlibIrFunction, value
         && accessor.extension_receiver.is_some() == declared.receiver.is_some()
         && accessor.regular_parameters.len() == values
 }
+
+#[cfg(test)]
+mod tests;
