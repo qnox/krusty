@@ -145,6 +145,8 @@ pub(super) fn browser_loader(js: &JsFunctions) -> String {
 \
          let memory;
 let exports;
+const console = Object.create(globalThis.console);
+console.log = (...values) => write(values.map(String).join(' ') + '\\n');
 {CAPTURE_STACK}
 {}\
          const decoder = new TextDecoder();

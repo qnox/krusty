@@ -5,9 +5,22 @@ import { gunzipSync } from "node:zlib";
 
 const assets = new URL("../public/demo-assets/", import.meta.url);
 
+async function assertOutput(compiler, source, expected) {
+    const result = compiler.compile(source);
+    try {
+        assert.equal(result.diagnostics, "");
+        const loader = await import("data:text/javascript;base64," + Buffer.from(result.loader).toString("base64"));
+        let output = "";
+        await loader.run(result.wasm, (text) => { output += text; });
+        assert.equal(output, expected + "\n");
+    } finally {
+        result.free();
+    }
+}
+
 test("the browser compiler runs a Compose program and reports the next edit's diagnostics", {
     skip: !process.env.KRUSTY_BROWSER_TEST,
-}, async () => {
+}, async (context) => {
     const { default: init, Archive, Compiler } = await import(new URL("compiler.js", assets));
     await init({ module_or_path: gunzipSync(await readFile(new URL("compiler_bg.wasm.gz", assets))) });
     const { readLibraries } = await import("../src/demo/libraries.mjs");
@@ -18,19 +31,11 @@ test("the browser compiler runs a Compose program and reports the next edit's di
     });
     const compiler = new Compiler(stdlib, dependencies);
     try {
+        await context.test("the browser loader captures Kotlin standard output", () =>
+            assertOutput(compiler, 'fun main() { println("from Kotlin") }', "from Kotlin"));
         const sample = await readFile(new URL("../src/demo/Main.kt", import.meta.url), "utf8");
-        for (const [source, expected] of [[sample, "Hello, Compose!"], [sample.replace("Hello,", "Welcome,"), "Welcome, Compose!"]]) {
-            const result = compiler.compile(source);
-            try {
-                assert.equal(result.diagnostics, "");
-                const loader = await import("data:text/javascript;base64," + Buffer.from(result.loader).toString("base64"));
-                let output = "";
-                await loader.run(result.wasm, (text) => { output += text; });
-                assert.equal(output, expected + "\n");
-            } finally {
-                result.free();
-            }
-        }
+        await assertOutput(compiler, sample, "Hello, Compose!");
+        await assertOutput(compiler, sample.replace("Hello,", "Welcome,"), "Welcome, Compose!");
         const invalid = compiler.compile("fun main() { missing() }");
         try {
             assert.equal(invalid.diagnostics, "Main.kt:1:14: error: unresolved reference 'missing'.\nfun main() { missing() }\n             ^^^^^^^\n");
