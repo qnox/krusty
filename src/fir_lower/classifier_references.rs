@@ -133,6 +133,9 @@ impl BodyLowering<'_> {
                 dispatch_receiver: None,
                 param_checks: Vec::new(),
             });
+            if reference.suspend {
+                self.ir.suspend_funs.push(function);
+            }
             self.ir
                 .set_method_visibility(function, crate::types::Visibility::Private);
 
@@ -313,6 +316,9 @@ impl BodyLowering<'_> {
             dispatch_receiver: None,
             param_checks: Vec::new(),
         });
+        if reference.suspend {
+            self.ir.suspend_funs.push(function);
+        }
         self.ir
             .set_method_visibility(function, crate::types::Visibility::Private);
         let capture = match captures.as_slice() {
@@ -617,6 +623,9 @@ impl BodyLowering<'_> {
             dispatch_receiver: None,
             param_checks: Vec::new(),
         });
+        if reference.suspend {
+            self.ir.suspend_funs.push(function);
+        }
         self.ir
             .set_method_visibility(function, crate::types::Visibility::Private);
         if reflective_enum_value_of {

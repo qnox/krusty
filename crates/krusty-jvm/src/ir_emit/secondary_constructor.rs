@@ -609,6 +609,9 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         } else {
             Vec::new()
         };
+        if env.run.emission_failed() {
+            return;
+        }
         if let Some(locals) = &debug_locals {
             cw.reserve_ranged_local_names(&body_ranged_locals);
             cw.reserve_method_lvt(locals);
