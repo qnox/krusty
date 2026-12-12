@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::sync::Arc;
 
 use zip::read::{ArchiveOffset, Config};
 use zip::result::ZipResult;
@@ -40,6 +41,13 @@ fn open_buffered<R: Read + Seek>(reader: R, detect: R) -> ZipResult<ZipArchive<B
 /// parses the same snapshot it keyed.
 pub fn open_bytes(bytes: &[u8]) -> ZipResult<ZipArchive<Cursor<&[u8]>>> {
     open(Cursor::new(bytes), Cursor::new(bytes))
+}
+
+pub(crate) type MemoryArchive = ZipArchive<Cursor<Arc<[u8]>>>;
+
+/// Open a zip whose immutable bytes the caller owns.
+pub(crate) fn open_shared_bytes(bytes: Arc<[u8]>) -> ZipResult<MemoryArchive> {
+    open(Cursor::new(bytes.clone()), Cursor::new(bytes))
 }
 
 /// [`open_file`] over `reader`, with `detect` a second reader of the same bytes for detection.

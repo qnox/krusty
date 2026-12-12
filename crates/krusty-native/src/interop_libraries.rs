@@ -106,8 +106,8 @@ impl NativeKlibInputs {
         let substituted = inputs
             .iter()
             .map(|input| {
-                let manifest = krusty::klib::KlibArchive::open(input.path())
-                    .and_then(|archive| archive.manifest())
+                let manifest = input
+                    .manifest()
                     .map_err(|error| klib_error(KlibLibrariesOpenError::Archive(error)))?;
                 let replacement = manifest
                     .unique_name()
