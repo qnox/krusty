@@ -1970,7 +1970,7 @@ impl KlibDeclarationBodies {
                         }
                     }
                 }
-                let mut roots = class_arena.class_member_roots(class);
+                let mut roots = class_arena.class_materialization_roots(class);
                 let delegations = class_arena.class_superclass_delegations(class);
                 delegations.iter().for_each(|delegation| {
                     if let KlibIrExprKind::DelegatingConstructorCall(access) =
