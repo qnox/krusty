@@ -962,6 +962,8 @@ impl<'a> BodyLowering<'a> {
                 ));
             };
             if name == crate::types::wk::any() {
+                // The serialized root type is evidence for overrides of its members.
+                supertypes.push(ty);
                 continue;
             }
             if self.linker.is_interface(name)? {

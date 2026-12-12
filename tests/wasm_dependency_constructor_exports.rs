@@ -431,6 +431,14 @@ fn wasm_official_root_package_dependency_declarations_run_their_bodies() {
     );
 }
 
+#[test]
+fn wasm_official_dependency_anonymous_object_overrides_its_root_member() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyAnonymousObjectRootOverride.kt"),
+        "DependencyAnonymousObjectRootOverride",
+    );
+}
+
 /// An official producer's anonymous object inherits an interface default that only dispatch
 /// reaches: the consumer declares the inherited body and implements the member with it.
 #[test]
