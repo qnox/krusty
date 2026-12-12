@@ -150,6 +150,16 @@ fn wasm_official_dependency_generic_property_reads_have_the_applied_type() {
     );
 }
 
+/// A serialized interface setter and a checked property write use the same dispatch slot, which
+/// the dependency's concrete override implements with its narrower property type.
+#[test]
+fn wasm_official_dependency_setter_and_property_write_use_the_same_slot() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyMutableInterfaceProperty.kt"),
+        "DependencyMutableInterfaceProperty",
+    );
+}
+
 /// A library body reads a generic extension property at the receiver's type argument.
 #[test]
 fn wasm_official_dependency_generic_extension_properties_bind_their_type_parameters() {
