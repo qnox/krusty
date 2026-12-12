@@ -4241,12 +4241,9 @@ struct Emitter<'a> {
     /// marker says where the splice put each one.
     machine_joins: Vec<Label>,
     ret: Ty,
-    /// Active loops: `(continue target, break target, checked common-IR target identity,
-    /// active-finalizer depth on entry)`. FIR checking resolves a source label to a control target;
-    /// lowering replaces its spelling with this generated identity before the backend sees it. The
-    /// depth makes a `break`/`continue` run exactly the finalizers it leaves — those pushed inside
-    /// the loop — and no outer one.
-    loop_stack: Vec<(Label, Label, Option<String>, usize)>,
+    /// Active loops: `OpenLoop` records continue/break targets, common-IR label identity,
+    /// active-finalizer depth, and operand-stack entry height.
+    loop_stack: Vec<non_local_jumps::OpenLoop>,
     /// The loops outside an inline lambda's node, which a `break`/`continue` leaves it for.
     non_local_jumps: non_local_jumps::NonLocalJumps,
     /// Operand-stack verification types sitting BELOW the expression currently being emitted (an

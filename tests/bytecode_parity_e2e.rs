@@ -1539,3 +1539,67 @@ fn extension_guard_fixture_is_byte_identical_to_kotlinc() {
         }
     }
 }
+
+#[test]
+fn break_continue_in_expressions_pop_live_stack() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "PopSizesBreakContinue",
+            "fun foo(x: Long, y: Int, z: Double, s: String) {}\n\n\
+             fun box(): String {\n\
+                 while (true) {\n\
+                     try {\n\
+                         foo(0, 0, 0.0, \"\" + continue)\n\
+                     } finally {\n\
+                         foo(0, 0, 0.0, \"\" + break)\n\
+                     }\n\
+                 }\n\
+                 return \"OK\"\n\
+             }\n",
+            &["PopSizesBreakContinueKt"],
+        ),
+        (
+            "BreakAndContinueInConcatExpr",
+            "fun testBreak(str: String): String {\n\
+                 var s = \"\"\n\
+                 for (i in 1..3) {\n\
+                     s += if (i < 2) str else break\n\
+                 }\n\
+                 return s\n\
+             }\n\n\
+             fun testContinue(): String {\n\
+                 var s = \"OK\"\n\
+                 for (i in 1..3) {\n\
+                     s = s + if (i < 2) \"\" else continue\n\
+                 }\n\
+                 return s\n\
+             }\n\n\
+             fun box(): String = if (testBreak(\"OK\") == \"OK\" && testContinue() == \"OK\") \"OK\" else \"F\"\n",
+            &["BreakAndContinueInConcatExprKt"],
+        ),
+        (
+            "ElvisBreakInCallArg",
+            "class MyQueue { fun poll(): String? = null }\n\
+             class A {\n\
+                 val delayedQueue = MyQueue()\n\
+                 fun next() {\n\
+                     while (true) {\n\
+                         unblock(delayedQueue.poll() ?: break)\n\
+                     }\n\
+                 }\n\
+                 fun unblock(p: String) {}\n\
+             }\n\
+             fun box(): String { A().next(); return \"OK\" }\n",
+            &["MyQueue", "A", "ElvisBreakInCallArgKt"],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
