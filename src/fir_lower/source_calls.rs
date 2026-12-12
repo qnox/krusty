@@ -1215,11 +1215,13 @@ impl BodyLowering<'_> {
     /// captured lambda operand can reference them. A root operand that is already a plain value —
     /// a local read or a constant — and is used exactly once by this very call needs no local of
     /// its own: re-reading it where the call consumes it is the same value in the same order. So
-    /// does the last operand local whatever its value, unless it suspends (a suspension point
-    /// stays a statement of its own): evaluating it where the call consumes it
-    /// still runs it after every operand before it, and the target then reads an `@InlineOnly`
-    /// callee's argument in place as kotlinc does. A direct element of a vararg operand folds the
-    /// same way: the array is built when that argument is evaluated, so the element runs after the
+    /// does the last operand local whatever its value, unless it suspends. A receiver with no
+    /// supplied value arguments can suspend in place: there is no intervening operand evaluation,
+    /// and coroutine lowering still identifies the suspension within the receiver.
+    /// Evaluating the folded value where the call consumes it still runs it after every surviving
+    /// statement. The target then reads an `@InlineOnly` callee's argument in place as kotlinc does.
+    /// A direct element of a vararg operand also folds back because the array is built when that
+    /// argument is evaluated, so the element runs after the
     /// arguments before it and is stored into the array instead of into a local of its own.
     /// Keeping a foldable local costs a slot and a copy the reference compiler does not emit, and
     /// shifts every local the spliced body goes on to use.
@@ -1268,10 +1270,19 @@ impl BodyLowering<'_> {
             {
                 plain = *arg;
             }
+            let sole_receiver = || {
+                args.is_empty()
+                    && receiver
+                        .is_some_and(|operand| self.reads_slot_through_coercions(operand, slot))
+            };
             let source = match self.ir.expr(plain) {
                 IrExpr::GetValue(source) => Some(*source),
                 IrExpr::Const(_) => None,
-                _ if index + 1 == statements.len() && !self.operand_suspends(init) => None,
+                _ if index + 1 == statements.len()
+                    && (sole_receiver() || !self.operand_suspends(init)) =>
+                {
+                    None
+                }
                 _ => continue,
             };
             // Replacement is a root call operand, or one direct element of its vararg array.

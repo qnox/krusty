@@ -9,6 +9,9 @@
 
 use super::common;
 
+const CHAINED_RECEIVER_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/ChainedSuspendInlineReceiver.kt");
+
 const WORK: &str = "suspend fun leaf() {}\n\
 suspend fun value(): Int = 1\n\
 suspend fun work(count: Int, ref: String): Int {\n\
@@ -419,5 +422,41 @@ suspend fun consumed() {
         source,
     )]);
     let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// The class files kotlinc and krusty write for the shared program's consumer, compared.
+fn chained_receiver_differences(program: &str) -> Vec<String> {
+    let modules = krusty::conformance::split_modules(program).expect("a two-module program");
+    let source = |name: &str| {
+        let module = modules
+            .iter()
+            .find(|module| module.name == name)
+            .unwrap_or_else(|| panic!("module {name}"));
+        assert_eq!(module.files.len(), 1);
+        module.files[0].1.clone()
+    };
+    let (library, consumer) = (source("lib"), source("main"));
+    common::classes_against_kotlinc_lib("Client", &[("Library.kt", &library)], &consumer)
+        .expect("reference compiler available")
+        .differences()
+}
+
+#[test]
+fn a_chained_suspend_extension_reuses_its_unnamed_receiver_slot() {
+    let differences = chained_receiver_differences(CHAINED_RECEIVER_PROGRAM);
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// The same program with a reified result, the shape HTTP clients declare their `body<T>()` in.
+/// The portable box program keeps the result concrete: a reified suspend inline extension that a
+/// KLIB provides does not lower for wasm yet.
+#[test]
+fn a_chained_reified_suspend_extension_reuses_its_unnamed_receiver_slot() {
+    let concrete = "suspend inline fun Reply.body(): Any? = unwrap()";
+    let reified = "suspend inline fun <reified T> Reply.body(): T = unwrap() as T";
+    assert!(CHAINED_RECEIVER_PROGRAM.contains(concrete));
+    let differences =
+        chained_receiver_differences(&CHAINED_RECEIVER_PROGRAM.replace(concrete, reified));
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
