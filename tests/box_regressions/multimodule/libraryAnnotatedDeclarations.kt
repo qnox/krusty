@@ -14,6 +14,12 @@ val viaGetter: Int = 7
 @set:Suppress("UNUSED_PARAMETER")
 var viaSetter: Int = 3
 
+@field:Suppress("UNUSED_VARIABLE")
+var viaField: Int = 5
+
+@setparam:Suppress("UNUSED_PARAMETER")
+var viaParameter: Int = 8
+
 @Suppress("A", "B")
 fun twice(value: Int): Int = value * 2
 
@@ -44,6 +50,12 @@ class Holder(base: Int) {
     @Suppress("UNUSED")
     val size: Int = base + 1
 
+    @field:Suppress("UNUSED")
+    @get:Suppress("UNUSED_PARAMETER")
+    @set:Suppress("UNUSED_PARAMETER")
+    @setparam:Suppress("UNUSED")
+    var level: Int = base + 1
+
     @Suppress("X", "Y", "Z")
     fun describe(): String = "holder" + size
 
@@ -70,8 +82,14 @@ fun box(): String {
     if (Marked("m").tag != "m") return "marked"
     if (@Suppress("DEPRECATION") Retired().name() != "retired") return "retired class"
     viaSetter = 4
+    viaParameter = viaParameter + 1
+    if (viaParameter != 9) return "viaParameter"
+    viaField = viaField + 1
+    if (viaField != 6) return "viaField"
     if (viaSetter != 4) return "viaSetter"
     val holder = Holder(2)
+    holder.level = holder.level + 1
+    if (holder.level != 4) return "level"
     if (holder.size != 3) return "size: ${holder.size}"
     if (holder.describe() != "holder3") return "describe: ${holder.describe()}"
     @Suppress("DEPRECATION")

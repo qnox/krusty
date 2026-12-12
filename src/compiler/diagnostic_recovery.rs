@@ -51,7 +51,7 @@ pub(super) fn recover_pass_two_diagnostics(
     // newly appended suffix, so recovery never duplicates that exact source error.
     diags.collapse_duplicates_from(0);
     diags.sort_source_order();
-    if !diags.has_errors() && diags.report_unexplained_failures() {
+    if diags.report_unexplained_failures() {
         diags.sort_source_order();
     }
     if !diags.has_errors() {

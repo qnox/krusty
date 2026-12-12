@@ -33,12 +33,16 @@ pub(super) fn prepare(
 
 /// The applications a property's own declaration records. `declared` are the identities of every
 /// application the property states, wherever it lands: when the property's payload is not there to
-/// account for them, or an application landed on its field or an accessor, whose declarations this
-/// writer does not give annotations yet, the property is not written.
+/// account for them (beyond the `elsewhere` that land on its accessors and field, written there), or
+/// an application landed on a site this writer does not give annotations yet, the property is not
+/// written.
 pub(super) fn prepare_property(
     declared: &[crate::types::TypeName],
     property: Option<&DeclarationAnnotations>,
     other_sites: &[Option<&DeclarationAnnotations>],
+    // The applications `declared` counts that land on the accessors and the field, which are
+    // written there.
+    elsewhere: usize,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedAnnotation>> {
     if other_sites
@@ -50,30 +54,51 @@ pub(super) fn prepare_property(
     }
     match property {
         Some(property) => prepare(property, facts),
-        None => declared.is_empty().then(Vec::new),
+        None => (declared.len() == elsewhere).then(Vec::new),
     }
 }
 
-/// The applications a property's accessors state, getter then setter. A setter parameter's own
-/// annotations are not written yet, nor is a setter's on a property that has none: either leaves
-/// the property unwritten.
+/// What a property's accessors state: the getter's and the setter's own applications and those on
+/// the setter's value parameter.
+pub(super) struct PreparedAccessorAnnotations {
+    pub(super) getter: Vec<PreparedAnnotation>,
+    pub(super) setter: Vec<PreparedAnnotation>,
+    pub(super) setter_parameter: Vec<PreparedAnnotation>,
+}
+
+/// The applications a property's accessors state. A setter's, or its parameter's, on a property
+/// that has no setter leaves the property unwritten.
 pub(super) fn prepare_accessors(
     accessors: Option<&crate::ir::AccessorAnnotations>,
     has_setter: bool,
     facts: &BodyFacts<'_>,
-) -> Option<(Vec<PreparedAnnotation>, Vec<PreparedAnnotation>)> {
+) -> Option<PreparedAccessorAnnotations> {
     let Some(accessors) = accessors else {
-        return Some((Vec::new(), Vec::new()));
+        return Some(PreparedAccessorAnnotations {
+            getter: Vec::new(),
+            setter: Vec::new(),
+            setter_parameter: Vec::new(),
+        });
     };
-    if accessors.setter_parameter.declares_annotations()
-        || (!has_setter && accessors.setter.declares_annotations())
+    if !has_setter
+        && (accessors.setter.declares_annotations()
+            || accessors.setter_parameter.declares_annotations())
     {
         return None;
     }
-    Some((
-        prepare(&accessors.getter, facts)?,
-        prepare(&accessors.setter, facts)?,
-    ))
+    Some(PreparedAccessorAnnotations {
+        getter: prepare(&accessors.getter, facts)?,
+        setter: prepare(&accessors.setter, facts)?,
+        setter_parameter: prepare(&accessors.setter_parameter, facts)?,
+    })
+}
+
+/// The applications a property's backing field states.
+pub(super) fn prepare_field(
+    field: Option<&DeclarationAnnotations>,
+    facts: &BodyFacts<'_>,
+) -> Option<Vec<PreparedAnnotation>> {
+    field.map_or_else(|| Some(Vec::new()), |field| prepare(field, facts))
 }
 
 fn prepare_application(
@@ -142,17 +167,15 @@ fn value(
             text.as_str()?;
             Some(body.push(Ty::String, BodyKind::Const(constant.clone())))
         }
-        AnnoValue::Enum(classifier, name)
-            if declared.kotlin_class_internal() == Some(*classifier) =>
-        {
-            Some(body.push(
-                declared,
-                BodyKind::GetEnumValue {
-                    classifier: *classifier,
-                    name: name.as_str().into(),
-                },
-            ))
-        }
+        AnnoValue::Enum {
+            classifier, name, ..
+        } if declared.kotlin_class_internal() == Some(*classifier) => Some(body.push(
+            declared,
+            BodyKind::GetEnumValue {
+                classifier: *classifier,
+                name: name.as_str().into(),
+            },
+        )),
         AnnoValue::Const(constant) if constant_matches(constant, declared) => {
             Some(body.push(declared, BodyKind::Const(constant.clone())))
         }

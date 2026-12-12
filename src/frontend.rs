@@ -443,6 +443,11 @@ struct ActualizedHeaders {
         crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
     /// Top-level implementations rejected against an `expect` declaration, with why.
     incompatible_actuals: Vec<crate::fir::IncompatibleActual>,
+    /// The header of each incompatible `expect` classifier, rendered from resolved identities.
+    expect_headers: crate::fx_hash::HashMap<
+        crate::fir::DeclarationId,
+        crate::fir::header::actualization::RenderedClassifierHeader,
+    >,
 }
 
 fn actualize_headers_and_collect_inherited_defaults(
@@ -458,10 +463,13 @@ fn actualize_headers_and_collect_inherited_defaults(
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        incompatible_classifiers,
+        expect_classifier_headers,
         lexical_classifiers,
     } = actualization;
     let matched = pairs
         .iter()
+        .chain(&incompatible_classifiers)
         .filter_map(|pair| {
             headers
                 .declarations
@@ -626,6 +634,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        expect_headers: expect_classifier_headers,
     }
 }
 
@@ -1499,6 +1508,11 @@ where
     } else {
         crate::fx_hash::HashMap::default()
     };
+    let expect_classifiers = if multiplatform {
+        no_expect_for_actual::expect_classifiers(&files, &pass1_headers)
+    } else {
+        crate::fx_hash::HashMap::default()
+    };
     let source_classifiers = pass1_headers.source_classifiers();
     let platform_sources = sources
         .iter()
@@ -1575,6 +1589,7 @@ where
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        expect_headers,
     ) = if multiplatform {
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
@@ -1596,6 +1611,7 @@ where
             unactualized_members,
             incompatible_members,
             incompatible_actuals,
+            expect_headers,
         } = actualize_headers_and_collect_inherited_defaults(
             &mut pass1_headers,
             actualization,
@@ -1656,6 +1672,7 @@ where
             unactualized_members,
             incompatible_members,
             incompatible_actuals,
+            expect_headers,
         )
     } else {
         (
@@ -1668,6 +1685,7 @@ where
             Vec::new(),
             crate::fx_hash::HashMap::default(),
             Vec::new(),
+            crate::fx_hash::HashMap::default(),
         )
     };
     let platform = if inferred_count < files.len() {
@@ -1807,6 +1825,7 @@ where
         // argument may name a top-level constant.
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
+            &sources[..inferred_end],
             &mut symbols,
         );
         crate::resolve::publish_checked_declaration_annotations(
@@ -1834,6 +1853,8 @@ where
                 written: &expected_members,
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
+                expect_classifiers: &expect_classifiers,
+                expect_headers: &expect_headers,
             };
             no_expect_for_actual::report(
                 &unmatched_actuals,
@@ -1948,14 +1969,14 @@ where
         // Each failed declaration is named when no source error explains the failure, so a
         // refusal that recorded no finding is still located.
         for declaration in &streamed_index.failures {
-            if let Some(stub) = pass1_headers.stub(*declaration) {
+            if let Some((source, range, kind)) = pass1_headers.declaration_location(*declaration) {
                 diags.record_unexplained_failure(
-                    stub.source.raw(),
-                    stub.range,
+                    source.raw(),
+                    range,
                     format!(
                         "the signature of this {} could not be determined and no finding \
                          explains it",
-                        stub.kind.description()
+                        kind.description()
                     ),
                 );
             }
@@ -1976,6 +1997,7 @@ where
         // it (an annotation argument), exactly as when no other declaration failed.
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
+            &sources[..inferred_end],
             &mut symbols,
         );
         // Declarations that finalized stay candidates, so their declaration annotations are
@@ -2016,9 +2038,6 @@ where
             file.release_body_arenas();
         }
     }
-    // Signatures are finalized above. Remember applied supertypes until this compilation's
-    // checking and inline preparation finish; the next source set must not see them.
-    let _supertype_projection = crate::resolve::SupertypeProjectionCache::enter();
     let (types, streamed) = if retain_inspection_analysis {
         let retained_anonymous_captures = crate::resolve::discover_anonymous_object_captures(
             &files[..inferred_end],

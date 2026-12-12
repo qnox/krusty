@@ -945,7 +945,7 @@ fn wasm_calls_a_constructor_with_actualized_unsigned_parameters() {
         let lane = WasmLane { target };
         assert!(focused_wasm_lane_available(&lane, stem));
         let backend = lane.backend(source).expect("valid Wasm compiler options");
-        let program = box_lane::with_two_source_fragments(source, |inputs| {
+        let program = box_lane::with_source_fragments(source, |inputs| {
             box_lane::compile_source_inputs_with_features(
                 inputs,
                 source,

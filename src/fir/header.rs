@@ -41,7 +41,7 @@ use type_use_annotations::HeaderTypeUseAnnotationArena;
 pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
 use visibility_suppressions::HeaderVisibilitySuppressionArena;
 
-pub(super) mod actualization;
+pub(crate) mod actualization;
 
 pub(crate) use actualization::AnnotationConstructorDefaults;
 pub use actualization::{
@@ -1509,7 +1509,7 @@ fn extract_file_stub_inventory(
         );
         declaration_blocks.push((*declaration, first_stub..stubs.len()));
     }
-    multiplatform_declarations::retain_expect_constructor_signatures(
+    multiplatform_declarations::retain_expect_initialization_signatures(
         &mut stubs,
         ids,
         &expect_keywords,
@@ -2565,6 +2565,20 @@ impl StreamedHeaderModule {
     pub fn stub(&self, declaration: DeclarationId) -> Option<&DeclarationStub> {
         self.stub_position(declaration)
             .map(|position| &self.stubs[position])
+    }
+
+    /// Source file, range, and kind of a declaration, falling back to its retained anchor when an
+    /// excluded declaration has no stub.
+    pub(crate) fn declaration_location(
+        &self,
+        declaration: DeclarationId,
+    ) -> Option<(SourceFileId, crate::fir::TextRange, DeclarationKind)> {
+        if let Some(stub) = self.stub(declaration) {
+            return Some((stub.source, stub.range, stub.kind));
+        }
+        self.declarations
+            .anchor(declaration)
+            .map(|anchor| (anchor.source, anchor.range, anchor.kind))
     }
 
     /// The qualified identity of a top-level `typealias` declaration.

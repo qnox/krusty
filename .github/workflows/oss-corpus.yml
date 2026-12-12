@@ -61,6 +61,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # GitHub's Azure runners mount / with online TRIM (discard), so every deleted file waits on the
+      # disk's unmap, and deleting a tree takes about ten times as long (runnersbench.com, Azure x64:
+      # 13.2 s with discard, 1.3 s without). The disk is thrown away with the runner, so nothing needs
+      # the freed blocks back. Our own runners keep their mounts.
+      - &nodiscard
+        name: mount / without TRIM on a GitHub-hosted runner
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        run: sudo mount -o remount,nodiscard /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -113,6 +121,7 @@ jobs:
       contents: read
       packages: read
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0

@@ -7,6 +7,7 @@ use std::path::Path;
 use krusty::diag::DiagSink;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_libraries::JvmLibraries;
+use krusty_cli::command_server::Printed;
 use krusty_cli::staged_output::StagedOutput;
 use krusty_cli::worker::{FailureKind, WorkFailure};
 use krusty_cli::{cli, kotlinc_arguments, verify};
@@ -15,6 +16,23 @@ use krusty_cli::{cli, kotlinc_arguments, verify};
 /// mimalloc than on the platform allocator; see the dependency's note in `Cargo.toml`.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// What a thread of a krusty process that serves requests does when no request is running:
+/// give the system back the memory its heap holds free. The allocator keeps a thread's freed
+/// pages with that thread for its next allocation, and returns unused memory only as later
+/// allocations come by, so a process that goes quiet after a compilation would stay as large as
+/// that compilation made it.
+fn give_back_free_memory() -> krusty::worker_pool::AtRest {
+    extern "C" {
+        /// mimalloc's `mi_collect`: free what the calling thread's heap holds unused, and with
+        /// `force` return it to the system at once.
+        fn mi_collect(force: bool);
+    }
+    // SAFETY: `mi_collect` belongs to the allocator this binary links as `ALLOCATOR`. It takes
+    // no pointer, may be called from any thread at any time, and frees only memory that no
+    // allocation holds.
+    std::sync::Arc::new(|| unsafe { mi_collect(true) })
+}
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -32,19 +50,12 @@ fn main() {
         run_kotlinc_native(&argv[1..]);
         return;
     }
-    // `krusty compilation-fingerprint <kotlinc arguments>` prints the digest of everything that
-    // compilation reads; a build tool keeps the previous output while it is unchanged.
+    // `krusty command-server` runs the command lines a build tool sends it, all in this process.
     if argv
         .first()
-        .is_some_and(|command| command == "compilation-fingerprint")
+        .is_some_and(|command| command == "command-server")
     {
-        match krusty_cli::compilation_fingerprint::fingerprint(argv[1..].to_vec()) {
-            Ok(fingerprint) => println!("{fingerprint}"),
-            Err(error) => {
-                eprintln!("error: {error}");
-                std::process::exit(1);
-            }
-        }
+        run_command_server();
         return;
     }
     // `krusty classpath-fingerprint [--view-cache <dir>] <kotlinc arguments>` prints the digest of
@@ -107,7 +118,7 @@ fn main() {
         run_persistent_worker(&argv);
         return;
     }
-    let status = run_compiler(argv, &mut |text| print!("{text}"), &mut |text| {
+    let status = run_command_line(argv, &mut |text| print!("{text}"), &mut |text| {
         eprint!("{text}")
     });
     if status != 0 {
@@ -115,8 +126,57 @@ fn main() {
     }
 }
 
-/// Where a compilation's standard output or standard error goes.
-pub type Printed<'a> = &'a mut dyn FnMut(std::fmt::Arguments<'_>);
+/// Serve command lines from standard input until it ends (`krusty_cli::command_server`). This
+/// thread and the pool's run them; a thread of its own waits for the requests.
+fn run_command_server() {
+    let output = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
+    let fed = std::sync::Mutex::new(Ok(()));
+    krusty::worker_pool::Pool::of_process().run_submitted(&give_back_free_memory(), |submit| {
+        let served = krusty_cli::request_stream::serve(
+            &mut std::io::stdin().lock(),
+            &output,
+            &|line| {
+                krusty_cli::command_server::accept(line, run_command_line, |path| {
+                    krusty::jvm::classpath::forget_entries(&[path.to_path_buf()]);
+                    // What was just dropped is free memory in the threads that allocated it.
+                    krusty::worker_pool::Pool::of_process().rest();
+                })
+            },
+            submit,
+        );
+        *fed.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = served;
+    });
+    let fed = fed
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Err(error) = fed {
+        eprintln!("krusty: command-server: {error}");
+        std::process::exit(2);
+    }
+}
+
+/// Run one command line a build tool has for krusty and return its exit status: a compilation,
+/// or `compilation-fingerprint <kotlinc arguments>`, which prints the digest of everything that
+/// compilation reads so that a build tool keeps the previous output while it is unchanged.
+pub fn run_command_line(argv: Vec<String>, stdout: Printed<'_>, stderr: Printed<'_>) -> i32 {
+    if argv
+        .first()
+        .is_some_and(|command| command == "compilation-fingerprint")
+    {
+        return match krusty_cli::compilation_fingerprint::fingerprint(argv[1..].to_vec()) {
+            Ok(fingerprint) => {
+                stdout(format_args!("{fingerprint}\n"));
+                0
+            }
+            Err(error) => {
+                stderr(format_args!("error: {error}\n"));
+                1
+            }
+        };
+    }
+    run_compiler(argv, stdout, stderr)
+}
 
 /// Run the compiler as its command line `argv` asks and return the exit status. Everything it
 /// has to say goes to `stdout` and `stderr`, and nothing ends the process, so one process can
@@ -515,31 +575,47 @@ fn run_persistent_worker(startup: &[String]) {
             std::process::exit(2);
         }
     };
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut input = stdin.lock();
-    let mut output = stdout.lock();
-    // A panic inside the compiler must fail ONE request, not the worker process: bazel would
-    // otherwise lose the worker mid-build and report it as a crash rather than as this target's
-    // failure. `compile` has `expect`s, and a compiler does panic in the field.
-    let serve = |unit: krusty_cli::worker::WorkUnit| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile_work_unit(unit)))
-            .unwrap_or_else(|payload| {
-                let detail = payload
-                    .downcast_ref::<&str>()
-                    .map(|s| s.to_string())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "panic".to_string());
-                Err(WorkFailure::new(
-                    FailureKind::Internal,
-                    format!("krusty: internal compiler panic: {detail}\n"),
-                ))
-            })
-    };
-    if let Err(error) = krusty_cli::worker::run(&mut input, &mut output, &setup, &serve) {
+    let serving = krusty_cli::worker::Serving::new(setup, std::sync::Arc::new(serve_work_unit));
+    let output = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
+    let served = std::sync::Mutex::new(Ok(()));
+    // The requests are jobs on the process's pool: this thread and the pool's run them, and a
+    // thread of its own waits for bazel's next request.
+    krusty::worker_pool::Pool::of_process().run_submitted(&give_back_free_memory(), |submit| {
+        let ended = krusty_cli::request_stream::serve(
+            &mut std::io::stdin().lock(),
+            &output,
+            &|line| Ok(serving.accept(line)),
+            submit,
+        );
+        *served
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ended;
+    });
+    let served = served
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Err(error) = served {
         eprintln!("krusty: worker: {error}");
         std::process::exit(1);
     }
+}
+
+/// Compile one work request. A panic inside the compiler must fail ONE request, not the worker
+/// process: bazel would otherwise lose the worker mid-build and report it as a crash rather than
+/// as this target's failure. `compile` has `expect`s, and a compiler does panic in the field.
+fn serve_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile_work_unit(unit)))
+        .unwrap_or_else(|payload| {
+            let detail = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".to_string());
+            Err(WorkFailure::new(
+                FailureKind::Internal,
+                format!("krusty: internal compiler panic: {detail}\n"),
+            ))
+        })
 }
 
 /// Run one translated work request: compile, then satisfy the outputs bazel declared for the action.

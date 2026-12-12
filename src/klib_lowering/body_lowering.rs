@@ -855,7 +855,7 @@ impl<'a> BodyLowering<'a> {
                 let ty = expression
                     .ty
                     .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
-                let ty = self.semantic(call_result_types::call_result_type(arena, ty, access))?;
+                let ty = self.call_result_semantic(arena, ty, access)?;
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {

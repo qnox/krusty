@@ -22,10 +22,13 @@
 //! classes, under the same entry names the module jar uses.
 
 use std::borrow::Cow;
-use std::io::{BufRead, Write};
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use krusty_jvm::ir_emit::JvmDefaultMode;
+
+use crate::request_stream::Answer;
 
 pub mod java_abi;
 pub mod java_compilation;
@@ -857,11 +860,11 @@ pub struct WorkResponse {
 
 /// Serve one request. Returns the response bazel should receive. A request krusty does not
 /// compile is handed to the JPS builder when `setup` names one, and fails otherwise. `builder` is
-/// that builder as the worker's earlier requests left it.
+/// that builder as the worker's earlier requests left it; requests handed to it take turns.
 pub fn serve(
     request: &WorkRequest,
     setup: &WorkerSetup,
-    builder: &mut JpsBuilder,
+    builder: &Mutex<JpsBuilder>,
     compile: &dyn Fn(WorkUnit) -> Result<(), WorkFailure>,
 ) -> WorkResponse {
     let arguments = match expand_flagfiles(&request.arguments) {
@@ -912,7 +915,10 @@ pub fn serve(
         ),
     };
     match &setup.handoff {
-        Some(handoff) => handoff.compile(builder, request, label.as_deref(), &failure, &note),
+        Some(handoff) => {
+            let mut builder = builder.lock().unwrap_or_else(PoisonError::into_inner);
+            handoff.compile(&mut builder, request, label.as_deref(), &failure, &note)
+        }
         None => WorkResponse {
             exit_code: 1,
             output: format!("{note}{}", failure.report),
@@ -921,44 +927,77 @@ pub fn serve(
     }
 }
 
-/// Read work requests until stdin closes, one JSON object per line.
-pub fn run(
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    setup: &WorkerSetup,
-    compile: &dyn Fn(WorkUnit) -> Result<(), WorkFailure>,
-) -> std::io::Result<()> {
-    let mut line = String::new();
-    let mut builder = JpsBuilder::default();
-    loop {
-        line.clear();
-        if input.read_line(&mut line)? == 0 {
-            return Ok(());
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        let response = match serde_json::from_str::<WorkRequest>(&line) {
-            // A cancellation for a request already finished is answered, not compiled: this worker
-            // serves one request at a time, so there is never work in flight to stop.
-            Ok(request) if request.cancel => WorkResponse {
-                exit_code: 0,
-                output: String::new(),
-                request_id: request.request_id,
-            },
-            Ok(request) => serve(&request, setup, &mut builder, compile),
+/// Compiles one translated work request.
+pub type Compile = Arc<dyn Fn(WorkUnit) -> Result<(), WorkFailure> + Send + Sync>;
+
+/// What the requests of one worker share.
+pub struct Serving {
+    setup: WorkerSetup,
+    compile: Compile,
+    builder: Mutex<JpsBuilder>,
+    /// The ids of the requests accepted and not yet answered.
+    in_flight: Mutex<HashSet<i32>>,
+}
+
+impl Serving {
+    pub fn new(setup: WorkerSetup, compile: Compile) -> Arc<Serving> {
+        Arc::new(Serving {
+            setup,
+            compile,
+            builder: Mutex::default(),
+            in_flight: Mutex::default(),
+        })
+    }
+
+    fn in_flight(&self) -> std::sync::MutexGuard<'_, HashSet<i32>> {
+        self.in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Read `line`, one JSON object, as a work request for `request_stream::serve`: the answer
+    /// is its response, one JSON object. A request runs as a job of its own, so a worker bazel
+    /// multiplexes compiles its requests together, and one it does not is asked for one at a
+    /// time and serves one at a time.
+    ///
+    /// A line that is not a request is answered, not fatal. A cancellation is answered at once
+    /// unless its request is still running: that request is not stopped, and its own response
+    /// is the one answer bazel gets for the id.
+    pub fn accept(self: &Arc<Serving>, line: &str) -> Option<Answer> {
+        let render =
+            |response: &WorkResponse| serde_json::to_string(response).expect("render response");
+        let response = match serde_json::from_str::<WorkRequest>(line) {
+            Ok(request) if request.cancel => {
+                if self.in_flight().contains(&request.request_id) {
+                    return None;
+                }
+                WorkResponse {
+                    exit_code: 0,
+                    output: String::new(),
+                    request_id: request.request_id,
+                }
+            }
+            Ok(request) => {
+                self.in_flight().insert(request.request_id);
+                let serving = Arc::clone(self);
+                return Some(Box::new(move || {
+                    let response = serve(
+                        &request,
+                        &serving.setup,
+                        &serving.builder,
+                        &*serving.compile,
+                    );
+                    serving.in_flight().remove(&request.request_id);
+                    render(&response)
+                }));
+            }
             Err(error) => WorkResponse {
                 exit_code: 1,
                 output: format!("krusty: unreadable work request: {error}"),
                 request_id: 0,
             },
         };
-        writeln!(
-            output,
-            "{}",
-            serde_json::to_string(&response).expect("render response")
-        )?;
-        output.flush()?;
+        Some(Box::new(move || render(&response)))
     }
 }
 
@@ -2016,7 +2055,7 @@ mod tests {
         let response = serve(
             &request,
             &WorkerSetup::default(),
-            &mut JpsBuilder::default(),
+            &Mutex::default(),
             &|_unit| Ok(()),
         );
         assert_eq!(
@@ -2047,7 +2086,7 @@ mod tests {
         let response = serve(
             &request,
             &WorkerSetup::default(),
-            &mut JpsBuilder::default(),
+            &Mutex::default(),
             &|_unit| Ok(()),
         );
         assert_eq!(
@@ -2081,7 +2120,7 @@ mod tests {
         let response = serve(
             &request,
             &WorkerSetup::default(),
-            &mut JpsBuilder::default(),
+            &Mutex::default(),
             &|_unit| Ok(()),
         );
         assert_eq!(
@@ -2130,6 +2169,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What a worker answers to `requests`, each request run when it is read.
+    fn answered(requests: &[u8], compile: Compile) -> String {
+        let serving = Serving::new(WorkerSetup::default(), compile);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        crate::request_stream::serve(
+            &mut std::io::BufReader::new(requests),
+            &output,
+            &|line| Ok(serving.accept(line)),
+            &|job| job(),
+        )
+        .expect("worker loop");
+        let output = output.lock().unwrap().clone();
+        String::from_utf8(output).expect("text responses")
+    }
+
+    /// A cancellation is answered when nothing runs for its id. While its request runs it is
+    /// not answered: the request's own response is the one answer for the id.
+    #[test]
+    fn a_cancellation_never_gives_an_id_a_second_response() {
+        let serving = Serving::new(WorkerSetup::default(), Arc::new(|_unit| Ok(())));
+        let request = r#"{"arguments":["--srcs","A.kt","--out","o.jar"],"requestId":7}"#;
+        let cancel = r#"{"cancel":true,"requestId":7}"#;
+        let running = serving.accept(request).expect("a request is answered");
+        assert!(serving.accept(cancel).is_none());
+        let finished = running();
+        assert!(finished.contains("\"requestId\":7"), "{finished}");
+        let late = serving.accept(cancel).expect("nothing runs for the id");
+        assert_eq!(late(), r#"{"exitCode":0,"output":"","requestId":7}"#);
+    }
+
     /// The protocol loop: one JSON object per line in, one per line out, request ids preserved.
     #[test]
     fn the_protocol_round_trips_requests() {
@@ -2139,15 +2208,8 @@ mod tests {
             r#"{"arguments":["--srcs","B.kts","--out","o.jar"],"requestId":8}"#,
             "\n",
         );
-        let mut output = Vec::new();
-        run(
-            &mut std::io::BufReader::new(requests.as_bytes()),
-            &mut output,
-            &WorkerSetup::default(),
-            &|_unit| Ok(()),
-        )
-        .expect("worker loop");
-        let lines: Vec<&str> = std::str::from_utf8(&output).unwrap().lines().collect();
+        let output = answered(requests.as_bytes(), Arc::new(|_unit| Ok(())));
+        let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 2, "one response per request: {lines:?}");
         assert!(lines[0].contains("\"exitCode\":0") && lines[0].contains("\"requestId\":7"));
         // The refusal is a FAILED response, not a crash: bazel reports the action, the worker lives.
@@ -2164,15 +2226,11 @@ mod tests {
             r#"{"arguments":["--srcs","A.kt","--out","o.jar"],"requestId":2}"#,
             "\n",
         );
-        let mut output = Vec::new();
-        run(
-            &mut std::io::BufReader::new(requests.as_bytes()),
-            &mut output,
-            &WorkerSetup::default(),
-            &|_unit| Err(WorkFailure::new(FailureKind::Errors, "two errors")),
-        )
-        .expect("worker loop");
-        let lines: Vec<&str> = std::str::from_utf8(&output).unwrap().lines().collect();
+        let output = answered(
+            requests.as_bytes(),
+            Arc::new(|_unit| Err(WorkFailure::new(FailureKind::Errors, "two errors"))),
+        );
+        let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 2);
         assert!(lines.iter().all(|line| line.contains("\"exitCode\":1")));
         assert!(lines[1].contains("two errors"));
@@ -2237,7 +2295,7 @@ mod tests {
             kotlinc_args: args(&["-no-stdlib"]),
             handoff: None,
         };
-        let response = serve(&request, &setup, &mut JpsBuilder::default(), &|unit| {
+        let response = serve(&request, &setup, &Mutex::default(), &|unit| {
             assert_eq!(unit.kotlinc_args, args(&["-no-stdlib", "-progressive"]));
             Ok(())
         });
@@ -2266,7 +2324,7 @@ mod tests {
                 .unwrap(),
             ),
         };
-        let mut builder = JpsBuilder::default();
+        let builder = Mutex::<JpsBuilder>::default();
         let failing = WorkRequest {
             arguments: args(&[
                 "--srcs",
@@ -2279,7 +2337,7 @@ mod tests {
             request_id: 3,
             ..WorkRequest::default()
         };
-        let response = serve(&failing, &setup, &mut builder, &|_unit| {
+        let response = serve(&failing, &setup, &builder, &|_unit| {
             Err(WorkFailure::new(
                 FailureKind::Unimplemented,
                 "A.kt:1:1: error: e\n",
@@ -2299,7 +2357,7 @@ mod tests {
             arguments: args(&["--srcs", "B.kts", "--out", "o.jar"]),
             ..WorkRequest::default()
         };
-        let response = serve(&rejected, &setup, &mut builder, &|_unit| Ok(()));
+        let response = serve(&rejected, &setup, &builder, &|_unit| Ok(()));
         assert_eq!(
             response,
             WorkResponse {
@@ -2316,15 +2374,8 @@ mod tests {
 
     #[test]
     fn an_unreadable_request_is_answered_not_fatal() {
-        let mut output = Vec::new();
-        run(
-            &mut std::io::BufReader::new(&b"not json\n"[..]),
-            &mut output,
-            &WorkerSetup::default(),
-            &|_unit| Ok(()),
-        )
-        .expect("worker loop");
-        let text = String::from_utf8(output).unwrap();
+        let output = answered(&b"not json\n"[..], Arc::new(|_unit| Ok(())));
+        let text = output;
         assert!(text.contains("\"exitCode\":1"), "{text}");
         assert!(text.contains("unreadable work request"));
     }

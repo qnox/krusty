@@ -6,6 +6,9 @@
 //! Every compilation in the process offers its jobs to that one pool. Nothing is divided between
 //! them in advance: a thread with nothing to do takes the next job of whichever compilation has
 //! one waiting, so the threads one compilation cannot use are working for another.
+//! A job that belongs to no batch, such as one whole compilation a server was asked for, waits in
+//! the pool's own queue. A thread starts one only when no batch has a job for it, so what has
+//! started is finished, and its memory given back, before more is begun.
 //! The thread that submits a batch of jobs works on that batch too, so a batch nobody helps runs
 //! on its caller, in order.
 //!
@@ -98,12 +101,36 @@ struct Offered {
     panic: Option<Box<dyn std::any::Any + Send>>,
 }
 
+/// A job that belongs to no batch.
+pub type Job = Box<dyn FnOnce() + Send>;
+
+/// What a thread does when the pool comes to rest: see [`Pool::run_submitted`].
+pub type AtRest = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Default)]
 struct Offers {
     /// Oldest first, which is the order threads look for work in.
     offered: Vec<Offered>,
     next_id: u64,
+    /// Jobs that belong to no batch, oldest first.
+    submitted: VecDeque<Job>,
+    /// Those of them a thread is running now.
+    running_submitted: usize,
+    /// The callers of [`Pool::run_submitted`] whose feeder may still submit a job.
+    feeding: usize,
+    /// What those callers have their threads do at rest.
+    at_rest: Vec<AtRest>,
+    /// How many times the pool has come to rest. A thread that has nothing to do and has not
+    /// seen this number runs `at_rest`.
+    rests: u64,
     stopping: bool,
+}
+
+/// What a thread found to do.
+enum Work {
+    Help(u64, Offer<'static>),
+    Run(Job),
+    Rest(Vec<AtRest>),
 }
 
 #[derive(Default)]
@@ -120,12 +147,14 @@ impl Board {
         self.offers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What one of the pool's threads does until the pool stops.
-    fn help(&self) {
+    /// Work for the pool until `done` says to stop: help the oldest batch that wants a thread,
+    /// and with no such batch run the oldest job that belongs to none. With nothing to do, a
+    /// thread rests once for each rest of the pool after the `rested` it starts from.
+    fn work_until(&self, mut rested: u64, done: impl Fn(&Offers) -> bool) {
         loop {
             let mut offers = self.lock();
-            let (id, offer) = loop {
-                if offers.stopping {
+            let work = loop {
+                if done(&offers) {
                     return;
                 }
                 let wanting = offers.offered.iter_mut().find(|offered| {
@@ -135,7 +164,15 @@ impl Board {
                 });
                 if let Some(offered) = wanting {
                     offered.helpers += 1;
-                    break (offered.id, offered.offer);
+                    break Work::Help(offered.id, offered.offer);
+                }
+                if let Some(job) = offers.submitted.pop_front() {
+                    offers.running_submitted += 1;
+                    break Work::Run(job);
+                }
+                if rested != offers.rests {
+                    rested = offers.rests;
+                    break Work::Rest(offers.at_rest.clone());
                 }
                 offers = self
                     .offered
@@ -143,18 +180,45 @@ impl Board {
                     .unwrap_or_else(PoisonError::into_inner);
             };
             drop(offers);
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(offer.drain));
-            let mut offers = self.lock();
-            let offered = offers
-                .offered
-                .iter_mut()
-                .find(|offered| offered.id == id)
-                .expect("a batch stays offered while a thread helps it");
-            offered.helpers -= 1;
-            if let Err(panic) = outcome {
-                offered.panic.get_or_insert(panic);
+            match work {
+                Work::Help(id, offer) => {
+                    let outcome =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(offer.drain));
+                    let mut offers = self.lock();
+                    let offered = offers
+                        .offered
+                        .iter_mut()
+                        .find(|offered| offered.id == id)
+                        .expect("a batch stays offered while a thread helps it");
+                    offered.helpers -= 1;
+                    if let Err(panic) = outcome {
+                        offered.panic.get_or_insert(panic);
+                    }
+                    self.left.notify_all();
+                }
+                Work::Run(job) => {
+                    // A job that belongs to no batch has nobody to hand a panic to; it reports
+                    // its own outcome, and the thread goes on to the next job.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    let mut offers = self.lock();
+                    offers.running_submitted -= 1;
+                    if offers.running_submitted == 0 && offers.submitted.is_empty() {
+                        offers.rests += 1;
+                    }
+                    drop(offers);
+                    // Whoever waits for the last of these jobs looks again, and every thread
+                    // sees the rest.
+                    self.offered.notify_all();
+                }
+                Work::Rest(at_rest) => {
+                    for at_rest in at_rest {
+                        // Like a job that belongs to no batch, it has nobody to hand a panic to.
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            at_rest();
+                        }));
+                    }
+                }
             }
-            self.left.notify_all();
         }
     }
 }
@@ -236,7 +300,7 @@ impl Pool {
                 let board = Arc::clone(&board);
                 std::thread::Builder::new()
                     .name("krusty-worker".to_owned())
-                    .spawn(move || board.help())
+                    .spawn(move || board.work_until(0, |offers| offers.stopping))
                     .expect("the pool starts its threads")
             })
             .collect();
@@ -330,6 +394,66 @@ impl Pool {
     }
 }
 
+impl Pool {
+    /// Run jobs that belong to no batch. `feed` runs on a thread of its own, which is not one of
+    /// the pool's and is expected to wait, not work: it hands each job it has to the function it
+    /// is given. The calling thread works as one of the pool's threads until `feed` has returned
+    /// and every job it handed over has finished.
+    ///
+    /// The pool comes to rest each time the last of these jobs finishes with none waiting, and
+    /// when [`Pool::rest`] says so. Every thread of the pool, the calling thread among them,
+    /// then calls `at_rest` once, as soon as it has nothing to do: a process that serves
+    /// requests gives back there what its threads hold only to work faster.
+    pub fn run_submitted(&self, at_rest: &AtRest, feed: impl FnOnce(&dyn Fn(Job)) + Send) {
+        let board = &*self.board;
+        // Taken back on every way out, so no thread calls it once this caller has left.
+        struct Resting<'pool>(&'pool Board, &'pool AtRest);
+        impl Drop for Resting<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .lock()
+                    .at_rest
+                    .retain(|at_rest| !Arc::ptr_eq(at_rest, self.1));
+            }
+        }
+        let mut offers = board.lock();
+        offers.feeding += 1;
+        offers.at_rest.push(Arc::clone(at_rest));
+        // The rests from here on are this caller's too, whenever its thread gets to them.
+        let rested = offers.rests;
+        drop(offers);
+        let _resting = Resting(board, at_rest);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                // Counted down on every way out, so the caller is never left waiting for a
+                // feeder that panicked.
+                struct Fed<'pool>(&'pool Board);
+                impl Drop for Fed<'_> {
+                    fn drop(&mut self) {
+                        self.0.lock().feeding -= 1;
+                        self.0.offered.notify_all();
+                    }
+                }
+                let _fed = Fed(board);
+                feed(&|job| {
+                    board.lock().submitted.push_back(job);
+                    board.offered.notify_all();
+                });
+            });
+            board.work_until(rested, |offers| {
+                offers.feeding == 0 && offers.submitted.is_empty() && offers.running_submitted == 0
+            });
+        });
+    }
+
+    /// Bring the pool to rest now: each of its threads does what [`Pool::run_submitted`] was
+    /// given for that, as soon as it has nothing to do.
+    pub fn rest(&self) {
+        self.board.lock().rests += 1;
+        self.board.offered.notify_all();
+    }
+}
+
 impl Drop for Pool {
     fn drop(&mut self) {
         self.board.lock().stopping = true;
@@ -362,6 +486,7 @@ pub fn run_in_order<I: Send, R: Send, T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn size(threads: usize) -> PoolSize {
@@ -484,6 +609,157 @@ mod tests {
         };
         let first = helper_of_a_batch();
         assert_eq!(helper_of_a_batch(), first);
+    }
+
+    fn nothing_at_rest() -> AtRest {
+        Arc::new(|| {})
+    }
+
+    /// The threads that have rested, and how many times in all.
+    #[derive(Default)]
+    struct Rested {
+        by: Mutex<Vec<std::thread::ThreadId>>,
+        again: Condvar,
+    }
+
+    impl Rested {
+        fn at_rest(self: &Arc<Self>) -> AtRest {
+            let rested = Arc::clone(self);
+            Arc::new(move || {
+                rested.by.lock().unwrap().push(std::thread::current().id());
+                rested.again.notify_all();
+            })
+        }
+
+        /// Wait until threads have rested `times` in all, and return them.
+        fn after(&self, times: usize) -> Vec<std::thread::ThreadId> {
+            let mut by = self.by.lock().unwrap();
+            while by.len() < times {
+                by = self.again.wait(by).unwrap();
+            }
+            by.clone()
+        }
+    }
+
+    fn distinct(threads: &[std::thread::ThreadId]) -> usize {
+        threads.iter().collect::<HashSet<_>>().len()
+    }
+
+    #[test]
+    fn every_thread_rests_once_each_time_the_last_submitted_job_finishes() {
+        let pool = Pool::start(size(3));
+        let rested = Arc::new(Rested::default());
+        pool.run_submitted(&rested.at_rest(), |submit| {
+            submit(Box::new(|| {}));
+            // One job, so one rest: the caller and the pool's two threads, each once.
+            let first = rested.after(3);
+            assert_eq!(distinct(&first), 3);
+            submit(Box::new(|| {}));
+            let second = rested.after(6);
+            assert_eq!(distinct(&second[3..]), 3);
+            assert_eq!(distinct(&second), 3);
+        });
+        assert_eq!(rested.by.lock().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn a_pool_told_to_rest_has_every_thread_rest_once() {
+        let pool = Pool::start(size(3));
+        let rested = Arc::new(Rested::default());
+        pool.run_submitted(&rested.at_rest(), |_| {
+            pool.rest();
+            assert_eq!(distinct(&rested.after(3)), 3);
+        });
+        assert_eq!(rested.by.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn no_thread_rests_for_a_caller_that_has_left() {
+        let pool = Pool::start(size(3));
+        let rested = Arc::new(Rested::default());
+        pool.run_submitted(&rested.at_rest(), |_| {});
+        pool.rest();
+        let later = Arc::new(Rested::default());
+        pool.run_submitted(&later.at_rest(), |_| {
+            pool.rest();
+            later.after(3);
+        });
+        assert_eq!(rested.by.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn jobs_that_belong_to_no_batch_run_on_the_caller_and_the_pools_threads() {
+        let pool = Pool::start(size(3));
+        let observed = Arc::new(Observed::default());
+        let finished = Arc::new(AtomicUsize::new(0));
+        let feeder = Mutex::new(None);
+        pool.run_submitted(&nothing_at_rest(), |submit| {
+            *feeder.lock().unwrap() = Some(std::thread::current().id());
+            for _ in 0..24 {
+                let (observed, finished) = (Arc::clone(&observed), Arc::clone(&finished));
+                submit(Box::new(move || {
+                    observed.job();
+                    finished.fetch_add(1, Ordering::SeqCst);
+                }));
+            }
+        });
+        // Returning means every job has finished.
+        assert_eq!(finished.load(Ordering::SeqCst), 24);
+        assert!((1..=3).contains(&observed.most.load(Ordering::SeqCst)));
+        let feeder = feeder.into_inner().unwrap().expect("the feeder ran");
+        assert!(!observed.threads.lock().unwrap().contains(&feeder));
+    }
+
+    #[test]
+    fn a_submitted_job_shares_the_pool_with_the_batch_it_runs() {
+        let pool = Arc::new(Pool::start(size(3)));
+        let observed = Arc::new(Observed::default());
+        let results = Arc::new(Mutex::new(Vec::new()));
+        pool.run_submitted(&nothing_at_rest(), |submit| {
+            for job in 0..4u64 {
+                let (pool, observed, results) = (
+                    Arc::clone(&pool),
+                    Arc::clone(&observed),
+                    Arc::clone(&results),
+                );
+                submit(Box::new(move || {
+                    let mut seen = Vec::new();
+                    pool.run_in_order(
+                        size(3),
+                        (0..16u64).collect(),
+                        || (),
+                        |_, input| {
+                            observed.job();
+                            job * 100 + input
+                        },
+                        |_, result| seen.push(result),
+                    );
+                    results.lock().unwrap().push((job, seen));
+                }));
+            }
+        });
+        let mut results = std::mem::take(&mut *results.lock().unwrap());
+        results.sort();
+        let expected = (0..4u64).map(|job| (job, (0..16).map(|input| job * 100 + input).collect()));
+        assert_eq!(results, expected.collect::<Vec<_>>());
+        // Four compilations' worth of jobs, and never more at once than the pool has threads.
+        assert!((1..=3).contains(&observed.most.load(Ordering::SeqCst)));
+    }
+
+    #[test]
+    fn a_submitted_job_that_panics_does_not_stop_the_others() {
+        let pool = Pool::start(size(2));
+        let finished = Arc::new(AtomicUsize::new(0));
+        pool.run_submitted(&nothing_at_rest(), |submit| {
+            for job in 0..6 {
+                let finished = Arc::clone(&finished);
+                submit(Box::new(move || {
+                    assert!(job != 2, "the third job fails");
+                    finished.fetch_add(1, Ordering::SeqCst);
+                }));
+            }
+        });
+        assert_eq!(finished.load(Ordering::SeqCst), 5);
     }
 
     #[test]

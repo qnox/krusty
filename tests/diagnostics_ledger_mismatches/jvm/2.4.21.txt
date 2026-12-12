@@ -242,7 +242,6 @@ compiler/testData/diagnostics/tests/annotations/options/unrepeatable.kt
 compiler/testData/diagnostics/tests/annotations/parameters/byte.kt
 compiler/testData/diagnostics/tests/annotations/parameters/char.kt
 compiler/testData/diagnostics/tests/annotations/parameters/double.kt
-compiler/testData/diagnostics/tests/annotations/parameters/expressions/compositeCallBinary.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/divide.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/intrincics.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/labeled.kt
@@ -254,7 +253,6 @@ compiler/testData/diagnostics/tests/annotations/parameters/expressions/minus.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/mod.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/paranthesized.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/plus.kt
-compiler/testData/diagnostics/tests/annotations/parameters/expressions/simpleCallBinary.kt
 compiler/testData/diagnostics/tests/annotations/parameters/short.kt
 compiler/testData/diagnostics/tests/annotations/qualifiedNestedClassAsIsAsAnnotationParameter.kt
 compiler/testData/diagnostics/tests/annotations/referenceOfAnnotatedFunctionInAnnotation.kt
@@ -1291,18 +1289,6 @@ compiler/testData/diagnostics/tests/controlStructures/whenWithNothingTypedSubjec
 compiler/testData/diagnostics/tests/coroutines/callableReference/invokeOutideSuspend.kt
 compiler/testData/diagnostics/tests/coroutines/modifierFormBuiltinSuspendFun.kt
 compiler/testData/diagnostics/tests/coroutines/suspendCallInInit.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/kSuspendFunctionN/mixingSuspendAndNonSuspendSupertypes.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/kSuspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperClass.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/kSuspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperFunInterface.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/kSuspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperinterface.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/simple/mixingSuspendAndNonSuspendSupertypes.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/simple/mixingSuspendAndNonSuspendSupertypesThruSuperClass.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/simple/mixingSuspendAndNonSuspendSupertypesThruSuperFunInterface.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/simple/mixingSuspendAndNonSuspendSupertypesThruSuperinterface.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/suspendFunctionN/mixingSuspendAndNonSuspendSupertypes.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/suspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperClass.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/suspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperFunInterface.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/suspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperinterface.kt
 compiler/testData/diagnostics/tests/crashOnPlusAssignInBuildList.kt
 compiler/testData/diagnostics/tests/crashOnPlusAssignWithUnresolvedInBuildList.kt
 compiler/testData/diagnostics/tests/crv/assignments.kt
@@ -1323,7 +1309,6 @@ compiler/testData/diagnostics/tests/crv/expectActual/actualizeTypealias.kt
 compiler/testData/diagnostics/tests/crv/expectActual/actualizeTypealiasToUnspecified.kt
 compiler/testData/diagnostics/tests/crv/expectActual/actualizeUnspecified.kt
 compiler/testData/diagnostics/tests/crv/expectActual/inheritanceInCommon.kt
-compiler/testData/diagnostics/tests/crv/expectActual/noMemberInExpect.kt
 compiler/testData/diagnostics/tests/crv/ignorabilityOnClassMembers.kt
 compiler/testData/diagnostics/tests/crv/javaAnnotationsOverride.kt
 compiler/testData/diagnostics/tests/crv/kotlinJavaKotlin.kt
@@ -1919,7 +1904,6 @@ compiler/testData/diagnostics/tests/evaluate/divisionByZero.kt
 compiler/testData/diagnostics/tests/evaluate/infixFunOverBuiltinMemberInConst.kt
 compiler/testData/diagnostics/tests/evaluate/inlineClasses/constructorOfUnsignedType.kt
 compiler/testData/diagnostics/tests/evaluate/numberBinaryOperations.kt
-compiler/testData/diagnostics/tests/evaluate/numberBinaryOperationsCall.kt
 compiler/testData/diagnostics/tests/evaluate/numberBinaryOperationsInfixCall.kt
 compiler/testData/diagnostics/tests/evaluate/parentesized.kt
 compiler/testData/diagnostics/tests/evaluate/qualifiedExpressions.kt
@@ -3073,7 +3057,6 @@ compiler/testData/diagnostics/tests/innerClasses/innerInsideNestedSealed.kt
 compiler/testData/diagnostics/tests/innerClasses/simple.kt
 compiler/testData/diagnostics/tests/integerLiterals/IltAsExtensionReceiver.kt
 compiler/testData/diagnostics/tests/integerLiterals/complexMapping.kt
-compiler/testData/diagnostics/tests/integerLiterals/constantUnaryOperators.kt
 compiler/testData/diagnostics/tests/integerLiterals/intToLongConversion.kt
 compiler/testData/diagnostics/tests/integerLiterals/literalsInInference.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Huge.kt
@@ -3508,17 +3491,11 @@ compiler/testData/diagnostics/tests/modifiers/const/applicability.kt
 compiler/testData/diagnostics/tests/modifiers/const/arrayInAnnotationArgumentType.kt
 compiler/testData/diagnostics/tests/modifiers/const/compareArrayLiteralInAnnotation.kt
 compiler/testData/diagnostics/tests/modifiers/const/compareEnums.kt
-compiler/testData/diagnostics/tests/modifiers/const/constInteraction.kt
-compiler/testData/diagnostics/tests/modifiers/const/constValGetWrongConstVal.kt
-compiler/testData/diagnostics/tests/modifiers/const/enumJavaName_after.kt
 compiler/testData/diagnostics/tests/modifiers/const/equals.kt
-compiler/testData/diagnostics/tests/modifiers/const/fromJavaWithNonConstInitializer.kt
 compiler/testData/diagnostics/tests/modifiers/const/incAndDecOperations.kt
 compiler/testData/diagnostics/tests/modifiers/const/kCallable.kt
 compiler/testData/diagnostics/tests/modifiers/const/kClassInEquals.kt
 compiler/testData/diagnostics/tests/modifiers/const/kClassInStringConcatenation.kt
-compiler/testData/diagnostics/tests/modifiers/const/kotlinJavaCycle.kt
-compiler/testData/diagnostics/tests/modifiers/const/kt57802.kt
 compiler/testData/diagnostics/tests/modifiers/const/noConstKt12248.kt
 compiler/testData/diagnostics/tests/modifiers/const/rangeToAndUntil.kt
 compiler/testData/diagnostics/tests/modifiers/const/stringConcatenation.kt
@@ -3670,8 +3647,6 @@ compiler/testData/diagnostics/tests/multiplatform/checkNoActualForExpectInLastMo
 compiler/testData/diagnostics/tests/multiplatform/complexMatchings/expectCtorlessFinalToActualObject.kt
 compiler/testData/diagnostics/tests/multiplatform/complexMatchings/expectCtorlessFinalToActualObjectViaTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/annotations.kt
-compiler/testData/diagnostics/tests/multiplatform/defaultArguments/annotationsViaActualTypeAlias.kt
-compiler/testData/diagnostics/tests/multiplatform/defaultArguments/annotationsViaActualTypeAliasExpectEnumArg.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/companionMethodViaActualTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/constructor.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/constructorDefaultArgsViaActualTypealias.kt
@@ -3881,7 +3856,6 @@ compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/differentKind
 compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/expectActualExtensionProperty.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/redeclarationBasicCases.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/redeclarationBasicCasesHMPP.kt
-compiler/testData/diagnostics/tests/multiplatform/typeResolutionOfNestedClassActualizedViaTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasClassifierRedeclaration.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToAnyFromInterface.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToAnyFromInterfaceMultiModule.kt
