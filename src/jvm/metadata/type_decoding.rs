@@ -2,6 +2,7 @@
 //! function type writes on itself, its parameters, and its result.
 
 use super::*;
+use crate::metadata::semantic::with_written_function_annotations;
 
 /// The type table, string table, and type-parameter bindings one metadata `Type` is decoded
 /// against. Nested types share this source; each occurrence supplies its own body, table
@@ -120,7 +121,11 @@ pub(super) fn decode_metadata_type(
         } else {
             decoded
         };
-        with_written_function_annotations(decoded, &type_annotations, &argument_annotations)
+        with_written_function_annotations(
+            decoded,
+            &type_annotations,
+            argument_annotations.iter().map(Vec::as_slice),
+        )
     } else {
         let name = node
             .type_parameter_id
@@ -178,51 +183,4 @@ fn written_type_use_annotations(
         })
         .map(|name| type_name(&name))
         .collect()
-}
-
-/// Attach the annotations written on a decoded function type and on its arguments. A `Function`
-/// type's arguments are its parameters then its result, so argument `i` annotates parameter `i`
-/// and the last annotates the result; a suspend function's result argument is the continuation,
-/// whose annotations are not the result's.
-fn with_written_function_annotations(
-    decoded: Ty,
-    type_annotations: &[TypeName],
-    argument_annotations: &[Vec<TypeName>],
-) -> Ty {
-    let TyKind::Fun(signature) = decoded.kind() else {
-        return decoded;
-    };
-    use crate::types::{FnAnnotation, FnAnnotationSite};
-    let mut written = type_annotations
-        .iter()
-        .map(|&annotation| FnAnnotation {
-            site: FnAnnotationSite::Type,
-            annotation,
-        })
-        .collect::<Vec<_>>();
-    for (index, annotations) in argument_annotations.iter().enumerate() {
-        let site = if index < signature.params.len() {
-            FnAnnotationSite::Parameter(index as u32)
-        } else if index + 1 == argument_annotations.len() && !signature.suspend {
-            FnAnnotationSite::Result
-        } else {
-            continue;
-        };
-        written.extend(
-            annotations
-                .iter()
-                .map(|&annotation| FnAnnotation { site, annotation }),
-        );
-    }
-    if written.is_empty() {
-        return decoded;
-    }
-    Ty::fun_annotated(
-        signature.params.clone(),
-        signature.ret,
-        signature.context_count,
-        signature.has_receiver,
-        signature.suspend,
-        written,
-    )
 }
