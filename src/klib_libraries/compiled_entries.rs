@@ -41,6 +41,9 @@ use crate::metadata::semantic::{
 };
 use crate::types::{type_name, Ty};
 
+mod property_abi;
+pub(super) use property_abi::CompiledPropertyAccessors;
+
 type Tree = SignatureTree<KotlinTypeParameterId>;
 
 /// The identity a function's library serialized it under, and the parameters its compiled entry
@@ -364,6 +367,30 @@ impl Library {
             .collect()
     }
 
+    /// Return types are absent from public function mangling. A producer can publish a
+    /// transformed result under the exact signature of its source declaration.
+    fn same_signature_result(
+        &self,
+        declaration: &KotlinFunction,
+        signature: &KlibPublicIdSignature,
+    ) -> Option<CompiledEntry> {
+        let (arena, function) = self
+            .trees
+            .function(&KlibIrSignature::Public(signature.clone()))?;
+        if !function_roles_agree_for_result(declaration, function) {
+            return None;
+        }
+        let result = compiled_callback_type(&declaration.ret, arena, function.return_type)?;
+        Some(CompiledEntry {
+            signature: signature.clone(),
+            compiled_parameters: Arc::new(KlibCompiledFunctionParameters::from_result_only(
+                arena, function, result,
+            )),
+            synthetic_parameters: Box::default(),
+            target_scheme: target_scheme(arena, function),
+        })
+    }
+
     /// `candidate` as the compiled entry of `declaration`: the function's metadata mangled with the
     /// types `candidate` has is `candidate`'s own identity.
     fn entry(
@@ -381,13 +408,21 @@ impl Library {
         }
         let types = compiled_types(declaration, arena, function)?;
         let signature = compiled_function_signature(container, declaration, &types.mangled).ok()?;
-        (&signature == candidate).then(|| CompiledEntry {
+        if &signature != candidate {
+            return None;
+        }
+        let mut parameters = KlibCompiledFunctionParameters::from_paired_entry(
+            arena,
+            function,
+            function.regular_parameters.len() - types.appended.len(),
+        );
+        if let Some(result) = compiled_callback_type(&declaration.ret, arena, function.return_type)
+        {
+            parameters = parameters.with_result(result);
+        }
+        Some(CompiledEntry {
             signature: candidate.clone(),
-            compiled_parameters: Arc::new(KlibCompiledFunctionParameters::from_paired_entry(
-                arena,
-                function,
-                function.regular_parameters.len() - types.appended.len(),
-            )),
+            compiled_parameters: Arc::new(parameters),
             synthetic_parameters: types.appended,
             target_scheme: target_scheme(arena, function),
         })
@@ -417,6 +452,68 @@ fn function_header_agrees(
             .len()
             .checked_sub(declaration.context_count)
             .is_some_and(|source_values| function.regular_parameters.len() >= source_values)
+}
+
+fn function_roles_agree_for_result(declared: &KotlinFunction, serialized: &KlibIrFunction) -> bool {
+    !serialized.constructor
+        && serialized.name == declared.name
+        && serialized.extension_receiver.is_some() == declared.receiver.is_some()
+        && serialized.context_parameters.len() == declared.context_count
+        && serialized.regular_parameters.len()
+            == declared.params.len().saturating_sub(declared.context_count)
+}
+
+/// A source function type whose exact compiled shape the producer published. The plugin
+/// authenticates its generated frame, and the structural matcher checks the declared input and
+/// result types independently of those new operands.
+fn compiled_callback_type(
+    declared: &KotlinType,
+    arena: &KlibIrArena,
+    raw: KlibIrTypeId,
+) -> Option<KlibIrSignatureType> {
+    let KotlinType::Class { args, shape, .. } = declared else {
+        return None;
+    };
+    if shape.type_annotations.is_empty() {
+        return None;
+    }
+    let source_arity = args.len().checked_sub(1)?;
+    let KlibIrType::Simple { arguments, .. } = arena.ty(raw) else {
+        return None;
+    };
+    let (_, generated_and_result) = arguments.split_at_checked(source_arity)?;
+    let (_, generated) = generated_and_result.split_last()?;
+    let generated = generated
+        .iter()
+        .map(|argument| {
+            let KlibIrTypeArgument::Type {
+                variance: KlibIrVariance::Invariant,
+                ty,
+            } = argument
+            else {
+                return None;
+            };
+            crate::metadata::klib_ir::semantic_types::semantic_type(arena, &Default::default(), *ty)
+                .ok()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if !crate::plugins::compose::authenticates_compiled_function_type(
+        &shape.type_annotations,
+        source_arity,
+        &generated,
+    ) {
+        return None;
+    }
+    // A type parameter requires evidence connecting its source and serialized formal. Without
+    // such a binding, a widened concrete callback is the full proof this provider can publish.
+    let physical =
+        crate::metadata::klib_ir::semantic_types::semantic_type(arena, &Default::default(), raw)
+            .ok()?;
+    if !physical.non_null().is_fun() {
+        return None;
+    }
+    expected(declared, false, arena, raw)?;
+    Some(KlibIrSignatureType::read(arena, raw))
 }
 
 /// The types of an IR function paired with a metadata declaration.

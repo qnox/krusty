@@ -11,6 +11,7 @@ mod captured_projections;
 mod checked_member_edges;
 mod closure_frames;
 mod closure_producers;
+mod compiled_property_abi;
 mod constructor_calls;
 mod constructor_contracts;
 mod constructor_exports;
