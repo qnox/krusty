@@ -155,6 +155,9 @@ function captureStack() {
 }
 "#;
 
+pub(super) const NEW_STRING: &str = "krusty_new_stack_string";
+pub(super) const SET_STRING_UNIT: &str = "krusty_set_stack_string_unit";
+
 fn define_string_writer(module: &mut Module, (chars, string): (u32, u32)) {
     let allocate = module.declare();
     let ty = module.func_type(vec![ValType::I32], vec![ValType::reference(string)]);
@@ -170,7 +173,7 @@ fn define_string_writer(module: &mut Module, (chars, string): (u32, u32)) {
             code,
         },
     );
-    module.export_function("krusty_new_stack_string", allocate);
+    module.export_function(NEW_STRING, allocate);
 
     let set = module.declare();
     let ty = module.func_type(
@@ -191,5 +194,5 @@ fn define_string_writer(module: &mut Module, (chars, string): (u32, u32)) {
             code,
         },
     );
-    module.export_function("krusty_set_stack_string_unit", set);
+    module.export_function(SET_STRING_UNIT, set);
 }

@@ -12,6 +12,7 @@
 //! functions.
 
 use super::encode::{Code, Function, FunctionImport, Module, ValType};
+use super::host::{NEW_STRING, SET_STRING_UNIT};
 
 /// The import module the loader's JavaScript functions are supplied under.
 const IMPORT_MODULE: &str = "js_code";
@@ -21,14 +22,26 @@ const IMPORT_MODULE: &str = "js_code";
 pub(super) enum Crossing {
     /// A number, which the JavaScript API converts itself.
     Number,
+    /// A Kotlin `Boolean` is carried in Wasm as i32.
+    Boolean,
     /// A `String` (or `null`), which the loader turns into a JavaScript string.
     String,
+    /// The Wasm adapter has unwrapped the opaque host value.
+    Reference,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum JsResult {
+    Direct,
+    String { nullable: bool },
+    Reference { nullable: bool },
 }
 
 /// One imported JavaScript function: its source and how each parameter reaches it.
-struct JsFunction {
-    code: String,
-    crossings: Vec<Crossing>,
+pub(super) struct JsFunction {
+    pub(super) code: String,
+    pub(super) crossings: Vec<Crossing>,
+    pub(super) result: JsResult,
 }
 
 /// The module's JavaScript functions, and the exports that read a string out of the module.
@@ -60,7 +73,28 @@ impl JsFunctions {
         code: String,
         crossings: Vec<Crossing>,
     ) {
-        if crossings.contains(&Crossing::String) && !self.string_reader {
+        self.import_typed(
+            module,
+            strings,
+            index,
+            ty,
+            JsFunction {
+                code,
+                crossings,
+                result: JsResult::Direct,
+            },
+        );
+    }
+
+    pub(super) fn import_typed(
+        &mut self,
+        module: &mut Module,
+        strings: (u32, u32),
+        index: u32,
+        ty: u32,
+        function: JsFunction,
+    ) {
+        if function.crossings.contains(&Crossing::String) && !self.string_reader {
             self.string_reader = true;
             define_string_reader(module, strings);
         }
@@ -72,7 +106,7 @@ impl JsFunctions {
                 ty,
             },
         );
-        self.functions.push(JsFunction { code, crossings });
+        self.functions.push(function);
     }
 
     /// The loader's `js_code` import object, and what it declares to read strings with.
@@ -91,6 +125,42 @@ impl JsFunctions {
                  return text;\n}};\n"
             ));
         }
+        if self
+            .functions
+            .iter()
+            .any(|f| matches!(f.result, JsResult::String { .. }))
+        {
+            source.push_str(&format!(
+                "const kotlinStringFromJs = (text, nullable) => {{\n  \
+                 if (text == null && nullable) return null;\n  \
+                 if (typeof text !== 'string') throw new TypeError('Expected a JavaScript string');\n  \
+                 const string = {exports}.{NEW_STRING}(text.length);\n  \
+                 for (let index = 0; index < text.length; index++) {{\n    \
+                 {exports}.{SET_STRING_UNIT}(string, index, text.charCodeAt(index));\n  }}\n  \
+                 return string;\n}};\n"
+            ));
+        }
+        if self
+            .functions
+            .iter()
+            .any(|f| matches!(f.result, JsResult::Reference { .. }))
+        {
+            use super::js_external_reference::BOX_REFERENCE;
+            source.push_str(&format!(
+                "const kotlinJsReferences = new WeakMap();\n\
+                 const kotlinJsReference = (value, nullable) => {{\n  \
+                 if (value == null) {{\n    \
+                 if (nullable) return null;\n    \
+                 throw new TypeError('Expected a non-null JavaScript reference');\n  }}\n  \
+                 if (typeof value !== 'object' && typeof value !== 'function') {{\n    \
+                 return {exports}.{BOX_REFERENCE}(value);\n  }}\n  \
+                 let wrapper = kotlinJsReferences.get(value);\n  \
+                 if (wrapper === undefined) {{\n    \
+                 wrapper = {exports}.{BOX_REFERENCE}(value);\n    \
+                 kotlinJsReferences.set(value, wrapper);\n  }}\n  \
+                 return wrapper;\n}};\n"
+            ));
+        }
         source.push_str("const js_code = {\n");
         for (name, function) in self.functions.iter().enumerate() {
             let parameters = (0..function.crossings.len())
@@ -101,15 +171,22 @@ impl JsFunctions {
                 .iter()
                 .zip(&parameters)
                 .map(|(crossing, parameter)| match crossing {
-                    Crossing::Number => parameter.clone(),
+                    Crossing::Number | Crossing::Reference => parameter.clone(),
+                    Crossing::Boolean => format!("Boolean({parameter})"),
                     Crossing::String => format!("kotlinString({parameter})"),
                 })
                 .collect::<Vec<_>>();
+            let call = format!("({})({})", function.code, arguments.join(", "));
+            let result = match function.result {
+                JsResult::Direct => call,
+                JsResult::String { nullable } => format!("kotlinStringFromJs({call}, {nullable})"),
+                JsResult::Reference { nullable } => {
+                    format!("kotlinJsReference({call}, {nullable})")
+                }
+            };
             source.push_str(&format!(
-                "  '{name}': ({}) => ({})({}),\n",
-                parameters.join(", "),
-                function.code,
-                arguments.join(", ")
+                "  '{name}': ({}) => {result},\n",
+                parameters.join(", ")
             ));
         }
         source.push_str("};\n");
@@ -203,6 +280,33 @@ mod tests {
              return text;\n};\n\
              const js_code = {\n  \
              '0': (p0) => ((message) => console.log(message))(kotlinString(p0)),\n};\n"
+        );
+    }
+
+    #[test]
+    fn a_typed_method_gets_its_host_receiver_and_scalar_arguments() {
+        let mut module = Module::default();
+        let strings = super::super::runtime::Runtime::declare_types(&mut module);
+        let ty = module.func_type(vec![], vec![]);
+        let index = module.declare();
+        let mut functions = JsFunctions::default();
+        functions.import_typed(
+            &mut module,
+            strings,
+            index,
+            ty,
+            JsFunction {
+                code: "(receiver, flag) => receiver[\"method\"](flag)".to_string(),
+                crossings: vec![Crossing::Reference, Crossing::Boolean],
+                result: JsResult::String { nullable: true },
+            },
+        );
+        let source = functions.loader_imports("exports");
+        assert_eq!(
+            source.lines().rev().nth(1),
+            Some(
+                "  '0': (p0, p1) => kotlinStringFromJs(((receiver, flag) => receiver[\"method\"](flag))(p0, Boolean(p1)), true),"
+            )
         );
     }
 }
