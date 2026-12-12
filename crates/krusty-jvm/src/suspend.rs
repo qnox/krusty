@@ -113,8 +113,8 @@ const I32_MIN: i32 = i32::MIN;
 struct JvmCoroutineRepresentation;
 
 impl CoroutineRepresentation for JvmCoroutineRepresentation {
-    fn zero(&self, ty: &Ty) -> IrConst {
-        IrConst::zero_for_value_type(krusty::jvm::physical_type::ir_ty_to_jvm(ty))
+    fn temporary_initializer(&self, ty: &Ty) -> Option<IrConst> {
+        Some(jvm_zero(ty))
     }
 }
 
@@ -130,7 +130,11 @@ fn jvm_typing(orig_rets: &[Ty]) -> SuspensionTyping<'_> {
 /// restored from the continuation field at the loop top, so this placeholder is immediately
 /// overwritten (kotlinc passes `iconst_0`).
 pub fn zero_value(ir: &mut IrFile, ty: &Ty) -> ExprId {
-    krusty::backend::coroutines::zero_value(ir, &JvmCoroutineRepresentation, ty)
+    ir.add_expr(IrExpr::Const(jvm_zero(ty)))
+}
+
+fn jvm_zero(ty: &Ty) -> IrConst {
+    IrConst::zero_for_value_type(krusty::jvm::physical_type::ir_ty_to_jvm(ty))
 }
 /// `when` branches: each `(condition, body)` (an `else` branch has `condition = None`).
 type Branches = Vec<(Option<ExprId>, ExprId)>;
@@ -650,7 +654,7 @@ fn adopt_cps_signature(ir: &mut IrFile, fid: u32) -> u32 {
     // Preserve the synthesized continuation's ROLE in the physical parameter contract. The JVM
     // debug boundary formats it `$completion`; Kotlin metadata describes the declared function
     // and therefore reads only the leading declaration identities.
-    if let Some(info) = ir.fn_params.get_mut(&fid) {
+    if let Some(info) = ir.function_facts.get_mut(fid).params.as_mut() {
         info.identities
             .push(krusty::ir::IrParameterIdentity::generated(
                 krusty::ir::IrGeneratedParameterRole::Continuation,

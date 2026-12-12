@@ -405,6 +405,7 @@ fn parse_function(body: &[u8]) -> MetadataResult<ParsedFunction> {
     let mut name_id = 0u64;
     let mut jvm_sig = None;
     let mut has_receiver = false;
+    let mut has_companion_receiver = false;
     let mut value_params: Vec<ParsedValueParam> = Vec::new();
     let mut type_params: Vec<ParsedTypeParam> = Vec::new();
     let mut return_body: Option<Vec<u8>> = None;
@@ -471,17 +472,24 @@ fn parse_function(body: &[u8]) -> MetadataResult<ParsedFunction> {
                 let tbody = pb.bytes(n).ok_or(MetadataDecodeError::MalformedWire)?;
                 return_body = Some(tbody.to_vec());
             }
-            (5, 2) => {
-                // receiver_type (inline Type message) — PRESENCE marks an extension, even when the
-                // receiver is a type parameter (`fun <T> T.takeIf`) whose `class_name` is absent.
+            (field @ (5 | 14), 2) => {
+                // Field 14 names the associated classifier, with no physical value parameter.
+                if has_receiver && has_companion_receiver != (field == 14) {
+                    return Err(MetadataDecodeError::MalformedWire);
+                }
                 has_receiver = true;
+                has_companion_receiver = field == 14;
                 let n = pb.varint().ok_or(MetadataDecodeError::MalformedWire)? as usize;
                 let tbody = pb.bytes(n).ok_or(MetadataDecodeError::MalformedWire)?;
                 receiver_body = Some(tbody.to_vec());
             }
             (7, 0) => return_type_id = Some(pb.varint().ok_or(MetadataDecodeError::MalformedWire)?),
-            (8, 0) => {
+            (field @ (8 | 15), 0) => {
+                if has_receiver && has_companion_receiver != (field == 15) {
+                    return Err(MetadataDecodeError::MalformedWire);
+                }
                 has_receiver = true;
+                has_companion_receiver = field == 15;
                 receiver_type_id = Some(pb.varint().ok_or(MetadataDecodeError::MalformedWire)?);
             }
             (10, 2) => {
@@ -547,9 +555,9 @@ fn parse_function(body: &[u8]) -> MetadataResult<ParsedFunction> {
         is_operator: flags & IS_OPERATOR_BIT != 0,
         is_infix: flags & IS_INFIX_BIT != 0,
         return_value_status,
-        // The static bit exists only in the modern flag layout.
-        is_companion: modern_flags
-            .is_some_and(|flags| flags & crate::metadata::function_flags::IS_STATIC != 0),
+        is_companion: has_companion_receiver
+            || modern_flags
+                .is_some_and(|flags| flags & crate::metadata::function_flags::IS_STATIC != 0),
         visibility: crate::types::Visibility::from_metadata(flags_visibility(flags)),
         name_id,
         jvm_sig,
@@ -823,8 +831,12 @@ fn build_generic_sig(
         tparams: &context.names,
         bounds: &context.erasure_bounds,
     };
-    let receiver_ref =
-        metadata_type_ref(pf.receiver_body.as_deref(), pf.receiver_type_id, type_table);
+    // A written `companion fun C.name` has no receiver operand: `take_companion_extension` took
+    // it out of the signature shape, so it is not the generic signature's receiver either.
+    let receiver_ref = pf
+        .has_receiver
+        .then(|| metadata_type_ref(pf.receiver_body.as_deref(), pf.receiver_type_id, type_table))
+        .flatten();
     let receiver = if let Some((body, table_nullable)) = receiver_ref {
         // An EXTENSION: its `receiver_type` is the receiver gsig node (`T`, `Ch`, `List<T>`, …).
         Some(decode_metadata_type(body, &source, table_nullable, 0)?)
@@ -932,6 +944,19 @@ pub struct MetaConstructor {
 }
 
 impl MetaProp {
+    /// The property-target intrinsic marker applies to reads through its getter.
+    pub(crate) fn with_intrinsic_getter_annotation(
+        &self,
+        mut getter: crate::libraries::LibraryCallable,
+    ) -> crate::libraries::LibraryCallable {
+        if self.intrinsic_const_evaluation {
+            getter
+                .annotations
+                .push(crate::types::wk::intrinsic_const_evaluation());
+        }
+        getter
+    }
+
     pub fn context_parameter_identities(&self) -> Vec<crate::fir::ResolvedParameterIdentity> {
         assert_eq!(
             self.context_params.len(),
@@ -990,6 +1015,7 @@ pub struct KotlinMeta {
     pub is_companion_object: bool,
     /// `Flags.IS_DATA` from the Kotlin `Class.flags` word: a `data class` or `data object`.
     pub is_data: bool,
+    pub is_value: bool,
     /// `Class.type_parameter` and `Class.supertype`/`supertype_id`, decoded in source terms. These
     /// define the semantic class graph for a Kotlin class; the classfile's superclass/interfaces are
     /// only its JVM realization and must never be unioned into this list.
@@ -1186,6 +1212,7 @@ pub fn decode_metadata_within(
         is_fun_interface: class_flags.is_some_and(|flags| flags & (1u64 << 14) != 0),
         is_companion_object: class_flags.is_some_and(|flags| (flags >> 6) & 0x7 == 6),
         is_data: class_flags.is_some_and(crate::metadata::semantic::class_is_data),
+        is_value: class_flags.is_some_and(crate::metadata::semantic::class_is_value),
         class_type_parameters: crate::types::TypeParameters::new(
             class_type_params,
             class_type_param_bounds,
@@ -1365,7 +1392,8 @@ fn decode_functions(
                     break;
                 };
                 {
-                    let pf = parse_function(fbody)?;
+                    let mut pf = parse_function(fbody)?;
+                    let companion_extension = pf.take_companion_extension();
                     let Some(kotlin_name) = d2.get(pf.name_id as usize).cloned() else {
                         continue;
                     };
@@ -1615,13 +1643,8 @@ fn decode_functions(
                             .with_is_suspend(pf.is_suspend)
                             .with_is_abstract(pf.is_abstract)
                             .with_is_final(pf.is_final)
-                            .with_is_extension(pf.has_receiver)
                             .with_ret_nullable(ret_ty.is_some_and(Ty::is_nullable))
-                            .with_is_operator(pf.is_operator)
-                            .with_is_infix(pf.is_infix)
-                            .with_is_companion_block_member(pf.is_companion && !pf.has_receiver)
-                            .with_is_synthesized(pf.is_synthesized)
-                            .with_annotations_on_realization(pf.annotations_on_realization)
+                            .with_declaration_markers(&pf, companion_extension)
                             .with_has_reified_type_params(
                                 pf.type_params.iter().any(|parameter| parameter.reified),
                             ),
@@ -1665,6 +1688,11 @@ fn decode_functions(
                         context_params,
                         context_parameter_kinds,
                         annotations: since_kotlin::annotation_names(
+                            &pf.annotation_bodies,
+                            records,
+                            d2,
+                        ),
+                        annotation_applications: since_kotlin::annotation_applications(
                             &pf.annotation_bodies,
                             records,
                             d2,

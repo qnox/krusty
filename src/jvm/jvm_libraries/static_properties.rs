@@ -9,7 +9,81 @@
 use super::*;
 use crate::libraries::LibConst;
 
+/// Read stability of a member property accessor, keyed by accessor owner, name and JVM descriptor.
+pub(super) type PropertyStabilityByAccessor =
+    crate::fx_hash::HashMap<(TypeName, String, String), PropertyStabilityByModule>;
+
+pub(super) struct PropertyStabilityByModule {
+    pub(super) within_module: crate::libraries::PropertyReadStability,
+    pub(super) across_modules: crate::libraries::PropertyReadStability,
+}
+
 impl JvmLibraries {
+    fn metadata_static_companion_consts_for_class(
+        &self,
+        ci: &crate::jvm::classreader::ClassInfo,
+    ) -> crate::fx_hash::HashMap<String, LibraryConst> {
+        let Some(companion) = self
+            .cp
+            .find_nested_class(ci.this_class, crate::names::COMPANION_OBJECT_NAME)
+        else {
+            return crate::fx_hash::HashMap::default();
+        };
+        let prop_rets: crate::fx_hash::HashMap<_, _> = self
+            .cp
+            .class_members(&companion)
+            .class_properties
+            .iter()
+            .filter_map(|p| p.ret_class.map(|ret| (p.name.clone(), ret)))
+            .collect();
+        Self::const_fields(&ci.fields, |f| {
+            prop_rets
+                .get(&f.name)
+                .map(|&ret| kotlin_type_name_to_ty(ret))
+        })
+    }
+
+    pub(super) fn constants_for_class(
+        &self,
+        semantic: TypeName,
+        ci: &crate::jvm::classreader::ClassInfo,
+    ) -> crate::fx_hash::HashMap<String, LibraryConst> {
+        if let Some(owner) = semantic.nested_owner() {
+            if self
+                .cp
+                .builtin_companion_object(owner)
+                .is_some_and(|(_, companion)| companion == semantic)
+            {
+                return Self::const_fields(&ci.fields, |field| {
+                    Some(declared_desc_to_ty(&field.descriptor))
+                });
+            }
+            if let Some(outer) = self.cp.find_name(owner) {
+                let is_companion = super::metadata::class_companion_name(&outer)
+                    .and_then(|name| crate::types::existing_type_name_nested_child(owner, &name))
+                    == Some(semantic);
+                if is_companion {
+                    return self.metadata_static_companion_consts_for_class(&outer);
+                }
+            }
+        }
+        let declared: crate::fx_hash::HashMap<_, _> = self
+            .cp
+            .class_members(ci)
+            .class_properties
+            .iter()
+            .filter(|property| property.is_const)
+            .filter_map(|property| {
+                property
+                    .ret_class
+                    .map(|ty| (property.name.as_str(), kotlin_type_name_to_ty(ty)))
+            })
+            .collect();
+        Self::const_fields(&ci.fields, |field| {
+            declared.get(field.name.as_str()).copied()
+        })
+    }
+
     /// Metadata declaration realized by one exact JVM field. The field name and descriptor are a
     /// single provider-boundary identity; source spelling alone is not enough because companion and
     /// facade storage may share a class with unrelated fields.
@@ -242,12 +316,17 @@ impl JvmLibraries {
                         }),
                         erased_ty,
                         f,
+                        self.java_nullness_scope(&ci),
                     )
                 };
-                let constant = f.const_value.as_ref().map(|value| LibraryConst {
-                    ty,
-                    value: Self::library_const(value),
-                });
+                let constant = f
+                    .const_value
+                    .as_ref()
+                    .map(|value| LibraryConst {
+                        ty,
+                        value: Self::library_const(value),
+                    })
+                    .or_else(|| self.source_field_constant(cur, &f.name, &f.descriptor, ty));
                 let mut field = JvmStaticField {
                     external_identity: None,
                     owner: cur,
@@ -679,6 +758,7 @@ impl JvmLibraries {
             setter.context_count = context_count;
             Some(setter)
         });
+        let read_stability = self.module_read_stability(mp, owner, &getter);
         let mut property = PropertyInfo {
             stores_backing_field: false,
             return_value_status: Some(mp.return_value_status),
@@ -700,7 +780,7 @@ impl JvmLibraries {
                 .map(|parameter| parameter.name.clone())
                 .collect(),
             context_parameter_identities,
-            getter,
+            getter: mp.with_intrinsic_getter_annotation(getter),
             setter: setter.map(Box::new),
             setter_visibility: mp.visibility,
             setter_parameter_name: mp.setter_parameter_name.clone(),
@@ -721,7 +801,7 @@ impl JvmLibraries {
             setter_declaration: None,
             source_member: None,
             producer: crate::libraries::PropertyProducer::KotlinAccessor,
-            read_stability: self.module_read_stability(mp, owner),
+            read_stability,
         };
         self.publish_kotlin_property_deprecation(Some(&mut property), mp);
         Some(property)
@@ -734,12 +814,23 @@ impl JvmLibraries {
         &self,
         mp: &super::metadata::MetaProp,
         owner: TypeName,
+        getter: &LibraryCallable,
     ) -> crate::libraries::PropertyReadStability {
+        let inside = mp.read_stability;
+        let outside = inside.across_modules(mp.is_value_class_component);
+        if self.cp.has_source_friend_scopes() {
+            self.scoped_property_stability.borrow_mut().insert(
+                (owner, getter.name.clone(), getter.descriptor.clone()),
+                PropertyStabilityByModule {
+                    within_module: inside,
+                    across_modules: outside,
+                },
+            );
+        }
         if self.cp.grants_internal_access(owner) {
-            mp.read_stability
+            inside
         } else {
-            mp.read_stability
-                .across_modules(mp.is_value_class_component)
+            outside
         }
     }
 }

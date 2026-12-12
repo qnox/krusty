@@ -60,10 +60,6 @@ pub(super) fn standard_collection_implementation(
     )
 }
 
-pub(super) fn is_lazy(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/Lazy"])
-}
-
 pub(super) fn is_read_only_property(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/properties/ReadOnlyProperty"])
 }
@@ -78,10 +74,6 @@ pub(super) fn is_indexed_value(internal: TypeName) -> bool {
 
 pub(super) fn is_closed_range(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/ranges/ClosedRange"])
-}
-
-pub(super) fn is_closed_floating_range(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/ranges/ClosedFloatingPointRange"])
 }
 
 pub(super) fn integral_range_element(internal: TypeName) -> Option<IntegralRangeElement> {
@@ -134,10 +126,6 @@ pub(super) fn is_number(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/Number"])
 }
 
-pub(super) fn is_comparable(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/Comparable"])
-}
-
 pub(super) fn is_char_sequence(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/CharSequence"])
 }
@@ -156,9 +144,18 @@ pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 1] {
     )]
 }
 
+/// The descriptor and element representation of each integral range the runtime builds.
+pub(super) const RUNTIME_INTEGRAL_RANGES: [(Ty, &str); 5] = [
+    (Ty::Int, "kt_type_int_range"),
+    (Ty::Long, "kt_type_long_range"),
+    (Ty::Char, "kt_type_char_range"),
+    (Ty::UInt, "kt_type_uint_range"),
+    (Ty::ULong, "kt_type_ulong_range"),
+];
+
 /// Whether the runtime, not a library class body, lays out `internal`: the root class, `Unit`, the
 /// companions of the built-in types, the bases a source class's layout extends (`Number` and the
-/// throwables), the shared empty set, text, the arrays, the unsigned integers (carried as the value
+/// throwables), the shared empty set, text, the arrays, the unsigned integers and the pointer classes (carried as the value
 /// they wrap), the builder it constructs, the integral ranges and progressions, and the standard
 /// collection implementations. A dependency body's call of such a member, or read of such an
 /// object, is lowered here as a source one is.
@@ -172,8 +169,12 @@ pub(in super::super) fn represents_dependency_classifier(internal: TypeName) -> 
         || internal == krusty::types::wk::string()
         || is_char_sequence(internal)
         || is_string_builder(internal)
-        || Ty::obj_name(internal).is_array()
+        || (Ty::obj_name(internal).is_array() && !Ty::obj_name(internal).is_unsigned_array())
         || Ty::obj_name(internal).is_unsigned()
+        // The pointer classes, carried as the address they hold. Like every row of this table the
+        // question is asked of a name alone, before any classifier facts exist; the lowering that
+        // has them (`is_declared_address_class`) also requires the platform stdlib's declaration.
+        || krusty::backend::address_carriers::is_address_class(internal)
         || super::super::super::intrinsics::throwable_descriptor(internal).is_some()
         // A base the runtime lays out a subclass of, such as `kotlin.Number`, is the runtime's.
         || super::super::super::classes::external_base(internal).is_some()
@@ -187,18 +188,9 @@ pub(super) fn is_sequence(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/sequences/Sequence"])
 }
 
-/// `kotlin.enums.EnumEntries`, which the runtime's `EnumEntriesList` implements.
-pub(super) fn is_enum_entries(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/enums/EnumEntries"])
-}
-
-fn standard_interface_descriptor(internal: TypeName) -> Option<&'static str> {
+pub(super) fn standard_interface_descriptor(internal: TypeName) -> Option<&'static str> {
     Some(if internal == krusty::types::wk::function_root() {
         "kt_type_function"
-    } else if is_comparable(internal) {
-        "kt_type_comparable"
-    } else if is_char_sequence(internal) {
-        "kt_type_char_sequence"
     } else if is_identity(internal, &["kotlin/reflect/KCallable"]) {
         "kt_type_kcallable"
     } else if is_identity(internal, &["kotlin/reflect/KProperty"]) {
@@ -378,6 +370,18 @@ pub(super) fn collection_check_descriptor(
     }
 }
 
+/// The reflection marker a callable reference wears for its source arity.
+pub(super) fn reflective_function_symbol(arity: usize, suspend: bool) -> Option<String> {
+    (arity <= 22).then(|| {
+        let family = if suspend {
+            "ksuspend_function"
+        } else {
+            "kfunction"
+        };
+        format!("kt_type_{family}{arity}")
+    })
+}
+
 /// The native runtime marker for a checked function role. Suspend markers use source arity;
 /// function markers use the physical `FunctionN` arity.
 pub(super) fn function_check_descriptor(role: TypeCheckRole) -> Option<&'static str> {
@@ -489,6 +493,9 @@ pub(super) fn class_runtime_interface_descriptors(
     class: ClassId,
     local_interfaces: &[ClassId],
 ) -> Vec<&'static str> {
+    // The interfaces a library superclass reaches (an enum's `kotlin.Enum` is a `Comparable`) are
+    // implemented by the class as its own are.
+    let inherited = classifiers.inherited_interfaces(ir.classes[class as usize].fq_name_id());
     let external_roots = ir.classes[class as usize]
         .interfaces
         .iter()
@@ -497,6 +504,7 @@ pub(super) fn class_runtime_interface_descriptors(
                 .iter()
                 .flat_map(|interface| ir.classes[*interface as usize].interfaces.iter()),
         )
+        .chain(inherited)
         .filter(|interface| ir.class_id_by_name(*interface).is_none());
     let mut descriptors = runtime_interface_descriptors(classifiers, external_roots);
     let function_roles = std::iter::once(class)
@@ -513,6 +521,19 @@ pub(super) fn class_runtime_interface_descriptors(
         }
     }
     descriptors
+}
+
+/// Whether the runtime represents `internal` itself, as a function type or one of Kotlin's mapped
+/// collection interfaces, so no nominal descriptor may stand for it: the runtime owns a marker for
+/// it, and a library class or interface identified by its declaration alone is every other
+/// classifier. The answer is the runtime's own marker tables, not a property of the fact.
+pub(super) fn has_runtime_representation(
+    classifiers: &dyn BackendClassifierSource,
+    internal: TypeName,
+) -> bool {
+    internal != krusty::types::wk::function_root()
+        && (function_type_descriptor(classifiers, internal).is_some()
+            || collection_check_descriptor(classifiers, internal, false).is_some())
 }
 
 /// The physical FunctionN marker for a published function classifier. A suspend function's
@@ -892,6 +913,7 @@ mod tests {
             role,
             companion: None,
             enum_entries_accessor: None,
+            annotation_constructor: None,
         })
     }
 
@@ -935,8 +957,6 @@ mod tests {
             standard_interface_descriptor(type_name("sample/KProperty1")),
             None
         );
-        assert!(is_comparable(type_name("kotlin/Comparable")));
-        assert!(!is_comparable(type_name("sample/Comparable")));
     }
 
     #[test]

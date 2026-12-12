@@ -64,6 +64,13 @@ impl<'a> Realizations<'a> {
             if function.annotations_on_realization() {
                 if let Some(method) = self.method(&function.jvm_name, function.jvm_desc) {
                     function.annotations = method.annotations.to_vec();
+                    function.set_annotation_applications(
+                        method
+                            .annotation_applications
+                            .iter()
+                            .map(|(_, application)| application.clone())
+                            .collect(),
+                    );
                     function.set_hidden_since(method.deprecated_hidden_since);
                 }
             }
@@ -77,6 +84,9 @@ impl<'a> Realizations<'a> {
                 .annotation_method
                 .as_ref()
                 .and_then(|method| self.method(&method.name, Some(&method.desc)));
+            property.intrinsic_const_evaluation |= annotation_method.is_some_and(|method| {
+                crate::libraries::intrinsic_const_numeric::is_intrinsic_const(&method.annotations)
+            });
             property.deprecated_hidden =
                 annotation_method.is_some_and(|method| method.deprecated_hidden);
             // Metadata is authoritative when it recorded `hiddenSince`. The realization fills it
@@ -127,6 +137,7 @@ mod tests {
             deprecation: None,
             has_annotation_default: false,
             annotations: Box::new([type_name(LOW_PRIORITY)]),
+            annotation_applications: Box::new([]),
         }
     }
 

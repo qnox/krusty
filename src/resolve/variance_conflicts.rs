@@ -392,11 +392,14 @@ impl Checker<'_> {
         for parameter in &property.context_params {
             occurrences.push(self.declared_occurrence(&parameter.ty, Position::In));
         }
-        let position = if property.is_var {
-            Position::Invariant
-        } else {
-            Position::Out
-        };
+        // Initializing a lateinit val writes its declared type, even though its later assignment
+        // rules differ from a var's. Both reads and the initializer write constrain variance.
+        let position =
+            if property.is_var || (property.is_lateinit && self.file.language.lateinit_vals) {
+                Position::Invariant
+            } else {
+                Position::Out
+            };
         match property.declared_ty() {
             Some(declared) => occurrences.push(self.declared_occurrence(declared, position)),
             None => {

@@ -42,17 +42,7 @@ fn a_library_object_names_the_declarations_its_overrides_implement_through_its_s
     let source = work.join("Shapes.kt");
     std::fs::write(&source, producer).unwrap();
     let library = work.join("shapes");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args(["-p", "library", "-nopack", "-o"])
-        .arg(&library)
-        .arg(&source)
-        .output()
-        .expect("run exact Native KLIB producer");
-    assert!(
-        output.status.success(),
-        "producer failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    common::kotlinc_native_library(&[&source], &[], &library);
     let libraries = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(
             root.join("klib/common/stdlib"),

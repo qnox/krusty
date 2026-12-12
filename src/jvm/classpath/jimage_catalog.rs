@@ -89,7 +89,10 @@ impl JimageIndex {
 /// for every compiler worker while the index and its shared name tree remain under one owner.
 fn global_cache() -> &'static Mutex<HashMap<EntryKey, Arc<JimageIndex>>> {
     static CACHE: OnceLock<Mutex<HashMap<EntryKey, Arc<JimageIndex>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::default()))
+    CACHE.get_or_init(|| {
+        super::process_caches::track(&CACHE);
+        Mutex::new(HashMap::default())
+    })
 }
 
 pub(super) fn cached_jimage_index(path: &Path) -> Option<Arc<JimageIndex>> {

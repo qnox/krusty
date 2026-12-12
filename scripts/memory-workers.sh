@@ -2,7 +2,7 @@
 # Print how many test workers this host can run side by side: one per CPU, but no more than its
 # memory holds at the given peak footprint per worker, and at least one.
 #
-# Usage: memory-workers.sh <MiB per worker>
+# Usage: memory-workers.sh <MiB per worker> [MiB reserved for shared processes and host]
 #
 # A worker's footprint is measured, not guessed: the product e2e suite peaked at 6.5 GB above an
 # idle host with four test threads (about 1.6 GiB a thread: the test process's in-process compiles,
@@ -13,11 +13,12 @@
 # MEMORY_WORKERS_ROOT replaces / for /proc reads, so the tests can stand in a machine.
 set -euo pipefail
 
-if [ "$#" -ne 1 ] || ! [[ $1 =~ ^[1-9][0-9]*$ ]]; then
-  echo "usage: $0 <MiB per worker>" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || ! [[ $1 =~ ^[1-9][0-9]*$ && ${2:-0} =~ ^(0|[1-9][0-9]*)$ ]]; then
+  echo "usage: $0 <MiB per worker> [MiB reserved]" >&2
   exit 2
 fi
 per_worker_mib=$1
+reserved_mib=${2:-0}
 root=${MEMORY_WORKERS_ROOT:-}
 
 cpus=$(grep -c '^processor' "$root/proc/cpuinfo" 2>/dev/null || true)
@@ -33,7 +34,7 @@ if [ -z "$mem_kib" ]; then
   echo "$cpus"
   exit 0
 fi
-by_memory=$((mem_kib / 1024 / per_worker_mib))
+by_memory=$(((mem_kib / 1024 - reserved_mib) / per_worker_mib))
 workers=$((cpus < by_memory ? cpus : by_memory))
 [ "$workers" -ge 1 ] || workers=1
 echo "$workers"

@@ -640,15 +640,16 @@ fn this_narrowing_survives_after_receiver_lambda_ends() {
     const SRC: &str = "class C(val p: String?) {\n\
     fun h(c: C): Int {\n\
         if (this.p != null) {\n\
-            c.run { 1 }\n\
+            val offset = c.run { p?.length ?: 0 }\n\
             val s: String = this.p\n\
-            return s.length\n\
+            return s.length + offset\n\
         }\n\
         return -1\n\
     }\n\
 }\n\
 fun box(): String {\n\
     if (C(\"abc\").h(C(null)) != 3) return \"FAIL narrowed\"\n\
+    if (C(\"abc\").h(C(\"xy\")) != 5) return \"FAIL receivers\"\n\
     if (C(null).h(C(\"x\")) != -1) return \"FAIL null\"\n\
     return \"OK\"\n\
 }\n";

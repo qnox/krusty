@@ -160,6 +160,7 @@ pub(crate) fn declared_function(
     callable.inline_modifiers = function.inline_modifiers.clone().into_boxed_slice();
     callable.context_count = function.context_count;
     callable.annotations = function.annotations.clone();
+    callable.return_value_status = Some(function.return_value_status);
     callable.contract = function
         .contract
         .as_ref()
@@ -262,6 +263,7 @@ pub(crate) fn declared_property(
         |name: &str,
          params: Vec<Ty>,
          ret: Ty,
+         assigned_values: usize,
          modifiers: &crate::metadata::semantic::KotlinAccessorModifiers| {
             let mut callable = LibraryCallable::library(
                 declaration_owner.name(),
@@ -287,6 +289,13 @@ pub(crate) fn declared_property(
             callable.reified_type_parameter_ordinals = reified.clone().into_boxed_slice();
             callable.source_receiver = receiver;
             callable.context_count = property.context_count;
+            // An accessor's parameters are its context parameters and a setter's assigned value;
+            // none of them can write `noinline` or `crossinline`.
+            callable.inline_modifiers = vec![
+                crate::types::InlineParameterModifier::None;
+                property.context_count + assigned_values
+            ]
+            .into_boxed_slice();
             callable
         };
 
@@ -294,6 +303,7 @@ pub(crate) fn declared_property(
         accessors.getter,
         getter_params.clone(),
         ty,
+        0,
         &property.getter_modifiers,
     );
     for annotation in &property.annotations {
@@ -307,7 +317,7 @@ pub(crate) fn declared_property(
             .copied()
             .chain([stored_value_ty(ty)])
             .collect();
-        accessor(name, params, Ty::Unit, &property.setter_modifiers)
+        accessor(name, params, Ty::Unit, 1, &property.setter_modifiers)
     });
     if !generic_sig.formals.is_empty() {
         if let Some(setter) = &mut setter {

@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 use krusty_download as maven_download;
 
+pub mod native_sysroot;
+
 /// Locate the kotlin-stdlib jar from the dist or standard local caches, mirroring how a drop-in
 /// `kotlinc` user supplies it via `-classpath`. Each source names the exact reference release's
 /// artifact, and downloads are published atomically, so the jar is selected without reading it:
@@ -220,54 +222,93 @@ pub fn kotlin_stdlib_klib(target: crate::compilation_target::CompilationTarget) 
 pub fn kotlin_stdlib_klib_or_reason(
     target: crate::compilation_target::CompilationTarget,
 ) -> Result<PathBuf, String> {
-    use crate::compilation_target::CompilationTarget;
-    let missing = |what: &str| format!("{what} is not provisioned");
-    match target {
-        CompilationTarget::Jvm => Err("the JVM stdlib is a jar, not a KLIB".to_string()),
-        CompilationTarget::Js => {
-            dist_jar("kotlin-stdlib-js.klib").ok_or_else(|| missing("the kotlinc distribution"))
-        }
-        CompilationTarget::WasmJs => dist_jar("kotlin-stdlib-wasm-js.klib")
-            .ok_or_else(|| missing("the kotlinc distribution")),
-        CompilationTarget::WasmWasi => kotlin_wasm_wasi_stdlib_klib(),
-        CompilationTarget::Native => {
-            kotlin_native_stdlib_klib().ok_or_else(|| missing("the Kotlin/Native distribution"))
-        }
-    }
+    kotlin_stdlib_klib_for_release(target, crate::kotlin_version::environment_release())
 }
 
-/// Kotlin publishes the wasm-wasi stdlib as a target-specific Maven KLIB for every supported
-/// release. Some compiler distributions do not bundle that publication, so use its versioned
-/// coordinate as the one authoritative source rather than selecting a different platform's bytes.
-fn kotlin_wasm_wasi_stdlib_klib() -> Result<PathBuf, String> {
+/// The exact stdlib for a compilation's release. Installed distribution overrides belong to the
+/// environment release. A separate release uses its own provisioned Native distribution or KLIB
+/// publication.
+pub fn kotlin_stdlib_klib_for_release(
+    target: crate::compilation_target::CompilationTarget,
+    release: crate::kotlin_version::KotlinVersion,
+) -> Result<PathBuf, String> {
+    use crate::compilation_target::CompilationTarget;
+
+    let use_environment = release == crate::kotlin_version::environment_release();
+    let version = release.to_string();
+    let artifact = match target {
+        CompilationTarget::Jvm => return Err("the JVM stdlib is a jar, not a KLIB".to_string()),
+        CompilationTarget::Js => "kotlin-stdlib-js",
+        CompilationTarget::WasmJs => "kotlin-stdlib-wasm-js",
+        CompilationTarget::WasmWasi => "kotlin-stdlib-wasm-wasi",
+        CompilationTarget::Native => {
+            return kotlin_native_stdlib_klib(&version, use_environment).ok_or_else(|| {
+                format!("the Kotlin/Native {release} distribution is not provisioned")
+            });
+        }
+    };
+    if use_environment && target != CompilationTarget::WasmWasi {
+        return dist_jar(&format!("{artifact}.klib"))
+            .ok_or_else(|| format!("the kotlinc {release} distribution is not provisioned"));
+    }
     fetch_repository_artifact(
         MAVEN_CENTRAL,
         "org.jetbrains.kotlin",
-        "kotlin-stdlib-wasm-wasi",
-        &reference_version(),
+        artifact,
+        &version,
         "klib",
     )
+}
+
+/// The Kotlin/Native distribution whose common stdlib KLIB serves a host. JetBrains ships no
+/// distribution for linux-riscv64, but the common stdlib KLIB is host independent, so that host
+/// reads it from the linux-x86_64 archive.
+fn kotlin_native_distribution_host(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64" | "riscv64") => Some("linux-x86_64"),
+        ("linux", "aarch64") => Some("linux-aarch64"),
+        ("macos", "x86_64") => Some("macos-x86_64"),
+        ("macos", "aarch64") => Some("macos-aarch64"),
+        _ => None,
+    }
 }
 
 /// The common stdlib KLIB of the reference Kotlin/Native distribution. `KRUSTY_KOTLIN_NATIVE`
 /// names a distribution root; otherwise `just kotlin-native` provisions this host's distribution
 /// under `target/cache/kotlin-native/<version>/`.
-fn kotlin_native_stdlib_klib() -> Option<PathBuf> {
-    let host = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => "linux-x86_64",
-        ("linux", "aarch64") => "linux-aarch64",
-        ("macos", "x86_64") => "macos-x86_64",
-        ("macos", "aarch64") => "macos-aarch64",
-        _ => return None,
-    };
-    let version = reference_version();
-    let root = toolchain_path(
-        std::env::var_os("KRUSTY_KOTLIN_NATIVE"),
-        "kotlin-native",
-        &format!("kotlin-native-prebuilt-{host}-{version}"),
-    )?;
+fn kotlin_native_stdlib_klib(version: &str, use_environment: bool) -> Option<PathBuf> {
+    let root = kotlin_native_root(version, use_environment)?;
     let stdlib = root.join("klib/common/stdlib");
     stdlib.join("default/manifest").is_file().then_some(stdlib)
+}
+
+/// The root of the Kotlin/Native distribution of one release: `KRUSTY_KOTLIN_NATIVE` for the
+/// environment release, else the one `just kotlin-native` provisions for this host.
+fn kotlin_native_root(version: &str, use_environment: bool) -> Option<PathBuf> {
+    let host = kotlin_native_distribution_host(std::env::consts::OS, std::env::consts::ARCH)?;
+    let suffix = format!("kotlin-native-prebuilt-{host}-{version}");
+    let configured = use_environment
+        .then(|| nonempty_path(std::env::var_os("KRUSTY_KOTLIN_NATIVE")))
+        .flatten();
+    configured.or_else(|| {
+        Some(provisioned_path(
+            &workspace_root()?,
+            "kotlin-native",
+            version,
+            &suffix,
+        ))
+    })
+}
+
+/// The Kotlin/Native distribution of `release`, whose `konan/konan.properties` names that
+/// release's target toolchains. It is the one whose stdlib KLIB serves the release.
+pub fn kotlin_native_distribution_for_release(
+    release: crate::kotlin_version::KotlinVersion,
+) -> Result<PathBuf, String> {
+    let use_environment = release == crate::kotlin_version::environment_release();
+    kotlin_native_root(&release.to_string(), use_environment)
+        .filter(|root| root.join("konan/konan.properties").is_file())
+        .ok_or_else(|| format!("the Kotlin/Native {release} distribution is not provisioned"))
 }
 
 /// The `lib/` dir of the reference kotlinc dist we differential-test against — its jars are the
@@ -284,6 +325,32 @@ pub fn kotlinc_lib_dir() -> Option<PathBuf> {
 pub fn dist_jar(name: &str) -> Option<PathBuf> {
     let p = kotlinc_lib_dir()?.join(name);
     p.is_file().then_some(p)
+}
+
+/// The script template's runtime jar for the compilation's selected release.
+pub fn scripting_common_jar(release: crate::kotlin_version::KotlinVersion) -> Option<PathBuf> {
+    let version = release.to_string();
+    let artifact = "kotlin-scripting-common";
+    let installed = kotlinc_lib_dir().and_then(|lib| {
+        let build = std::fs::read_to_string(lib.parent()?.join("build.txt")).ok()?;
+        (maven_version_from_build_number(&build)? == version).then_some(lib)
+    });
+    installed
+        .and_then(|lib| {
+            let jar = lib.join("kotlin-scripting-common.jar");
+            jar.is_file().then_some(jar)
+        })
+        .or_else(|| {
+            let jar = provisioned_path(
+                &workspace_root()?,
+                "kotlinc",
+                &version,
+                "kotlinc/lib/kotlin-scripting-common.jar",
+            );
+            jar.is_file().then_some(jar)
+        })
+        .or_else(|| find_exact_dependency_jar(artifact, &version))
+        .or_else(|| ensure_maven("org.jetbrains.kotlin", artifact, &version))
 }
 
 /// Translate a distribution build identifier into its Maven artifact version. JetBrains appends
@@ -494,6 +561,17 @@ pub fn fetch_maven_artifact_or_reason(
     fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
 }
 
+/// A file of any extension from Google's Maven repository, as [`fetch_maven_artifact_or_reason`]
+/// fetches one from Maven Central: the Compose runtime publishes its Native and Wasm KLIBs there.
+pub fn fetch_google_maven_artifact_or_reason(
+    group: &str,
+    artifact: &str,
+    version: &str,
+    extension: &str,
+) -> Result<PathBuf, String> {
+    fetch_repository_artifact(GOOGLE_MAVEN, group, artifact, version, extension)
+}
+
 /// [`ensure_google_maven`] that says why the jar is unavailable.
 pub fn fetch_google_maven_or_reason(
     group: &str,
@@ -557,6 +635,20 @@ impl MavenFile<'_> {
     }
 }
 
+/// krusty's dependency cache: `KRUSTY_DEPS_CACHE`, else `~/.cache/krusty-deps`.
+fn deps_cache() -> Result<PathBuf, String> {
+    std::env::var("KRUSTY_DEPS_CACHE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".cache/krusty-deps"))
+        })
+        .ok_or_else(|| "neither KRUSTY_DEPS_CACHE nor HOME is set".to_string())
+}
+
 fn fetch_repository_file(
     repository: &str,
     group: &str,
@@ -579,16 +671,7 @@ fn fetch_repository_file(
     if extension.is_empty() || !file_part_is_valid(extension) {
         return Err(format!("{extension:?} is not a file extension"));
     }
-    let cache = std::env::var("KRUSTY_DEPS_CACHE")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".cache/krusty-deps"))
-        })
-        .ok_or_else(|| "neither KRUSTY_DEPS_CACHE nor HOME is set".to_string())?;
+    let cache = deps_cache()?;
     let _ = std::fs::create_dir_all(&cache);
     let file_name = maven_file.file_name();
     let file = cache.join(&file_name);
@@ -1331,5 +1414,22 @@ mod tests {
             "a source set the jar lacks is not an empty library"
         );
         std::fs::remove_dir_all(directory).expect("remove scratch directory");
+    }
+
+    #[test]
+    fn riscv64_reads_the_host_independent_stdlib_of_the_x86_64_distribution() {
+        assert_eq!(
+            kotlin_native_distribution_host("linux", "riscv64"),
+            Some("linux-x86_64")
+        );
+        assert_eq!(
+            kotlin_native_distribution_host("linux", "x86_64"),
+            Some("linux-x86_64")
+        );
+        assert_eq!(
+            kotlin_native_distribution_host("macos", "aarch64"),
+            Some("macos-aarch64")
+        );
+        assert_eq!(kotlin_native_distribution_host("windows", "x86_64"), None);
     }
 }

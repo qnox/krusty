@@ -179,7 +179,7 @@ fn case_cli_arguments(
     let mut arguments: Vec<String> = values(src, "LANGUAGE")
         .flat_map(|payload| payload.split([' ', ',', '\t']))
         .filter(|token| !token.is_empty())
-        .map(|token| features.language_argument(token))
+        .flat_map(|token| features.language_arguments(token))
         .collect();
     arguments.dedup();
     if let Some(version) = exact_version(src, "API_VERSION", compiler)?.filter(|v| v.major >= 2) {
@@ -239,7 +239,7 @@ fn case_cli_arguments(
     }
     // A plugin corpus's directive loads that plugin, with the options its descriptor names.
     for corpus in super::plugin_corpus::enabled_by(src) {
-        arguments.extend(corpus.compiler_arguments(compiler)?);
+        arguments.extend(corpus.compiler_arguments(compiler, target.compilation_target())?);
     }
     Ok(arguments)
 }

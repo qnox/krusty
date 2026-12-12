@@ -8,12 +8,12 @@
 //! error.
 
 use crate::fir::ExternalCallableId;
-use crate::libraries::{Callables, FnKind};
+use crate::libraries::{Callables, FnKind, PropKind};
 use crate::plugins::runtime_declarations::{
     BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeRequirement,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
-use crate::types::Ty;
+use crate::types::{Ty, TypeName};
 use std::collections::HashMap;
 
 /// The runtime function each requirement selected among the provider's declarations, or why none
@@ -70,6 +70,9 @@ fn declared_overloads(
     source: &dyn SymbolSource,
     requirement: &RuntimeRequirement,
 ) -> Vec<Declared> {
+    if let RuntimeDeclaration::MemberGetter(owner) = requirement.declaration {
+        return declared_getters(source, owner, requirement.name);
+    }
     let (declared, kind) = match requirement.declaration {
         // A package declares its top-level functions in its own namespace.
         RuntimeDeclaration::Package(package) => (
@@ -95,6 +98,9 @@ fn declared_overloads(
                 .unwrap_or(Callables::None),
             FnKind::Member,
         ),
+        RuntimeDeclaration::MemberGetter(_) => {
+            unreachable!("a member getter is answered before the function kinds")
+        }
         // A classifier's static functions take no receiver: they live in its namespace.
         RuntimeDeclaration::Static(owner) => (
             source
@@ -103,6 +109,7 @@ fn declared_overloads(
                 .clone(),
             FnKind::TopLevel,
         ),
+        RuntimeDeclaration::Constructor(owner) => return constructor_overloads(source, owner),
     };
     declared
         .functions()
@@ -122,6 +129,45 @@ fn same_declared_type(declared: Ty, required: Ty) -> bool {
     declared == required
         || crate::types::ty_without_type_use_annotations(declared)
             == crate::types::ty_without_type_use_annotations(required)
+}
+
+/// The getters of the member properties `owner` declares under `name`.
+fn declared_getters(source: &dyn SymbolSource, owner: TypeName, name: &str) -> Vec<Declared> {
+    let (_, properties) = source
+        .classifier(owner)
+        .and_then(|classifier| classifier.declared_callables.get(name).cloned())
+        .unwrap_or(Callables::None)
+        .into_parts();
+    properties
+        .overloads
+        .iter()
+        .filter(|property| property.kind == PropKind::Member)
+        .map(|property| Declared {
+            deprecated_hidden: property.deprecated_hidden,
+            params: property.getter.params.clone(),
+            ret: property.ty,
+            identity: property.getter.external_identity,
+        })
+        .collect()
+}
+
+/// A classifier's constructors, normalized by its provider.
+fn constructor_overloads(source: &dyn SymbolSource, owner: TypeName) -> Vec<Declared> {
+    source
+        .classifier(owner)
+        .map(|classifier| {
+            classifier
+                .constructors
+                .iter()
+                .map(|constructor| Declared {
+                    deprecated_hidden: constructor.deprecated_hidden(),
+                    params: constructor.params.clone(),
+                    ret: Ty::obj_name(owner),
+                    identity: constructor.external_identity,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The one overload with the requirement's exact signature.
@@ -171,7 +217,6 @@ mod tests {
     use crate::libraries::{FunctionInfo, FunctionSet, LibraryCallable, ResolvedSymbols};
     use crate::types::{type_name, TypeName};
     use std::cell::Cell;
-    use std::rc::Rc;
 
     /// Declarations that count every query the provider answers.
     struct Declarations {
@@ -180,9 +225,13 @@ mod tests {
     }
 
     impl SymbolSource for Declarations {
-        fn symbols(&self, _namespace: SymbolNamespace, _name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            _namespace: SymbolNamespace,
+            _name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             self.queries.set(self.queries.get() + 1);
-            Rc::new(self.symbols.clone())
+            std::sync::Arc::new(self.symbols.clone())
         }
     }
 
@@ -269,5 +318,73 @@ mod tests {
             inventory.select(&runtime).unwrap_err(),
             "the runtime on the classpath declares no single `example.Runtime.run(Int): Unit`"
         );
+    }
+
+    #[test]
+    fn a_constructor_is_selected_by_its_exact_parameter_types() {
+        let owner = type_name("example/Descriptor");
+        let mut classifier = crate::libraries::LibraryType::declaration_header();
+        for (params, id) in [(vec![Ty::String], 3), (vec![Ty::String, Ty::Int], 4)] {
+            let mut constructor = crate::libraries::LibraryMember::new(
+                "<init>".to_string(),
+                params,
+                Ty::Unit,
+                String::new(),
+            );
+            constructor.external_identity = Some(ExternalCallableId::from_raw(id));
+            classifier.constructors.push(constructor);
+        }
+        let declared = Declarations {
+            symbols: ResolvedSymbols {
+                classifier_name: Some(owner),
+                classifier: Some(std::sync::Arc::new(classifier)),
+                ..ResolvedSymbols::default()
+            },
+            queries: Cell::new(0),
+        };
+        let runtime = RuntimeFunction {
+            declaration: RuntimeDeclaration::Constructor(owner),
+            name: crate::plugins::runtime_declarations::CONSTRUCTOR_NAME,
+            params: vec![Ty::String, Ty::Int],
+            ret: Ty::obj_name(owner),
+            appended: Vec::new(),
+        };
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(4)
+        );
+    }
+
+    #[test]
+    fn a_hidden_constructor_is_never_selected() {
+        let owner = type_name("example/Descriptor");
+        let mut classifier = crate::libraries::LibraryType::declaration_header();
+        let mut constructor = crate::libraries::LibraryMember::new(
+            "<init>".to_string(),
+            vec![Ty::String],
+            Ty::Unit,
+            String::new(),
+        );
+        constructor.external_identity = Some(ExternalCallableId::from_raw(3));
+        constructor.set_deprecated_hidden(true);
+        classifier.constructors.push(constructor);
+        let declared = Declarations {
+            symbols: ResolvedSymbols {
+                classifier_name: Some(owner),
+                classifier: Some(std::sync::Arc::new(classifier)),
+                ..ResolvedSymbols::default()
+            },
+            queries: Cell::new(0),
+        };
+        let runtime = RuntimeFunction {
+            declaration: RuntimeDeclaration::Constructor(owner),
+            name: crate::plugins::runtime_declarations::CONSTRUCTOR_NAME,
+            params: vec![Ty::String],
+            ret: Ty::obj_name(owner),
+            appended: Vec::new(),
+        };
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert!(inventory.select(&runtime).is_err());
     }
 }

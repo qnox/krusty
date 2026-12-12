@@ -631,6 +631,16 @@ fn equality_built_ins_lower_as_the_source_operators_do() {
 }
 
 #[test]
+fn a_serialized_eqeq_over_floating_operands_is_structural_equality() {
+    // kotlinc's generated value-class `equals` compares its `Double` fields with `EQEQ`: the
+    // total-order `Double.equals`, never the IEEE comparison a source `==` serializes as.
+    let doubles = binary(&[T::Double, T::Double], |body, a, b| {
+        body.builtin(eqeq(), vec![a, b], Some("EQEQ"))
+    });
+    assert_eq!(lowered_f(&doubles), "scope {scope {return@Some(0) Eq.Structural(v0!: Double, v1!: Double): Boolean: Nothing}: Nothing}");
+}
+
+#[test]
 fn negation_lowers_as_the_source_operator_does() {
     let demo = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
         let a = body.param(0);
@@ -651,14 +661,6 @@ fn negation_lowers_as_the_source_operator_does() {
 
 #[test]
 fn an_equality_the_checker_would_classify_otherwise_declines() {
-    let doubles = binary(&[T::Double, T::Double], |body, a, b| {
-        body.builtin(eqeq(), vec![a, b], Some("EQEQ"))
-    });
-    assert_eq!(
-        doubles.declined("f", &[]),
-        "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: \
-         `EQEQ` compares two operands of one floating-point type)"
-    );
     let ints = binary(&[T::Int, T::Int], |body, a, b| {
         body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"))
     });
@@ -934,18 +936,20 @@ fn an_assignment_to_a_val_declines() {
 
 // --- Implicit casts -----------------------------------------------------------------------------
 
-#[test]
-fn klib_ordinary_upcast_uses_explicit_class_evidence() {
-    struct Classes;
-    impl crate::assignable::TypeOracle for Classes {
-        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
-            if ty == Ty::String {
-                vec![Ty::obj("kotlin/Any")]
-            } else {
-                Vec::new()
-            }
+struct StringToAny;
+
+impl crate::assignable::TypeOracle for StringToAny {
+    fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+        if ty == Ty::String {
+            vec![Ty::obj("kotlin/Any")]
+        } else {
+            Vec::new()
         }
     }
+}
+
+#[test]
+fn klib_ordinary_upcast_uses_explicit_class_evidence() {
     let demo = demo(&[("f", &[T::String], T::Any)], |_, body| {
         let value = body.param(0);
         let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::Any);
@@ -956,8 +960,7 @@ fn klib_ordinary_upcast_uses_explicit_class_evidence() {
     assert_eq!(decline.reason(), &KlibBodyDeclineReason::ImplicitConversion);
     assert_unit_is_empty(&unsupported);
 
-    let classes = Classes;
-    let facts = KlibCalleeFacts::default().with_type_oracle(&classes);
+    let facts = KlibCalleeFacts::default().with_type_oracle(&StringToAny);
     let mut supported = DependencyBodyUnit::default();
     let function = supported
         .lower_function(demo.callable("f"), &demo.bodies, &facts)
@@ -1234,6 +1237,45 @@ fn an_implicit_cast_to_the_value_nullable_type_is_the_widening_coercion() {
         lowered_f(&demo),
         source_body("fun f(a: Int): Int? {\n return a\n}\n", "f", 1)
     );
+}
+
+#[test]
+fn an_implicit_cast_of_a_nullable_value_to_a_non_null_supertype() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    let demo = demo(&[("f", &[T::NullableString], T::Any)], |_, body| {
+        let value = body.param(0);
+        let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::Any);
+        Some(vec![body.ret(cast)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    let decline = demo.lower(&mut unit, "f", &[]).unwrap_err();
+    assert_eq!(decline.reason(), &KlibBodyDeclineReason::ImplicitConversion);
+    assert_unit_is_empty(&unit);
+
+    let facts = KlibCalleeFacts::default().with_type_oracle(&StringToAny);
+    unit.lower_function(demo.callable("f"), &demo.bodies, &facts)
+        .expect("the class model proves the non-null value's supertype");
+    let ir = unit.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns the converted parameter");
+    let target = Ty::obj("kotlin/Any");
+    assert!(matches!(
+        ir.expr(returned),
+        IrExpr::TypeOp {
+            op: IrTypeOp::Cast,
+            type_operand,
+            ..
+        } if *type_operand == target
+    ));
+    assert_eq!(ir.checked_type(returned), Some(target));
 }
 
 #[test]

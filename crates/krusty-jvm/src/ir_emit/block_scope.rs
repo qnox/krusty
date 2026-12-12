@@ -36,6 +36,78 @@ impl Emitter<'_> {
         value: Option<u32>,
         code: &mut CodeBuilder,
     ) {
+        self.emit_statement_block_with_tail(
+            OpenBlock {
+                block,
+                stmts,
+                value,
+                materialize_tail: false,
+            },
+            code,
+        );
+    }
+
+    /// A discarded try consumes a block's last value after the block's lexical locals close.
+    pub(super) fn emit_try_statement_block(&mut self, block: u32, code: &mut CodeBuilder) -> bool {
+        let IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } = self.ir.expr(block)
+        else {
+            return false;
+        };
+        let mut tail = *value;
+        while let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(tail)
+        {
+            tail = *arg;
+        }
+        // A suspension point owns its result's discard at the resumption join.
+        // A copied inline body closes its own frame around its result.
+        // A safe call is a block only for its null guard: its value is the nullable result.
+        if (matches!(self.ir.expr(tail), IrExpr::Block { .. })
+            && !self.ir.safe_calls.contains(&tail))
+            || self.machine_suspensions.contains_key(&tail)
+            || self.transformed_result(tail).is_some()
+            || self.is_transformed_block(block)
+            || matches!(self.value_ty(*value), Ty::Unit | Ty::Nothing)
+            || self.ends_in_polymorphic_call(*value)
+            || self.unboxes_erased_function_result(tail)
+        {
+            return false;
+        }
+        let block = OpenBlock {
+            block,
+            stmts: stmts.clone(),
+            value: Some(*value),
+            materialize_tail: true,
+        };
+        self.with_copied_private_access(block.block, |emitter| {
+            if crate::line_numbers::marks_line_at_start(emitter.ir, block.block) {
+                emitter.mark_expression_start(block.block, code);
+            }
+            emitter.emit_statement_block_with_tail(block, code);
+        });
+        true
+    }
+
+    /// A function value's `invoke` returns an erased `Object`; kotlinc unboxes a primitive result
+    /// at the call itself, so the call discards like a statement.
+    fn unboxes_erased_function_result(&self, tail: u32) -> bool {
+        matches!(self.ir.expr(tail), IrExpr::InvokeFunction { .. })
+            && self.value_ty(tail).scalar_value_repr().is_some()
+    }
+
+    fn emit_statement_block_with_tail(&mut self, input: OpenBlock, code: &mut CodeBuilder) {
+        let OpenBlock {
+            block,
+            ref stmts,
+            value,
+            ..
+        } = input;
         // A `suspendCoroutineUninterceptedOrReturn` block statement is still a suspension point:
         // its result is probed and discarded the way any suspension statement's is.
         if self.is_transformed_block(block) {
@@ -43,7 +115,7 @@ impl Emitter<'_> {
             return;
         }
         let inline_stack_height = code.stack_height();
-        let delayed_marker = self.delayed_stack_marker(block, &stmts);
+        let delayed_marker = self.delayed_stack_marker(block, stmts);
         let normalizes_inline_stack = inline_stack_height != 0
             && (self.ir.external_inline_expansions.contains(&block)
                 || delayed_marker.is_some_and(|marker| {
@@ -60,7 +132,7 @@ impl Emitter<'_> {
         }
         self.link_safe_call_chain(block, code);
         let copied_caller = self.copied_function_caller(block, code);
-        let saved = self.open_slot_scope();
+        let saved = self.open_slot_scope(code);
         let terminal_target = self.terminal_statement_target.take();
         let marked_initializer = self.renders_initializer_boundary(block);
         self.mark_initializer_line(block, false, code);
@@ -68,10 +140,10 @@ impl Emitter<'_> {
             normalize_at_frame: delayed_marker.filter(|_| delays_stack_normalization),
             stack_height: inline_stack_height,
             within_inline_lambda,
-            opening: self.external_inline_body_opening(block, &stmts),
+            opening: self.external_inline_body_opening(block, stmts),
             copied_function: copied_caller.is_some().then_some(block),
             discarded_frame_result: value
-                .and_then(|value| self.discarded_copied_frame_tail(block, &stmts, value)),
+                .and_then(|value| self.discarded_copied_frame_tail(block, stmts, value)),
         };
         let brace_join_depth = self.unit_lambda_brace_depth();
         let EmittedBlock {
@@ -83,17 +155,15 @@ impl Emitter<'_> {
             discard_after_frame,
             load_after_brace,
             close_discarded_provider_frame,
-        } = self.emit_open_block(
-            OpenBlock {
-                block,
-                stmts,
-                value,
-            },
-            terminal_target,
-            entry,
-            true,
-            code,
-        );
+            discard_after_scope,
+        } = self.emit_open_block(input, terminal_target, entry, true, code);
+        let mut discard_after_frame = discard_after_frame;
+        if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
+            // The guard restores the caller's line after the copied selector discards its result.
+            if let Some(words) = discard_after_frame.take() {
+                discard_stack_words(words, code);
+            }
+        }
         let mut anchored = false;
         if !self.ir.callable_scopes.contains(&block) {
             self.close_external_inline_frame(block, code);
@@ -171,14 +241,19 @@ impl Emitter<'_> {
         if let Some(discarded) = discard_after_close {
             super::discard(self.value_ty(discarded), code);
         }
+        if let Some(physical) = discard_after_scope {
+            super::discard(physical, code);
+        }
         self.block_depth -= 1;
-        self.restore_slot_scope(saved);
+        self.restore_slot_scope(saved, code);
         self.release_reserved_inline_stack(reserved_inline_stack);
         // A statement-position inline expansion ran under the callee. Forget the line in effect so
         // the next mark is written even when it names that same line: a one-line `Unit` body marks
         // its closing `return` again (`markLineNumberAfterInlineIfNeeded`).
         self.mark_after_inlined_call(block, code);
-        self.leave_copied_function_body(copied_caller, anchored, code);
+        if let Some(line) = self.leave_copied_function_body(copied_caller, anchored, code) {
+            code.inlined_line(line);
+        }
     }
 
     /// Emit a block in value position: its statements run for effect and its trailing value is
@@ -213,7 +288,7 @@ impl Emitter<'_> {
         let enclosing_operands = self.enter_external_operand_scope(block);
         self.reserve_receivers_read_twice(stmts, value);
         let enclosing_statement_line = self.statement_line;
-        let saved = self.open_slot_scope();
+        let saved = self.open_slot_scope(code);
         self.block_depth += 1;
         self.note_lambda_body_block(block);
         let brace_join_depth = self.unit_lambda_brace_depth();
@@ -328,11 +403,11 @@ impl Emitter<'_> {
                                 );
                             }
                             self.block_depth -= 1;
-                            self.restore_slot_scope(saved);
+                            self.restore_slot_scope(saved, code);
                             self.release_reserved_inline_stack(reserved_inline_stack);
                             self.statement_line = enclosing_statement_line;
                             self.leave_external_operand_scope(enclosing_operands);
-                            self.leave_copied_function_body(copied_caller, false, code);
+                            self.leave_copied_value_body(block, copied_caller, false, code);
                             return;
                         }
                     }
@@ -459,11 +534,11 @@ impl Emitter<'_> {
             self.finish_function_invocation_result(invocation, ret, code);
         }
         self.block_depth -= 1;
-        self.restore_slot_scope(saved);
+        self.restore_slot_scope(saved, code);
         self.release_reserved_inline_stack(reserved_inline_stack);
         self.statement_line = enclosing_statement_line;
         self.leave_external_operand_scope(enclosing_operands);
-        self.leave_copied_function_body(copied_caller, anchored, code);
+        self.leave_copied_value_body(block, copied_caller, anchored, code);
     }
 
     /// A copied inline-function frame result the caller physically adapts after the frame's
@@ -1114,7 +1189,10 @@ impl Emitter<'_> {
         stmts.iter().any(|&statement| {
             matches!(
                 self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(
+                    IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
+                )
             )
         })
     }
@@ -1184,6 +1262,7 @@ impl Emitter<'_> {
             self.ir.debug_local_provenance(statement),
             Some(
                 IrDebugLocalProvenance::FunctionFrameMarker
+                    | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                     | IrDebugLocalProvenance::DeadDefaultBranch
                     | IrDebugLocalProvenance::InlineValue {
                         role: IrInlineLocalRole::DefaultedValue,
@@ -1217,6 +1296,7 @@ impl Emitter<'_> {
             self.mark_expression_line(block, line, code);
             code.nop();
         }
+        let default_call_line = code.current_line();
         let default =
             (dead_branch || is_defaulted_parameter(self.ir, statement)).then_some(statement);
         if default.is_some() {
@@ -1225,12 +1305,16 @@ impl Emitter<'_> {
         if dead_branch {
             self.restate_dead_default_line(statement, code);
         }
+        let scopes_numbered = self.inline_scopes.map(|scopes| scopes.inlined);
+        let default_body_scope = default.and_then(|_| self.reserve_default_body_scope(code));
         self.copied_frames.open.push(PendingCopiedFrame {
             block_depth: self.block_depth,
             start: u16::try_from(code.bytes.len()).ok(),
             default,
             enclosing_peak: self.frame.begin_peak(),
-            scopes_numbered: self.inline_scopes.map(|scopes| scopes.inlined),
+            scopes_numbered,
+            default_body_scope,
+            default_call_line,
         });
     }
 
@@ -1248,6 +1332,31 @@ impl Emitter<'_> {
         }
     }
 
+    fn leave_copied_value_body(
+        &mut self,
+        block: u32,
+        caller: Option<CopiedFunctionCaller>,
+        anchored: bool,
+        code: &mut CodeBuilder,
+    ) {
+        self.copied_frames.caller_line = None;
+        let Some(line) = self.leave_copied_function_body(caller, anchored, code) else {
+            return;
+        };
+        // In a split-line condition the inline call can start on a different line from the
+        // expression enclosing it. Resume the call itself, then let that expression mark the jump.
+        let line = self
+            .ir
+            .source_line(block)
+            .filter(|&line| line != 0)
+            .map(|line| self.mapped_expression_line(block, line))
+            .map(|line| u16::try_from(line).unwrap_or(u16::MAX))
+            .unwrap_or(line);
+        code.restore_inlined_caller_line(line);
+        self.copied_frames.caller_line =
+            Some(super::debug_lines::CopiedCallerLine::at(block, line, code));
+    }
+
     /// kotlinc's `markLineNumberAfterInlineIfNeeded` after a same-module inline expansion: inside a
     /// condition the caller's line is written again for the jump that follows. Elsewhere the
     /// expansion's frame closing already places the caller's next line, and a frame that anchored
@@ -1256,19 +1365,15 @@ impl Emitter<'_> {
         &mut self,
         caller: Option<CopiedFunctionCaller>,
         anchored: bool,
-        code: &mut CodeBuilder,
-    ) {
-        let Some(caller) = caller else {
-            return;
-        };
+        code: &CodeBuilder,
+    ) -> Option<u16> {
+        let caller = caller?;
         self.inside_condition = caller.inside_condition;
         self.copied_operand_binding = caller.operand_binding;
-        if anchored || code.is_dead() {
-            return;
+        if anchored || code.is_dead() || !caller.inside_condition {
+            return None;
         }
-        if let Some(line) = caller.line.filter(|_| caller.inside_condition) {
-            code.inlined_line(line);
-        }
+        caller.line
     }
 
     /// kotlinc's `InlineCodegen` starts every inlined body with a `nop` on the call's line, after
@@ -1285,20 +1390,63 @@ impl Emitter<'_> {
                 self.ir.debug_local_provenance(statement),
                 Some(
                     IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                         | IrDebugLocalProvenance::LambdaFrameMarker { .. }
                 )
             )
+        });
+        // A body with no frame marker of its own (a function value invoked directly) still opens
+        // where the call's operand stores end.
+        let marker_index = marker_index.or_else(|| {
+            let bound = stmts
+                .iter()
+                .take_while(|&&statement| self.ir.call_operand_bindings.contains(&statement))
+                .count();
+            (bound > 0 && bound < stmts.len()).then_some(bound)
         })?;
-        let binds_operands = matches!(
-            self.ir.debug_local_provenance(stmts[marker_index]),
-            Some(IrDebugLocalProvenance::FunctionFrameMarker)
+        let marker = self.ir.debug_local_provenance(stmts[marker_index]);
+        let binds_operands = !matches!(
+            marker,
+            Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
         );
+        let receiver_anchor = marker_index.checked_sub(1).filter(|&index| {
+            let Some(IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. }) = marker
+            else {
+                return false;
+            };
+            let receiver = stmts[index];
+            self.ir.debug_local_provenance(receiver)
+                == Some(IrDebugLocalProvenance::InlineLambdaReceiver { implementation })
+                && matches!(
+                    self.ir.expr(receiver),
+                    IrExpr::Variable { init: Some(init), .. }
+                        if matches!(self.ir.expr(*init), IrExpr::GetValue(_))
+                )
+        });
         Some(InlineBodyOpening {
             block,
             marker_index,
             binds_operands,
+            receiver_anchor,
             line,
         })
+    }
+
+    pub(super) fn chained_inline_receiver_result_line(&self, block: u32) -> Option<u32> {
+        let IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } = self.ir.expr(block)
+        else {
+            return None;
+        };
+        let opening = self.external_inline_body_opening(block, stmts)?;
+        let line = opening.line?;
+        (self.ir.start_line(block) != Some(line)
+            && opening.receiver_anchor.is_some()
+            && self.spliced_lambda_result_read(stmts, *value)
+            && !self.ir.inline_result_adaptation_restores_caller(block))
+        .then_some(line)
     }
 
     /// The inline callable's parameters bound before an external expansion's first frame marker hold
@@ -1319,6 +1467,11 @@ impl Emitter<'_> {
         if index < opening.marker_index {
             if opening.binds_operands {
                 self.copied_operand_binding = Some(statement);
+            } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
+                // In a direct lambda expansion, the receiver load starts the call's line.
+                if let Some(line) = opening.line {
+                    self.mark_expression_line(opening.block, line, code);
+                }
             }
             return;
         }
@@ -1673,6 +1826,7 @@ impl Emitter<'_> {
             block,
             stmts,
             value,
+            materialize_tail,
         }: OpenBlock,
         terminal_target: Option<Label>,
         entry: InlineBodyEntry,
@@ -1812,6 +1966,7 @@ impl Emitter<'_> {
             code.set_stack(base.max(0) as u16);
         }
         let mut discard_after_frame_close = None;
+        let mut discard_after_scope = None;
         let mut retains_postfix_temporary = false;
         let mut close_lambda_before_locals = false;
         let mut emit_after_frame_close = None;
@@ -1864,6 +2019,45 @@ impl Emitter<'_> {
                     let words = code.stack_height() - before;
                     discard_after_frame =
                         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16);
+                } else if materialize_tail
+                    && !matches!(self.value_ty(value), Ty::Unit | Ty::Nothing)
+                    && !self.ends_in_polymorphic_call(value)
+                {
+                    let mut return_without_pending_discard = false;
+                    let physical = match self.ir.expr(value).clone() {
+                        // A generic call's erased result is popped as it is: narrowing it to a
+                        // reference type exists only for a consumer, while a primitive is unboxed.
+                        IrExpr::TypeOp {
+                            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                            arg,
+                            ..
+                        } if self.is_call_result_boundary(value, arg)
+                            && !self.diverges(arg)
+                            && self.transformed_result(arg).is_none() =>
+                        {
+                            let before = code.stack_height();
+                            self.emit_value(arg, code);
+                            match code.stack_height() - before {
+                                2 => Ty::Long,
+                                _ => Ty::obj("java/lang/Object"),
+                            }
+                        }
+                        // A suspension point the coroutine transformer closes discards its erased
+                        // result at the resumption join.
+                        IrExpr::TypeOp {
+                            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                            arg,
+                            ..
+                        } if self.transformed_result(arg).is_some() => {
+                            self.emit_discarding(value, code);
+                            return_without_pending_discard = true;
+                            Ty::Unit
+                        }
+                        _ => self.emit_consumed_operand(value, code),
+                    };
+                    if !code.is_dead() && !return_without_pending_discard {
+                        discard_after_scope = Some(physical);
+                    }
                 } else {
                     self.emit_discarding(value, code);
                 }
@@ -1880,6 +2074,7 @@ impl Emitter<'_> {
         self.leave_external_operand_scope(enclosing_operands);
         EmittedBlock {
             discard_after_close: discard_after_frame_close,
+            discard_after_scope,
             retains_postfix_temporary,
             reserved_inline_stack,
             close_lambda_before_locals,
@@ -2124,13 +2319,20 @@ impl Emitter<'_> {
         let mut frames = Vec::new();
         for local in locals {
             if local.opens_inline_frame {
-                frames.extend(local.inline_frame);
+                frames.extend(
+                    local
+                        .inline_frame
+                        .map(|frame| (frame, local.destructured_lambda)),
+                );
             }
             let length = length(&local);
             local.record(length, code);
         }
         frames.sort_unstable();
-        for frame in frames.into_iter().rev() {
+        for (frame, destructured_lambda) in frames.into_iter().rev() {
+            if destructured_lambda {
+                code.order_destructured_lambda_locals(frame);
+            }
             self.close_inline_scope_frame(frame, code);
         }
     }
@@ -2156,16 +2358,18 @@ impl Emitter<'_> {
     }
 
     /// Open a lexical slot scope: the value map to restore and the frame point to leave back to.
-    pub(super) fn open_slot_scope(&self) -> SlotScope {
+    pub(super) fn open_slot_scope(&self, code: &CodeBuilder) -> SlotScope {
         SlotScope {
             slots: self.slots.clone(),
             frame: self.frame.mark(),
+            inline_local_depth: code.inline_local_scope_depth(),
         }
     }
 
     /// Close a lexical slot scope: restore the value map and leave the locals declared in it, as
     /// kotlinc's block end does.
-    pub(super) fn restore_slot_scope(&mut self, scope: SlotScope) {
+    pub(super) fn restore_slot_scope(&mut self, scope: SlotScope, code: &mut CodeBuilder) {
+        code.close_inline_local_ranges(scope.inline_local_depth);
         let current = std::mem::take(&mut self.slots);
         let results = self.inline_return_result_values();
         self.slots = close_slot_scope(current, scope.slots, &results, &mut self.unassigned_values);
@@ -2366,10 +2570,12 @@ fn close_slot_scope(
 pub(super) struct SlotScope {
     slots: HashMap<u32, (u16, Ty)>,
     frame: Mark,
+    inline_local_depth: usize,
 }
 
 /// A block expression to emit without closing its slot scope: its id, statements and value.
 pub(super) struct OpenBlock {
+    pub(super) materialize_tail: bool,
     pub(super) block: u32,
     pub(super) stmts: Vec<u32>,
     pub(super) value: Option<u32>,
@@ -2416,7 +2622,10 @@ impl StackFrameMarker {
                 Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
             ) | (
                 Self::Function,
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(
+                    IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
+                )
             )
         )
     }
@@ -2431,6 +2640,7 @@ struct InlineBodyOpening {
     /// The expansion opens its own function frame, so the statements before it bind the inline
     /// callable's parameters.
     binds_operands: bool,
+    receiver_anchor: Option<usize>,
     line: Option<u32>,
 }
 
@@ -2616,6 +2826,7 @@ impl CopiedFrameTail {
 }
 
 pub(super) struct EmittedBlock {
+    discard_after_scope: Option<Ty>,
     pub(super) discard_after_close: Option<u32>,
     /// A non-`iinc` postfix statement keeps its old-value temporary through block close.
     pub(super) retains_postfix_temporary: bool,
@@ -2666,6 +2877,8 @@ pub(super) struct OpenLocal {
     /// follows locals of its frame whose ranges ended before the marker. A local that ends with
     /// the marker stays after `$i$f$`, and operands still open are recorded after it.
     pub(super) precedes_recorded_locals: bool,
+    pub(super) destructured_parameter_component: bool,
+    pub(super) destructured_lambda: bool,
     /// Where the range ends when that is before its block does: a `do…while` body's local that the
     /// condition does not read ends where the condition starts.
     pub(super) explicit_end: Option<u16>,
@@ -2682,7 +2895,13 @@ impl OpenLocal {
                 .expect("an inline frame marker has a frame identity");
             code.insert_inline_frame_marker(frame, self.precedes_recorded_locals, entry);
         } else if let Some(frame) = self.inline_frame {
-            code.add_inline_frame_local(frame, entry);
+            if self.destructured_parameter_component {
+                code.add_inline_frame_parameter_component(frame, entry);
+            } else if self.inline_operand {
+                code.add_inline_frame_operand(frame, entry);
+            } else {
+                code.add_inline_frame_local(frame, entry);
+            }
         } else {
             code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
         }
@@ -2715,6 +2934,10 @@ pub(super) struct PendingCopiedFrame {
     /// How many inline scopes the method had numbered when the frame opened, under
     /// `-Xuse-inline-scopes-numbers`: an inline call the defaults ran numbered more.
     pub(super) scopes_numbered: Option<i32>,
+    /// The stub's own scope, reserved before the nested scopes that its defaults number.
+    pub(super) default_body_scope: Option<i32>,
+    /// The stub call's line before copying its first default expression into the caller.
+    pub(super) default_call_line: Option<u16>,
 }
 
 /// What a same-module expansion's frame tracks between its first operand and its marker.
@@ -2725,6 +2948,8 @@ pub(super) struct CopiedFrames {
     /// The omitted parameters of the expansion whose operands are being stored, by local index,
     /// that have not yet taken their slots.
     pub(super) default_slots: Vec<(u32, u32)>,
+    /// An explicit caller-line restoration awaiting this value expression's after-inline hook.
+    pub(super) caller_line: Option<super::debug_lines::CopiedCallerLine>,
 }
 
 /// The jump kotlinc's inliner leaves where it replaces a return that falls through: to the

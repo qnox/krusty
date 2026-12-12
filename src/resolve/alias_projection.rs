@@ -197,6 +197,17 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn applied_alias_type(
+        &mut self,
+        reference: &TypeRef,
+        applied: AppliedAlias,
+        conflicts: &mut Vec<Span>,
+    ) -> Ty {
+        self.retain_selected_alias_application(reference, &applied);
+        *conflicts = applied.conflicts;
+        applied.ty
+    }
+
     /// Restore alias provenance for a declaration occurrence whose semantic type and spelling were
     /// finalized by Pass 1. `Spelled::alias` is the qualified identity selected there, so this walk
     /// never repeats scope lookup from a source name.
@@ -385,7 +396,14 @@ impl Checker<'_> {
             };
         }
         if formals.is_empty() {
-            self.check_alias_application_bounds(&formals, expansion, arguments, &[], span);
+            self.check_alias_application_bounds(
+                &formals,
+                expansion,
+                &selected.expansion_spelling,
+                arguments,
+                &[],
+                span,
+            );
             return AppliedAlias {
                 ty: expansion,
                 conflicts: Vec::new(),
@@ -415,7 +433,14 @@ impl Checker<'_> {
             .zip(args.iter().copied())
             .collect::<crate::symbol_resolver::GSigBinds>();
         let resolved = crate::types::ty_subst_alias_expansion(expansion, &bindings);
-        self.check_alias_application_bounds(&formals, expansion, arguments, &args, span);
+        self.check_alias_application_bounds(
+            &formals,
+            expansion,
+            &selected.expansion_spelling,
+            arguments,
+            &args,
+            span,
+        );
         let conflicts = conflicting_use_site_spans(
             &formals,
             arguments,
@@ -600,6 +625,7 @@ fn note_template_conflicts(
                 note_template_conflicts(*part, bindings, conflicting);
             }
         }
+        TyKind::Captured(_, bounds) => note_template_conflicts(bounds.upper, bindings, conflicting),
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
             note_template_conflicts(bound, bindings, conflicting)
         }

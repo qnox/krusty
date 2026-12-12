@@ -148,7 +148,7 @@ impl SourceMemberSite for Checker<'_> {
     ) -> bool {
         self.libraries
             .dependency_access_policy()
-            .internal_callable_accessible(callable, owner)
+            .internal_callable_accessible_in(Some(self.file_index), callable, owner)
     }
 
     fn access_classes(&self) -> Vec<TypeName> {
@@ -246,6 +246,12 @@ impl<'a> Checker<'a> {
 
     /// [`Self::source_callable_visible`] with a `@Suppress` of the visibility errors ignored.
     fn source_callable_declared_visible(&self, candidate: &crate::libraries::FunctionInfo) -> bool {
+        if candidate.associated_access_owner.is_some() {
+            return self
+                .resolver()
+                .with_visibility_suppression(false)
+                .associated_function_accessible(candidate);
+        }
         // A constructor's access is owned by its classifier and checked when it is committed.
         if candidate.constructor.is_some()
             || !matches!(
@@ -262,7 +268,8 @@ impl<'a> Checker<'a> {
             || {
                 self.libraries
                     .dependency_access_policy()
-                    .internal_callable_accessible(
+                    .internal_callable_accessible_in(
+                        Some(self.file_index),
                         candidate.callable.external_identity,
                         candidate.callable.owner,
                     )
@@ -572,7 +579,19 @@ impl<'a> Checker<'a> {
             .classifier(outer)
             .is_some_and(|class| !class.type_params.is_empty());
         if generic {
-            return false;
+            return self.report_feature_deprecation(
+                span,
+                self.file
+                    .language
+                    .subclass_companion_protected_with_generics
+                    .clone(),
+                DeprecationNames {
+                    error: crate::diag::names::SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC,
+                    warning:
+                        crate::diag::names::SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC_WARNING,
+                },
+                crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
+            );
         }
         if self.suppresses_diagnostic("SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC") {
             return true;
@@ -580,9 +599,7 @@ impl<'a> Checker<'a> {
         self.diags.error_named(
             span,
             crate::diag::names::SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC,
-            "using protected members that are not '@JvmStatic' in the superclass companion is not \
-             yet supported."
-                .to_string(),
+            crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
         );
         true
     }

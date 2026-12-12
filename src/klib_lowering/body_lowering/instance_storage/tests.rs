@@ -13,6 +13,13 @@ struct NoCalls {
     atomic_field: Option<crate::libraries::AtomicOperation>,
 }
 impl CallLinker for NoCalls {
+    fn bind_foreign_type_parameters(
+        &self,
+        _: &crate::metadata::klib_ir::tree::KlibIrArena,
+        _: &mut KlibTypeParameters,
+    ) -> Lowered<()> {
+        Ok(())
+    }
     fn atomic_field(
         &self,
         _: &KlibPublicIdSignature,
@@ -384,7 +391,8 @@ impl Fixture {
             &builtins,
             &mut ir,
             &mut linker,
-        );
+        )
+        .expect("a linker without calls binds no foreign type parameter");
         if matches!(access, Access::ValueReadOnly) {
             lowering = lowering.reading_through(
                 class,
@@ -402,6 +410,7 @@ impl Fixture {
                 declaring: &self.declaring,
                 receiver: Some(self.receiver_ty),
                 access,
+                enclosing: None,
                 properties: Vec::new(),
                 fields: self
                     .fields
@@ -916,7 +925,7 @@ fn value_member_closure_captures_the_following_parameter_without_receiver_facts(
     };
     assert_eq!(captures.len(), 1);
     assert!(matches!(ir.expr(captures[0]), IrExpr::GetValue(1)));
-    let info = &ir.fn_params[impl_fn];
+    let info = &ir.facts(*impl_fn).params.as_ref().unwrap();
     assert_eq!(info.captured_receivers, []);
     let [identity] = info.identities.as_slice() else {
         panic!("one captured value")
@@ -965,7 +974,7 @@ fn value_member_closure_captures_its_explicit_instance_with_the_full_declared_ty
     };
     assert_eq!(captures.len(), 1);
     assert!(matches!(ir.expr(captures[0]), IrExpr::GetValue(0)));
-    let info = &ir.fn_params[impl_fn];
+    let info = &ir.facts(*impl_fn).params.as_ref().unwrap();
     assert_eq!(
         info.captured_receivers,
         [crate::ir::IrCapturedReceiver::Enclosing {

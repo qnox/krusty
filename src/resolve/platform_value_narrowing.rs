@@ -23,6 +23,25 @@ pub enum PlatformNarrowing {
     Argument,
 }
 
+/// The applied and declared types of one selected parameter.
+pub(super) struct ParameterTypeExpectation {
+    pub(super) expected: Ty,
+    pub(super) declared: Ty,
+    /// The declaration carries a non-null Java enhancement. It does not impose a Kotlin
+    /// runtime assertion on a value passed directly to it.
+    pub(super) enhanced: bool,
+}
+
+impl ParameterTypeExpectation {
+    pub(super) fn new(expected: Ty, declared: Ty) -> Self {
+        Self {
+            expected,
+            declared,
+            enhanced: false,
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Record that `e`'s PLATFORM type is committed to a declared non-null `expected` here.
     ///
@@ -276,6 +295,10 @@ pub(super) fn expected_type_rejects_null(expected: Ty) -> bool {
                 current = bound
             }
             TyKind::TyParam(..) | TyKind::Var(..) => return false,
+            // A value is written through a capture as its lower bound, which is what must accept
+            // `null`; a capture without one commits the value to no type, as a projection does.
+            TyKind::Captured(_, bounds) if bounds.lower != Ty::Nothing => current = bounds.lower,
+            TyKind::Captured(..) => return false,
             _ => return !current.admits_null(),
         }
     }

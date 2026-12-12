@@ -106,6 +106,7 @@ fn mnemonic(op: u8) -> String {
         ALOAD => "aload",
         ISTORE => "istore",
         ASTORE => "astore",
+        AASTORE => "aastore",
         POP => "pop",
         DUP => "dup",
         IADD => "iadd",
@@ -123,6 +124,7 @@ fn mnemonic(op: u8) -> String {
         INVOKESPECIAL => "invokespecial",
         INVOKESTATIC => "invokestatic",
         NEW => "new",
+        ANEWARRAY => "anewarray",
         CHECKCAST => "checkcast",
         INSTANCEOF => "instanceof",
         ATHROW => "athrow",
@@ -357,11 +359,12 @@ fn two_suspension_points() -> MethodNode {
 
 const F: NamedFunction = NamedFunction {
     owner: "AKt",
-    continuation_class: "AKt$f$1",
+    continuation_class: Some("AKt$f$1"),
     source_file: "A.kt",
     line_number: Some(3),
     completion_slot: 1,
     dispatch_receiver: None,
+    wraps_tail_call_continuations: false,
 };
 
 #[test]
@@ -416,11 +419,12 @@ const ONE: &str = "(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;";
 
 const B: NamedFunction = NamedFunction {
     owner: "BKt",
-    continuation_class: "BKt$stack$1",
+    continuation_class: Some("BKt$stack$1"),
     source_file: "B.kt",
     line_number: Some(3),
     completion_slot: 1,
     dispatch_receiver: None,
+    wraps_tail_call_continuations: false,
 };
 
 /// ```kotlin
@@ -461,6 +465,109 @@ fn a_tail_call_needs_no_state_machine() {
         panic!("a function whose only suspension point is a tail call needs no state machine");
     };
     assert_eq!(listing(&method), include_str!("testdata/tail_call.txt"));
+}
+
+/// ```kotlin
+/// suspend fun one(v: Int): Int = v + 1
+/// suspend fun tail(v: Int, s: String): Int = one(v)
+/// ```
+///
+/// From Kotlin 2.5 the callee takes the completion wrapped with the caller's frame: the class, the
+/// method, the file, the call's line and every local live across the call but `$completion`, as
+/// names and boxed values.
+#[test]
+fn a_tail_call_wraps_its_continuation_with_the_frame() {
+    let mut body = Body::new(
+        0x0019,
+        "tail",
+        "(ILjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        3,
+    );
+    let start = body.line(2);
+    body.suspend_call(
+        |body| {
+            body.var(ILOAD, 0).var(ALOAD, 2);
+        },
+        false,
+        "BKt",
+        "one",
+        ONE,
+    )
+    .op(ARETURN);
+    let end = body.label();
+    body.local("v", "I", start, end, 0);
+    body.local("s", "Ljava/lang/String;", start, end, 1);
+    body.local(
+        "$completion",
+        "Lkotlin/coroutines/Continuation;",
+        start,
+        end,
+        2,
+    );
+    let function = NamedFunction {
+        completion_slot: 2,
+        wraps_tail_call_continuations: true,
+        ..B
+    };
+    let Transformed::TailCalls(method) =
+        transform_named_function(body.method, &function).expect("the body transforms")
+    else {
+        panic!("a function whose only suspension point is a tail call needs no state machine");
+    };
+    assert_eq!(
+        listing(&method),
+        include_str!("testdata/tail_call_wrapped_continuation.txt")
+    );
+}
+
+/// ```kotlin
+/// suspend fun withDefault(v: Int = 1): Int = v
+/// suspend fun callsDefault(): Int = withDefault()
+/// ```
+///
+/// A `$default` stub takes its mask and marker after the continuation, so the load the wrapper
+/// replaces is found by counting the call's arguments back from the marker.
+#[test]
+fn a_default_stub_tail_call_wraps_the_continuation_before_its_mask() {
+    let mut body = Body::new(
+        0x0019,
+        "callsDefault",
+        "(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+        1,
+    );
+    let start = body.line(4);
+    body.suspend_call(
+        |body| {
+            body.op(ICONST_0).var(ALOAD, 0).op(ICONST_1).op(ACONST_NULL);
+        },
+        false,
+        "BKt",
+        "withDefault$default",
+        "(ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;",
+    )
+    .op(ARETURN);
+    let end = body.label();
+    body.local(
+        "$completion",
+        "Lkotlin/coroutines/Continuation;",
+        start,
+        end,
+        0,
+    );
+    let function = NamedFunction {
+        completion_slot: 0,
+        wraps_tail_call_continuations: true,
+        ..B
+    };
+    let Transformed::TailCalls(method) =
+        transform_named_function(body.method, &function).expect("the body transforms")
+    else {
+        panic!("a function whose only suspension point is a tail call needs no state machine");
+    };
+    assert_eq!(
+        listing(&method),
+        include_str!("testdata/default_tail_call_wrapped_continuation.txt")
+    );
 }
 
 /// ```kotlin
@@ -549,11 +656,12 @@ fn a_value_on_the_stack_across_a_suspension_point_is_spilled() {
 fn a_suspension_point_in_constructor_arguments_moves_the_allocation_after_it() {
     let function = NamedFunction {
         owner: "CKt",
-        continuation_class: "CKt$ctor$1",
+        continuation_class: Some("CKt$ctor$1"),
         source_file: "C.kt",
         line_number: Some(3),
         completion_slot: 1,
         dispatch_receiver: None,
+        wraps_tail_call_continuations: false,
     };
     let mut body = Body::new(
         0x0019,

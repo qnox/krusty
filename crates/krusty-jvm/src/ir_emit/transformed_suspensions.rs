@@ -18,6 +18,7 @@ use crate::suspend::{ContinuationMetadata, TransformedMachine};
 use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::jvm::bytecode::CodegenMarker;
 use krusty::jvm::bytecode_passes::coroutines::markers::SuspendMarker;
+use krusty::jvm::bytecode_passes::coroutines::CoroutinePolicy;
 use krusty::jvm::classfile::{
     ClassWriter, CodeBuilder, CoroutineOutcome, CoroutineRequest, TransformedCoroutine,
 };
@@ -301,7 +302,7 @@ impl Emitter<'_> {
             return;
         }
         code.suspend_marker(SuspendMarker::BeforeSuspend as i32, self.cw);
-        if result == Ty::Unit {
+        if result == Ty::Unit || self.ir.logical_type(e) == Some(Ty::Unit) {
             code.suspend_marker(SuspendMarker::BeforeSuspendUnitCall as i32, self.cw);
         }
     }
@@ -612,7 +613,7 @@ pub(super) fn request_transform(
         name,
         desc,
         CoroutineRequest {
-            continuation_class: machine.continuation_class.clone(),
+            continuation_class: Some(machine.continuation_class.clone()),
             // kotlinc's transformer opens the machine on the declaration's own line, which an
             // expression body on a later line does not move.
             line_number: ir
@@ -625,16 +626,22 @@ pub(super) fn request_transform(
                 .lambda
                 .as_ref()
                 .map(|lambda| lambda.declared_spill_fields.clone()),
-            lambda_checks_unprotected_result_once: lambda_checks_unprotected_result_once(ir),
+            policy: coroutine_policy(ir),
         },
     );
 }
 
-/// Whether the reference release checks a suspend lambda's resumption result once
-/// ([`krusty::kotlin_version::Quirk::SuspendLambdaChecksResultInEveryState`]).
-pub(in crate::ir_emit) fn lambda_checks_unprotected_result_once(ir: &IrFile) -> bool {
-    !ir.reference
-        .has(krusty::kotlin_version::Quirk::SuspendLambdaChecksResultInEveryState)
+/// The machine shape this file's reference release selects: whether a suspend lambda checks its
+/// resumption result once ([`krusty::kotlin_version::Quirk::SuspendLambdaChecksResultInEveryState`]),
+/// and whether a tail-call function wraps its callees' continuation (the checked file's
+/// `WrapContinuationForTailCallFunctions`).
+pub(in crate::ir_emit) fn coroutine_policy(ir: &IrFile) -> CoroutinePolicy {
+    CoroutinePolicy {
+        lambda_checks_unprotected_result_once: !ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::SuspendLambdaChecksResultInEveryState),
+        wraps_tail_call_continuations: ir.wraps_tail_call_continuations,
+    }
 }
 
 /// The class a member function's continuation captures as `this$0`, by internal name: a member's
@@ -661,7 +668,19 @@ pub(super) type TransformedCoroutines = RefCell<HashMap<String, CoroutineOutcome
 impl EmitRun {
     /// Write `class`, transforming the coroutines its methods asked for, and keep what they found.
     /// A method whose saved operand stack cannot be normalized fails the compile.
-    pub(super) fn finish_class(&self, mut class: ClassWriter) -> Vec<u8> {
+    pub(super) fn finish_class(&self, class: ClassWriter) -> Vec<u8> {
+        self.finish_class_with_attribute_order(class, false)
+    }
+
+    pub(super) fn finish_class_with_post_metadata_refs(&self, class: ClassWriter) -> Vec<u8> {
+        self.finish_class_with_attribute_order(class, true)
+    }
+
+    fn finish_class_with_attribute_order(
+        &self,
+        mut class: ClassWriter,
+        post_metadata_refs: bool,
+    ) -> Vec<u8> {
         // A failed method can stop before restoring a valid operand stack. The whole emit pass is
         // discarded once this flag is observed, so do not ask the frame computer to analyze that
         // incomplete class in the meantime. These bytes cannot escape `emit_pass`.
@@ -684,6 +703,9 @@ impl EmitRun {
             .inner_class(&class.internal_name)
         {
             class.add_inner_class(mappings);
+        }
+        if post_metadata_refs {
+            class.intern_post_metadata_attribute_refs();
         }
         let finished = class.finish_with_coroutines();
         for failure in finished.failures {

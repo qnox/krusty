@@ -118,6 +118,17 @@ impl Emitter<'_> {
                 return;
             }
         }
+        // A negation in value position is kotlinc's `Not` over its operand's Boolean:
+        // `ifne F; iconst_1; goto E; F: iconst_0; E:`. The operand's own jump targets that
+        // materialization directly, so the optimizer can thread a constant into the `ifne`.
+        if let Some(operand) = self.ir.negated_operand(expression) {
+            self.at_comparison_line(expression, |this| {
+                this.emit_value(operand, code);
+                this.mark_comparison_decision(&[operand], code);
+                this.negate_material_bool(code);
+            });
+            return;
+        }
         let (op, lhs, rhs, mode) = self.comparison_parts(expression);
         self.at_comparison_line(expression, |this| {
             this.emit_comparison_value(op, lhs, rhs, mode, code)

@@ -476,12 +476,8 @@ fn run_case(
             difference(&expected, &reported),
             difference(&reported, &expected),
         ),
-        // The refusal stands in for the ledger only where kotlinc's ledger is empty: a case with
-        // markers expects diagnostics a refused command line never reports.
-        Observed::Refused(refusal) if !expected.is_empty() => Outcome::CommandLine(Some(format!(
-            "krusty refused the command line ({refusal:?}) but the case expects {} diagnostic(s)",
-            expected.len()
-        ))),
+        // A refusal happens before kotlinc can inspect the source, even if its internal test
+        // runner records diagnostic markers for that source. Require the exact live CLI verdict.
         Observed::Refused(refusal) => compare_refusal(root, jdks, file, &source, &refusal),
         Observed::NoLedger(reason) => Outcome::NoLedger(reason),
         Observed::Unobservable(reason) => Outcome::Unobservable(reason),

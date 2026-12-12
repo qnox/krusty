@@ -943,6 +943,7 @@ impl Checker<'_> {
         let target = if extension_receiver.is_none() {
             let member = selected.member_with_return(ret);
             let access_probe = crate::symbol_resolver::ResolvedMember {
+                actualized_expect_member: false,
                 receiver: receiver_ty,
                 declaring_receiver: None,
                 physical_params: selected.callable.physical_params.clone(),
@@ -1310,13 +1311,27 @@ impl Checker<'_> {
                     self.invoke_receiver_flow_ty(scope, receiver, receiver_ty),
                 ) =>
             {
-                self.diags.error(
-                    span,
+                let receiver = self.diagnostic_type_name(receiver_ty, &[receiver_ty]);
+                let message = if self
+                    .file
+                    .language
+                    .reference
+                    .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+                {
                     format!(
-                        "reference has a nullable type '{}'. Use explicit '?.invoke' to make a \
-                         function-like call instead.",
-                        self.diagnostic_type_name(receiver_ty, &[receiver_ty])
-                    ),
+                        "Unsafe implicit 'invoke' call on receiver of nullable type '{receiver}'. \
+                         Consider using a safe call '?.invoke' or non-null asserted call '!!()'."
+                    )
+                } else {
+                    format!(
+                        "Reference has a nullable type '{receiver}'. Use explicit '?.invoke' to make a \
+                         function-like call instead."
+                    )
+                };
+                self.diags.error_named(
+                    span,
+                    crate::diag::names::UNSAFE_IMPLICIT_INVOKE_CALL,
+                    message,
                 );
                 return InvokeResolution::Selected(Ty::Error);
             }
@@ -1453,6 +1468,7 @@ impl Checker<'_> {
                     let physical_params = selected.callable.physical_params.clone();
                     let member = selected.member_with_return(ret);
                     let access_probe = crate::symbol_resolver::ResolvedMember {
+                        actualized_expect_member: false,
                         receiver: receiver_ty,
                         declaring_receiver: None,
                         member: member.clone(),

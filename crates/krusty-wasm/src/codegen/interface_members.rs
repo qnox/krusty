@@ -38,7 +38,9 @@ use super::super::interface_dispatch::{ClassRef, InterfaceDispatch, MemberRef};
 use super::super::objects::REFERENCE;
 use super::super::runtime::Runtime;
 use super::callable_registry::CallableRegistry;
-use super::classes::{accessor_function, field_carrier, Accessor, FileClasses};
+use super::classes::{
+    accessor_function, field_carrier, Accessor, BridgedMember, FileClasses, OverrideBridge,
+};
 use super::laid_out_classes::{
     BridgeRejection, DependencyImplementation, ResultAdapter, SignatureAdapters,
 };
@@ -471,6 +473,26 @@ impl FileRecorder<'_, '_, '_> {
                 .map(Some)
             }
             InterfaceEntry::Slot(slot) => self.slot_entry(slot).map(Some),
+            InterfaceEntry::ModuleAccessor { property, setter } => {
+                let (operands, value) = self
+                    .recording
+                    .numbers
+                    .property_carriers(if *setter {
+                        PlanKey::Setter(*property)
+                    } else {
+                        PlanKey::Getter(*property)
+                    })
+                    .ok_or("an interface property default of another file with no carriers")?;
+                let (params, result) =
+                    operand_accessor_types(operands.iter().copied(), value, *setter);
+                let signature = member_signature(&params, result)?;
+                let function = self.program.callables.module_accessor_index(
+                    *property,
+                    *setter,
+                    self.program.module,
+                );
+                Ok(Some((function, signature)))
+            }
             InterfaceEntry::ModuleFunction(callable) => {
                 let (params, result) = self
                     .recording
@@ -933,11 +955,16 @@ impl FileRecorder<'_, '_, '_> {
                 } else if let Some(default) = self.inherited_interface_default(edge) {
                     self.dependency_default_implementation(member, default, None)
                 } else {
+                    let (parameters, result) = carried(
+                        &edge.declared_parameters,
+                        edge.declared_result,
+                        edge.suspend,
+                    );
                     match self.function_edge_implementation(
                         owner,
                         edge,
                         numbered,
-                        (&edge.declared_parameters, edge.declared_result),
+                        (&parameters, result),
                     ) {
                         Ok(Some(carried)) => self.implement_carried(member.member, carried),
                         // An abstract class's abstract override implements nothing; each concrete
@@ -1112,12 +1139,17 @@ impl FileRecorder<'_, '_, '_> {
                                     }),
                             })
                     }
+                };
+                match slot {
+                    Some(slot) if self.slot_is_abstract(slot) => return Ok(None),
+                    Some(slot) => (self.slot_function(slot)?, Some(slot)),
+                    None => {
+                        let function = self.represented_inherited_body(edge).ok_or_else(|| {
+                            self.declined("a dependency's interface member with no slot")
+                        })?;
+                        (self.slot_entry(&Slot::Function(function))?, None)
+                    }
                 }
-                .ok_or_else(|| self.declined("a dependency's interface member with no slot"))?;
-                if self.slot_is_abstract(slot) {
-                    return Ok(None);
-                }
-                (self.slot_function(slot)?, Some(slot))
             }
         };
         let declared = member_signature(declaration.0, declaration.1)?;
@@ -1129,18 +1161,41 @@ impl FileRecorder<'_, '_, '_> {
             edge.suspend,
         );
         let implemented = member_signature(&implemented_parameters, implemented_result)?;
-        let special_bridge = self
-            .recording
-            .classifiers
-            .classifier(edge.overridden_owner)
-            .and_then(|fact| fact.role)
-            .is_some_and(|role| {
-                matches!(
-                    role,
-                    krusty::types::ClassifierRole::MappedCollection(collection)
-                        if collection.has_special_bridge(&edge.name)
-                )
-            });
+        let special_bridge =
+            krusty::ir::IrFile::special_collection_bridge(self.recording.classifiers, edge);
+        // An override whose parameter erases differently from the member's is entered through a
+        // bridge that checks the argument, as kotlinc's casts it: a foreign argument throws
+        // `ClassCastException` instead of reaching the narrower body.
+        let checked = edge
+            .implementation_function
+            .or_else(|| {
+                implementation
+                    .and_then(|callable| ir.checked_callable_functions.get(&callable).copied())
+            })
+            .map(|function| {
+                let checks = ir.override_bridge_checks(self.recording.classifiers, edge, function);
+                (function, checks)
+            })
+            .filter(|(_, checks)| checks.iter().any(Option::is_some));
+        if let Some((target, checks)) = checked {
+            let member = BridgedMember::CheckedDependencyMethod {
+                parameters: declaration.0.into(),
+                checks: checks.into(),
+                result: declaration.1,
+                target_slot: slot,
+                target,
+            };
+            let placed = (self.checked_bridge(member, &declared), declared.clone());
+            // A subclass inherits the bridge itself: it dispatches through the override's slot,
+            // whose function takes the override's own carriers rather than the member's.
+            return Ok(Some(Carried {
+                placed,
+                slot: None,
+                adapters: SignatureAdapters::none(declared.0.len()),
+                implemented: declared.clone(),
+                declared,
+            }));
+        }
         let adapters = self.adapters_for_placed(
             declaration,
             (&implemented_parameters, implemented_result),
@@ -1156,6 +1211,50 @@ impl FileRecorder<'_, '_, '_> {
             implemented,
             adapters,
         }))
+    }
+
+    /// The function of the bridge `member` of this class, declared once; the lowering of the
+    /// file's bridges defines its body.
+    fn checked_bridge(&mut self, member: BridgedMember, signature: &Signature) -> u32 {
+        let bridge = OverrideBridge {
+            class: self.id,
+            member,
+        };
+        if let Some((_, function, _)) = self
+            .classes
+            .bridges
+            .iter()
+            .find(|(known, ..)| *known == bridge)
+        {
+            return *function;
+        }
+        let module = &mut *self.program.module;
+        let ty = module.func_type(signature.0.clone(), signature.1.clone());
+        let function = module.declare();
+        self.classes.bridges.push((bridge, function, ty));
+        function
+    }
+
+    /// A final member of a superclass whose layout the runtime owns is emitted as a function
+    /// of its receiver. Its subclasses inherit the body without a slot in their tables.
+    fn represented_inherited_body(
+        &self,
+        edge: &krusty::ir::IrFunctionOverride,
+    ) -> Option<krusty::ir::FunId> {
+        let ResolvedFunctionOverrideTarget::External(target) = edge.implementation else {
+            return None;
+        };
+        let function = edge.implementation_function?;
+        let fact = self.recording.callables.callable(target)?;
+        let modifiers = fact.klib_body_declaration_modifiers?;
+        let krusty::types::SemanticCallableOwner::Classifier(owner) = fact.declaration_owner?
+        else {
+            return None;
+        };
+        (!modifiers.is_overridable()
+            && super::represents_dependency_classifier(owner)
+            && self.recording.ir.functions[function as usize].dispatch_receiver == Some(owner))
+        .then_some(function)
     }
 
     /// The getter and setter `owner` implements each property of a dependency's interface with.

@@ -8,6 +8,7 @@
 
 use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
+use crate::compilation_target::CompilationTarget;
 pub(crate) use crate::lexical_policy::LexicalPolicy;
 use crate::types::PropertyAnnotationSite;
 
@@ -18,7 +19,7 @@ use crate::types::PropertyAnnotationSite;
 pub(crate) fn publish_file_annotations(
     files: &[File],
     symbols: &SymbolTable,
-    target: crate::compilation_target::CompilationTarget,
+    target: CompilationTarget,
     index: &mut crate::fir::ResolvedModuleIndex,
     diags: &mut DiagSink,
 ) {
@@ -40,21 +41,9 @@ pub(crate) fn publish_file_annotations(
             &mut diagnostics,
         );
         let policies = checker.file_annotation_policies(&CheckerScope::root());
-        let applications = file
-            .file_annotations
-            .iter()
-            .filter_map(|(annotation, _)| {
-                let key = (annotation.span.lo, annotation.span.hi);
-                let applied = checker.applied_annotations.get(&key)?;
-                Some(crate::types::ResolvedAnnotation {
-                    annotation: applied.internal,
-                    arguments: applied.values.clone(),
-                    facts: applied.facts,
-                    written: None,
-                })
-            })
-            .collect::<Box<[_]>>();
-        if target == crate::compilation_target::CompilationTarget::Jvm
+        let applications = checked_file_applications(&checker);
+        check_js_module_vars(&mut checker, target, &applications, &policies, diags);
+        if target == CompilationTarget::Jvm
             && applications.iter().any(|application| {
                 application.annotation == crate::types::type_name("kotlin/jvm/JvmMultifileClass")
             })
@@ -70,11 +59,12 @@ pub(crate) fn publish_file_annotations(
                     "kotlin/jvm/JvmField",
                 ) {
                     diags.set_file(file_index as u32);
-                    diags.error(
+                    diags.report_error(
                         Span::new(annotation.at, annotation.span.hi),
-                        "jvmField cannot be applied to top level property of a file annotated \
-                         with JvmMultifileClass."
-                            .to_string(),
+                        crate::diagnostic_wording::inapplicable_jvm_field(
+                            file.language.reference,
+                            crate::diagnostic_wording::InapplicableJvmField::MultifileTopLevelProperty,
+                        ),
                     );
                 }
             }
@@ -87,6 +77,98 @@ pub(crate) fn publish_file_annotations(
             },
         );
     }
+}
+
+pub(super) fn checked_file_applications(
+    checker: &Checker<'_>,
+) -> Box<[crate::types::ResolvedAnnotation]> {
+    checker
+        .file
+        .file_annotations
+        .iter()
+        .filter_map(|(annotation, _)| {
+            let key = (annotation.span.lo, annotation.span.hi);
+            let applied = checker.applied_annotations.get(&key)?;
+            Some(crate::types::ResolvedAnnotation {
+                annotation: applied.internal,
+                arguments: applied.values.clone(),
+                facts: applied.facts,
+                written: None,
+            })
+        })
+        .collect()
+}
+
+/// JS and Wasm/JS have different admissible file annotations for mutable imports. Check their
+/// resolved identities while the annotation publication pass still has every property header.
+fn check_js_module_vars(
+    checker: &mut Checker<'_>,
+    target: CompilationTarget,
+    applications: &[crate::types::ResolvedAnnotation],
+    file_policies: &[LexicalPolicy],
+    diags: &mut DiagSink,
+) {
+    let file = checker.file;
+    let Some(warning) = &file.language.js_module_var_warning else {
+        return;
+    };
+    let has = |annotation| {
+        let annotation = crate::types::type_name(annotation);
+        applications
+            .iter()
+            .any(|applied| applied.annotation == annotation)
+    };
+    let message = match target {
+        CompilationTarget::Js if has("kotlin/js/JsModule") || has("kotlin/js/JsNonModule") => {
+            "'var' declarations are prohibited in files annotated with '@JsModule' or \
+             '@JsNonModule'. Use 'val' instead."
+        }
+        CompilationTarget::WasmJs if has("kotlin/js/JsModule") && !has("kotlin/js/JsQualifier") => {
+            "'var' declarations are prohibited in files annotated with '@JsModule' without \
+             '@JsQualifier'. Instead, use 'val' or add '@JsQualifier'."
+        }
+        _ => return,
+    };
+    let forbidden = file.language.prohibit_var_in_js_module_file;
+    let (name, message) = if forbidden {
+        (
+            crate::diag::names::JS_MODULE_PROHIBITED_ON_VAR_IN_MODULE_FILE_ERROR,
+            message.to_owned(),
+        )
+    } else {
+        (
+            crate::diag::names::JS_MODULE_PROHIBITED_ON_VAR_IN_MODULE_FILE_WARNING,
+            warning.message(message),
+        )
+    };
+    let depth = checker.active_lexical_policies.len();
+    checker
+        .active_lexical_policies
+        .extend_from_slice(file_policies);
+    for &declaration in &file.decls {
+        let Decl::Property(property) = file.decl(declaration) else {
+            continue;
+        };
+        if !property.is_var || property.is_companion_block_member {
+            continue;
+        }
+        let property_depth = checker.push_declaration_policies(
+            &CheckerScope::root(),
+            &property.annotations,
+            &property.annotation_args,
+        );
+        if !checker.suppresses_diagnostic(name.as_str()) {
+            diags.set_file(checker.file_index);
+            let span = Span::new(property.span.lo, property.span.lo + 3);
+            if forbidden {
+                diags.error_named(span, name, message.clone());
+            } else {
+                diags.warning_named(span, name, message.clone());
+            }
+        }
+        checker.active_lexical_policies.truncate(property_depth);
+    }
+    checker.active_lexical_policies.truncate(depth);
 }
 
 impl Checker<'_> {
@@ -156,7 +238,16 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         parameter: super::parameter_defaults::DeclaredParameter<'_>,
     ) -> usize {
-        self.push_declaration_policies(scope, parameter.annotations, parameter.annotation_args)
+        self.push_selected_declaration_policies(
+            scope,
+            parameter.annotations,
+            parameter.annotation_args,
+            &|annotation| {
+                super::parameter_defaults::DeclaredParameter::accepts_use_site(
+                    annotation.property_site,
+                )
+            },
+        )
     }
 
     /// [`Self::push_declaration_policies`] for only the applications `include` selects. An
@@ -204,9 +295,19 @@ impl Checker<'_> {
         property: &PropDecl,
         site: PropertyAnnotationSite,
     ) -> usize {
+        self.push_selected_accessor_policies(scope, property, site, &|_| true)
+    }
+
+    pub(super) fn push_selected_accessor_policies(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        property: &PropDecl,
+        site: PropertyAnnotationSite,
+        include: &dyn Fn(&AnnotationRef) -> bool,
+    ) -> usize {
         let depth = self.active_lexical_policies.len();
         for (annotation, arguments) in property.annotations.iter().zip(&property.annotation_args) {
-            if annotation.property_site == Some(site) {
+            if annotation.property_site == Some(site) && include(annotation) {
                 let policies = self.application_policies(scope, annotation, arguments);
                 self.active_lexical_policies
                     .extend(policies.iter().cloned());
@@ -218,9 +319,13 @@ impl Checker<'_> {
                 .setter
                 .as_ref()
                 .map_or(&[][..], |setter| &setter.annotations[..]),
+            PropertyAnnotationSite::SetterParameter => property
+                .setter
+                .as_ref()
+                .map_or(&[][..], |setter| &setter.param_annotations[..]),
             _ => &[],
         };
-        for entry in accessor {
+        for entry in accessor.iter().filter(|entry| include(&entry.annotation)) {
             let policies = self.application_policies(scope, &entry.annotation, &entry.arguments);
             self.active_lexical_policies
                 .extend(policies.iter().cloned());
@@ -244,6 +349,7 @@ impl Checker<'_> {
             return policies.clone();
         }
         let diagnostics = self.diags.diags.len();
+        let classifier_uses = self.applied_annotations.classifier_uses.len();
         let policies: std::rc::Rc<[LexicalPolicy]> = if annotation.property_site.is_some() {
             // A use-site application is validated and published by its property's host check;
             // its policies need only the identity and values it binds here.
@@ -262,6 +368,11 @@ impl Checker<'_> {
         .unwrap_or_default()
         .into();
         self.diags.diags.truncate(diagnostics);
+        // Discovery opens policies one at a time. The ordinary application check records uses
+        // with every policy for the declaration already active.
+        self.applied_annotations
+            .classifier_uses
+            .truncate(classifier_uses);
         self.lexical_policy_facts.insert(key, policies.clone());
         policies
     }

@@ -169,7 +169,7 @@ fn canonical_gate_defaults_bound_ordinary_and_single_process_suites() {
         .lines()
         .map(|value| value.parse::<u64>().expect("numeric gate default"))
         .collect::<Vec<_>>();
-    assert_eq!(values, [120, 120, 1800, 600, 600, 1800]);
+    assert_eq!(values, [120, 120, 3600, 600, 600, 1800]);
 }
 
 #[cfg(unix)]

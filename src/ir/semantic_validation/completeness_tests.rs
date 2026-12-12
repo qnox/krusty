@@ -44,6 +44,7 @@ fn module_property(source: SourceFileId) -> IrModuleProperty {
         getter_annotations: Box::new([]),
         setter_annotations: Box::new([]),
         flags: Default::default(),
+        actualized_expect: false,
         placement: crate::ir::IrStaticPlacement::Package,
         compile_time_constant: None,
         overridden_types: Box::new([]),
@@ -347,7 +348,9 @@ fn a_callable_reference_capture_obliges_the_adapter_parameter() {
             declaration_result: Ty::Unit,
             declaration_suspend: false,
             adaptation: None,
+            adapter_input_types: Box::default(),
             reflection_owner: None,
+            reflective_classifiers: None,
         },
     )));
     function_holding(&mut ir, "outer", reference);
@@ -383,4 +386,19 @@ fn a_value_when_without_a_recorded_result_is_an_incomplete_fact() {
         ir.validate_complete_facts(HERE),
         Err(IncompleteIrFact::WhenResult(unrecorded))
     );
+}
+
+#[test]
+fn a_property_an_actual_realizes_needs_no_layout_in_its_own_file() {
+    let property = PropertyId::from_raw(4);
+    let mut ir = IrFile::default();
+    ir.referenced_module_properties.insert(
+        property,
+        IrModuleProperty {
+            actualized_expect: true,
+            ..module_property(HERE)
+        },
+    );
+    read(&mut ir, property);
+    assert_eq!(ir.validate_complete_facts(HERE), Ok(()));
 }

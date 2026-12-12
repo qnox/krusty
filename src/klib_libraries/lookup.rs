@@ -1,52 +1,75 @@
 //! Memoized `(namespace, name)` lookups over the signed inventory.
 
 use crate::fx_hash::HashMap;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 use super::builtin_realizations;
 use super::classifier_records::{associated_callables, classifier_record};
 use super::declaration_signatures::{SignedFunction, SignedProperty};
 use super::external_identities::ExternalIdentities;
 use super::inventory::PackageInventory;
+use crate::fir::ExternalCallableId;
 use crate::libraries::{
     declared_function, declared_property, function_classifiers, CallablePlacement, Callables,
-    ClassifierDeclaration, ExternalCallableKind, FnKind, FunctionInfo, FunctionSet,
-    PropertyAccessorNames, PropertyInfo, PropertySet, ResolvedSymbols,
+    ClassifierDeclaration, ExternalCallableKind, ExternalCallableRealization, FnKind, FunctionInfo,
+    FunctionSet, KlibDependencyCallable, PropertyAccessorNames, PropertyInfo, PropertySet,
+    ResolvedSymbols,
 };
 use crate::symbol_source::SymbolNamespace;
+use crate::types::TypeName;
+use crate::worker_cells::SharedCell;
 
 /// The records of one namespace, by declaration name.
-type NamespaceRecords = HashMap<Box<str>, Rc<ResolvedSymbols>>;
+type NamespaceRecords = HashMap<Box<str>, std::sync::Arc<ResolvedSymbols>>;
 
 /// One immutable record per lookup key. A record is built at most once, so every lookup of a key
 /// returns the same candidates carrying the same identities.
 #[derive(Default)]
 pub(super) struct SymbolLookups {
-    records: RefCell<HashMap<SymbolNamespace, NamespaceRecords>>,
+    records: SharedCell<HashMap<SymbolNamespace, NamespaceRecords>>,
+    dependency_callables: SharedCell<HashMap<KlibDependencyCallable, DependencyCallable>>,
 }
 
+/// The identity and realization a linked dependency declaration resolves to, if it resolves.
+type DependencyCallable = Option<(ExternalCallableId, ExternalCallableRealization)>;
+
 impl SymbolLookups {
+    /// The declaration `linked` names, realized at most once: every walk, support unit and inline
+    /// template that reaches the same dependency reads the first realization.
+    pub(super) fn dependency_callable(
+        &self,
+        linked: &KlibDependencyCallable,
+        realize: impl FnOnce() -> DependencyCallable,
+    ) -> DependencyCallable {
+        if let Some(known) = self.dependency_callables.borrow().get(linked) {
+            return known.clone();
+        }
+        let realized = realize();
+        self.dependency_callables
+            .borrow_mut()
+            .insert(linked.clone(), realized.clone());
+        realized
+    }
+
     pub(super) fn symbols(
         &self,
         namespace: SymbolNamespace,
         name: &str,
         build: impl FnOnce() -> ResolvedSymbols,
-    ) -> Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         if let Some(record) = self
             .records
             .borrow()
             .get(&namespace)
             .and_then(|records| records.get(name))
         {
-            return Rc::clone(record);
+            return std::sync::Arc::clone(record);
         }
-        let record = Rc::new(build());
+        let record = std::sync::Arc::new(build());
         self.records
             .borrow_mut()
             .entry(namespace)
             .or_default()
-            .insert(name.into(), Rc::clone(&record));
+            .insert(name.into(), std::sync::Arc::clone(&record));
         record
     }
 }
@@ -125,6 +148,12 @@ pub(super) fn declared_symbols(
             associated_callables(inventory, identities, owner, name)
         }
     };
+    let companion_extensions = match namespace {
+        SymbolNamespace::Package(package) => {
+            package_companion_extensions(inventory, identities, package, name)
+        }
+        SymbolNamespace::Classifier(_) => Callables::None,
+    };
     ResolvedSymbols {
         classifier_name,
         classifier_declaration,
@@ -136,8 +165,49 @@ pub(super) fn declared_symbols(
                 overloads: properties,
             },
         ),
+        companion_extensions,
         importable_declaration: false,
     }
+}
+
+/// The written `companion fun/val C.name` declarations `package` declares under `name`, each a
+/// receiver-less candidate named through its classifier.
+fn package_companion_extensions(
+    inventory: &PackageInventory,
+    identities: &ExternalIdentities,
+    package: TypeName,
+    name: &str,
+) -> Callables {
+    let functions = inventory
+        .companion_functions(package, name)
+        .map(|(classifier, extension)| {
+            published_function(
+                identities,
+                &extension.signed,
+                extension.placement(classifier),
+                &Default::default(),
+            )
+        })
+        .collect();
+    let properties = inventory
+        .companion_properties(package, name)
+        .map(|(classifier, extension)| {
+            published_property(
+                identities,
+                &extension.signed,
+                extension.placement(classifier),
+                &Default::default(),
+            )
+        })
+        .collect();
+    Callables::from_parts(
+        FunctionSet {
+            overloads: functions,
+        },
+        PropertySet {
+            overloads: properties,
+        },
+    )
 }
 
 /// The synthetic classifier record is the language's declaration source for its member `invoke`.

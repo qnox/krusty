@@ -4,7 +4,7 @@
 //!
 //! **Objects.** A class's struct is `$Identified`'s two fields — the dispatch table, then the
 //! object's identity hash — then the fields of the base no file declares: `kotlin.Enum`'s for an
-//! enum class, a runtime exception's message and cause for a class extending one. The fields of its
+//! enum class, Throwable storage for a class extending a runtime exception. The fields of its
 //! superclasses in this file follow, root first, then its own: the tables' field order.
 //! It is declared a subtype of its superclass's struct, so `ref.test` and `ref.cast` answer `is` and
 //! `as` along the class hierarchy directly.
@@ -174,6 +174,19 @@ pub(super) enum BridgedMember {
         target_slot: u32,
         target: FunId,
     },
+    /// A dependency interface's method that `target` overrides with a parameter that erases
+    /// differently (`Comparable<T>.compareTo` reaching `Enum.compareTo(E)`): the bridge wears the
+    /// member's `parameters`, checks each argument against its entry of `checks` as kotlinc's
+    /// bridge casts it, and forwards through `target_slot`, or calls `target` where the class holds no
+    /// slot for it.
+    CheckedDependencyMethod {
+        parameters: Box<[Ty]>,
+        /// The type each operand is tested against, as `IrFile::override_bridge_checks` selects.
+        checks: Box<[Option<Ty>]>,
+        result: Ty,
+        target_slot: Option<u32>,
+        target: FunId,
+    },
     /// A property accessor: the property type as the base declares it and as the implementation
     /// has it, forwarded through `target_slot` (see [`Slot::AccessorBridge`]).
     Accessor {
@@ -270,7 +283,7 @@ pub(super) struct ClassForm {
     pub(super) secondaries: Vec<u32>,
     pub(super) singleton: Option<Singleton>,
     /// The class as the program's interface dispatch knows it; `None` for a class with no
-    /// instances of its own.
+    /// instances of its own. An unsigned array class's is its runtime array object's.
     pub(super) record: Option<ClassRef>,
 }
 
@@ -286,6 +299,9 @@ pub(super) struct FileClasses {
     /// The representation bridges the tables hold, each with its function and that function's
     /// type, likewise defined with the file's bodies.
     pub(super) bridges: Vec<(OverrideBridge, u32, u32)>,
+    /// The `equals`, `hashCode` and `toString` bodies an annotation class's table holds, each with
+    /// its function and that function's type, defined over the class's members.
+    pub(super) annotation_members: Vec<(ClassId, AnyMember, u32, u32)>,
     /// The checked property each realized member read or write (by expression) selected.
     properties: HashMap<u32, PropertyId>,
     /// The base no file declares that each class extends, itself or through its superclasses,
@@ -349,19 +365,19 @@ impl FileClasses {
     /// has no runtime dispatch record: its entries can be inherited, but are not objects a call
     /// can receive. Each concrete subclass is checked through its own record and entries.
     pub(super) fn has_bodiless_instances(&self, class: ClassId, member: AnyMember) -> bool {
-        self.forms[class as usize].record.is_some()
+        self.forms[class as usize].table.is_some()
             && !self.realized[class as usize][member.slot() as usize]
     }
 
     /// How many fields of `class`'s struct, after the identity prefix, a base outside this file
     /// contributes: a superclass an earlier file laid out, `kotlin.Enum`'s `name` and `ordinal`,
-    /// or a runtime exception's message and cause.
+    /// or its runtime exception's Throwable storage.
     pub(super) fn base_fields(&self, class: ClassId) -> u32 {
         match (self.laid_out_superclass(class), self.bases[class as usize]) {
             (Some(superclass), _) => superclass.fields.len() as u32,
             (None, OwnedBase::None) => 0,
             (None, OwnedBase::Enum) => ENUM_BASE_FIELDS,
-            (None, OwnedBase::Exception(_)) => EXCEPTION_BASE_FIELDS,
+            (None, OwnedBase::Exception(_)) => ExceptionTransport::BASE_FIELD_COUNT as u32,
         }
     }
 
@@ -568,10 +584,6 @@ impl FileClasses {
 /// `kotlin.Enum`'s `name` and `ordinal`: the fields of `$Enum` after the identity prefix.
 pub(super) const ENUM_BASE_FIELDS: u32 = 2;
 
-/// A runtime exception's message and cause: the fields of its runtime struct after the identity
-/// prefix.
-const EXCEPTION_BASE_FIELDS: u32 = 2;
-
 /// The type a method of `owner` receives its receiver at: a builtin value's own type, which it is
 /// carried as, and otherwise the class's.
 pub(super) fn receiver_type(owner: krusty::types::TypeName) -> Ty {
@@ -711,9 +723,8 @@ fn inherited_table(
 fn check_supported(ir: &IrFile, id: ClassId) -> Result<(), Unsupported> {
     let class = &ir.classes[id as usize];
     let name = class.fq_name();
-    // An annotation class, applied or constructed, is an ordinary layout. An annotation instance
-    // compares, hashes and prints by its members, which this object form does not provide: those
-    // three slots stay unrealized, so a use of one declines at the call.
+    // An annotation class, applied or constructed, is an ordinary layout whose instances compare,
+    // hash and print by their members (see `lower::objects::annotation_members`).
     let construct = if class.prop_ref.is_some() || class.func_ref.is_some() {
         "a callable reference"
     } else if class.lambda.is_some() || class.sam_wrapper.is_some() {
@@ -1049,6 +1060,7 @@ pub(super) fn declare(
     // own. An abstract class's entries are what a later file extending it inherits.
     let mut accessors: Vec<(Accessor, u32, u32)> = Vec::new();
     let mut bridges: Vec<(OverrideBridge, u32, u32)> = Vec::new();
+    let mut annotation_members: Vec<(ClassId, AnyMember, u32, u32)> = Vec::new();
     let mut realized = vec![[true; ANY_SLOTS as usize]; ir.classes.len()];
     let mut entries: Vec<Vec<Option<u32>>> = vec![Vec::new(); ir.classes.len()];
     let mut ancestry: Vec<Vec<u32>> = vec![Vec::new(); ir.classes.len()];
@@ -1089,6 +1101,7 @@ pub(super) fn declare(
             Synthesized {
                 accessors: &mut accessors,
                 bridges: &mut bridges,
+                annotation_members: &mut annotation_members,
             },
         );
         // A materialized value-class storage layout is not an object this target constructs
@@ -1150,6 +1163,13 @@ pub(super) fn declare(
             form.table = Some(module.constant_global(ValType::reference(table_type), init));
             form.record = Some(record);
         }
+        // An unsigned array class has no ordinary instances, but its runtime object is one: the
+        // object's record is the class's, so the library members and interfaces the class
+        // implements are recorded for the object a call through them receives.
+        if !instantiable {
+            let array = Ty::obj_name(class.fq_name).canonical_semantic();
+            forms[id as usize].record = runtime.unsigned_array_record(module, array);
+        }
         entries[id as usize] = functions_here;
         ancestry[id as usize] = ancestors;
     }
@@ -1160,6 +1180,7 @@ pub(super) fn declare(
         slot_types,
         accessors,
         bridges,
+        annotation_members,
         properties: properties
             .iter()
             .filter(|access| access.direct_member)
@@ -1183,6 +1204,7 @@ pub(super) fn declare(
 struct Synthesized<'a> {
     accessors: &'a mut Vec<(Accessor, u32, u32)>,
     bridges: &'a mut Vec<(OverrideBridge, u32, u32)>,
+    annotation_members: &'a mut Vec<(ClassId, AnyMember, u32, u32)>,
 }
 
 /// What one class's table entries are resolved against.
@@ -1217,7 +1239,11 @@ impl TableEntries<'_> {
             laid_out,
             base,
         } = *self;
-        let Synthesized { accessors, bridges } = synthesized;
+        let Synthesized {
+            accessors,
+            bridges,
+            annotation_members,
+        } = synthesized;
         let class = &ir.classes[id as usize];
         let table = tables.table(id);
         let mut resolved = Vec::with_capacity(table.vtable.len());
@@ -1269,6 +1295,13 @@ impl TableEntries<'_> {
                 },
             };
             let function = match entry {
+                // An annotation instance equals, hashes and prints by its members, which no class
+                // body declares: the table holds the body synthesized over the class's members.
+                Slot::AnyMember(member) if class.is_annotation => {
+                    let function = module.declare();
+                    annotation_members.push((id, *member, function, ty));
+                    function
+                }
                 Slot::AnyMember(member) => {
                     match inherited_any_member(ir, runtime, module, id, *member, base) {
                         Some(function) => function,
@@ -1359,9 +1392,6 @@ fn inherited_any_member(
     member: AnyMember,
     base: OwnedBase,
 ) -> Option<u32> {
-    if ir.classes[class as usize].annotation_impl_of.is_some() {
-        return None;
-    }
     Some(match (member, base) {
         (AnyMember::Equals, _) => runtime.objects.identity_equals,
         (AnyMember::HashCode, _) => runtime.identity.hash_code,

@@ -143,7 +143,10 @@ impl BodyFirChecker<'_> {
         };
         Ok(FirExprKind::Call(FirCall {
             target: FirCallTarget::Intrinsic {
-                operation: FirIntrinsic::PrimitiveCompare { operand },
+                operation: FirIntrinsic::PrimitiveCompare {
+                    operand,
+                    direct_relational: !selected.actualized_expect_member,
+                },
                 receiver: Some(operand),
                 parameters: vec![operand].into_boxed_slice(),
                 result,
@@ -190,7 +193,13 @@ impl BodyFirChecker<'_> {
                 })?;
                 Ok(FirConversion {
                     origin: self.expression_origin(expression)?,
-                    kind: FirConversionKind::SmartCast { to },
+                    kind: super::arguments::checked_smart_cast(
+                        self.body
+                            .expr(value)
+                            .expect("checked receiver expression")
+                            .ty,
+                        to,
+                    ),
                 })
             })
             .transpose()?;
@@ -284,10 +293,11 @@ impl BodyFirChecker<'_> {
         else {
             return false;
         };
-        matches!(
-            Self::primitive_compare_operand(selected),
-            Some(Ty::Float | Ty::Double)
-        )
+        !selected.actualized_expect_member
+            && matches!(
+                Self::primitive_compare_operand(selected),
+                Some(Ty::Float | Ty::Double)
+            )
     }
 
     pub(super) fn qualified_call(
@@ -519,10 +529,10 @@ impl BodyFirChecker<'_> {
             crate::libraries::CompilerIntrinsic::TrimIndent => {
                 Some(crate::kt_string::trim_indent(&receiver))
             }
-            crate::libraries::CompilerIntrinsic::TrimMargin => Some(crate::kt_string::trim_margin(
+            crate::libraries::CompilerIntrinsic::TrimMargin => crate::kt_string::trim_margin(
                 &receiver,
-                &crate::kt_string::KtString::from("|"),
-            )),
+                &crate::kt_string::KtString::from(crate::kt_string::DEFAULT_MARGIN_PREFIX),
+            ),
             _ => None,
         }
     }
@@ -631,6 +641,9 @@ impl BodyFirChecker<'_> {
                     overridden_results: &member.overridden_results,
                     semantic_role: member.semantic_role,
                     intrinsic_const: targets::is_intrinsic_const(&member.annotations),
+                    numeric_unary: crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                        member,
+                    ),
                     overridden_declarations: &member.overridden_declarations,
                     suspend: member.suspend(),
                     inline: member.inline,
@@ -832,13 +845,18 @@ impl BodyFirChecker<'_> {
         } else {
             extension.callable.inline_body_plan.as_deref()
         };
+        let inline_dependency = extension
+            .callable
+            .external_identity
+            .filter(|_| extension.callable.inline.can_inline());
         let operation = if super::string_plus::is_string_plus_extension(extension) {
             Some(FirIntrinsic::StringPlus {
                 operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+                inline_dependency,
             })
         } else {
             (selected_intrinsic == Some(crate::libraries::CompilerIntrinsic::NullableAnyToString))
-                .then_some(FirIntrinsic::NullableAnyToString)
+                .then_some(FirIntrinsic::NullableAnyToString { inline_dependency })
         };
         if let Some(operation) = operation {
             if extension.callable.singleton_dispatch.is_some() {
@@ -931,6 +949,10 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: targets::is_intrinsic_const(
                             &extension.callable.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                &extension.callable,
+                            ),
                         overridden_declarations: &extension.callable.overridden_declarations,
                         suspend: extension.callable.suspend,
                         inline: extension.callable.inline,
@@ -1137,6 +1159,10 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: selected.member.semantic_role,
                         intrinsic_const: targets::is_intrinsic_const(&selected.member.annotations),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                                &selected.member,
+                            ),
                         overridden_declarations: selected.member.overridden_declarations.clone(),
                         suspend: selected.member.suspend(),
                         inline: selected.member.inline,
@@ -1236,6 +1262,10 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: targets::is_intrinsic_const(
                             &selected.callable.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                &selected.callable,
+                            ),
                         overridden_declarations: selected.callable.overridden_declarations.clone(),
                         suspend: selected.callable.suspend,
                         inline: selected.callable.inline,
@@ -1338,6 +1368,7 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: None,
                         intrinsic_const: false,
+                        numeric_unary: None,
                         overridden_declarations: Box::new([]),
                         suspend: *suspend,
                         inline: *inline,
@@ -1495,6 +1526,9 @@ impl BodyFirChecker<'_> {
                 overridden_results: &callable.overridden_results,
                 semantic_role: callable.semantic_role,
                 intrinsic_const: targets::is_intrinsic_const(&callable.annotations),
+                numeric_unary: crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                    callable,
+                ),
                 overridden_declarations: &callable.overridden_declarations,
                 suspend: callable.suspend,
                 inline: callable.inline,
@@ -1531,6 +1565,7 @@ impl BodyFirChecker<'_> {
             overridden_results,
             semantic_role,
             intrinsic_const,
+            numeric_unary,
             overridden_declarations,
             suspend,
             inline,
@@ -1608,6 +1643,7 @@ impl BodyFirChecker<'_> {
                     .into_boxed_slice(),
                 semantic_role,
                 intrinsic_const,
+                numeric_unary,
                 overridden_declarations: overridden_declarations.into(),
                 suspend,
                 inline,
@@ -2038,6 +2074,7 @@ impl BodyFirChecker<'_> {
         let operation = if super::string_plus::is_string_plus_member(&selected.member) {
             Some(FirIntrinsic::StringPlus {
                 operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+                inline_dependency: None,
             })
         } else {
             match primitive_operation {
@@ -2045,14 +2082,18 @@ impl BodyFirChecker<'_> {
                     Some(FirIntrinsic::StringGet)
                 }
                 Some(crate::libraries::CompilerIntrinsic::NullableAnyToString) => {
-                    Some(FirIntrinsic::NullableAnyToString)
+                    Some(FirIntrinsic::NullableAnyToString {
+                        inline_dependency: None,
+                    })
                 }
                 _ => None,
             }
         };
         if let Some(operation) = operation {
-            let expected_arguments =
-                usize::from(!matches!(operation, FirIntrinsic::NullableAnyToString));
+            let expected_arguments = usize::from(!matches!(
+                operation,
+                FirIntrinsic::NullableAnyToString { .. }
+            ));
             if arguments.len() != expected_arguments {
                 return Err(self.failure(
                     self.file.expr_span(expression),
@@ -2354,6 +2395,9 @@ impl BodyFirChecker<'_> {
                 overridden_results: &selected.member.overridden_results,
                 semantic_role: selected.member.semantic_role,
                 intrinsic_const: targets::is_intrinsic_const(&selected.member.annotations),
+                numeric_unary: crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                    &selected.member,
+                ),
                 overridden_declarations: &selected.member.overridden_declarations,
                 suspend: selected.member.suspend(),
                 inline: selected.member.inline,

@@ -9,12 +9,12 @@ use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_libraries::JvmLibraries;
 use krusty::symbol_source::SymbolSource;
 use krusty::types::Ty;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[test]
 fn classpath_class_companion_object_is_detected() {
     let stdlib = common::stdlib_jar();
-    let cp = Rc::new(Classpath::new(vec![stdlib]));
+    let cp = Arc::new(Classpath::new(vec![stdlib]));
     let libs = JvmLibraries::new(cp).expect("JVM provider initialization");
 
     // `kotlin.random.Random` has a companion object `Default` — a `public static final

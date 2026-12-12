@@ -36,7 +36,7 @@ impl InnerClasses {
         ir: &IrFile,
         override_results: &crate::override_results::OverrideResults,
         facade: &str,
-        lambda_modes: crate::ir_emit::LambdaModes,
+        lambda_modes: crate::ir_emit::LambdaClassLookup<'_>,
     ) -> Self {
         let declared: HashMap<TypeName, &IrClass> = ir
             .classes
@@ -132,11 +132,11 @@ impl InnerClasses {
             // A callable reference class is anonymous too, and synthetic; it is public in an inline
             // function's scope, whose callers construct it from elsewhere.
             if class.func_ref.is_some() || class.prop_ref.is_some() {
-                let public = if crate::ir_emit::enclosure::in_inline_function_scope(ir, class) {
-                    0x0001
-                } else {
-                    0
-                };
+                let public = u16::from(crate::ir_emit::inline_class_is_public(
+                    ir,
+                    class.enclosure,
+                    crate::ir_emit::enclosure::in_inline_function_scope(ir, class),
+                ));
                 specs.push(InnerClassSpec {
                     inner: identity.render(),
                     outer: None,
@@ -206,24 +206,55 @@ impl InnerClasses {
                     let class_id =
                         u32::try_from(class_id).expect("too many classes for a class id");
                     let public = u16::from(
-                        (suspend_lambda && suspend_lambda_is_public(ir, class))
+                        (suspend_lambda
+                            && crate::ir_emit::inline_class_is_public(
+                                ir,
+                                class.enclosure,
+                                suspend_lambda_has_public_constructor(ir, class),
+                            ))
                             || published_inline_lambda(ir, class)
                             || crate::suspend_inline_functions::constructed_by_method_copy(
                                 ir, class_id,
                             ),
                     );
-                    0x0008 | 0x0010 | public
+                    // A class kotlinc writes for a callable reference is synthetic, wherever it
+                    // is also the implementation of a functional interface.
+                    let reference = if class
+                        .lambda
+                        .as_ref()
+                        .is_some_and(|lambda| lambda.sam_reference)
+                    {
+                        0x1000
+                    } else {
+                        0
+                    };
+                    reference | 0x0008 | 0x0010 | public
                 } else {
                     class_access(ir, class)
                 },
             });
         }
 
-        let paths = ir
+        let mut paths = ir
             .declaration_paths
             .iter()
             .map(|(class, path)| (class.render(), path.clone()))
             .collect::<HashMap<_, _>>();
+        // kotlinc sorts a SAM wrapper under the file class that declares it, as the member
+        // `File.sam$Interface$0`, so it follows the lambdas of that file's functions.
+        let facade_name = type_name(facade);
+        for class in ir
+            .classes
+            .iter()
+            .filter(|class| class.sam_wrapper.is_some())
+        {
+            let Some(member) = class.fq_name_id().nested_segment_within(facade_name) else {
+                continue;
+            };
+            paths
+                .entry(class.fq_name())
+                .or_insert_with(|| format!("{}.{member}", facade.replace('/', ".")));
+        }
         // kotlinc's `ClassCodegen` generates a class declared in executable code from the class
         // whose code declares it, and lists it there: the class its `EnclosingMethod` names.
         let declaring = ir
@@ -289,7 +320,7 @@ impl InnerClasses {
 fn copied_inline_capture_holders(
     ir: &IrFile,
     facade: &str,
-    lambda_modes: crate::ir_emit::LambdaModes,
+    lambda_modes: crate::ir_emit::LambdaClassLookup<'_>,
 ) -> HashMap<String, HashSet<String>> {
     let mut omitted = HashMap::<String, HashSet<String>>::default();
     for class in &ir.classes {
@@ -357,7 +388,7 @@ fn independent_capture_holders(
     ir: &IrFile,
     override_results: &crate::override_results::OverrideResults,
     facade: &str,
-    lambda_modes: crate::ir_emit::LambdaModes,
+    lambda_modes: crate::ir_emit::LambdaClassLookup<'_>,
 ) -> HashMap<String, HashSet<String>> {
     let mut introduced = HashMap::<String, HashSet<String>>::default();
     for class in &ir.classes {
@@ -567,9 +598,8 @@ fn is_suspend_lambda_class(class: &IrClass) -> bool {
     .any(|superclass| class.superclass.matches(superclass))
 }
 
-/// A suspend lambda class is public when its body can be copied into another package: it is a
-/// specialized call-site copy, or its enclosure chain reaches an inline declaration.
-pub(crate) fn suspend_lambda_is_public(ir: &IrFile, class: &IrClass) -> bool {
+/// An inline or specialized suspend lambda has a public constructor for callers in other packages.
+pub(crate) fn suspend_lambda_has_public_constructor(ir: &IrFile, class: &IrClass) -> bool {
     class
         .methods
         .iter()
@@ -580,14 +610,15 @@ pub(crate) fn suspend_lambda_is_public(ir: &IrFile, class: &IrClass) -> bool {
 /// A retained or regenerated lambda class exposed by an inline declaration. kotlinc publishes it
 /// (`ACC_PUBLIC`) because an inline caller in another package constructs it.
 fn published_inline_lambda(ir: &IrFile, class: &IrClass) -> bool {
-    class
+    let inline_reachable = class
         .lambda
         .as_ref()
         .is_some_and(|lambda| lambda.public_inline)
         || class
             .methods
             .iter()
-            .any(|method| ir.runtime_reified_lambda_implementations.contains(method))
+            .any(|method| ir.runtime_reified_lambda_implementations.contains(method));
+    crate::ir_emit::inline_class_is_public(ir, class.enclosure, inline_reachable)
 }
 
 /// Specialized lambdas regenerated into a caller. The caller's `new` does not add an
@@ -869,6 +900,7 @@ mod tests {
             lambda_origin: None,
             sam: None,
             sam_reference: false,
+            function_delegate: None,
         });
         ir.add_class(closure);
         implementation
@@ -880,7 +912,11 @@ mod tests {
         realized_specialized_lambda(&mut ir, None);
 
         assert_eq!(
-            copied_inline_capture_holders(&ir, "sample/FacadeKt", LambdaModes::default(),),
+            copied_inline_capture_holders(
+                &ir,
+                "sample/FacadeKt",
+                crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
+            ),
             HashMap::from_iter([
                 (
                     "sample/FacadeKt".to_string(),
@@ -912,6 +948,7 @@ mod tests {
                 label: None,
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -928,10 +965,10 @@ mod tests {
         });
         ir.functions[caller as usize].body = Some(own_holder);
         realized_specialized_lambda(&mut ir, Some(IrEnclosure::Lambda(caller)));
-        let modes = LambdaModes {
+        let modes = crate::ir_emit::LambdaClassLookup::Lowering(LambdaModes {
             lambdas: LambdaMode::Class,
             sam_conversions: LambdaMode::Indy,
-        };
+        });
         let copied = HashMap::from_iter([
             (
                 "sample/FacadeKt$box$1".to_string(),
@@ -977,7 +1014,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "sample/ConsumerKt",
-            LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         )
         .is_empty());
     }
@@ -1017,7 +1054,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "sample/FacadeKt",
-            crate::ir_emit::LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         );
         assert_eq!(
             prepared.specs,
@@ -1070,7 +1107,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "table/ownership/FacadeKt",
-            crate::ir_emit::LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         );
         assert_eq!(
             prepared.specs,
@@ -1121,7 +1158,7 @@ mod tests {
                 &ir,
                 &crate::override_results::OverrideResults::default(),
                 "sample/FacadeKt",
-                crate::ir_emit::LambdaModes::default(),
+                crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
             )
             .specs,
             [
@@ -1155,7 +1192,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "sample/FacadeKt",
-            crate::ir_emit::LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         );
     }
 }

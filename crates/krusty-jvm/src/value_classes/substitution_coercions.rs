@@ -132,7 +132,11 @@ fn expression_use_counts(ir: &IrFile) -> HashMap<ExprId, usize> {
         }
     }
     // Default expressions are separate entry roots rather than structural bodies.
-    for info in ir.fn_params.values() {
+    for info in ir
+        .function_facts
+        .iter()
+        .filter_map(|(_, facts)| facts.params.as_ref())
+    {
         for root in info.defaults.iter().flatten().flatten() {
             *uses.entry(*root).or_default() += 1;
         }

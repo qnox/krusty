@@ -940,14 +940,16 @@ impl NameTree {
     }
 
     fn path_eq(&self, id: NameId, path: &str) -> bool {
-        let mut matched = 0usize;
-        for b in self.path_bytes(id) {
-            if matched == path.len() || path.as_bytes()[matched] != b {
-                return false;
-            }
-            matched += 1;
-        }
-        matched == path.len()
+        // The name tree already links leaf to root. Compare in that direction so the
+        // package check never collects its segments.
+        let leaf = (id != Self::ROOT).then(|| self.node(id));
+        let reversed = std::iter::successors(leaf, |node| {
+            let parent = node.parent.filter(|parent| *parent != Self::ROOT)?;
+            Some(self.node(parent))
+        })
+        .flat_map(|node| node.segment.bytes().rev().chain(std::iter::once(node.sep)))
+        .filter(|byte| *byte != 0);
+        reversed.eq(path.bytes().rev())
     }
 
     fn path_len_and_nested_start(&self, id: NameId) -> (usize, usize) {
@@ -982,6 +984,19 @@ impl NameTree {
 mod tests {
     use super::{NameTree, NO_NESTED_OWNER};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn package_matching_compares_the_entire_qualified_path() {
+        let names = NameTree::default();
+        let qualified = names.insert("example/δ/Outer.Inner");
+        assert!(names.package_matches(qualified, "example/δ"));
+        assert!(!names.package_matches(qualified, "δ"));
+        assert!(!names.package_matches(qualified, "other/example/δ"));
+        assert!(!names.package_matches(qualified, "example/δ/"));
+        assert!(!names.package_matches(qualified, "example/δ/Outer.Inner"));
+        assert!(!names.package_matches(qualified, ""));
+        assert!(names.package_matches(names.insert("Outer.Inner"), ""));
+    }
 
     #[test]
     fn reclaim_drops_superseded_child_tables() {

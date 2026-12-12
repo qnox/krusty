@@ -81,6 +81,10 @@ impl Reachable {
         self.use_site_annotation_arguments(file, file.statement_annotations.get(&statement));
         match file.stmt(statement) {
             Stmt::LocalFun(function) => self.function(file, function),
+            Stmt::LocalTypeAlias(alias) => self.roots(
+                file,
+                type_alias_annotation_arguments(std::slice::from_ref(alias)),
+            ),
             Stmt::LocalClass(_) => {
                 if let Some(&declaration) = file.local_class_decls.get(&statement) {
                     self.declaration(file, declaration);
@@ -377,6 +381,10 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
             }
         }
     }
+    retained.roots(
+        file,
+        type_alias_annotation_arguments(&file.type_alias_decls),
+    );
     // File, declaration-type-parameter, type-use, and initializer annotations are header syntax. Inline
     // checking may still consult their suppression/contract arguments, and stable type-use
     // annotation publication folds the type-use ones, so retain these bounded roots as well.
@@ -451,11 +459,22 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
 }
 
 pub(super) fn has_declaration_annotation_arguments(file: &File) -> bool {
-    file.decl_arena.iter().any(|declaration| {
-        declaration_annotation_arguments(declaration)
-            .next()
-            .is_some()
-    })
+    type_alias_annotation_arguments(&file.type_alias_decls)
+        .chain(
+            file.decl_arena
+                .iter()
+                .flat_map(declaration_annotation_arguments),
+        )
+        .next()
+        .is_some()
+}
+
+fn type_alias_annotation_arguments(
+    aliases: &[crate::ast::TypeAliasDecl],
+) -> impl Iterator<Item = ExprId> + '_ {
+    aliases
+        .iter()
+        .flat_map(|alias| alias.annotation_args.iter().flatten().copied())
 }
 
 /// The arguments of the annotations written on a declaration and on the members a classifier
@@ -473,9 +492,14 @@ fn declaration_annotation_arguments(declaration: &Decl) -> impl Iterator<Item = 
         Decl::Property(property) => (&[], std::slice::from_ref(property), None, None),
         Decl::Class(class) => (&class.methods, &class.body_props, Some(class), Some(class)),
     };
-    let classifier = classifier
-        .into_iter()
-        .flat_map(|class| class.annotation_args.iter().flatten().copied());
+    let classifier = classifier.into_iter().flat_map(|class| {
+        class
+            .annotation_args
+            .iter()
+            .flatten()
+            .copied()
+            .chain(type_alias_annotation_arguments(&class.type_aliases))
+    });
     let entries = constructors.into_iter().flat_map(|class| {
         class
             .enum_entries
@@ -519,7 +543,7 @@ fn declaration_annotation_arguments(declaration: &Decl) -> impl Iterator<Item = 
         .chain(constructors)
 }
 
-/// The arguments of a property's own annotations and of those written on its accessors.
+/// The arguments of the property's, accessors' and setter parameter's annotations.
 fn property_annotation_arguments(property: &PropDecl) -> impl Iterator<Item = ExprId> + '_ {
     property.annotation_args.iter().flatten().copied().chain(
         property
@@ -529,7 +553,7 @@ fn property_annotation_arguments(property: &PropDecl) -> impl Iterator<Item = Ex
                 property
                     .setter
                     .iter()
-                    .flat_map(|setter| &setter.annotations),
+                    .flat_map(|setter| setter.annotations.iter().chain(&setter.param_annotations)),
             )
             .flat_map(|annotation| annotation.arguments.iter().copied()),
     )
@@ -627,7 +651,16 @@ fn remap_property(property: &mut PropDecl, expressions: &HashMap<ExprId, ExprId>
     }
 }
 
+fn remap_type_alias(alias: &mut crate::ast::TypeAliasDecl, expressions: &HashMap<ExprId, ExprId>) {
+    for argument in alias.annotation_args.iter_mut().flatten() {
+        *argument = mapped_expr(expressions, *argument);
+    }
+}
+
 fn remap_class(class: &mut ClassDecl, expressions: &HashMap<ExprId, ExprId>) {
+    for alias in &mut class.type_aliases {
+        remap_type_alias(alias, expressions);
+    }
     for arguments in &mut class.annotation_args {
         for argument in arguments {
             *argument = mapped_expr(expressions, *argument);
@@ -704,6 +737,9 @@ fn remap_class(class: &mut ClassDecl, expressions: &HashMap<ExprId, ExprId>) {
 }
 
 fn remap_declarations(file: &mut File, expressions: &HashMap<ExprId, ExprId>) {
+    for alias in &mut file.type_alias_decls {
+        remap_type_alias(alias, expressions);
+    }
     for declaration in &mut file.decl_arena {
         match declaration {
             Decl::Fun(function) => remap_function(function, expressions),
@@ -868,7 +904,7 @@ fn remap_expression(
             }
             mapped_expr_opt(expressions, finally);
         }
-        Expr::When { subject, arms } => {
+        Expr::When { subject, arms, .. } => {
             mapped_expr_opt(expressions, subject);
             for arm in arms {
                 for condition in &mut arm.conditions {
@@ -891,11 +927,8 @@ fn remap_expression(
 fn remap_statement(statement: &mut Stmt, expressions: &HashMap<ExprId, ExprId>) {
     let map = |expression| mapped_expr(expressions, expression);
     match statement {
-        Stmt::Break(_)
-        | Stmt::Continue(_)
-        | Stmt::IncDec { .. }
-        | Stmt::LocalLateinit { .. }
-        | Stmt::LocalTypeAlias(_) => {}
+        Stmt::Break(_) | Stmt::Continue(_) | Stmt::IncDec { .. } | Stmt::LocalLateinit { .. } => {}
+        Stmt::LocalTypeAlias(alias) => remap_type_alias(alias, expressions),
         Stmt::Local { init, .. }
         | Stmt::Destructure { init, .. }
         | Stmt::Assign { value: init, .. }
@@ -1343,6 +1376,43 @@ mod tests {
                 .all(|delegation| (delegation.value.0 as usize) < file.expr_arena.len()),
             "interface-delegation values must be retained",
         );
+    }
+
+    #[test]
+    fn declaration_fragment_retains_the_setter_parameter_annotation_argument() {
+        let source = r#"
+annotation class Label(val value: String)
+@setparam:Label("property site")
+var subject: Int = 0
+    @Label("setter site")
+    set(@Label("value parameter") value) { field = value }
+"#;
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+
+        compact(&mut file);
+
+        let Decl::Property(property) = file.decl(file.decls[1]) else {
+            panic!("expected annotated property");
+        };
+        let setter = property.setter.as_ref().unwrap();
+        let expressions = [
+            property.annotation_args[0][0],
+            setter.annotations[0].arguments[0],
+            setter.param_annotations[0].arguments[0],
+        ];
+        for (expression, expected) in
+            expressions
+                .into_iter()
+                .zip(["property site", "setter site", "value parameter"])
+        {
+            assert_eq!(
+                file.const_string_value(expression).unwrap().to_lossy(),
+                expected
+            );
+        }
     }
 
     #[test]

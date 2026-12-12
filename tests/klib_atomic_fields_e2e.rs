@@ -22,58 +22,71 @@ import kotlin.concurrent.atomics.*
 
 fun ints(a: AtomicInt): Int {
     a.store(1)
-    a.exchange(2)
-    a.compareAndSet(2, 3)
-    a.compareAndExchange(3, 4)
-    a.fetchAndAdd(5)
+    if (a.exchange(2) != 1) return -1
+    if (!a.compareAndSet(2, 3)) return -1
+    if (a.compareAndExchange(3, 4) != 3) return -1
+    if (a.fetchAndAdd(5) != 4) return -1
     if (a.toString() != a.load().toString()) return -1
     return a.load()
 }
 
 fun longs(a: AtomicLong): Long {
     a.store(1L)
-    a.exchange(2L)
-    a.compareAndSet(2L, 3L)
-    a.compareAndExchange(3L, 4L)
-    a.fetchAndAdd(5L)
+    if (a.exchange(2L) != 1L) return -1L
+    if (!a.compareAndSet(2L, 3L)) return -1L
+    if (a.compareAndExchange(3L, 4L) != 3L) return -1L
+    if (a.fetchAndAdd(5L) != 4L) return -1L
     return a.load()
 }
 
 fun booleans(a: AtomicBoolean): Boolean {
     a.store(true)
-    a.exchange(false)
-    a.compareAndSet(false, true)
-    a.compareAndExchange(true, false)
+    if (!a.exchange(false)) return true
+    if (!a.compareAndSet(false, true)) return true
+    if (!a.compareAndExchange(true, false)) return true
     return a.load()
 }
 
 fun references(a: AtomicReference<String>): String {
     a.store(\"y\")
-    a.exchange(\"z\")
-    a.compareAndSet(\"z\", \"w\")
-    a.compareAndExchange(\"w\", \"v\")
+    if (a.exchange(\"z\") != \"y\") return \"exchange\"
+    if (!a.compareAndSet(\"z\", \"w\")) return \"compareAndSet\"
+    if (a.compareAndExchange(\"w\", \"v\") != \"w\") return \"compareAndExchange\"
     if (a.toString() != a.load()) return \"toString\"
     return a.load()
 }
 
 fun box(): String {
-    references(AtomicReference(\"x\"))
-    ints(AtomicInt(0))
-    longs(AtomicLong(0L))
-    booleans(AtomicBoolean(false))
+    if (references(AtomicReference(\"x\")) != \"v\") return \"references\"
+    if (ints(AtomicInt(0)) != 9) return \"ints\"
+    if (longs(AtomicLong(0L)) != 9L) return \"longs\"
+    if (booleans(AtomicBoolean(false))) return \"booleans\"
     return \"OK\"
 }
 ";
 
 /// Every atomic field operation the dependency support units lower, as
 /// `(class, field, operation)` in the order the units hold them.
-struct AtomicFieldProbe {
+pub(crate) struct AtomicFieldProbe {
     native: krusty_native::CraneliftBackend,
-    seen: std::cell::RefCell<Vec<(String, String, String)>>,
+    pub(crate) seen: std::sync::Mutex<Vec<(String, String, String)>>,
     /// Each unit function with a dispatch receiver, as `(class, function, a method of its class)`.
-    members: std::cell::RefCell<Vec<(String, String, bool)>>,
+    members: std::sync::Mutex<Vec<(String, String, bool)>>,
     /// Every atomic array element operation, as `(array class, operation)`.
-    elements: std::cell::RefCell<Vec<(String, String)>>,
+    elements: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+impl AtomicFieldProbe {
+    /// A probe that lowers as the Native backend for `target` does and emits nothing.
+    pub(crate) fn new(target: krusty_native::NativeTarget) -> Self {
+        Self {
+            native: krusty_native::CraneliftBackend::new(target)
+                .with_entry(krusty_native::Entry::Box),
+            seen: std::sync::Mutex::default(),
+            members: std::sync::Mutex::default(),
+            elements: std::sync::Mutex::default(),
+        }
+    }
 }
 
 impl Backend for AtomicFieldProbe {
@@ -139,7 +152,7 @@ impl Backend for AtomicFieldProbe {
                     continue;
                 };
                 let id = krusty::ir::FunId::try_from(id).expect("a function id fits");
-                self.members.borrow_mut().push((
+                self.members.lock().unwrap().push((
                     owner.render().replace('/', "."),
                     function.name.clone(),
                     file.ir.classes[class as usize].methods.contains(&id),
@@ -163,14 +176,14 @@ impl Backend for AtomicFieldProbe {
                     .obj_internal()
                     .expect("an atomic array element access names an array class");
                 self.elements
-                    .borrow_mut()
+                    .lock()
+                    .unwrap()
                     .push((class.render().replace('/', "."), format!("{operation:?}")));
                 continue;
             }
             let IrCheckedOperation::AtomicField {
                 operation,
-                class,
-                index,
+                storage: krusty::ir::IrAtomicFieldStorage::Instance { class, index, .. },
                 ..
             } = &**checked
             else {
@@ -178,7 +191,7 @@ impl Backend for AtomicFieldProbe {
             };
             assert_eq!(file.kind, CheckedIrUnitKind::DependencySupport);
             let class = &file.ir.classes[*class as usize];
-            self.seen.borrow_mut().push((
+            self.seen.lock().unwrap().push((
                 class.fq_name.render().replace('/', "."),
                 class.fields[*index as usize].name.clone(),
                 format!("{operation:?}"),
@@ -221,12 +234,7 @@ fn lowered(consumer: &str) -> Option<AtomicFieldProbe> {
         ),
         &mut diags,
     );
-    let probe = AtomicFieldProbe {
-        native: krusty_native::CraneliftBackend::new(target).with_entry(krusty_native::Entry::Box),
-        seen: std::cell::RefCell::default(),
-        members: std::cell::RefCell::default(),
-        elements: std::cell::RefCell::default(),
-    };
+    let probe = AtomicFieldProbe::new(target);
     krusty::compiler::emit_analyzed(analysis, &["Consumer".to_owned()], &probe, &mut diags);
     assert_eq!(
         diags
@@ -277,10 +285,10 @@ fn native_atomic_members_lower_to_one_atomic_operation_on_their_field() {
             expected.push(field(class, operation));
         }
     }
-    assert_eq!(probe.seen.into_inner(), expected);
+    assert_eq!(probe.seen.into_inner().unwrap(), expected);
     // `toString` reads the field through its private getter, which no class table numbers. It
     // is still a method of its class, which a call of it runs directly.
-    let members = probe.members.into_inner();
+    let members = probe.members.into_inner().unwrap();
     let strays = members
         .iter()
         .filter(|(_, _, belongs)| !belongs)
@@ -300,34 +308,34 @@ import kotlin.concurrent.atomics.*
 
 fun ints(a: AtomicIntArray): Int {
     a.storeAt(0, 1)
-    a.exchangeAt(0, 2)
-    a.compareAndSetAt(0, 2, 3)
-    a.compareAndExchangeAt(0, 3, 4)
-    a.fetchAndAddAt(0, 5)
+    if (a.exchangeAt(0, 2) != 1) return -1
+    if (!a.compareAndSetAt(0, 2, 3)) return -1
+    if (a.compareAndExchangeAt(0, 3, 4) != 3) return -1
+    if (a.fetchAndAddAt(0, 5) != 4) return -1
     return a.loadAt(0) + a.size
 }
 
 fun longs(a: AtomicLongArray): Long {
     a.storeAt(0, 1L)
-    a.exchangeAt(0, 2L)
-    a.compareAndSetAt(0, 2L, 3L)
-    a.compareAndExchangeAt(0, 3L, 4L)
-    a.fetchAndAddAt(0, 5L)
+    if (a.exchangeAt(0, 2L) != 1L) return -1L
+    if (!a.compareAndSetAt(0, 2L, 3L)) return -1L
+    if (a.compareAndExchangeAt(0, 3L, 4L) != 3L) return -1L
+    if (a.fetchAndAddAt(0, 5L) != 4L) return -1L
     return a.loadAt(0)
 }
 
 fun references(a: AtomicArray<String>): String {
     a.storeAt(0, \"y\")
-    a.exchangeAt(0, \"z\")
-    a.compareAndSetAt(0, \"z\", \"w\")
-    a.compareAndExchangeAt(0, \"w\", \"v\")
+    if (a.exchangeAt(0, \"z\") != \"y\") return \"exchangeAt\"
+    if (!a.compareAndSetAt(0, \"z\", \"w\")) return \"compareAndSetAt\"
+    if (a.compareAndExchangeAt(0, \"w\", \"v\") != \"w\") return \"compareAndExchangeAt\"
     return a.loadAt(0)
 }
 
 fun box(): String {
-    ints(AtomicIntArray(intArrayOf(0)))
-    longs(AtomicLongArray(1))
-    references(AtomicArray(arrayOf(\"x\")))
+    if (ints(AtomicIntArray(intArrayOf(0))) != 10) return \"ints\"
+    if (longs(AtomicLongArray(1)) != 9L) return \"longs\"
+    if (references(AtomicArray(arrayOf(\"x\"))) != \"v\") return \"references\"
     return \"OK\"
 }
 ";
@@ -338,7 +346,7 @@ fn native_atomic_array_members_lower_to_one_atomic_operation_on_an_element() {
         return;
     };
     assert_eq!(
-        probe.seen.into_inner(),
+        probe.seen.into_inner().unwrap(),
         Vec::<(String, String, String)>::new()
     );
     // `toString` loads each element as `loadAt` does; `AtomicArray<T>` has no addition.
@@ -356,5 +364,5 @@ fn native_atomic_array_members_lower_to_one_atomic_operation_on_an_element() {
             expected.push((array.to_owned(), (*operation).to_owned()));
         }
     }
-    assert_eq!(probe.elements.into_inner(), expected);
+    assert_eq!(probe.elements.into_inner().unwrap(), expected);
 }

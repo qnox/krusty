@@ -56,6 +56,65 @@ pub(crate) struct BuiltinPropertyDeclaration<'a> {
     pub mutable: bool,
 }
 
+/// The constant operation of a selected intrinsic Kotlin property.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntrinsicPropertyOperation {
+    StringLength,
+    EnumName,
+    CallableReferenceName,
+}
+
+pub(crate) fn builtin_property_operation(
+    declaration: &BuiltinMemberDeclaration<'_>,
+) -> Option<IntrinsicPropertyOperation> {
+    if !declaration.is_property
+        || !declaration.params.is_empty()
+        || declaration.is_operator
+        || declaration.is_infix
+    {
+        return None;
+    }
+    use crate::types::wk;
+    match (declaration.name, declaration.ret) {
+        ("length", Ty::Int) if declaration.owner == wk::string() => {
+            Some(IntrinsicPropertyOperation::StringLength)
+        }
+        ("name", Ty::String) if declaration.owner == wk::kotlin_enum() => {
+            Some(IntrinsicPropertyOperation::EnumName)
+        }
+        ("name", Ty::String)
+            if declaration.owner == crate::types::type_name("kotlin/reflect/KCallable") =>
+        {
+            Some(IntrinsicPropertyOperation::CallableReferenceName)
+        }
+        _ => None,
+    }
+}
+
+/// `KProperty{n}` and `KMutableProperty{n}` identities by arity, interned once.
+fn reflect_property_owners() -> &'static [(TypeName, u8, TypeName); 3] {
+    static OWNERS: std::sync::OnceLock<[(TypeName, u8, TypeName); 3]> = std::sync::OnceLock::new();
+    OWNERS.get_or_init(|| {
+        [
+            (
+                crate::types::type_name("kotlin/reflect/KProperty0"),
+                0,
+                crate::types::type_name("kotlin/reflect/KMutableProperty0"),
+            ),
+            (
+                crate::types::type_name("kotlin/reflect/KProperty1"),
+                1,
+                crate::types::type_name("kotlin/reflect/KMutableProperty1"),
+            ),
+            (
+                crate::types::type_name("kotlin/reflect/KProperty2"),
+                2,
+                crate::types::type_name("kotlin/reflect/KMutableProperty2"),
+            ),
+        ]
+    })
+}
+
 /// Backend-relevant language role of one exact builtin declaration.
 ///
 /// Providers call this only after decoding the declaration's qualified owner and complete source
@@ -65,35 +124,25 @@ pub(crate) fn semantic_call_role(
     declaration: BuiltinMemberDeclaration<'_>,
 ) -> Option<SemanticCallRole> {
     if declaration.is_property {
-        if declaration.owner == crate::types::type_name("kotlin/reflect/KCallable")
-            && declaration.name == "name"
-            && declaration.params.is_empty()
-            && declaration.ret == Ty::String
-            && !declaration.is_operator
-            && !declaration.is_infix
-        {
-            return Some(SemanticCallRole::KotlinCallableReferenceName);
-        }
-        let plain =
-            declaration.params.is_empty() && !declaration.is_operator && !declaration.is_infix;
-        if plain
-            && declaration.owner == crate::types::wk::string()
-            && declaration.name == "length"
-            && declaration.ret == Ty::Int
-        {
-            return Some(SemanticCallRole::KotlinStringLength);
-        }
-        if plain
-            && declaration.owner == crate::types::wk::kotlin_enum()
-            && declaration.name == "name"
-            && declaration.ret == Ty::String
-        {
-            return Some(SemanticCallRole::KotlinEnumName);
-        }
-        return None;
+        return Some(match builtin_property_operation(&declaration)? {
+            IntrinsicPropertyOperation::StringLength => SemanticCallRole::KotlinStringLength,
+            IntrinsicPropertyOperation::EnumName => SemanticCallRole::KotlinEnumName,
+            IntrinsicPropertyOperation::CallableReferenceName => {
+                SemanticCallRole::KotlinCallableReferenceName
+            }
+        });
     }
     if super::builtin_member_realization::string_compare_intrinsic(&declaration).is_some() {
         return Some(SemanticCallRole::KotlinStringCompareTo);
+    }
+    if declaration.name == "compareTo"
+        && declaration.is_operator
+        && !declaration.is_infix
+        && declaration.ret == Ty::Int
+        && crate::types::builtin_semantic(declaration.owner)
+            .is_some_and(|ty| ty.is_unsigned() && declaration.params == [ty])
+    {
+        return Some(SemanticCallRole::KotlinUnsignedCompareTo);
     }
     if let Some(operation) =
         crate::libraries::intrinsic_const_numeric::member_operation(&declaration)
@@ -115,15 +164,9 @@ pub(crate) fn semantic_call_role(
             _ => None,
         };
     }
-    let property_arity = [
-        ("kotlin/reflect/KProperty0", 0),
-        ("kotlin/reflect/KProperty1", 1),
-        ("kotlin/reflect/KProperty2", 2),
-    ]
-    .into_iter()
-    .find_map(|(owner, arity)| {
-        (declaration.owner == crate::types::type_name(owner)).then_some(arity)
-    });
+    let property_arity = reflect_property_owners()
+        .iter()
+        .find_map(|(owner, arity, _)| (declaration.owner == *owner).then_some(*arity));
     if let Some(arity) = property_arity {
         let signature_matches = declaration.params.len() == arity as usize
             && declaration
@@ -140,15 +183,9 @@ pub(crate) fn semantic_call_role(
         }
     }
 
-    let mutable_property_arity = [
-        ("kotlin/reflect/KMutableProperty0", 0),
-        ("kotlin/reflect/KMutableProperty1", 1),
-        ("kotlin/reflect/KMutableProperty2", 2),
-    ]
-    .into_iter()
-    .find_map(|(owner, arity)| {
-        (declaration.owner == crate::types::type_name(owner)).then_some(arity)
-    });
+    let mutable_property_arity = reflect_property_owners()
+        .iter()
+        .find_map(|(_, arity, owner)| (declaration.owner == *owner).then_some(*arity));
     if let Some(arity) = mutable_property_arity {
         let signature_matches = declaration.params.len() == arity as usize + 1
             && declaration
@@ -235,6 +272,24 @@ mod tests {
                 "a different owner or signature does not declare string comparison"
             );
         }
+
+        for ty in [Ty::UByte, Ty::UShort, Ty::UInt, Ty::ULong] {
+            let parameters = [ty];
+            let mut comparison = declaration(
+                ty.kotlin_class_internal().expect("an unsigned classifier"),
+                "compareTo",
+                &parameters,
+                Ty::Int,
+            );
+            comparison.is_operator = true;
+            assert_eq!(
+                semantic_call_role(comparison),
+                Some(SemanticCallRole::KotlinUnsignedCompareTo)
+            );
+        }
+        let mut mixed = declaration(crate::types::wk::ulong(), "compareTo", &[Ty::UInt], Ty::Int);
+        mixed.is_operator = true;
+        assert_eq!(semantic_call_role(mixed), None);
 
         let parameter = Ty::ty_param("T", Ty::obj_name(any));
         let parameters = [parameter];

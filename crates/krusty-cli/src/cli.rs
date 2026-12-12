@@ -5,7 +5,7 @@
 //! compile successfully into something other than what it asks kotlinc for.
 
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::features::CompilationTarget;
 use krusty::jvm::classpath::Classpath;
@@ -15,7 +15,7 @@ use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
 use krusty::plugins::cli::PluginConfig;
 pub use krusty::plugins::command_line::PluginResolution;
-use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes, StringConcatMode};
+use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes, StringConcatMode, WhenExpressionMode};
 use krusty_jvm::JvmBackend;
 
 use crate::kotlinc_arguments::{self, Catalog, Disposition, Lifecycle, Origin, ValueKind};
@@ -88,6 +88,9 @@ pub struct Options {
     pub classpath: Vec<PathBuf>,
     /// Classpath entries whose Kotlin `internal` declarations are visible to this module.
     pub friend_paths: Vec<PathBuf>,
+    /// Friend paths for sources checked in a separate common fragment. An empty scope must
+    /// still be recorded so it does not inherit the platform fragment's friends.
+    pub source_friend_paths: std::collections::HashMap<String, Vec<PathBuf>>,
     /// Batch-compilable Kotlin and Java source inputs (directories already expanded). Java files
     /// contribute source headers to Kotlin analysis; their executable bodies remain javac's work.
     pub sources: Vec<String>,
@@ -119,13 +122,15 @@ pub struct Options {
     /// kotlinc's configuration errors (a feature that cannot be disabled), in its words. They are
     /// reported before the configuration warnings and fail the invocation.
     pub configuration_errors: Vec<String>,
+    /// A declared language or API level the reference rejects after configuration diagnostics.
+    pub retired_version_error: Option<String>,
     /// kotlinc's `info:` lines about the libraries a common fragment is compiled against, in its
     /// words.
     pub fragment_library_notes: Vec<String>,
     /// The libraries a native compilation's common fragments name with `-Xfragment-dependency` and
     /// `-Xfragment-friend-dependency` when it compiles one session per fragment
     /// (`-Xseparate-kmp-compilation` and `-Xmulti-platform`), as written; read only by
-    /// [`parse_native`], since a JVM compilation loads them as [`Self::classpath`].
+    /// [`parse_native`]. The JVM compiler selects fragment roots from its existing classpath.
     pub separate_fragment_libraries: Vec<PathBuf>,
     /// Named CLI warnings and their configured severity. These are evaluated before compilation;
     /// an `error` level fails the invocation and `disabled` removes the diagnostic entirely.
@@ -181,6 +186,10 @@ pub struct Options {
     /// derives the JVM target from it. A release other than the selected JDK's own is read from
     /// that release's signatures in the JDK's `lib/ct.sym` (see [`Options::compilation_inputs`]).
     pub jdk_release: Option<u16>,
+    /// `-Xbackend-threads=<n>`: how many threads the compilation spends on a module's files once
+    /// their signatures are final. `None` is one per core the process may use, which is also what
+    /// kotlinc's `0` asks for. The classes and diagnostics are the same for any number.
+    pub worker_threads: Option<std::num::NonZeroUsize>,
     /// The compiler-plugin switches (`-Xplugin`, `-P`, `-Xcompiler-plugin`), resolved against krusty's
     /// extension registry by [`Options::resolve_plugins`].
     pub plugins: PluginConfig,
@@ -208,6 +217,7 @@ pub struct Options {
     pub assertions: Option<String>,
     /// `-Xstring-concat`: how a string concatenation is built.
     pub string_concat: StringConcatMode,
+    pub when_expressions: WhenExpressionMode,
     /// `-Xuse-inline-scopes-numbers` (kotlinc's `USE_INLINE_SCOPES_NUMBERS` configuration): name
     /// inlined locals by their inline scope's number instead of `$iv` suffixes.
     pub inline_scopes_numbers: bool,
@@ -232,6 +242,7 @@ impl Default for Options {
             dest: PathBuf::from("krusty-out"),
             classpath: Vec::new(),
             friend_paths: Vec::new(),
+            source_friend_paths: std::collections::HashMap::new(),
             sources: Vec::new(),
             common_sources: Vec::new(),
             source_fragments: std::collections::HashMap::new(),
@@ -250,6 +261,7 @@ impl Default for Options {
             unknown_extra_flags: Vec::new(),
             language_feature_problems: Vec::new(),
             configuration_errors: Vec::new(),
+            retired_version_error: None,
             fragment_library_notes: Vec::new(),
             separate_fragment_libraries: Vec::new(),
             warning_policy: WarningPolicy::default(),
@@ -266,6 +278,7 @@ impl Default for Options {
             jvm_target_major: None,
             jvm_enable_preview: false,
             jdk_release: None,
+            worker_threads: None,
             kotlin_reference_version: None,
             quirk_fixes: krusty::kotlin_version::QuirkFixes::NONE,
             metadata_version: None,
@@ -281,6 +294,7 @@ impl Default for Options {
             return_value_checker: None,
             assertions: None,
             string_concat: StringConcatMode::default(),
+            when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
             opt_in: Vec::new(),
             suppress_version_warnings: false,
@@ -332,6 +346,7 @@ pub fn language_settings(argv: impl IntoIterator<Item = String>) -> LanguageArgu
             .map(|problem| problem.message),
     );
     errors.extend(opts.configuration_errors);
+    errors.extend(opts.retired_version_error);
     LanguageArguments {
         settings: opts.language_settings,
         errors,
@@ -498,17 +513,51 @@ fn read(
             .map(|library| PathBuf::from(&library.path))
             .collect();
     } else {
+        // Only a dependency that would actually be indexed can expose a hidden root to
+        // another fragment. Resolve implicit inputs on demand for that check.
+        let effective_classpath = std::cell::OnceCell::new();
         let libraries = fragment_libraries::load(
             &fragments.libraries,
             &fragments.common_sessions,
             reference_version,
+            |dependency| {
+                let paths = effective_classpath.get_or_init(|| {
+                    opts.effective_classpath()
+                        .unwrap_or_else(|_| opts.classpath.clone())
+                });
+                let physical = dependency.canonicalize().ok();
+                paths.iter().any(|path| {
+                    path == dependency
+                        || physical
+                            .as_ref()
+                            .is_some_and(|root| path.canonicalize().ok().as_ref() == Some(root))
+                })
+            },
         );
-        for library in libraries.classpath {
-            if !opts.classpath.contains(&library) {
-                opts.classpath.push(library.clone());
-            }
-            if libraries.friends.contains(&library) && !opts.friend_paths.contains(&library) {
-                opts.friend_paths.push(library);
+        for source in &opts.sources {
+            let Some(name) = opts
+                .source_fragments
+                .get(source)
+                .and_then(|fragment| fragment.name())
+            else {
+                continue;
+            };
+            if fragments
+                .common_sessions
+                .iter()
+                .any(|session| session.fragment == name)
+            {
+                opts.source_friend_paths.insert(
+                    source.clone(),
+                    libraries.friends.get(name).cloned().unwrap_or_default(),
+                );
+                if libraries.without_library_provider.contains(name) {
+                    let fragment = opts
+                        .source_fragments
+                        .get_mut(source)
+                        .expect("known source fragment");
+                    *fragment = fragment.without_library_provider();
+                }
             }
         }
         opts.fragment_library_notes = libraries.notes;
@@ -539,6 +588,15 @@ fn read(
         lifecycle,
         target,
     );
+    // Kotlin 2.5 makes the existing switch a language feature. Either spelling enables the
+    // same numbering, and an explicit switch stays on even if the feature is disabled manually.
+    opts.inline_scopes_numbers |= opts
+        .language_settings
+        .features
+        .has("JvmInlineScopesNumbers");
+    if let Some(warning) = arguments::when_expressions_warning(&opts) {
+        opts.warnings.push(warning);
+    }
     // kotlinc reports a repeated source root after the configuration warnings.
     opts.warnings.append(&mut duplicate_roots);
     opts
@@ -549,9 +607,11 @@ impl Options {
     /// refusals. kotlinc exits with `COMPILATION_ERROR` (1) once its configuration reports any
     /// error, so such a command line exits 1 here too; one whose every error is a refusal exits 2.
     pub fn fails_kotlinc_too(&self) -> bool {
-        self.errors
-            .iter()
-            .any(|error| !self.refusals.contains(error))
+        self.retired_version_error.is_some()
+            || self
+                .errors
+                .iter()
+                .any(|error| !self.refusals.contains(error))
     }
 
     /// The exit status for a command line whose `errors` are reported: 1 where kotlinc fails it
@@ -613,7 +673,7 @@ impl Options {
     /// The classpath to drive resolution with: the user's `-cp` entries plus kotlinc's implicit
     /// standard library (with the script runtime beside it) and JDK modules, unless their
     /// corresponding `-no-*` option disables them.
-    /// Kept out of `parse` so parsing stays env-independent.
+    /// The ordinary argument-reading path leaves implicit toolchain resolution to compilation.
     pub fn effective_classpath(&self) -> Result<Vec<PathBuf>, String> {
         Ok(self.compilation_inputs()?.effective_classpath().to_vec())
     }
@@ -648,6 +708,18 @@ impl Options {
                 }
             }
         }
+        // The JVM scripting compiler supplies its experimental default script template even
+        // when -no-stdlib disables the legacy script runtime.
+        let reference = self.language_settings.features.reference();
+        if reference.has(krusty::kotlin_version::Quirk::ScriptUsesExperimentalTemplate)
+            && self.sources.iter().any(|source| source.ends_with(".kts"))
+        {
+            if let Some(scripting) = krusty::jvm::kotlin_scripting_common_jar(reference.release())
+                .filter(|scripting| !cp.contains(scripting))
+            {
+                cp.push(scripting);
+            }
+        }
         if self.no_jdk {
             return Ok(JvmCompilationInputInventory::from_effective_classpath(&cp));
         }
@@ -665,7 +737,7 @@ impl Options {
     /// The JVM backend this command line selects, emitting against `classpath`. The `krusty`
     /// executable and every in-process compile that runs under a parsed command line build their
     /// backend here, so the two cannot select different output shapes from the same arguments.
-    pub fn jvm_backend(&self, classpath: Rc<Classpath>) -> JvmBackend {
+    pub fn jvm_backend(&self, classpath: Arc<Classpath>) -> JvmBackend {
         // The selected source-language level stamps `@kotlin.Metadata` and `.kotlin_module`, as
         // kotlinc does; the internal metadata override is kept separate for controlled emission
         // comparisons.
@@ -679,6 +751,7 @@ impl Options {
             .with_java_parameters(self.java_parameters)
             .with_lambda_modes(self.lambda_modes)
             .with_string_concat(self.string_concat)
+            .with_when_expressions(self.when_expressions)
             .with_inline_scopes_numbers(self.inline_scopes_numbers)
             .with_param_assertions(!self.no_param_assertions)
             .with_call_assertions(!self.no_call_assertions)
@@ -1021,10 +1094,34 @@ mod tests {
 
     #[test]
     fn inline_scopes_numbers_is_read_not_refused() {
-        let parsed = parse_args(&["-Xuse-inline-scopes-numbers", "x.kt"]);
-        assert!(parsed.inline_scopes_numbers);
-        assert_eq!(parsed.ignored, Vec::<String>::new());
-        assert!(!parse_args(&["x.kt"]).inline_scopes_numbers);
+        for release in KotlinVersion::supported() {
+            let reference = format!("-Xkotlin-reference-version={release}");
+            let parsed = parse_args(&[&reference, "-Xuse-inline-scopes-numbers", "x.kt"]);
+            assert!(parsed.inline_scopes_numbers);
+            assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+            assert!(parsed.ignored.is_empty(), "{:?}", parsed.ignored);
+            assert!(!parse_args(&[&reference, "x.kt"]).inline_scopes_numbers);
+            if parsed
+                .language_settings
+                .features
+                .table()
+                .get("JvmInlineScopesNumbers")
+                .is_some()
+            {
+                let manual =
+                    parse_args(&[&reference, "-XXLanguage:+JvmInlineScopesNumbers", "x.kt"]);
+                assert!(manual.errors.is_empty(), "{:?}", manual.errors);
+                assert!(manual.inline_scopes_numbers);
+                let combined = parse_args(&[
+                    &reference,
+                    "-Xuse-inline-scopes-numbers",
+                    "-XXLanguage:-JvmInlineScopesNumbers",
+                    "x.kt",
+                ]);
+                assert!(combined.errors.is_empty(), "{:?}", combined.errors);
+                assert!(combined.inline_scopes_numbers);
+            }
+        }
     }
 
     /// Every assertion flag must reach `Options`, not fall through to `ignored`: a missing match arm
@@ -1234,6 +1331,40 @@ mod tests {
         }
     }
 
+    /// kotlinc reads `-Xbackend-threads` as a thread count, with `0` for one per core.
+    #[test]
+    fn backend_threads_sets_the_worker_thread_count() {
+        let threads = |args: &[&str]| parse_args(args).worker_threads.map(|n| n.get());
+        assert_eq!(threads(&["x.kt"]), None);
+        assert_eq!(threads(&["-Xbackend-threads=3", "x.kt"]), Some(3));
+        assert_eq!(threads(&["-Xbackend-threads=0", "x.kt"]), None);
+        // The last occurrence wins, as for every single-valued kotlinc argument.
+        assert_eq!(
+            threads(&["-Xbackend-threads=3", "-Xbackend-threads=0", "x.kt"]),
+            None
+        );
+    }
+
+    /// kotlinc's own words for a value that is not a thread count (measured on 2.5.0).
+    #[test]
+    fn backend_threads_rejects_what_kotlinc_rejects() {
+        for (value, error) in [
+            (
+                "x",
+                "cannot parse -Xbackend-threads value: \"x\". Please use an integer number",
+            ),
+            (
+                "",
+                "cannot parse -Xbackend-threads value: \"\". Please use an integer number",
+            ),
+            ("-1", "-Xbackend-threads value cannot be negative"),
+        ] {
+            let opts = parse_args(&[&format!("-Xbackend-threads={value}"), "x.kt"]);
+            assert_eq!(opts.errors, [error], "-Xbackend-threads={value}");
+            assert_eq!(opts.worker_threads, None);
+        }
+    }
+
     #[test]
     fn jvm_default_defaults_to_kotlincs_own_default() {
         use krusty_jvm::ir_emit::JvmDefaultMode;
@@ -1348,14 +1479,26 @@ mod tests {
     }
 
     #[test]
-    fn when_expressions_selects_inline_only() {
+    fn when_expressions_modes_follow_the_target() {
+        let inline = parse_args(&["-jvm-target", "25", "-Xwhen-expressions=inline", "x.kt"]);
+        assert_eq!(inline.when_expressions, WhenExpressionMode::Inline);
+        assert!(inline.errors.is_empty());
+        assert!(inline.warnings.is_empty());
+
+        let indy = parse_args(&["-jvm-target", "21", "-Xwhen-expressions=indy", "x.kt"]);
+        assert_eq!(indy.when_expressions, WhenExpressionMode::Indy);
+        assert!(indy.errors.is_empty());
+        assert!(indy.warnings.is_empty());
+
+        let below_21 = parse_args(&["-jvm-target", "17", "-Xwhen-expressions=indy", "x.kt"]);
+        assert!(below_21.errors.is_empty());
         assert_eq!(
-            parse_args(&["-Xwhen-expressions=inline", "x.kt"]).errors,
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            parse_args(&["-Xwhen-expressions=indy", "x.kt"]).errors,
-            vec!["-Xwhen-expressions=indy selects an output shape krusty does not emit"]
+            below_21.warnings,
+            [CliWarning {
+                name: Some(krusty::diag::names::COMPILER_ARGUMENTS_WARNING),
+                leveled: true,
+                message: "`-Xwhen-expressions=indy` does nothing with JVM target `17`.".into(),
+            }]
         );
         assert_eq!(
             parse_args(&["-Xwhen-expressions=sideways", "x.kt"]).errors,
@@ -1509,12 +1652,12 @@ mod tests {
         let o = parse_args(&[
             "-include-runtime",
             "-api-version",
-            "2.0",
+            "2.2",
             "-Xsomething",
             "f.kt",
         ]);
         assert_eq!(o.sources, vec!["f.kt".to_string()]);
-        assert_eq!(o.language_settings.api_version, LanguageVersion::V2_0);
+        assert_eq!(o.language_settings.api_version, LanguageVersion::V2_2);
         assert_eq!(o.ignored, Vec::<String>::new());
         assert_eq!(
             o.errors,
@@ -1532,7 +1675,7 @@ mod tests {
 
     /// Recorded from kotlinc: a level the release declares but no longer accepts is refused in
     /// its own words, naming the first level still accepted; the language level alone when both
-    /// are retired, and only when every given level is a declared one.
+    /// are retired.
     #[test]
     fn a_retired_language_or_api_version_names_the_first_accepted_one() {
         let compiler = krusty::kotlin_version::environment_release();
@@ -1542,20 +1685,20 @@ mod tests {
         assert!(policy.language(retired).unwrap().unsupported);
         let language = parse_args(&["-language-version", "1.9", "f.kt"]);
         assert_eq!(
-            language.errors,
-            [format!(
+            language.retired_version_error,
+            Some(format!(
                 "language version 1.9 is no longer supported; use version {first} or greater instead."
-            )]
+            ))
         );
         let api = parse_args(&["-api-version", "1.9", "f.kt"]);
         assert_eq!(
-            api.errors,
-            [format!(
+            api.retired_version_error,
+            Some(format!(
                 "API version 1.9 is no longer supported; use version {first} or greater instead."
-            )]
+            ))
         );
         let both = parse_args(&["-language-version", "1.9", "-api-version", "1.9", "f.kt"]);
-        assert_eq!(both.errors, language.errors);
+        assert_eq!(both.retired_version_error, language.retired_version_error);
     }
 
     /// An argument error reported before the levels leaves the retired-level refusal in place.
@@ -1572,15 +1715,16 @@ mod tests {
         ]);
         assert_eq!(
             parsed.errors,
-            [
-                format!(
-                    "unknown metadata version: bogus\nSupported metadata versions: {}",
-                    LanguageVersion::supported_metadata_stamps_text()
-                ),
-                format!(
-                    "language version 1.9 is no longer supported; use version {first} or greater instead."
-                ),
-            ]
+            [format!(
+                "unknown metadata version: bogus\nSupported metadata versions: {}",
+                LanguageVersion::supported_metadata_stamps_text()
+            )]
+        );
+        assert_eq!(
+            parsed.retired_version_error,
+            Some(format!(
+                "language version 1.9 is no longer supported; use version {first} or greater instead."
+            )),
         );
     }
 
@@ -1588,6 +1732,12 @@ mod tests {
     /// independent internal emission override on the same bounded 2.0–2.4 version domain.
     #[test]
     fn language_version_selects_semantics_and_the_stamp_override_stays_internal() {
+        let parse_args = |arguments: &[&str]| {
+            parse(
+                std::iter::once("-Xkotlin-reference-version=2.4.21".to_owned())
+                    .chain(arguments.iter().map(|argument| (*argument).to_owned())),
+            )
+        };
         let current = parse_args(&["-language-version", "2.4", "f.kt"]);
         assert!(current.errors.is_empty(), "{:?}", current.errors);
         assert_eq!(
@@ -1810,41 +1960,61 @@ mod tests {
 
     #[test]
     fn version_status_warnings_match_kotlinc() {
-        assert_eq!(
-            parse_args(&["-language-version", "2.0", "f.kt"]).warnings,
-            [CliWarning {
-                name: Some(krusty::diag::names::DEPRECATED_LANGUAGE_VERSION),
-                leveled: true,
-                message: "Language version 2.0 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.2.".to_owned(),
-            }]
-        );
-        assert_eq!(
-            parse_args(&[
-                "-language-version",
-                "2.5",
-                "-api-version",
-                "2.0",
-                "f.kt",
-            ])
-            .warnings,
-            [
-                CliWarning {
+        for (release, deprecated, replacement, experimental, stable) in [
+            (KotlinVersion::V2_4_21, "2.0", "2.2", "2.5", "2.4"),
+            (KotlinVersion::V2_5_0, "2.2", "2.3", "2.6", "2.5"),
+        ] {
+            if !KotlinVersion::supported().contains(&release) {
+                continue;
+            }
+            let reference = format!("-Xkotlin-reference-version={release}");
+            let language = parse_args(&[&reference, "-language-version", deprecated, "f.kt"]);
+            assert!(language.errors.is_empty(), "{:?}", language.errors);
+            assert_eq!(
+                language.warnings,
+                [CliWarning {
                     name: Some(krusty::diag::names::DEPRECATED_LANGUAGE_VERSION),
                     leveled: true,
-                    message: "API version 2.0 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.2.".to_owned(),
-                },
-                CliWarning {
-                    name: Some(krusty::diag::names::EXPERIMENTAL_LANGUAGE_VERSION),
-                    leveled: true,
-                    message: "Language version 2.5 is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version 2.4 instead.".to_owned(),
-                },
-            ]
-        );
+                    message: format!(
+                        "Language version {deprecated} is deprecated and its support will be removed in a future version of Kotlin. Update the version to {replacement}."
+                    ),
+                }]
+            );
+            let api = parse_args(&[
+                &reference,
+                "-language-version",
+                experimental,
+                "-api-version",
+                deprecated,
+                "f.kt",
+            ]);
+            assert!(api.errors.is_empty(), "{:?}", api.errors);
+            assert_eq!(
+                api.warnings,
+                [
+                    CliWarning {
+                        name: Some(krusty::diag::names::DEPRECATED_LANGUAGE_VERSION),
+                        leveled: true,
+                        message: format!(
+                            "API version {deprecated} is deprecated and its support will be removed in a future version of Kotlin. Update the version to {replacement}."
+                        ),
+                    },
+                    CliWarning {
+                        name: Some(krusty::diag::names::EXPERIMENTAL_LANGUAGE_VERSION),
+                        leveled: true,
+                        message: format!(
+                            "Language version {experimental} is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version {stable} instead."
+                        ),
+                    },
+                ]
+            );
+        }
     }
 
     #[test]
     fn suppress_version_warnings_drops_only_version_status_warnings() {
         let suppressed = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
             "-language-version",
             "2.0",
             "-api-version",
@@ -1870,6 +2040,7 @@ mod tests {
         );
 
         let redundant = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
             "-language-version",
             "2.4",
             "-Xsuppress-version-warnings",
@@ -1900,6 +2071,7 @@ mod tests {
             let parsed = parse_args(&[&flag, "f.kt"]);
             assert_eq!(parsed.errors, Vec::<String>::new(), "{flag}");
         }
+        let stable = LanguageVersion::default_for(krusty::kotlin_version::environment_release());
         let progressive =
             parse_args(&["-progressive", "-language-version", "2.3", "f.kt"]).warnings;
         assert_eq!(
@@ -1907,20 +2079,23 @@ mod tests {
             [CliWarning {
                 name: Some(krusty::diag::names::COMPILER_ARGUMENTS_WARNING),
                 leveled: true,
-                message:
-                    "'-progressive' is meaningful only for the latest language version (2.4), \
-                          while this build uses 2.3\nCompiler behavior in such mode is undefined; \
-                          consider moving to the latest stable version or turning off progressive \
-                          mode."
-                        .to_string(),
+                message: format!(
+                    "'-progressive' is meaningful only for the latest language version ({stable}), \
+                     while this build uses 2.3\nCompiler behavior in such mode is undefined; \
+                     consider moving to the latest stable version or turning off progressive mode."
+                ),
             }]
         );
         assert_eq!(
             progressive[0].level_name(),
             Some(krusty::diag::names::COMPILER_ARGUMENTS_WARNING)
         );
-        let pre_release =
-            parse_args(&["-XXLanguage:+CompanionBlocksAndExtensions", "f.kt"]).warnings;
+        let pre_release = parse_args(&[
+            "-Xkotlin-reference-version=2.4.21",
+            "-XXLanguage:+CompanionBlocksAndExtensions",
+            "f.kt",
+        ])
+        .warnings;
         assert_eq!(
             pre_release,
             [CliWarning {

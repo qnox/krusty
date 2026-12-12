@@ -490,14 +490,16 @@ fn inline_capture_splices_are_valid(
                 return false;
             };
             let captured_receivers = ir
-                .fn_params
-                .get(impl_fn)
+                .facts(*impl_fn)
+                .params
+                .as_ref()
                 .map(|parameters| parameters.captured_receivers.as_slice())
                 .unwrap_or_default();
             if identities.len() != ir.functions[*impl_fn as usize].params.len()
                 || ir
-                    .fn_params
-                    .get(impl_fn)
+                    .facts(*impl_fn)
+                    .params
+                    .as_ref()
                     .is_some_and(|parameters| !captured_receiver_facts_are_valid(parameters))
                 || ir.lambda_own_params_from.get(impl_fn).copied()
                     != u32::try_from(transferred.len()).ok()
@@ -612,7 +614,7 @@ fn outer_parameter_sidecars_are_valid(
 ) -> bool {
     let arity = shape.params.len();
     let optional_len = |len: usize| len == 0 || len == arity;
-    if let Some(info) = ir.fn_params.get(&function) {
+    if let Some(info) = ir.facts(function).params.as_ref() {
         if info.identities.len() != arity
             || !captured_receiver_facts_are_valid(info)
             || info
@@ -1357,8 +1359,9 @@ fn transfer_inlined_capture_facts(
                 .function_parameter_identities(transfer.source)
                 .expect("a transferred lambda publishes exact capture identities");
             let captured_receivers = ir
-                .fn_params
-                .get(&transfer.source)
+                .facts(transfer.source)
+                .params
+                .as_ref()
                 .map(|parameters| parameters.captured_receivers.as_slice())
                 .unwrap_or_default();
             let receivers = identities[..transfer.count]
@@ -1397,7 +1400,7 @@ fn transfer_inlined_capture_facts(
         })
         .collect::<Vec<_>>();
 
-    if let Some(info) = ir.fn_params.get_mut(&function) {
+    if let Some(info) = ir.facts_mut(function).params.as_mut() {
         let mut receiver_facts = info
             .identities
             .iter()
@@ -1616,6 +1619,7 @@ fn type_mentions_anonymous_class(ir: &crate::ir::IrFile, ty: Ty) -> bool {
         | TyKind::StarProjection(inner)
         | TyKind::RawProjection(inner)
         | TyKind::TyParam(_, inner) => type_mentions_anonymous_class(ir, inner),
+        TyKind::Captured(_, bounds) => type_mentions_anonymous_class(ir, bounds.upper),
         TyKind::Intersection(parts) => parts
             .iter()
             .any(|part| type_mentions_anonymous_class(ir, *part)),
@@ -1777,6 +1781,20 @@ fn remap_provenance(
                     implementation,
                 },
             ),
+        crate::ir::IrDebugLocalProvenance::InlineLambdaContextParameter {
+            implementation,
+            parameter,
+            depth,
+        } => replacements
+            .get(&implementation)
+            .copied()
+            .map(|implementation| {
+                crate::ir::IrDebugLocalProvenance::InlineLambdaContextParameter {
+                    implementation,
+                    parameter,
+                    depth,
+                }
+            }),
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth,
@@ -1789,12 +1807,14 @@ fn remap_provenance(
                     depth,
                 },
             ),
-        crate::ir::IrDebugLocalProvenance::InlineValue { .. }
+        crate::ir::IrDebugLocalProvenance::DestructuredParameterComponent { .. }
+        | crate::ir::IrDebugLocalProvenance::InlineValue { .. }
         | crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
         | crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | crate::ir::IrDebugLocalProvenance::DeadDefaultBranch
-        | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker => None,
+        | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker
+        | crate::ir::IrDebugLocalProvenance::AccessorFrameMarker { .. } => None,
     }
 }
 

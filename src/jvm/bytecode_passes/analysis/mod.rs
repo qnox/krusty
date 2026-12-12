@@ -16,7 +16,7 @@ pub(crate) use fast_analyzer::{
 };
 pub(crate) use frame::{At, Frame, Interpreter, Value};
 pub(crate) use frame_store::{FrameView, Frames};
-pub(crate) use liveness::{analyze_liveness, VariableLiveness};
+pub(crate) use liveness::{analyze_liveness, analyze_liveness_with_graph, VariableLiveness};
 
 use super::opcodes::*;
 use crate::jvm::method_node::{Insn, MethodNode, Node};

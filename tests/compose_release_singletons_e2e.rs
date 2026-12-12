@@ -1,7 +1,7 @@
 //! Where the Compose plugin creates a composable singleton depends on the release that bundles it:
 //! from the 2.5 family in the property's getter on the first read, before that in the
 //! `ComposableSingletons` class initializer. Every class krusty emits must equal the plugin
-//! kotlinc 2.5.0-RC2 bundles, byte for byte.
+//! kotlinc 2.5.0 bundles, byte for byte.
 
 use std::path::PathBuf;
 
@@ -43,6 +43,7 @@ fn classpath() -> Vec<PathBuf> {
 fn krusty_classes(
     release: krusty::kotlin_version::KotlinVersion,
     lib: &std::path::Path,
+    source: &str,
 ) -> Vec<(String, Vec<u8>)> {
     use krusty::plugins::cli::PluginConfig;
     use krusty::plugins::registry::{Activation, PluginRegistry};
@@ -78,30 +79,33 @@ fn krusty_classes(
         &[],
     )
     .expect("release settings");
-    let cp = common::cached_classpath(&classpath(), Some(common::jdk_modules().as_path()));
-    let platform =
-        Box::new(krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"));
-    let inputs = [krusty::source::SourceInput::kotlin(SOURCE).with_file_stem("Screens")];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem("Screens")];
     let stems = ["Screens".to_string()];
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        krusty::frontend::PlatformProvider::new(
-            krusty::compilation_target::CompilationTarget::Jvm,
-            platform,
-        )
-        .with_native_plugins(resolved.native),
-        &krusty::features::Session::from(settings.features.clone()),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
-        &mut diags,
-    );
-    let backend = krusty_jvm::JvmBackend::new(cp)
-        .with_pre_release_metadata(settings.features.is_pre_release())
-        .with_metadata_version(Some(
-            krusty::language_version::LanguageVersion::default_for(release).metadata_version(),
-        ))
-        .with_class_major(None);
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    let outputs = common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(&classpath(), Some(common::jdk_modules().as_path()));
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            krusty::frontend::PlatformProvider::new(
+                krusty::compilation_target::CompilationTarget::Jvm,
+                platform,
+            )
+            .with_native_plugins(resolved.native),
+            &krusty::features::Session::from(settings.features.clone()),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diags,
+        );
+        let backend = krusty_jvm::JvmBackend::new(cp)
+            .with_pre_release_metadata(settings.features.is_pre_release())
+            .with_metadata_version(Some(
+                krusty::language_version::LanguageVersion::default_for(release).metadata_version(),
+            ))
+            .with_class_major(None);
+        krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
+    });
     assert!(
         !diags.has_errors(),
         "krusty compiles the source under {release}"
@@ -139,13 +143,13 @@ fn class_tree(
 }
 
 /// The classes kotlinc `release` writes for `SOURCE`, and the ones krusty writes, by name.
-fn assert_release_matches_kotlinc(release: krusty::kotlin_version::KotlinVersion) {
+fn assert_release_matches_kotlinc(release: krusty::kotlin_version::KotlinVersion, source: &str) {
     let name = release.to_string();
     let lib = common::kotlinc_server::kotlinc_lib_for_release(&name)
         .unwrap_or_else(|| panic!("kotlinc {name} is provisioned"));
     let scratch = common::scratch_dir().expect("a scratch directory");
     let main = scratch.join("Screens.kt");
-    std::fs::write(&main, SOURCE).expect("write the source");
+    std::fs::write(&main, source).expect("write the source");
     let out = scratch.join("kotlinc");
     let joined = classpath()
         .iter()
@@ -168,7 +172,7 @@ fn assert_release_matches_kotlinc(release: krusty::kotlin_version::KotlinVersion
             .unwrap_or_else(|| panic!("kotlinc {name} runs"));
     assert_eq!(code, 0, "kotlinc {name} rejected the source: {diagnostics}");
 
-    let krusty = krusty_classes(release, &lib)
+    let krusty = krusty_classes(release, &lib, source)
         .into_iter()
         .filter(|(_, bytes)| bytes.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE]))
         .collect::<Vec<_>>();
@@ -192,5 +196,25 @@ fn assert_release_matches_kotlinc(release: krusty::kotlin_version::KotlinVersion
 /// The 2.4 family's initializer shape is compared by the `singletonLambdas` conformance fixture.
 #[test]
 fn composable_singletons_are_created_in_the_getter_from_2_5() {
-    assert_release_matches_kotlinc(krusty::kotlin_version::KotlinVersion::V2_5_0_RC2);
+    assert_release_matches_kotlinc(krusty::kotlin_version::KotlinVersion::V2_5_0, SOURCE);
+}
+
+#[test]
+fn a_composable_result_function_evaluates_omitted_defaults() {
+    let source = r#"package screens
+
+import androidx.compose.runtime.Composable
+
+@Composable
+fun title(count: Int, suffix: String = "items", next: Int = count + 1): String = "$count/$next $suffix"
+
+@Composable
+fun show() {
+    val before = title(2)
+    println(before)
+    val after = title(3, "pages", 8)
+    println(after)
+}
+"#;
+    assert_release_matches_kotlinc(krusty::kotlin_version::environment_release(), source);
 }

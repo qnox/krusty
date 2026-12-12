@@ -10,6 +10,7 @@
 //! separate from executable body roots. There is no lookup by name, owner, or signature.
 
 mod references;
+mod source_function;
 
 #[cfg(test)]
 mod declaration_identity_tests;
@@ -23,6 +24,7 @@ use std::collections::hash_map::Entry;
 pub use crate::fir::BuiltinImplementation;
 use crate::fir::{CharSequenceProtocol, ExternalCallableId, ExternalPropertyId};
 pub use crate::libraries::CompilerIntrinsic as BackendCompilerIntrinsic;
+pub use crate::libraries::DependencyCallableSignature;
 pub use crate::libraries::DependencyGetterSignature;
 /// A dependency classifier a target may represent itself
 /// ([`super::Backend::represents_dependency_classifier`]).
@@ -106,6 +108,9 @@ pub struct BackendCallableFact {
     pub dependency_callable: Option<KlibDependencyCallable>,
     /// Exact Native C entry the selected interop declaration's provider authenticated.
     pub direct_c_function: Option<DirectCFunction>,
+    /// The interop struct member the selected accessor reads or writes in place, authenticated
+    /// by the provider.
+    pub struct_member: Option<crate::libraries::CStructMember>,
     /// Frozen KLIB-only receiver contract for an associated companion extension body.
     pub klib_body_companion_receiver: Option<KlibBodyCompanionReceiver>,
     pub klib_body_type_parameters: Box<[Ty]>,
@@ -120,6 +125,9 @@ pub struct BackendCallableFact {
     pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The applier scheme the compiled declaration records; see
+    /// [`ExternalCallableRealization::target_scheme`].
+    pub target_scheme: Option<Box<str>>,
     /// Qualified identities of the annotations the provider recorded on this declaration. A
     /// compiler plugin keys its own calling convention on them (Compose's `@Composable`).
     pub annotations: Box<[TypeName]>,
@@ -149,6 +157,19 @@ impl BackendCallableFact {
             .as_ref()
             .filter(|accessor| accessor.role == crate::libraries::KlibAccessorRole::Getter)
             .map(|accessor| &*accessor.name)
+    }
+
+    /// The declared signature a target recognizes its own runtime's declarations by: the
+    /// provider's normalized owner, name, kind, parameters and result.
+    pub fn declared_signature(&self) -> Option<DependencyCallableSignature<'_>> {
+        Some(DependencyCallableSignature {
+            owner: self.declaration_owner?,
+            name: &self.name,
+            kind: self.kind,
+            parameters: &self.params,
+            result: self.ret,
+            declaration: self.declaration_signature.as_ref(),
+        })
     }
 
     /// The selected operation shared by declaration and member realization views.
@@ -209,6 +230,20 @@ impl BackendCallableFact {
         self.klib_body_companion_receiver
             .as_ref()
             .map(|_| self.context_count)
+    }
+
+    /// [`Self::klib_body_companion_receiver_position`] for a call that links to `export`. A
+    /// dependency module compiled from source exports the receiver-less declaration: its export
+    /// takes exactly the call's operands and carries no unread-receiver effect, so the serialized
+    /// receiver coordinate names no slot of it.
+    pub fn exported_companion_receiver_position(
+        &self,
+        export_has_unread_receiver: bool,
+        exported_operands: usize,
+        call_operands: usize,
+    ) -> Option<usize> {
+        self.klib_body_companion_receiver_position()
+            .filter(|_| export_has_unread_receiver || exported_operands != call_operands)
     }
 
     /// Authenticate a serialized associated-extension call whose dependency body already carries
@@ -379,6 +414,7 @@ mod tests {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -389,6 +425,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
         }
@@ -844,6 +881,7 @@ mod tests {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -854,6 +892,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
         };
@@ -1256,6 +1295,9 @@ impl CheckedBackendCallables {
         self.freeze_callables(dependencies.orderings, |identity| {
             provider.external_callable(identity)
         })?;
+        self.freeze_callables(dependencies.conversions, |identity| {
+            provider.external_callable(identity)
+        })?;
         for size in dependencies.sizes {
             self.freeze_property(size, provider)?;
         }
@@ -1445,6 +1487,7 @@ impl CheckedBackendCallables {
                 let declaration_signature = realization.declaration_signature;
                 let dependency_callable = realization.dependency_callable;
                 let direct_c_function = realization.direct_c_function;
+                let struct_member = realization.struct_member;
                 let klib_body_companion_receiver = realization.klib_body_companion_receiver;
                 let klib_body_type_parameters = realization.klib_body_type_parameters;
                 let klib_body_declaration_modifiers = realization.klib_body_declaration_modifiers;
@@ -1455,6 +1498,7 @@ impl CheckedBackendCallables {
                 let declares_parameter_defaults = realization.declares_parameter_defaults;
                 let default_parameters = realization.default_parameters;
                 let composable_parameters = realization.composable_parameters;
+                let target_scheme = realization.target_scheme;
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
                 let annotations = callable.annotations.into_boxed_slice();
@@ -1495,6 +1539,7 @@ impl CheckedBackendCallables {
                     declaration_signature,
                     dependency_callable,
                     direct_c_function,
+                    struct_member,
                     klib_body_companion_receiver,
                     klib_body_type_parameters,
                     klib_body_declaration_modifiers,
@@ -1504,6 +1549,7 @@ impl CheckedBackendCallables {
                     declares_parameter_defaults,
                     default_parameters,
                     composable_parameters,
+                    target_scheme,
                     annotations,
                     signature_polymorphic,
                 })

@@ -81,6 +81,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
         name: &str,
         ty: Ty,
         intrinsic: CompilerIntrinsic,
+        annotations: &[TypeName],
     ) {
         let role = super::builtin_declaration::semantic_call_role(
             super::builtin_declaration::BuiltinMemberDeclaration {
@@ -91,7 +92,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
                 is_property: true,
                 is_operator: false,
                 is_infix: false,
-                annotations: &[],
+                annotations,
             },
         );
         if let Some(callables) = classifier.declared_callables.get_mut(name) {
@@ -107,8 +108,10 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
             *callables = Callables::from_parts(functions, properties);
         }
         let mut getter = LibraryCallable::library(owner, name, Vec::new(), ty, ty, "");
+        getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(owner));
         getter.compiler_intrinsic = Some(intrinsic);
         getter.semantic_role = role;
+        getter.annotations = annotations.to_vec();
         let property = PropertyInfo {
             stores_backing_field: false,
             return_value_status: None,
@@ -175,7 +178,10 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
         ),
     ] {
         if owner == expected_owner {
-            member_property(classifier, owner, name, ty, intrinsic);
+            // These declarations carry the intrinsic property annotation in both release
+            // builtins. The standalone provider also publishes it when no metadata is loaded.
+            let annotations = [crate::types::wk::intrinsic_const_evaluation()];
+            member_property(classifier, owner, name, ty, intrinsic, &annotations);
         }
     }
     // An unsigned array is a value class over its carrier. The `size` its library declares is the
@@ -192,6 +198,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
             "size",
             Ty::Int,
             CompilerIntrinsic::ArraySize,
+            &[],
         );
         // `operator fun get(index: Int): E` and `operator fun set(index: Int, value: E)`, where `E`
         // is `Array<T>`'s formal or the primitive array's element.
@@ -294,15 +301,15 @@ impl EmptySymbolSource {
     pub(crate) fn declarations(
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         let crate::symbol_source::SymbolNamespace::Package(package) = namespace else {
-            return std::rc::Rc::new(ResolvedSymbols::default());
+            return std::sync::Arc::new(ResolvedSymbols::default());
         };
         if let Some(function) = super::function_classifiers::classifier_name_in(package, name)
             .and_then(super::function_classifiers::classifier)
         {
             let internal = function.identity();
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(internal),
                 classifier_declaration: Some(ClassifierDeclaration::Ordinary(internal)),
                 classifier: Some(super::function_classifiers::synthetic(function)),
@@ -310,19 +317,19 @@ impl EmptySymbolSource {
             });
         }
         if package.matches("kotlin/text") {
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 callables: Self::builtin_text_callables(name),
                 ..ResolvedSymbols::default()
             });
         }
         if package.matches("kotlin/io") {
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 callables: Self::builtin_console_callables(name),
                 ..ResolvedSymbols::default()
             });
         }
         if package.matches("kotlin/coroutines/intrinsics") {
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 callables: Self::builtin_coroutine_intrinsic_callables(name),
                 ..ResolvedSymbols::default()
             });
@@ -335,7 +342,7 @@ impl EmptySymbolSource {
             let Some(internal) = matches!(name, "KProperty" | "KFunction")
                 .then(|| crate::types::type_name(&format!("kotlin/reflect/{name}")))
             else {
-                return std::rc::Rc::new(ResolvedSymbols::default());
+                return std::sync::Arc::new(ResolvedSymbols::default());
             };
             let mut classifier = LibraryType::declaration_header();
             classifier.declaration_name = Some(crate::types::ClassifierDeclarationName::TopLevel {
@@ -346,7 +353,7 @@ impl EmptySymbolSource {
             classifier.type_parameters =
                 TypeParameters::invariant(vec!["R".to_string()], vec![Vec::new()]);
             classifier.own_type_parameter_count = classifier.type_params().len();
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(internal),
                 classifier_declaration: Some(ClassifierDeclaration::Ordinary(internal)),
                 classifier: Some(std::sync::Arc::new(classifier)),
@@ -354,14 +361,14 @@ impl EmptySymbolSource {
             });
         }
         if !package.matches("kotlin") {
-            return std::rc::Rc::new(ResolvedSymbols::default());
+            return std::sync::Arc::new(ResolvedSymbols::default());
         }
         let callables = Self::builtin_kotlin_callables(name);
         // The provider publishes the identity of each classifier it declares. Asking whether the
         // name was already interned would make a declaration's existence depend on what else this
         // process had seen: `IntArray.size` resolved only after another compilation named it.
         if !Self::declares_classifier(name) {
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 callables,
                 ..ResolvedSymbols::default()
             });
@@ -372,12 +379,13 @@ impl EmptySymbolSource {
             package,
             name: name.into(),
         });
-        std::rc::Rc::new(ResolvedSymbols {
+        std::sync::Arc::new(ResolvedSymbols {
             builtin_classifier: false,
             classifier_name: Some(internal),
             classifier_declaration: Some(ClassifierDeclaration::Ordinary(internal)),
             classifier: Some(std::sync::Arc::new(classifier)),
             callables,
+            companion_extensions: crate::libraries::Callables::None,
             importable_declaration: false,
         })
     }
@@ -571,7 +579,7 @@ impl EmptySymbolSource {
             }
             "code" => {
                 let owner = crate::types::type_name("kotlin/CharKt");
-                let getter = LibraryCallable::library(
+                let mut getter = LibraryCallable::library(
                     owner,
                     "getCode",
                     vec![Ty::Char],
@@ -579,6 +587,9 @@ impl EmptySymbolSource {
                     Ty::Int,
                     "",
                 );
+                getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                    crate::types::type_name("kotlin"),
+                ));
                 let mut property = PropertyInfo {
                     stores_backing_field: false,
                     return_value_status: None,
@@ -810,7 +821,7 @@ impl crate::symbol_source::SymbolSource for EmptySymbolSource {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         let mut symbols = (*Self::declarations(namespace, name)).clone();
         if let Some(classifier) = &mut symbols.classifier {
             if let Some(internal) = symbols.classifier_name {
@@ -826,7 +837,7 @@ impl crate::symbol_source::SymbolSource for EmptySymbolSource {
                 std::mem::take(&mut symbols.callables),
             );
         }
-        std::rc::Rc::new(symbols)
+        std::sync::Arc::new(symbols)
     }
 }
 

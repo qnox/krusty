@@ -25,7 +25,7 @@ pub fn compile_in_process_with_friend_paths(
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let mut paths = cp_jars.to_vec();
     paths.extend(jdk_modules.map(std::path::Path::to_path_buf));
-    let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new_with_friend_paths(
+    let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new_with_friend_paths(
         paths,
         friend_paths.to_vec(),
     ));
@@ -109,7 +109,7 @@ pub fn capture_common_ir(
     platform: Box<dyn krusty::libraries::SemanticPlatform>,
 ) -> (Vec<krusty::ir::IrFile>, Vec<String>) {
     #[derive(Clone)]
-    struct CaptureBackend(std::rc::Rc<std::cell::RefCell<Vec<krusty::ir::IrFile>>>);
+    struct CaptureBackend(std::sync::Arc<std::sync::Mutex<Vec<krusty::ir::IrFile>>>);
 
     impl krusty::compiler::Backend for CaptureBackend {
         type State = ();
@@ -124,7 +124,7 @@ pub fn capture_common_ir(
             _state: &mut Self::State,
             _diags: &mut krusty::diag::DiagSink,
         ) -> Vec<krusty::compiler::Artifact> {
-            self.0.borrow_mut().push(file.ir);
+            self.0.lock().unwrap().push(file.ir);
             Vec::new()
         }
 
@@ -137,10 +137,10 @@ pub fn capture_common_ir(
         }
     }
 
-    let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let backend = CaptureBackend(captured.clone());
     let report = common::emit_in_process(src, stem, platform, &backend);
-    let files = std::mem::take(&mut *captured.borrow_mut());
+    let files = std::mem::take(&mut *captured.lock().unwrap());
     (files, report.diagnostics)
 }
 
@@ -201,15 +201,61 @@ pub fn write_native_runtime_headers(directory: &std::path::Path) -> std::io::Res
     std::fs::write(directory.join("krusty_rt.h"), NATIVE_RUNTIME_HEADER)
 }
 
+/// The analysis a Native compilation of `sources` (`(stem, text)`) starts from: the semantic
+/// platform and language settings every Native test compiles with, and the file stems in order.
+/// `None` when this build has no selected Native stdlib to analyze against.
+pub fn native_analysis(
+    sources: &[(&str, &str)],
+    release: Option<krusty::kotlin_version::KotlinVersion>,
+    module_name: &str,
+    diags: &mut krusty::diag::DiagSink,
+) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
+    analyze_natively(sources, &[], false, release, module_name, diags)
+}
+
+/// Analyze `sources` for the Native target under `release`, or under the environment's reference
+/// release when `None`. A release only modeled, not yet a supported reference, is chosen here.
+fn analyze_natively(
+    sources: &[(&str, &str)],
+    libraries: &[std::path::PathBuf],
+    plugins: bool,
+    release: Option<krusty::kotlin_version::KotlinVersion>,
+    module_name: &str,
+    diags: &mut krusty::diag::DiagSink,
+) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
+    let inputs = common::native_backend::native_library_inputs(libraries)?;
+    let libraries = krusty::klib_libraries::KlibLibraries::open(&inputs)
+        .expect("open selected Native analysis KLIBs");
+    Some(common::native_backend::analyze_with_native_libraries(
+        sources,
+        libraries,
+        plugins,
+        release,
+        module_name,
+        diags,
+    ))
+}
+
+/// Compile `sources` with the native code generator into one object per file, or say why there
+/// are none.
+pub fn native_objects(
+    sources: &[(&str, &str)],
+    target: krusty_native::NativeTarget,
+    release: Option<krusty::kotlin_version::KotlinVersion>,
+) -> Result<Vec<Vec<u8>>, common::native_backend::NativeBox> {
+    common::native_backend::compile_native_sources(sources, target, release)
+        .map(|compilation| compilation.into_parts().0)
+}
+
 /// `native_analysis` of a build applying every compiler plugin krusty ships, with their
-/// `libraries` (the plugins' runtimes) on the classpath after the stdlib and `kotlin-test`.
+/// `libraries` (the plugins' Native runtime KLIBs) after the selected Native stdlib.
 pub fn native_analysis_with_plugins(
     sources: &[(&str, &str)],
     libraries: &[std::path::PathBuf],
     module_name: &str,
     diags: &mut krusty::diag::DiagSink,
 ) -> Option<(krusty::frontend::StreamingSourceSetAnalysis, Vec<String>)> {
-    common::native_backend::analyze_natively(sources, libraries, true, None, module_name, diags)
+    analyze_natively(sources, libraries, true, None, module_name, diags)
 }
 
 /// A positive front-end coverage test upgraded to true e2e: the source must be checker-clean, the
@@ -288,32 +334,54 @@ pub fn assert_same_cli_diagnostic_stream(
     scratch: &std::path::Path,
     arguments: &[&str],
 ) {
-    let path = scratch.to_string_lossy();
-    // krusty writes a file under its working directory relative to it, as kotlinc does, while the
-    // reference compiler server runs elsewhere and writes the absolute path.
-    let relative = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| {
-            scratch
-                .strip_prefix(cwd)
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-        })
-        .filter(|relative| !relative.is_empty());
-    let normalize = |stderr: &str| {
-        let stderr = stderr
-            .replace("\r\n", "\n")
-            .replace(path.as_ref(), "<work>");
-        match &relative {
-            Some(relative) => stderr.replace(relative.as_str(), "<work>"),
-            None => stderr,
-        }
-    };
-    let actual = normalize(&String::from_utf8_lossy(&krusty.stderr));
+    let actual = normalize_cli_diagnostic_stream(&String::from_utf8_lossy(&krusty.stderr), scratch);
+    let reference = normalize_cli_diagnostic_stream(reference_stderr, scratch);
     assert_eq!(
         (krusty.status.code(), actual.as_str()),
-        (Some(reference_code), normalize(reference_stderr).as_str()),
+        (Some(reference_code), reference.as_str()),
         "{arguments:?}"
+    );
+}
+
+/// Compare the complete compiler stream independently of how the fixture path was written.
+pub(super) fn normalize_cli_diagnostic_stream(stderr: &str, scratch: &std::path::Path) -> String {
+    let cwd = std::env::current_dir().expect("compiler fixture working directory");
+    let absolute = cwd.join(scratch);
+    let relative = absolute
+        .strip_prefix(&cwd)
+        .ok()
+        .filter(|path| !path.as_os_str().is_empty());
+    let stderr = stderr
+        .replace("\r\n", "\n")
+        .replace(absolute.to_string_lossy().as_ref(), "<work>");
+    match relative {
+        Some(path) => stderr.replace(path.to_string_lossy().as_ref(), "<work>"),
+        None => stderr,
+    }
+}
+
+#[test]
+fn cli_diagnostic_stream_accepts_both_forms_of_the_fixture_path() {
+    let scratch = std::path::Path::new("target/scratch/diagnostic-normalization");
+    let absolute = std::env::current_dir().unwrap().join(scratch);
+    let diagnostic =
+        "/Case.kt:4:21: warning: diagnostic text\nfun bad() = call()\n            ^^^^\n";
+    let expected = format!("<work>{diagnostic}");
+    assert_eq!(
+        normalize_cli_diagnostic_stream(&format!("{}{diagnostic}", scratch.display()), scratch),
+        expected
+    );
+    assert_eq!(
+        normalize_cli_diagnostic_stream(&format!("{}{diagnostic}", absolute.display()), &absolute),
+        expected
+    );
+    assert_eq!(
+        normalize_cli_diagnostic_stream(&format!("{}{diagnostic}", absolute.display()), scratch),
+        expected
+    );
+    assert_eq!(
+        normalize_cli_diagnostic_stream(&format!("{}{diagnostic}", scratch.display()), &absolute),
+        expected
     );
 }
 
@@ -323,6 +391,18 @@ pub struct CompilerDiagnosticResult {
     pub krusty_stderr: String,
     pub reference_code: i32,
     pub reference_stderr: String,
+    scratch: PathBuf,
+}
+
+impl CompilerDiagnosticResult {
+    /// Compare both diagnostic streams, including source excerpts, carets, and emission order.
+    pub fn assert_identical_stderr(&self, fixture: &str) {
+        assert_eq!(
+            normalize_cli_diagnostic_stream(&self.krusty_stderr, &self.scratch),
+            normalize_cli_diagnostic_stream(&self.reference_stderr, &self.scratch),
+            "{fixture}"
+        );
+    }
 }
 
 /// Compile named sources with krusty and kotlinc and retain their diagnostic streams.
@@ -433,6 +513,7 @@ fn compiler_diagnostics_with_args(
         krusty_stderr,
         reference_code,
         reference_stderr,
+        scratch: work.clone(),
     };
     let _ = std::fs::remove_dir_all(work);
     result
@@ -480,19 +561,7 @@ fn krusty_cli_diagnostics_in_process(
     }
     let jdk = common::jdk_modules();
     let jdk_arg = (!jars.iter().any(|path| path == &jdk)).then_some(jdk.as_path());
-    let cp = if friend_paths.is_empty() {
-        common::cached_classpath(&jars, jdk_arg)
-    } else {
-        let mut paths = jars.clone();
-        paths.extend(jdk_arg.map(std::path::Path::to_path_buf));
-        std::rc::Rc::new(Classpath::new_with_friend_paths(
-            paths,
-            friend_paths.to_vec(),
-        ))
-    };
     let settings = LanguageSettings::from_environment();
-    let libraries = JvmLibraries::new(cp.clone())
-        .map(|libraries| libraries.with_api_version(settings.api_version));
     let mut diags = DiagSink::new();
     let stems = source_paths
         .iter()
@@ -515,17 +584,31 @@ fn krusty_cli_diagnostics_in_process(
             .with_file_stem(stem)
         })
         .collect::<Vec<_>>();
-    let analysis = krusty::frontend::analyze_source_set_streaming(
-        &inputs,
-        PlatformProvider::jvm(libraries),
-        &Session::new(settings.features.clone(), "main"),
-        &mut diags,
-    );
-    let backend = krusty_jvm::JvmBackend::new(cp)
-        .with_annotations_in_metadata(settings.features.has("AnnotationsInMetadata"))
-        .with_pre_release_metadata(settings.features.is_pre_release())
-        .with_metadata_version(Some(settings.language_version.metadata_version()));
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    let outputs = common::on_compiler_thread(|| {
+        let cp = if friend_paths.is_empty() {
+            common::cached_classpath(&jars, jdk_arg)
+        } else {
+            let mut paths = jars.clone();
+            paths.extend(jdk_arg.map(std::path::Path::to_path_buf));
+            std::sync::Arc::new(Classpath::new_with_friend_paths(
+                paths,
+                friend_paths.to_vec(),
+            ))
+        };
+        let libraries = JvmLibraries::new(cp.clone())
+            .map(|libraries| libraries.with_api_version(settings.api_version));
+        let analysis = krusty::frontend::analyze_source_set_streaming(
+            &inputs,
+            PlatformProvider::jvm(libraries),
+            &Session::new(settings.features.clone(), "main"),
+            &mut diags,
+        );
+        let backend = krusty_jvm::JvmBackend::new(cp)
+            .with_annotations_in_metadata(settings.features.has("AnnotationsInMetadata"))
+            .with_pre_release_metadata(settings.features.is_pre_release())
+            .with_metadata_version(Some(settings.language_version.metadata_version()));
+        krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
+    });
     let rendered_files = source_paths
         .iter()
         .zip(source_texts)
@@ -736,6 +819,25 @@ fn krusty_error_blocks_with_classpath(
     error_blocks(&String::from_utf8_lossy(&output.stderr), true)
 }
 
+/// The expected diagnostic when a written initializer has the wrong type. The columns name
+/// the source positions used by Kotlin 2.4 and by Kotlin 2.5 and later, respectively.
+pub fn expected_initializer_type_mismatch(
+    file: &str,
+    line: u32,
+    [legacy_column, stable_column]: [u32; 2],
+    expected: &str,
+    actual: &str,
+) -> String {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let column = if environment_release() >= KotlinVersion::V2_5_0 {
+        stable_column
+    } else {
+        legacy_column
+    };
+    format!("{file}:{line}:{column}: initializer type mismatch: expected '{expected}', actual '{actual}'.")
+}
+
 /// Assert krusty's CLI reports exactly kotlinc's errors for `sources`, complete multi-line
 /// messages included.
 pub fn assert_error_blocks_match_kotlinc(sources: &[(&str, &str)], reference_args: &[String]) {
@@ -748,6 +850,14 @@ pub fn assert_error_blocks_match_kotlinc(sources: &[(&str, &str)], reference_arg
         krusty::kotlin_version::environment_release()
     );
 }
+
+/// Assert krusty's CLI reports exactly kotlinc's errors for `sources` with diagnostic names
+/// rendered (`[NAME] message`), so the name, message and position of every error must match.
+pub fn assert_named_error_blocks_match_kotlinc(sources: &[(&str, &str)]) {
+    assert_error_blocks_match_kotlinc(sources, &[RENDER_DIAGNOSTIC_NAMES.to_string()]);
+}
+
+const RENDER_DIAGNOSTIC_NAMES: &str = "-Xrender-internal-diagnostic-names";
 
 /// [`assert_error_blocks_match_kotlinc`] for sources that consume `library`, a dependency
 /// directory both compilers read from the classpath.
@@ -768,6 +878,7 @@ pub fn assert_error_blocks_match_kotlinc_against(
 
 /// Extract the standard version options from a kotlinc argument list. Other reference-only flags
 /// stay out of the Krusty process; source `// LANGUAGE:` directives already supply their equivalent.
+/// The rendering of diagnostic names is not reference-only: both compilers print it.
 fn standard_version_args(arguments: &[String]) -> Vec<String> {
     let mut selected = Vec::new();
     let mut index = 0;
@@ -780,6 +891,10 @@ fn standard_version_args(arguments: &[String]) -> Vec<String> {
                 selected.push(arguments[index].clone());
                 selected.push(value.clone());
                 index += 2;
+            }
+            RENDER_DIAGNOSTIC_NAMES => {
+                selected.push(RENDER_DIAGNOSTIC_NAMES.to_string());
+                index += 1;
             }
             _ => index += 1,
         }
@@ -832,19 +947,21 @@ pub fn front_end_diagnostics_inputs(
     cp_jars: &[PathBuf],
     jdk_modules: Option<&std::path::Path>,
 ) -> Vec<String> {
-    let cp = common::cached_classpath(cp_jars, jdk_modules);
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-    );
     let mut diagnostics = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        inputs,
-        common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &Session::from(krusty::features::LangFeatures::from_environment()),
-        |_, _| {},
-        &mut diagnostics,
-    );
-    let _ = krusty::compiler::check_frontend_only(analysis, &mut diagnostics);
+    common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(cp_jars, jdk_modules);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            inputs,
+            common::with_native_plugins(CompilationTarget::Jvm, platform),
+            &Session::from(krusty::features::LangFeatures::from_environment()),
+            |_, _| {},
+            &mut diagnostics,
+        );
+        let _ = krusty::compiler::check_frontend_only(analysis, &mut diagnostics);
+    });
     diagnostics
         .diags
         .iter()
@@ -864,20 +981,22 @@ pub fn front_end_named_input_result(
     cp_jars: &[PathBuf],
     jdk_modules: Option<&std::path::Path>,
 ) -> (i32, String) {
-    let cp = common::cached_classpath(cp_jars, jdk_modules);
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-    );
     let source = input.text;
     let mut diagnostics = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &[input],
-        common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &Session::from(krusty::features::LangFeatures::from_environment()),
-        |_, _| {},
-        &mut diagnostics,
-    );
-    let _ = krusty::compiler::check_frontend_only(analysis, &mut diagnostics);
+    common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(cp_jars, jdk_modules);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &[input],
+            common::with_native_plugins(CompilationTarget::Jvm, platform),
+            &Session::from(krusty::features::LangFeatures::from_environment()),
+            |_, _| {},
+            &mut diagnostics,
+        );
+        let _ = krusty::compiler::check_frontend_only(analysis, &mut diagnostics);
+    });
     let code = if diagnostics.has_errors() { 1 } else { 0 };
     (
         code,
@@ -992,13 +1111,14 @@ fn expect_suspend_result_with_classpath(
 }
 
 /// Check against the Kotlin stdlib and inspect the checker handoff while its storage is alive.
-pub fn inspect_checker_with_stdlib<T>(
+pub fn inspect_checker_with_stdlib<T: Send>(
     main: &str,
     inspect: impl FnOnce(
-        &krusty::ast::File,
-        &krusty::frontend::FrontendTypeInfo,
-        &krusty::frontend::FrontendSymbols,
-    ) -> T,
+            &krusty::ast::File,
+            &krusty::frontend::FrontendTypeInfo,
+            &krusty::frontend::FrontendSymbols,
+        ) -> T
+        + Send,
 ) -> (Vec<String>, T) {
     let stdlib = common::stdlib_jar();
     let mut classpath = vec![stdlib];
@@ -1009,6 +1129,12 @@ pub fn inspect_checker_with_stdlib<T>(
 /// Compile one in-memory fixture with the persistent reference compiler harness.
 pub fn kotlinc_source_result(tag: &str, source: &str) -> (i32, String) {
     kotlinc_source_result_with_args(tag, source, &[])
+}
+
+/// Require the native backend's answer for `source` to be the one kotlinc's own run of it gives.
+pub fn expect_native_box_as_kotlinc(source: &str, stem: &str) {
+    let expected = kotlinc_box_result(source);
+    common::expect_native_box(source, stem, &expected);
 }
 
 /// Run the same `box()` fixture with kotlinc and krusty and require the exact same successful

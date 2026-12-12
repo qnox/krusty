@@ -27,8 +27,24 @@ pub(super) fn member_extension_receiver(function: &super::super::MemberExtFunSig
 enum StableFunctionSite {
     Fun(String, usize),
     ExtFun(String, Ty, usize),
-    Method(TypeName, String, usize),
-    MemberExt(TypeName, String, usize),
+    Method(ClassifierSite, String, usize),
+    MemberExt(ClassifierSite, String, usize),
+}
+
+/// A named class may expose two different signature inventories in a refined module.
+#[derive(Clone, Copy)]
+struct ClassifierSite {
+    name: TypeName,
+    declaration: Option<DeclarationId>,
+}
+
+impl ClassifierSite {
+    fn signature(self, table: &SymbolTable) -> Option<&super::super::ClassSig> {
+        match self.declaration {
+            Some(declaration) => table.class_with_declaration(self.name, declaration),
+            None => table.class_by_type_name(self.name),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -66,25 +82,27 @@ impl StableFunctionIndex {
                     }
                 }
             }
-            for (class_name, class) in &table.classes {
+            for class in table.class_declarations() {
+                let site = ClassifierSite {
+                    name: class.internal,
+                    declaration: class.stable_declaration,
+                };
                 for (name, signatures) in &class.methods {
                     for (index, signature) in signatures.iter().enumerate() {
                         if let Some(declaration) = signature.stable_declaration {
                             record(
                                 declaration,
-                                StableFunctionSite::Method(*class_name, name.clone(), index),
+                                StableFunctionSite::Method(site, name.clone(), index),
                             );
                         }
                     }
                 }
-            }
-            for (class_name, class) in &table.classes {
                 for (name, functions) in &class.member_ext_funs {
                     for (index, function) in functions.iter().enumerate() {
                         if let Some(declaration) = function.signature().stable_declaration {
                             record(
                                 declaration,
-                                StableFunctionSite::MemberExt(*class_name, name.clone(), index),
+                                StableFunctionSite::MemberExt(site, name.clone(), index),
                             );
                         }
                     }
@@ -113,13 +131,12 @@ impl StableFunctionIndex {
                 Some((signature, signature.source_receiver))
             }
             StableFunctionSite::Method(class, name, index) => {
-                let signature = table.classes.get(&class)?.methods.get(&name)?.get(index)?;
+                let signature = class.signature(table)?.methods.get(&name)?.get(index)?;
                 Some((signature, signature.source_receiver))
             }
             StableFunctionSite::MemberExt(class, name, index) => {
-                let function = table
-                    .classes
-                    .get(&class)?
+                let function = class
+                    .signature(table)?
                     .member_ext_funs
                     .get(&name)?
                     .get(index)?;
@@ -133,7 +150,10 @@ impl StableFunctionIndex {
 }
 
 impl ProductionSignatureSemantics<'_> {
-    pub(super) fn callable_signature(&self, declaration: DeclarationId) -> Option<&Signature> {
+    pub(in crate::resolve) fn callable_signature(
+        &self,
+        declaration: DeclarationId,
+    ) -> Option<&Signature> {
         // The index contains exactly the tables the former scan searched. Its insertion order keeps
         // the old first match, and an index miss is therefore conclusive.
         self.stable_functions

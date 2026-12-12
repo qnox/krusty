@@ -9,7 +9,10 @@ use crate::types::{type_name, Ty, TypeName};
 
 mod predefined_enhancements;
 
-pub use predefined_enhancements::enhance_jdk_signature;
+pub use predefined_enhancements::{
+    classpath_jdk_parameter_rejects_null, classpath_jdk_result_is_not_null,
+    enhance_classpath_jdk_signature, enhance_jdk_signature,
+};
 
 const SPECIAL_REALIZATIONS_2_4: &str =
     include_str!("mapped_builtin_declarations/special_realizations_2_4.tsv");

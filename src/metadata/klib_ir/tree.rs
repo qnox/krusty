@@ -11,12 +11,13 @@
 //! `global_coordinates`/`local_coordinates` offsets on declarations, statements and
 //! expressions). Those feed debug information only, and the native target emits none yet; a
 //! consumer that needs them extends the decoder rather than recovering positions elsewhere.
-//! The facts of the `IrFile` that holds a declaration (its package name, file annotations and
-//! file entry) belong to the file rather than to any tree and are not part of this model.
+//! The file containing a declaration belongs to the module index. Prepared templates and inlined
+//! blocks also record the original source file their bodies came from.
 
 use super::symbols::KlibIrSymbol;
 use super::KlibIrConstant;
 use crate::metadata::klib_ir::KlibIrSignature;
+use std::sync::Arc;
 
 mod emitted_callables;
 pub(crate) use emitted_callables::EmittedCallForms;
@@ -103,6 +104,19 @@ impl KlibIrArena {
             | KlibIrType::Dynamic { .. }
             | KlibIrType::Error { .. } => None,
         })
+    }
+
+    /// Whether a class or function of this arena declares the type parameter `symbol`.
+    pub(crate) fn declares_type_parameter(&self, symbol: &KlibIrSymbol) -> bool {
+        self.classes
+            .iter()
+            .flat_map(|class| &class.type_parameters)
+            .chain(
+                self.functions
+                    .iter()
+                    .flat_map(|function| &function.type_parameters),
+            )
+            .any(|parameter| parameter.base.symbol == *symbol)
     }
 
     /// The `index`th function of this arena, in decoding order.
@@ -192,6 +206,33 @@ impl KlibIrArena {
             }
         }
         calls.into_iter()
+    }
+
+    /// The loops of `function`'s body that a `break` names, including one in a lambda the body
+    /// passes to an inline function.
+    pub(crate) fn broken_loops(&self, function: &KlibIrFunction) -> crate::fx_hash::HashSet<u32> {
+        let mut pending = Vec::new();
+        let mut broken = crate::fx_hash::HashSet::default();
+        let mut bodies = vec![function];
+        while let Some(body) = bodies.pop() {
+            if let Some(KlibIrBody::Block(statements)) = &body.body {
+                push_statement_expressions(self, statements, &mut pending);
+            }
+            while let Some(id) = pending.pop() {
+                let kind = &self.expr(id).kind;
+                match kind {
+                    KlibIrExprKind::Break { loop_id, .. } => {
+                        broken.insert(*loop_id);
+                    }
+                    KlibIrExprKind::FunctionExpression { function, .. } => {
+                        bodies.push(self.function(*function));
+                    }
+                    _ => {}
+                }
+                push_child_expressions(self, kind, &mut pending);
+            }
+        }
+        broken
     }
 
     /// The number of `return`s naming `target` among `statements` and the expressions nested in
@@ -302,7 +343,7 @@ impl KlibIrArena {
                 return;
             }
             if let Some(KlibIrBody::Block(statements)) = &function.body {
-                push_statement_expressions(self, statements, roots);
+                push_executable_statements(self, statements, roots);
             }
             roots.extend(
                 function
@@ -351,10 +392,48 @@ impl KlibIrArena {
             }
             KlibIrMember::Field(field) => roots.extend(field.initializer),
             KlibIrMember::AnonymousInitializer { statements, .. } => {
-                push_statement_expressions(self, statements, roots);
+                push_executable_statements(self, statements, roots);
             }
             _ => {}
         }
+    }
+}
+
+/// The expressions `statements` evaluate, with those of the bodies and parameter defaults of the
+/// local functions they declare: a local function is lowered with the body declaring it, whether
+/// or not a call reaches it.
+fn push_executable_statements(
+    arena: &KlibIrArena,
+    statements: &[KlibIrStatement],
+    pending: &mut Vec<KlibIrExprId>,
+) {
+    push_statement_expressions(arena, statements, pending);
+    push_local_function_roots(arena, statements, pending);
+}
+
+/// The expressions of the bodies and parameter defaults of the local functions `statements`
+/// declare, and of the local functions those bodies declare in turn.
+fn push_local_function_roots(
+    arena: &KlibIrArena,
+    statements: &[KlibIrStatement],
+    pending: &mut Vec<KlibIrExprId>,
+) {
+    for statement in statements {
+        let KlibIrStatement::Function(function) = statement else {
+            continue;
+        };
+        let function = arena.function(*function);
+        if let Some(KlibIrBody::Block(statements)) = &function.body {
+            push_executable_statements(arena, statements, pending);
+        }
+        pending.extend(
+            function
+                .context_parameters
+                .iter()
+                .chain(&function.extension_receiver)
+                .chain(&function.regular_parameters)
+                .filter_map(|parameter| parameter.default_value),
+        );
     }
 }
 
@@ -692,7 +771,7 @@ pub enum KlibIrExprKind {
     InlinedFunctionBlock {
         inlined_function: Option<KlibIrSymbol>,
         /// The file that declared the inlined function, and its offsets there.
-        file: KlibIrFileEntry,
+        file: Arc<KlibIrFileEntry>,
         start_offset: i32,
         end_offset: i32,
         statements: Vec<KlibIrStatement>,
@@ -796,12 +875,13 @@ pub struct KlibIrAnnotation {
     pub constructor_type_arguments: u32,
 }
 
-/// Where an inlined function's offsets point: an entry of the KLIB's `fileEntries.knf` table,
-/// or, before Kotlin 2.3, a file name stored in place.
+/// A source file and the line table used to interpret offsets in it.
 #[derive(Clone, Debug, PartialEq)]
-pub enum KlibIrFileEntry {
-    Id(u32),
-    Named(String),
+pub struct KlibIrFileEntry {
+    pub name: String,
+    pub line_start_offsets: Vec<i32>,
+    /// The zero-based index of the first line retained in `line_start_offsets`.
+    pub first_relevant_line_index: i32,
 }
 
 /// A value parameter or receiver of a function.
@@ -885,7 +965,7 @@ pub struct KlibIrFunction {
     pub companion_extension_class: Option<KlibIrSymbol>,
     /// For an inline function prepared for cross-module inlining, the file entry its body's
     /// offsets refer to.
-    pub prepared_inline_file: Option<u32>,
+    pub prepared_inline_file: Option<Arc<KlibIrFileEntry>>,
     pub body: Option<KlibIrBody>,
 }
 
@@ -1175,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn emitted_callable_inventory_follows_only_selected_closure_roots_once() {
+    fn emitted_callable_inventory_follows_selected_closures_once_and_every_local_function() {
         let mut arena = KlibIrArena::default();
         let ty = arena.push_type(KlibIrType::Error {
             annotations: vec![],
@@ -1191,10 +1271,10 @@ mod tests {
         };
         let executed = local(KlibIrSymbolKind::Constructor, 1);
         let helper = local(KlibIrSymbolKind::Function, 2);
-        let excluded = local(KlibIrSymbolKind::Constructor, 3);
+        let declared = local(KlibIrSymbolKind::Constructor, 3);
         let defaulted = local(KlibIrSymbolKind::Constructor, 4);
         let call = arena.push_expr(Some(ty), constructor(executed.clone()));
-        let excluded_call = arena.push_expr(Some(ty), constructor(excluded));
+        let declared_call = arena.push_expr(Some(ty), constructor(declared.clone()));
         let default_call = arena.push_expr(Some(ty), constructor(defaulted.clone()));
         let helper_call = arena.push_expr(
             Some(ty),
@@ -1238,16 +1318,17 @@ mod tests {
                 origin: Some("LAMBDA".into()),
             },
         );
-        let unrelated = arena.push_function(function(
+        // A local function is lowered with the body declaring it, though nothing calls it.
+        let uncalled = arena.push_function(function(
             local(KlibIrSymbolKind::Function, 13),
             ty,
-            excluded_call,
+            declared_call,
         ));
         let root_block = arena.push_expr(
             Some(ty),
             KlibIrExprKind::Block {
                 statements: vec![
-                    KlibIrStatement::Function(unrelated),
+                    KlibIrStatement::Function(uncalled),
                     KlibIrStatement::Expression(outer_expression),
                     KlibIrStatement::Expression(outer_expression),
                 ],
@@ -1281,12 +1362,13 @@ mod tests {
                         folded_calls: |_, _| Vec::new(),
                         implied_callee: |_, _| None,
                         converted_closure: |_, _| None,
+                        reflected_accessors: |_, _| Vec::new(),
                     }
                 )
                 .into_iter()
                 .cloned()
                 .collect::<Vec<_>>(),
-            [defaulted.clone(), helper, executed]
+            [defaulted.clone(), declared.clone(), helper, executed]
         );
         assert_eq!(
             arena
@@ -1297,12 +1379,13 @@ mod tests {
                         folded_calls: |_, _| Vec::new(),
                         implied_callee: |_, _| None,
                         converted_closure: |_, _| None,
+                        reflected_accessors: |_, _| Vec::new(),
                     }
                 )
                 .into_iter()
                 .cloned()
                 .collect::<Vec<_>>(),
-            [defaulted]
+            [defaulted, declared]
         );
         assert_eq!(arena.callable_symbols_in_body(selected).count(), 0);
         assert_eq!(arena.call_symbols_in_body(selected).count(), 0);

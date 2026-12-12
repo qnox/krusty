@@ -270,7 +270,7 @@ fun nested() = 1 + run { var k = 0; k += 1; k } + (fun(): Int { val z = 2; retur
     );
 }
 
-/// From 2.5.0-RC a SAM constructor call and a SAM conversion report the interface's missing
+/// From 2.5.0-RELEASE a SAM constructor call and a SAM conversion report the interface's missing
 /// dependency supertype: the warning, or the error under
 /// `ForbidSamConstructorCallsWithMissingDependencySupertype`. A release before it reports nothing.
 const SAM_SOURCE: &str = "\
@@ -286,10 +286,11 @@ fun nested(): Int = over { x: Int -> applyS { 3 } }
 
 /// The reference release that introduced the check. The command line does not list it yet, so
 /// krusty compiles in process under that release's features while kotlinc is run for it.
-const RC: krusty::kotlin_version::KotlinVersion = krusty::kotlin_version::KotlinVersion::V2_5_0_RC2;
+const RELEASE: krusty::kotlin_version::KotlinVersion =
+    krusty::kotlin_version::KotlinVersion::V2_5_0;
 
 /// Compile `SAM_SOURCE` against the library `b` (and `a` too when `complete`) with kotlinc
-/// `-XXLanguage` `arguments` and with krusty under `RC`'s features plus `features`; both must report
+/// `-XXLanguage` `arguments` and with krusty under `RELEASE`'s features plus `features`; both must report
 /// the same errors and warnings at the same positions in the same order, and `expected` of them.
 fn assert_sam_like_kotlinc_rc(
     complete: bool,
@@ -316,11 +317,11 @@ fn assert_sam_like_kotlinc_rc(
     ];
     command_line.extend(arguments.iter().map(|argument| argument.to_string()));
     let (kotlinc_code, kotlinc_stderr) =
-        common::kotlinc_server::kotlinc_compile_for_release(&RC.to_string(), &command_line)
+        common::kotlinc_server::kotlinc_compile_for_release(&RELEASE.to_string(), &command_line)
             .expect("the reference kotlinc of the release is available");
 
     let settings = krusty::language_settings::LanguageSettings::for_release(
-        RC,
+        RELEASE,
         krusty::language_version::LanguageVersion::V2_5,
         None,
         features,
@@ -329,20 +330,25 @@ fn assert_sam_like_kotlinc_rc(
     let mut classpath_entries: Vec<PathBuf> = std::env::split_paths(&classpath).collect();
     classpath_entries.push(common::stdlib_jar());
     let jdk = common::jdk_modules();
-    let cp = common::cached_classpath(&classpath_entries, Some(jdk.as_path()));
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-    );
     let inputs = [krusty::source::SourceInput::kotlin(SAM_SOURCE).with_file_stem("Use")];
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        common::with_native_plugins(krusty::compilation_target::CompilationTarget::Jvm, platform),
-        &krusty::features::Session::from(settings.features.clone()),
-        |_, _| {},
-        &mut diags,
-    );
-    let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
+    common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(&classpath_entries, Some(jdk.as_path()));
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            common::with_native_plugins(
+                krusty::compilation_target::CompilationTarget::Jvm,
+                platform,
+            ),
+            &krusty::features::Session::from(settings.features.clone()),
+            |_, _| {},
+            &mut diags,
+        );
+        let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
+    });
     let rendered: String = diags
         .diags
         .iter()

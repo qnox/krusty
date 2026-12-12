@@ -17,7 +17,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::kt_string::{KtString, KtStringBuf};
-use crate::types::{SemanticCallRole, Ty};
+use crate::types::{ConstUnaryNumeric, SemanticCallRole, Ty};
 
 mod numeric_operations;
 
@@ -34,6 +34,16 @@ use crate::fir::{
 pub(super) struct EvaluatedConstant {
     pub(super) value: FirConstant,
     pub(super) ty: Ty,
+}
+
+impl EvaluatedConstant {
+    fn is_nan(&self) -> bool {
+        match self.value {
+            FirConstant::Float(value) => value.is_nan(),
+            FirConstant::Double(value) => value.is_nan(),
+            _ => false,
+        }
+    }
 }
 
 /// One argument of a folded string concatenation.
@@ -55,17 +65,86 @@ pub(super) enum TemplateRun {
 ///
 /// An expression bound to a runtime temporary is opaque from then on: it has no value and no
 /// structure an operation reading it can fold through.
-#[derive(Default)]
 pub(super) struct ConstantEvaluation {
     values: HashMap<FirExprId, Option<EvaluatedConstant>>,
     temporaries: HashSet<FirExprId>,
     depth: u32,
+    text: ConstantText,
+    /// Whether an operation whose floating result is NaN folds to that constant.
+    folds_nan_results: bool,
+    folds_nan_operands: bool,
+    folds_string_length: bool,
+    folds_inlined_conversions: bool,
+    folds_numeric_steps: bool,
+}
+
+/// Which constants folding renders as text. A constant it does not render stays a value that the
+/// target converts to text at run time, and every operation over that text stays a run-time one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ConstantText {
+    /// Whether a `Float` or `Double` constant is rendered (see
+    /// [`crate::ir::IrFile::floating_point_text_at_run_time`]).
+    floating_point: bool,
+}
+
+impl ConstantText {
+    /// Append a constant's `toString()` text, or answer `None` for a constant this text leaves to
+    /// the run time.
+    fn push(self, constant: &EvaluatedConstant, text: &mut KtStringBuf) -> Option<()> {
+        if !self.floating_point
+            && matches!(
+                constant.value,
+                FirConstant::Float(_) | FirConstant::Double(_)
+            )
+        {
+            return None;
+        }
+        crate::fir::push_constant_text(&constant.value, constant.ty, text)
+    }
 }
 
 /// How many nested evaluations run between checks that the stack can take more.
 const STACK_CHECK_INTERVAL: u32 = 64;
 
 impl ConstantEvaluation {
+    pub(super) fn for_body(ir: &crate::ir::IrFile) -> Self {
+        Self::new(
+            !ir.floating_point_text_at_run_time,
+            ir.folds_nan_results(),
+            ir.folds_nan_operands(),
+            !ir.string_length_at_run_time,
+            ir.folds_inlined_conversions(),
+            ir.folds_numeric_steps(),
+        )
+    }
+
+    pub(super) fn for_const_initializer() -> Self {
+        Self::new(true, true, true, true, true, true)
+    }
+
+    fn new(
+        floating_point_text: bool,
+        folds_nan_results: bool,
+        folds_nan_operands: bool,
+        folds_string_length: bool,
+        folds_inlined_conversions: bool,
+        folds_numeric_steps: bool,
+    ) -> Self {
+        Self {
+            values: HashMap::default(),
+            temporaries: HashSet::default(),
+            depth: 0,
+            text: ConstantText {
+                floating_point: floating_point_text,
+            },
+            folds_nan_results,
+            folds_nan_operands,
+            folds_string_length,
+            folds_inlined_conversions,
+            folds_numeric_steps,
+        }
+    }
+
     /// The constant `expression` evaluates to, when it is an operation kotlinc folds and every
     /// operand is itself constant. A literal is not an operation and yields `None`.
     pub(super) fn fold(
@@ -119,8 +198,11 @@ impl ConstantEvaluation {
         let FirConversionKind::NumericConversion { to } = conversion.kind else {
             return None;
         };
+        if !self.folds_conversion(body, conversion) {
+            return None;
+        }
         let constant = self.evaluate(body, expression)?;
-        let converted = convert(constant, conversion)?;
+        let converted = self.convert_numeric_operand(constant, conversion)?;
         (converted.ty == to.get().canonical_semantic()).then_some(converted)
     }
 
@@ -157,7 +239,7 @@ impl ConstantEvaluation {
         for &part in parts {
             let text = self.evaluate(body, part.value).and_then(|constant| {
                 let mut text = KtStringBuf::new();
-                push_text(&constant, &mut text)?;
+                self.text.push(&constant, &mut text)?;
                 Some(text.finish())
             });
             match text {
@@ -202,7 +284,8 @@ impl ConstantEvaluation {
     ) -> Option<FirConstant> {
         let mut text = KtStringBuf::new();
         for &expression in expressions {
-            push_text(&self.evaluate(body, expression)?, &mut text)?;
+            let constant = self.evaluate(body, expression)?;
+            self.text.push(&constant, &mut text)?;
         }
         Some(FirConstant::String(text.finish()))
     }
@@ -230,6 +313,36 @@ impl ConstantEvaluation {
         value
     }
 
+    /// Whether `folded` replaces its operation: a floating NaN does only when the release folds it.
+    fn folds(&self, folded: &EvaluatedConstant) -> bool {
+        self.folds_nan_results || !folded.is_nan()
+    }
+
+    fn folds_numeric_operands(
+        &self,
+        receiver: &EvaluatedConstant,
+        arguments: &[EvaluatedConstant],
+    ) -> bool {
+        self.folds_nan_operands
+            || (!receiver.is_nan() && !arguments.iter().any(EvaluatedConstant::is_nan))
+    }
+
+    /// An inline getter keeps its call boundary when the reference release leaves it at run time.
+    fn folds_conversion(&self, body: &FirBody, conversion: FirConversion) -> bool {
+        self.folds_inlined_conversions || !body.is_inlined_call_conversion(conversion.origin)
+    }
+
+    fn convert_numeric_operand(
+        &self,
+        value: EvaluatedConstant,
+        conversion: FirConversion,
+    ) -> Option<EvaluatedConstant> {
+        if !self.folds_numeric_operands(&value, &[]) {
+            return None;
+        }
+        convert(value, conversion).filter(|folded| self.folds(folded))
+    }
+
     fn compute(&mut self, body: &FirBody, expression: FirExprId) -> Option<EvaluatedConstant> {
         let node = body.expr(expression)?;
         let ty = node.ty.get().canonical_semantic();
@@ -243,12 +356,19 @@ impl ConstantEvaluation {
                 },
             }),
             FirExprKind::ImplicitConversion { value, conversion } => {
+                if !self.folds_conversion(body, *conversion) {
+                    return None;
+                }
                 let value = self.evaluate(body, *value)?;
-                convert(value, *conversion)
+                if matches!(conversion.kind, FirConversionKind::NumericConversion { .. }) {
+                    self.convert_numeric_operand(value, *conversion)
+                } else {
+                    convert(value, *conversion)
+                }
             }
             FirExprKind::Unary { operation, operand } => {
                 let operand = self.evaluate(body, *operand)?;
-                unary(*operation, operand, ty)
+                unary(*operation, operand, ty).filter(|folded| self.folds(folded))
             }
             FirExprKind::Equality {
                 operation,
@@ -264,12 +384,18 @@ impl ConstantEvaluation {
             } => {
                 let lhs = self.evaluate(body, *lhs)?;
                 let rhs = self.evaluate(body, *rhs)?;
-                binary(*operation, lhs, rhs, ty)
+                if ty.non_null() != Ty::String
+                    && !self.folds_numeric_operands(&lhs, std::slice::from_ref(&rhs))
+                {
+                    return None;
+                }
+                binary(*operation, lhs, rhs, ty, self.text).filter(|folded| self.folds(folded))
             }
             FirExprKind::StringTemplate(parts) => {
                 let mut text = KtStringBuf::new();
                 for part in parts.iter() {
-                    push_text(&self.evaluate(body, *part)?, &mut text)?;
+                    let constant = self.evaluate(body, *part)?;
+                    self.text.push(&constant, &mut text)?;
                 }
                 Some(string(text.finish()))
             }
@@ -315,13 +441,33 @@ impl ConstantEvaluation {
         match &call.target {
             FirCallTarget::Intrinsic { operation, .. } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
-                intrinsic(operation, receiver, &arguments)
+                if matches!(operation, FirIntrinsic::PrimitiveCompare { .. })
+                    && !self.folds_numeric_operands(&receiver, &arguments)
+                {
+                    return None;
+                }
+                intrinsic(operation, receiver, &arguments, self.text)
+                    .filter(|folded| self.folds(folded))
             }
-            // A declaration marked `@IntrinsicConstEvaluation` that is not a compiler
-            // intrinsic is an override of one of `Any`'s or `Comparable`'s operations on a
-            // builtin (`String.compareTo`, `Boolean.equals`). A role names the operation of
-            // `Any`'s and `String`'s; an unsigned `compareTo` is known by overriding the exact
-            // `Comparable.compareTo` declaration.
+            // The newer builtin-table evaluator also knows numeric steps whose declarations
+            // have no intrinsic-const annotation; a conversion is annotated.
+            FirCallTarget::External {
+                numeric_unary: Some(unary),
+                result,
+                ..
+            } if *unary == ConstUnaryNumeric::Conversion || self.folds_numeric_steps => {
+                let (receiver, arguments) = self.call_operands(body, call)?;
+                if !self.folds_numeric_operands(&receiver, &arguments) {
+                    return None;
+                }
+                numeric_operations::evaluate_unary(
+                    *unary,
+                    &receiver,
+                    result.get().canonical_semantic().non_null(),
+                )
+                .filter(|folded| self.folds(folded))
+            }
+            // All other calls keep the annotation gate.
             FirCallTarget::External {
                 semantic_role,
                 intrinsic_const: true,
@@ -331,12 +477,18 @@ impl ConstantEvaluation {
             } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
                 match semantic_role {
+                    Some(
+                        SemanticCallRole::IntrinsicConstNumeric(_)
+                        | SemanticCallRole::KotlinAnyEquals,
+                    ) if !self.folds_numeric_operands(&receiver, &arguments) => None,
                     Some(role) => declared_operation(
                         *role,
                         receiver,
                         &arguments,
                         result.get().canonical_semantic().non_null(),
-                    ),
+                        self.text,
+                    )
+                    .filter(|folded| self.folds(folded)),
                     None if overridden_declarations.iter().any(is_comparable_compare_to) => {
                         unsigned_compare(&receiver, &arguments)
                     }
@@ -390,7 +542,7 @@ impl ConstantEvaluation {
                 };
                 Some(string(KtString::from(name.as_ref())))
             }
-            SemanticCallRole::KotlinStringLength => {
+            SemanticCallRole::KotlinStringLength if self.folds_string_length => {
                 let receiver = self.converted(body, receiver.value, receiver.conversion)?;
                 Some(EvaluatedConstant {
                     value: FirConstant::Int(crate::fir::constant_string_length(&receiver.value)?),
@@ -569,13 +721,14 @@ fn binary(
     lhs: EvaluatedConstant,
     rhs: EvaluatedConstant,
     ty: Ty,
+    constant_text: ConstantText,
 ) -> Option<EvaluatedConstant> {
     let ty = ty.non_null();
     match operation {
         FirBinaryOperation::Add if ty == Ty::String => {
             let mut text = KtStringBuf::new();
-            push_text(&lhs, &mut text)?;
-            push_text(&rhs, &mut text)?;
+            constant_text.push(&lhs, &mut text)?;
+            constant_text.push(&rhs, &mut text)?;
             Some(string(text.finish()))
         }
         FirBinaryOperation::Add
@@ -730,13 +883,18 @@ fn compare(lhs: &EvaluatedConstant, rhs: &EvaluatedConstant) -> Option<Option<st
 }
 
 /// Kotlin `==` between two constants of one type: IEEE equality for a floating type, value
-/// equality otherwise, and `null == null`.
+/// equality otherwise (an unsigned value's bits at its width), and `null == null`.
 fn equals(lhs: &EvaluatedConstant, rhs: &EvaluatedConstant) -> Option<bool> {
     match (&lhs.value, &rhs.value) {
         (FirConstant::Null, FirConstant::Null) => return Some(true),
         (FirConstant::String(lhs), FirConstant::String(rhs)) => return Some(lhs == rhs),
         (FirConstant::Boolean(lhs), FirConstant::Boolean(rhs)) => return Some(lhs == rhs),
         _ => {}
+    }
+    if lhs.ty == rhs.ty {
+        if let (Some(lhs), Some(rhs)) = (unsigned(lhs), unsigned(rhs)) {
+            return Some(lhs == rhs);
+        }
     }
     compare(lhs, rhs).map(|order| order.is_some_and(std::cmp::Ordering::is_eq))
 }
@@ -745,17 +903,18 @@ fn intrinsic(
     operation: &FirIntrinsic,
     receiver: EvaluatedConstant,
     arguments: &[EvaluatedConstant],
+    constant_text: ConstantText,
 ) -> Option<EvaluatedConstant> {
     match (operation, receiver, arguments) {
         // `toString()` on a builtin value, `Any?.toString()` on `null`, and an unsigned value's
         // `toString()` are each intrinsic-const: the value's string conversion.
         (
-            FirIntrinsic::NullableAnyToString | FirIntrinsic::UnsignedToString { .. },
+            FirIntrinsic::NullableAnyToString { .. } | FirIntrinsic::UnsignedToString { .. },
             receiver,
             [],
         ) => {
             let mut text = KtStringBuf::new();
-            push_text(&receiver, &mut text)?;
+            constant_text.push(&receiver, &mut text)?;
             Some(string(text.finish()))
         }
         // An index outside the string throws at run time, which kotlinc's interpreter leaves to
@@ -766,7 +925,7 @@ fn intrinsic(
             else {
                 return None;
             };
-            let unit = text.units().nth(usize::try_from(*index).ok()?)?;
+            let unit = text.unit_at(*index)?;
             Some(EvaluatedConstant {
                 value: FirConstant::Char(unit),
                 ty: Ty::Char,
@@ -774,22 +933,19 @@ fn intrinsic(
         }
         (FirIntrinsic::StringPlus { .. }, receiver, [other]) => {
             let mut text = KtStringBuf::new();
-            push_text(&receiver, &mut text)?;
-            push_text(other, &mut text)?;
+            constant_text.push(&receiver, &mut text)?;
+            constant_text.push(other, &mut text)?;
             Some(string(text.finish()))
         }
         (FirIntrinsic::PrimitiveCompare { .. }, receiver, [other]) => {
             // `compareTo` orders a floating pair totally (`-0.0 < 0.0`, NaN above everything),
             // unlike the relational operators, and `false` below `true`.
-            let order = match (&receiver.value, &other.value) {
-                (FirConstant::Boolean(lhs), FirConstant::Boolean(rhs)) => lhs.cmp(rhs),
-                _ => match (number(&receiver)?, number(other)?) {
-                    (Number::Integral(lhs), Number::Integral(rhs)) => lhs.cmp(&rhs),
-                    (Number::Float(lhs), Number::Float(rhs)) => lhs.total_cmp_kotlin(rhs),
-                    (Number::Double(lhs), Number::Double(rhs)) => lhs.total_cmp_kotlin(rhs),
-                    _ => return None,
-                },
-            };
+            let order = crate::fir::scalar_compare_to(
+                &receiver.value,
+                receiver.ty,
+                &other.value,
+                other.ty,
+            )?;
             Some(EvaluatedConstant {
                 value: FirConstant::Int(order as i64),
                 ty: Ty::Int,
@@ -806,14 +962,16 @@ fn declared_operation(
     receiver: EvaluatedConstant,
     arguments: &[EvaluatedConstant],
     result: Ty,
+    constant_text: ConstantText,
 ) -> Option<EvaluatedConstant> {
     match (role, arguments) {
         (SemanticCallRole::IntrinsicConstNumeric(operation), _) => {
             numeric_operations::evaluate(operation, &receiver, arguments, result)
         }
+        (SemanticCallRole::KotlinUnsignedCompareTo, _) => unsigned_compare(&receiver, arguments),
         (SemanticCallRole::KotlinAnyToString, []) => {
             let mut text = KtStringBuf::new();
-            push_text(&receiver, &mut text)?;
+            constant_text.push(&receiver, &mut text)?;
             Some(string(text.finish()))
         }
         (SemanticCallRole::KotlinAnyEquals, [other]) => {
@@ -827,12 +985,7 @@ fn declared_operation(
             else {
                 return None;
             };
-            let difference = match lhs.units().zip(rhs.units()).find(|(lhs, rhs)| lhs != rhs) {
-                Some((lhs, rhs)) => i64::from(lhs) - i64::from(rhs),
-                None => {
-                    i64::try_from(lhs.len_utf16()).ok()? - i64::try_from(rhs.len_utf16()).ok()?
-                }
-            };
+            let difference = crate::fir::string_compare_to(lhs, rhs)?;
             Some(EvaluatedConstant {
                 value: FirConstant::Int(difference),
                 ty: Ty::Int,
@@ -910,42 +1063,49 @@ fn canonical_f64_bits(value: f64) -> u64 {
     }
 }
 
-/// `Float.compareTo`/`Double.compareTo`: Java's `Float.compare`, which orders `-0.0` below `0.0`
-/// and every NaN (as one value) above positive infinity.
-trait KotlinTotalOrder {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering;
-}
-
-impl KotlinTotalOrder for f32 {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering {
-        f64::from(self).total_cmp_kotlin(f64::from(other))
-    }
-}
-
-impl KotlinTotalOrder for f64 {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering {
-        match (self.is_nan(), other.is_nan()) {
-            (true, true) => std::cmp::Ordering::Equal,
-            (true, false) => std::cmp::Ordering::Greater,
-            (false, true) => std::cmp::Ordering::Less,
-            (false, false) => self.total_cmp(&other),
-        }
-    }
-}
-
-/// Append a constant's `toString()` text.
-fn push_text(constant: &EvaluatedConstant, text: &mut KtStringBuf) -> Option<()> {
-    crate::fir::push_constant_text(&constant.value, constant.ty, text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const JVM_TEXT: ConstantText = ConstantText {
+        floating_point: true,
+    };
+    const WASM_TEXT: ConstantText = ConstantText {
+        floating_point: false,
+    };
+
+    fn rendered_as(text: ConstantText, value: FirConstant, ty: Ty) -> Option<String> {
+        let mut rendered = KtStringBuf::new();
+        text.push(&EvaluatedConstant { value, ty }, &mut rendered)?;
+        rendered.finish().as_str().map(str::to_owned)
+    }
+
     fn rendered(value: FirConstant, ty: Ty) -> Option<String> {
-        let mut text = KtStringBuf::new();
-        push_text(&EvaluatedConstant { value, ty }, &mut text)?;
-        text.finish().as_str().map(str::to_owned)
+        rendered_as(JVM_TEXT, value, ty)
+    }
+
+    #[test]
+    fn floating_point_text_is_folded_only_where_the_target_renders_it() {
+        assert_eq!(
+            rendered_as(JVM_TEXT, FirConstant::Double(1e-5), Ty::Double),
+            Some("1.0E-5".to_string())
+        );
+        assert_eq!(
+            rendered_as(JVM_TEXT, FirConstant::Float(1e-5), Ty::Float),
+            Some("1.0E-5".to_string())
+        );
+        assert_eq!(
+            rendered_as(WASM_TEXT, FirConstant::Double(1e-5), Ty::Double),
+            None
+        );
+        assert_eq!(
+            rendered_as(WASM_TEXT, FirConstant::Float(1e-5), Ty::Float),
+            None
+        );
+        assert_eq!(
+            rendered_as(WASM_TEXT, FirConstant::Int(7), Ty::Int),
+            Some("7".to_string())
+        );
     }
 
     #[test]
@@ -993,6 +1153,28 @@ mod tests {
     }
 
     #[test]
+    fn unsigned_equality_compares_the_bits_at_the_checked_width() {
+        let max = constant(FirConstant::ULong(-1), Ty::ULong);
+        assert_eq!(
+            equals(&max, &constant(FirConstant::ULong(-1), Ty::ULong)),
+            Some(true)
+        );
+        assert_eq!(
+            equals(&max, &constant(FirConstant::ULong(0), Ty::ULong)),
+            Some(false)
+        );
+        let byte = constant(FirConstant::UInt(255), Ty::UByte);
+        assert_eq!(
+            equals(&byte, &constant(FirConstant::UInt(-1), Ty::UByte)),
+            Some(true)
+        );
+        assert_eq!(
+            equals(&max, &constant(FirConstant::UInt(-1), Ty::UInt)),
+            None
+        );
+    }
+
+    #[test]
     fn string_compare_to_is_javas_unit_difference() {
         let text = |value: &str| constant(FirConstant::String(KtString::from(value)), Ty::String);
         let order = |lhs, rhs| {
@@ -1001,6 +1183,7 @@ mod tests {
                 text(lhs),
                 &[text(rhs)],
                 Ty::Int,
+                JVM_TEXT,
             )
             .map(|order| order.value)
         };

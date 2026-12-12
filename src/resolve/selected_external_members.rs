@@ -110,6 +110,16 @@ impl<K: std::hash::Hash + Eq, V: SelectsExternalMembers> SelectionTable<K, V> {
         self.entries.values_mut()
     }
 
+    /// Refine each committed selection or publish a replacement with a different declaration.
+    pub(super) fn replace_selections(&mut self, mut replacement: impl FnMut(&mut V) -> Option<V>) {
+        for entry in self.entries.values_mut() {
+            if let Some(new_selection) = replacement(entry) {
+                self.ledger.record(&new_selection);
+                *entry = new_selection;
+            }
+        }
+    }
+
     pub(super) fn into_entries(self) -> HashMap<K, V> {
         self.entries
     }
@@ -400,7 +410,7 @@ impl SelectsExternalMembers for ExprLowering {
             | Self::ClassStorageRead(_)
             | Self::EnumEntryStorageRead { .. }
             | Self::EnumEntryPropertyRead { .. }
-            | Self::BackingFieldRead
+            | Self::BackingFieldRead { .. }
             | Self::LateinitInitialized { .. }
             | Self::LocalFunction { .. }
             | Self::AdaptedLocalFunctionRef { .. }

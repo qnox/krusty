@@ -1,0 +1,338 @@
+//! Capture conversion over resolved classifier arguments and their declared bounds.
+
+use std::sync::Arc;
+
+use crate::libraries::LibraryType;
+use crate::symbol_resolver::{CallArgKind, CandidateCall};
+use crate::types::{CaptureId, CaptureOrigin, Ty, TyKind, TypeName, TypeVariance};
+
+/// Captures used while applying one selected compact call. They have no lifetime beyond that
+/// call's solution. The operand types themselves remain denotable in the signature graph.
+pub(in crate::resolve) struct CallCaptures<'a> {
+    source: &'a dyn crate::symbol_source::SymbolSource,
+    next: std::cell::Cell<u32>,
+}
+
+impl<'a> CallCaptures<'a> {
+    pub(in crate::resolve) fn over(
+        source: Option<&'a impl crate::symbol_source::SymbolSource>,
+    ) -> Option<Self> {
+        source.map(|source| Self::new(source))
+    }
+
+    pub(in crate::resolve) fn new(source: &'a dyn crate::symbol_source::SymbolSource) -> Self {
+        Self {
+            source,
+            next: std::cell::Cell::new(0),
+        }
+    }
+
+    pub(in crate::resolve) fn published_result(&self, ty: Ty) -> Ty {
+        if self.next.get() == 0 {
+            return ty;
+        }
+        let oracle = crate::symbol_resolver::SourceOracle(self.source);
+        ty.approximate_published_captures(&|classifier, index| {
+            crate::assignable::TypeOracle::type_param_variance(&oracle, classifier, index)
+        })
+    }
+
+    pub(in crate::resolve) fn operand(&self, ty: Ty) -> Ty {
+        capture_projected_arguments(
+            ty,
+            &|classifier| self.source.classifier(classifier),
+            &|classifier, index| {
+                crate::assignable::TypeOracle::type_param_variance(
+                    &crate::symbol_resolver::SourceOracle(self.source),
+                    classifier,
+                    index,
+                )
+            },
+            &|_, _, _| {
+                let next = self.next.get() + 1;
+                self.next.set(next);
+                CaptureId(next)
+            },
+        )
+    }
+}
+
+/// Remove solver-local captures from the selected call's retained value types.
+pub(in crate::resolve) fn publish_captured_callable(
+    captures: Option<&CallCaptures<'_>>,
+    mut callable: crate::libraries::LibraryCallable,
+) -> crate::libraries::LibraryCallable {
+    if let Some(captures) = captures {
+        callable.ret = captures.published_result(callable.ret);
+        for parameter in &mut callable.params {
+            *parameter = parameter.approximate_captures();
+        }
+    }
+    callable
+}
+
+pub(in crate::resolve) fn is_projected(ty: Ty) -> bool {
+    matches!(ty.non_null().kind(), TyKind::Obj(_, arguments) if arguments.iter().any(|&argument| is_use_site(argument)))
+}
+
+pub(in crate::resolve) fn capture_projected_arguments(
+    ty: Ty,
+    classifier: &impl Fn(TypeName) -> Option<Arc<LibraryType>>,
+    variance: &impl Fn(TypeName, usize) -> TypeVariance,
+    capture_id: &impl Fn(TypeName, usize, Ty) -> CaptureId,
+) -> Ty {
+    match ty.kind() {
+        // A value typed by a capture selects its members through the bound the capture reads.
+        TyKind::Captured(_, bounds) => bounds.upper,
+        // A wrapper around a value nothing was captured in stays as written.
+        TyKind::Nullable(inner)
+        | TyKind::PlatformNullable(inner)
+        | TyKind::MutabilityFlexible(inner) => {
+            let captured = capture_projected_arguments(inner, classifier, variance, capture_id);
+            if captured == inner {
+                return ty;
+            }
+            match ty.kind() {
+                TyKind::MutabilityFlexible(_) => Ty::mutability_flexible(captured),
+                _ => ty.rewrap_nullability(captured),
+            }
+        }
+        TyKind::Obj(owner, arguments)
+            if arguments.iter().any(|argument| is_use_site(*argument)) =>
+        {
+            let Some(classifier) = classifier(owner) else {
+                return ty;
+            };
+            let mut captured = arguments.to_vec();
+            // A formal whose bound names another projected formal reads that formal's own
+            // capture (`B : Data<C>` on `<*, *>` bounds the capture of `B` by `Data<Cap C>`),
+            // so build the captures a bound mentions first. A formal that names itself, or
+            // formals that name each other, read the projection instead: a capture cannot be
+            // named inside its own bound.
+            let mut pending = arguments
+                .iter()
+                .zip(classifier.type_params())
+                .enumerate()
+                .filter_map(|(index, (&argument, _))| is_use_site(argument).then_some(index))
+                .collect::<Vec<_>>();
+            while !pending.is_empty() {
+                let names = pending
+                    .iter()
+                    .map(|&index| classifier.type_params()[index].to_string())
+                    .collect::<Vec<_>>();
+                let ready = pending
+                    .iter()
+                    .copied()
+                    .filter(|&index| {
+                        !classifier
+                            .type_param_bounds()
+                            .get(index)
+                            .and_then(|bounds| bounds.first())
+                            .is_some_and(|bound| {
+                                bound.mentions_open_ty_param(&|name| {
+                                    !pending
+                                        .iter()
+                                        .zip(&names)
+                                        .any(|(&other, spelled)| other != index && spelled == name)
+                                })
+                            })
+                    })
+                    .collect::<Vec<_>>();
+                let ready = if ready.is_empty() {
+                    pending.clone()
+                } else {
+                    ready
+                };
+                let bounds = ready
+                    .iter()
+                    .map(|&index| formal_bound(&classifier, arguments.as_slice(), &captured, index))
+                    .collect::<Vec<_>>();
+                for (&index, bound) in ready.iter().zip(bounds) {
+                    let argument = arguments[index];
+                    // A projection that says what the formal's declared variance already
+                    // says is no projection: `*` stays a star (an extension lookup still
+                    // sees the projection) that reads as the formal's bound, `out X` on an
+                    // `out` formal reads as `X`, and `in X` on an `in` formal as `X`. Nothing
+                    // is unknown that a capture would have to stand for.
+                    let declared = variance(owner, index);
+                    captured[index] = match (argument.kind(), declared) {
+                        (TyKind::StarProjection(_), TypeVariance::Out) => {
+                            Ty::star_projection(bound)
+                        }
+                        (TyKind::OutProjection(inner), TypeVariance::Out)
+                        | (TyKind::InProjection(inner), TypeVariance::In) => inner,
+                        _ => {
+                            let id = capture_id(owner, index, argument);
+                            let origin = CaptureOrigin {
+                                classifier: owner,
+                                argument: u32::try_from(index)
+                                    .expect("classifier argument fits in u32"),
+                            };
+                            // A bound that names its own formal (`T : A<T>`) names the
+                            // capture inside itself. The capture is not a finite tree, so it
+                            // unrolls once: inside its bound it stands as a capture bounded by
+                            // the projection read, which approximates back to `A<*>`.
+                            captured[index] = Ty::captured_argument(id, argument, bound, origin);
+                            let unrolled =
+                                formal_bound(&classifier, arguments.as_slice(), &captured, index);
+                            Ty::captured_argument(id, argument, unrolled, origin)
+                        }
+                    };
+                }
+                pending.retain(|index| !ready.contains(index));
+            }
+            Ty::obj_args_name(owner, &captured)
+        }
+        _ => ty,
+    }
+}
+
+/// Whether `argument` is a use-site projection that a capture replaces.
+fn is_use_site(argument: Ty) -> bool {
+    matches!(
+        argument.kind(),
+        TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_)
+    )
+}
+
+/// The declared upper bound of `classifier`'s formal `index`, read through the arguments the
+/// application writes (`class Box<A, B : List<A>>` applied to `<String, *>` bounds `B` by
+/// `List<String>`). A projected formal already captured in `captured` reads as that capture; one
+/// not yet captured reads as its projection.
+fn formal_bound(classifier: &LibraryType, arguments: &[Ty], captured: &[Ty], index: usize) -> Ty {
+    let mut bindings =
+        crate::resolve::source_type_resolution::projected_classifier_argument_bindings(
+            classifier.type_params(),
+            &arguments.iter().copied().map(Some).collect::<Vec<_>>(),
+        );
+    for (position, (formal, &argument)) in
+        classifier.type_params().iter().zip(arguments).enumerate()
+    {
+        if !is_use_site(argument) {
+            continue;
+        }
+        let read = if captured[position] != argument {
+            captured[position]
+        } else if let TyKind::StarProjection(_) = argument.kind() {
+            Ty::star_projection(self_bound(classifier, position, position == index))
+        } else {
+            argument
+        };
+        bindings.insert(crate::types::TyParamName::new(formal), read);
+    }
+    let bounds = classifier
+        .type_param_bounds()
+        .get(index)
+        .map(|bounds| {
+            bounds
+                .iter()
+                .map(|&bound| crate::types::ty_subst_keep_unbound_closed(bound, &bindings))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    match bounds.as_slice() {
+        [] => Ty::nullable(Ty::obj("kotlin/Any")),
+        [only] => *only,
+        _ => Ty::intersection(&bounds),
+    }
+}
+
+/// What an uncaptured `*` reads as inside a formal's bound. The formal that names itself
+/// (`T : Rec<R, T>`) reads as its own declared bound with every formal a star, as the bound of a
+/// star stands for it; any other formal reads as the top type.
+fn self_bound(classifier: &LibraryType, position: usize, names_itself: bool) -> Ty {
+    let top = Ty::nullable(Ty::obj("kotlin/Any"));
+    if !names_itself {
+        return top;
+    }
+    let stars = classifier
+        .type_params()
+        .iter()
+        .map(|formal| {
+            (
+                crate::types::TyParamName::new(formal),
+                Ty::star_projection(top),
+            )
+        })
+        .collect();
+    classifier
+        .type_param_bounds()
+        .get(position)
+        .and_then(|bounds| match bounds.as_slice() {
+            [only] => Some(crate::types::ty_subst_keep_unbound_closed(*only, &stars)),
+            _ => None,
+        })
+        .unwrap_or(top)
+}
+
+/// The call's operand kinds with their projected arguments captured, when the call captures.
+pub(in crate::resolve) fn captured_kinds(
+    captures: Option<&CallCaptures<'_>>,
+    kinds: Vec<CallArgKind>,
+) -> Vec<CallArgKind> {
+    match captures {
+        Some(captures) => kinds
+            .into_iter()
+            .map(|kind| kind.map_types(|ty| captures.operand(ty)))
+            .collect(),
+        None => kinds,
+    }
+}
+
+/// Each declaration's own mapping of a call, captured the same way.
+pub(in crate::resolve) fn captured_candidate_calls(
+    captures: Option<&CallCaptures<'_>>,
+    calls: Vec<(CandidateCall, Vec<Ty>)>,
+) -> Vec<(CandidateCall, Vec<Ty>)> {
+    calls
+        .into_iter()
+        .map(|(mut call, types)| {
+            call.args = captured_kinds(captures, call.args);
+            (call, types)
+        })
+        .collect()
+}
+
+/// A call operand with its projected arguments captured, when the call captures.
+pub(in crate::resolve) fn captured_operand(captures: Option<&CallCaptures<'_>>, ty: Ty) -> Ty {
+    captures.map_or(ty, |captures| captures.operand(ty))
+}
+
+/// A selected result approximated for publication, when the call captures.
+pub(in crate::resolve) fn published_result(captures: Option<&CallCaptures<'_>>, ty: Ty) -> Ty {
+    captures.map_or(ty, |captures| captures.published_result(ty))
+}
+
+/// Selected parameters that left the call's operand solver, when the call captures.
+pub(in crate::resolve) fn published_parameters(
+    captures: Option<&CallCaptures<'_>>,
+    parameters: Vec<Ty>,
+) -> Vec<Ty> {
+    match captures {
+        Some(_) => parameters
+            .into_iter()
+            .map(Ty::approximate_captures)
+            .collect(),
+        None => parameters,
+    }
+}
+
+/// A selected publication moved out of the call's operand solver, when the call captures.
+pub(in crate::resolve) fn settled(
+    captures: Option<&CallCaptures<'_>>,
+    mut publication: crate::resolve::selected_result_publication::CompactSelectedResultPublication,
+) -> crate::resolve::selected_result_publication::CompactSelectedResultPublication {
+    if captures.is_some() {
+        publication.remove_solver_local_captures();
+    }
+    publication
+}
+
+/// Whether any call argument's type has a projected classifier argument to capture.
+pub(in crate::resolve) fn any_projected(
+    arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
+) -> bool {
+    arguments
+        .iter()
+        .any(|argument| is_projected(argument.ty.get()))
+}

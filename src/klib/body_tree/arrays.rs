@@ -10,7 +10,7 @@ use crate::metadata::id_signature::{
 use crate::metadata::semantic::KotlinType;
 use crate::types::{Ty, TyKind};
 
-impl Translation<'_, '_> {
+impl Translation<'_> {
     /// `IntArray(size)` and its siblings: the primitive array class's sized constructor.
     pub(super) fn new_array(&mut self, array_type: Ty, size: ExprId) -> Option<BodyExprId> {
         if array_type.is_reference_array() || !array_type.is_array() {
@@ -82,9 +82,22 @@ impl Translation<'_, '_> {
             }
             (reference_array_factory()?, vec![element], array_type)
         } else {
-            (primitive_array_factory(array_type)?, Vec::new(), array_type)
+            let signature = crate::libraries::primitive_klib_array_factory_signature(array_type)?;
+            (CallTarget::Public(signature), Vec::new(), array_type)
         };
         let vararg = self.vararg(parameter, spreads, elements)?;
+        let identity = self
+            .scope
+            .dependency_inline_bodies
+            .and_then(|bodies| bodies.checked.generated_calls.get(&array_type))
+            .copied();
+        if let Some(identity) = identity {
+            if let Some(expansion) =
+                self.inline_dependency_call(identity, &target, &[vararg], array_type)
+            {
+                return Some(expansion);
+            }
+        }
         self.push(
             array_type,
             BodyKind::Call {
@@ -200,21 +213,6 @@ pub(super) fn builtin_class_member(
     Some(CallTarget::Public(signature))
 }
 
-/// `kotlin.intArrayOf(vararg elements: Int)` and its siblings, which build a primitive array.
-pub(super) fn primitive_array_factory(array: Ty) -> Option<CallTarget> {
-    let class = array.obj_internal()?;
-    if !class.package_matches("kotlin") || array.is_unsigned_array() {
-        return None;
-    }
-    // Boundary conversion: the factory is named after its class (`IntArray` -> `intArrayOf`).
-    let simple = class.segment_ref();
-    let mut name = simple[..1].to_ascii_lowercase();
-    name.push_str(&simple[1..]);
-    name.push_str("Of");
-    let parameter = KotlinType::class(class.render());
-    top_level_kotlin_function(&name, &parameter, Vec::new())
-}
-
 /// `kotlin.arrayOf<T>(vararg elements: T)`.
 pub(super) fn reference_array_factory() -> Option<CallTarget> {
     let id = crate::metadata::semantic::KotlinTypeParameterId(0);
@@ -229,7 +227,7 @@ pub(super) fn reference_array_factory() -> Option<CallTarget> {
         nullable: false,
         shape: Default::default(),
     };
-    top_level_kotlin_function(
+    crate::libraries::klib_array_factory_signature(
         "arrayOf",
         &parameter,
         vec![TypeParameterShape {
@@ -237,31 +235,5 @@ pub(super) fn reference_array_factory() -> Option<CallTarget> {
             bounds: Vec::new(),
         }],
     )
-}
-
-pub(super) fn top_level_kotlin_function<'a>(
-    name: &str,
-    vararg: &'a KotlinType,
-    type_parameters: Vec<TypeParameterShape<'a, KotlinType>>,
-) -> Option<CallTarget> {
-    let package = ["kotlin".to_owned()];
-    let signature = callable_signature(
-        DeclarationContainer::<KotlinType> {
-            package: &package,
-            classes: &[],
-            native_interop_library: false,
-        },
-        &CallableShape {
-            name,
-            contexts: Vec::new(),
-            receiver: None,
-            params: vec![vararg],
-            vararg: Some(0),
-            type_parameters,
-            expect: false,
-            placement: Placement::Ordinary,
-        },
-    )
-    .ok()?;
-    Some(CallTarget::Public(signature))
+    .map(CallTarget::Public)
 }

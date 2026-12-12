@@ -84,6 +84,60 @@ fn overridden_any_slot(classes: &[&ModuleClass], key: PlanKey) -> Option<u32> {
         .find_map(|edge| any_slot(edge.overridden_role))
 }
 
+/// The slot a published member occupies that the dependency declaration `key` is overridden by,
+/// through the override edges the chain's headers select, however many classes apart the two sit.
+/// `budget` bounds the walk by the chain's length, so a malformed cycle ends it.
+fn overrider_slot(
+    classes: &[&ModuleClass],
+    declarations: &CheckedBackendCallables,
+    physical: &PublishedClassSlots,
+    key: PlanKey,
+    budget: usize,
+) -> Option<u32> {
+    let budget = budget.checked_sub(1)?;
+    let published = |identity: Option<Vec<u8>>| {
+        identity.and_then(|identity| physical.declarations.get(&identity).copied())
+    };
+    let implementations: Vec<PlanKey> = match key {
+        PlanKey::DependencyCallable(callable) => {
+            let overridden = ResolvedFunctionOverrideTarget::External(callable);
+            classes
+                .iter()
+                .flat_map(|class| class.function_overrides.iter())
+                .filter(|edge| edge.overridden == overridden)
+                .map(|edge| PlanKey::function(edge.implementation))
+                .collect()
+        }
+        PlanKey::DependencyGetter(getter) | PlanKey::DependencySetter(getter) => {
+            let setter = matches!(key, PlanKey::DependencySetter(_));
+            let overridden = ResolvedPropertyOverrideTarget::External(getter);
+            classes
+                .iter()
+                .flat_map(|class| class.property_overrides.iter())
+                .filter(|edge| edge.overridden == overridden)
+                .map(|edge| PlanKey::accessor(edge.implementation, setter))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    implementations.into_iter().find_map(|implementation| {
+        let identity = match implementation {
+            PlanKey::DependencyCallable(callable) => declarations
+                .declaration_identity(callable)
+                .map(member_identity),
+            PlanKey::DependencyGetter(getter) => declarations
+                .declaration_identity(getter)
+                .and_then(|declaration| property_member_identity(declaration, false)),
+            PlanKey::DependencySetter(getter) => declarations
+                .declaration_identity(getter)
+                .and_then(|declaration| property_member_identity(declaration, true)),
+            _ => None,
+        };
+        published(identity)
+            .or_else(|| overrider_slot(classes, declarations, physical, implementation, budget))
+    })
+}
+
 fn table(
     classes: &[&ModuleClass],
     representation: &dyn Representation,
@@ -168,10 +222,13 @@ fn table(
             // declaration of its own for them. Every other member takes its published slot.
             let slot = match overridden_any_slot(classes, key) {
                 Some(slot) => slot,
-                None => *physical
-                    .declarations
-                    .get(&identity)
-                    .ok_or("an inherited declaration without its producer slot binding")?,
+                None => match physical.declarations.get(&identity) {
+                    Some(slot) => *slot,
+                    // A declaration a class further down the chain overrides shares that
+                    // member's slot, yet the producer publishes only the member it declares.
+                    None => overrider_slot(classes, declarations, physical, key, classes.len())
+                        .ok_or("an inherited declaration without its producer slot binding")?,
+                },
             };
             let entry = entries
                 .get_mut(slot as usize)

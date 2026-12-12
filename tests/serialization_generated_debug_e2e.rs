@@ -1,5 +1,7 @@
 //! Exact debug-table ownership for serialization-generated members.
 
+use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
 use super::common;
 use super::common::compare_with_kotlinc_plugin;
 
@@ -140,10 +142,25 @@ fn write_self_opens_on_the_class_line_at_its_first_instruction() {
                   \x20   val name: String,\n\
                   \x20   val count: Int = 1,\n\
                   )\n";
-    for (class, expected) in [
-        ("Cached", ["line 3: 0", "line 6: 46", "line 3: 47"]),
-        ("Leading", ["line 9: 0", "line 12: 31", "line 9: 32"]),
-    ] {
+    let expected_tables = ReleaseRecords::new(&[
+        (
+            KotlinVersion::V2_4_21,
+            [
+                ("Cached", ["line 3: 0", "line 6: 46", "line 3: 47"]),
+                ("Leading", ["line 9: 0", "line 12: 31", "line 9: 32"]),
+            ],
+        ),
+        (
+            KotlinVersion::V2_5_0,
+            [
+                ("Cached", ["line 3: 0", "line 6: 42", "line 3: 43"]),
+                ("Leading", ["line 9: 0", "line 12: 27", "line 9: 28"]),
+            ],
+        ),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has recorded serialization line tables");
+    for &(class, expected) in expected_tables {
         let compared = comparison_of("WriteSelfOpeningLine", source, class);
         let reference = method_lines(&compared.reference, "write$Self");
         assert_eq!(reference, expected, "kotlinc's {class}.write$Self");

@@ -175,6 +175,7 @@ pub struct KotlinMember {
 }
 
 /// One Kotlin function: a top-level one, or a member of the class that lists it.
+#[derive(Clone)]
 pub struct KotlinFunction {
     pub name: String,
     pub receiver: Option<KotlinType>,
@@ -242,7 +243,7 @@ pub struct KotlinTypeAlias {
 }
 
 /// One property's independently declared getter or setter, before target realization.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KotlinAccessorModifiers {
     pub visibility: Visibility,
     pub modality: KotlinModality,
@@ -251,6 +252,8 @@ pub struct KotlinAccessorModifiers {
     pub is_external: bool,
     /// This accessor's own annotation identities, not the property's annotations.
     pub annotations: Vec<crate::types::TypeName>,
+    /// The same annotations with their declaration arguments, for provider normalization.
+    pub annotation_applications: Vec<AnnotationApplication>,
 }
 
 impl KotlinAccessorModifiers {
@@ -263,11 +266,13 @@ impl KotlinAccessorModifiers {
             is_inline: false,
             is_external: false,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
         }
     }
 }
 
 /// One Kotlin property: a top-level one, or a member of the class that lists it.
+#[derive(Clone)]
 pub struct KotlinProperty {
     pub name: String,
     pub receiver: Option<KotlinType>,
@@ -310,6 +315,7 @@ pub struct KotlinProperty {
     pub read_stability: crate::libraries::PropertyReadStability,
 }
 
+#[derive(Clone)]
 pub struct KotlinConstructor {
     /// The class's primary constructor rather than a secondary one.
     pub is_primary: bool,
@@ -373,16 +379,16 @@ pub struct KotlinClass {
 }
 
 /// One annotation recorded on a metadata declaration.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationApplication {
     pub identity: crate::types::TypeName,
     /// Arguments in recorded order, by parameter name.
     pub arguments: Vec<(String, AnnotationArgument)>,
 }
 
-/// A recorded annotation argument. Declaration providers currently consume strings and enum
-/// values (and arrays of enum values); every other valid metadata value remains [`Self::Other`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A recorded annotation argument. Strings, enum entries and arrays keep the shapes declaration
+/// providers consume; every other value is the common typed value it folds to.
+#[derive(Clone, Debug, PartialEq)]
 pub enum AnnotationArgument {
     String(String),
     Enum {
@@ -390,10 +396,48 @@ pub enum AnnotationArgument {
         entry: String,
     },
     Array(Vec<AnnotationArgument>),
-    Other,
+    /// A primitive or class-literal value.
+    Value(crate::types::AnnotationValue),
+    Annotation(Box<AnnotationApplication>),
+}
+
+impl AnnotationArgument {
+    fn to_value(&self) -> crate::types::AnnotationValue {
+        use crate::types::AnnotationValue;
+        match self {
+            Self::String(value) => AnnotationValue::string(value),
+            Self::Enum { class, entry } => AnnotationValue::Enum(*class, entry.clone()),
+            Self::Array(elements) => {
+                AnnotationValue::Array(elements.iter().map(Self::to_value).collect())
+            }
+            Self::Value(value) => value.clone(),
+            Self::Annotation(application) => {
+                let resolved = application.to_resolved();
+                AnnotationValue::Annotation {
+                    internal: resolved.annotation,
+                    values: resolved.arguments,
+                    written: None,
+                }
+            }
+        }
+    }
 }
 
 impl AnnotationApplication {
+    /// This application as the common typed annotation a source application folds to.
+    pub fn to_resolved(&self) -> crate::types::ResolvedAnnotation {
+        crate::types::ResolvedAnnotation {
+            annotation: self.identity,
+            arguments: self
+                .arguments
+                .iter()
+                .map(|(name, value)| (name.clone(), value.to_value()))
+                .collect(),
+            facts: crate::types::AnnotationSemanticFacts::default(),
+            written: None,
+        }
+    }
+
     pub fn argument(&self, name: &str) -> Option<&AnnotationArgument> {
         self.arguments
             .iter()

@@ -69,8 +69,13 @@ static KThread *kt_threads;
 typedef struct KThreadObjectSlot {
     const void *declaration;
     KRef value;
+    uint8_t activating;
     struct KThreadObjectSlot *next;
 } KThreadObjectSlot;
+
+/* Codegen addresses the activation byte immediately after the rooted value. */
+_Static_assert(offsetof(KThreadObjectSlot, activating) - offsetof(KThreadObjectSlot, value) == 8,
+               "thread object activation byte moved");
 
 /* The holder, or NULL while every attached thread is in foreign code. Read by the release path in
    assembly, which is why it has external linkage. */
@@ -93,6 +98,7 @@ static void kt_thread_remove(KThread *thread) {
         link = &(*link)->next;
     }
     *link = thread->next;
+    kt_workers_thread_ended(thread);
     KThreadObjectSlot *slot = thread->object_slots;
     while (slot != NULL) {
         KThreadObjectSlot *next = slot->next;
@@ -129,6 +135,8 @@ static void kt_end_on_uncaught(const KThread *thread) {
     }
     kt_report_uncaught(name, length);
 }
+
+void kt_end_on_uncaught_current(void) { kt_end_on_uncaught(kt_running); }
 
 static KThread *kt_thread_of(long tid) {
     for (KThread *thread = kt_threads; thread != NULL; thread = thread->next) {

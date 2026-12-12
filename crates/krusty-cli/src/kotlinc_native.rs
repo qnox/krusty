@@ -32,6 +32,7 @@ const SHARED_ARGUMENTS: &[&str] = &[
     "-Xfragment-dependency",
     "-Xfragment-friend-dependency",
     "-Xexpect-actual-classes",
+    "-Xallow-kotlin-package",
     "-opt-in",
     "-Xopt-in",
 ];
@@ -124,6 +125,15 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             // The compilation's standard library is always the distribution's, so the one a command
             // line names with `-library` beside this is the same KLIB, not a replacement.
             "-nostdlib" => {}
+            "-Xbinary" => {
+                let selected = value()?;
+                let Some((option, setting)) = selected.split_once('=') else {
+                    return Err("-Xbinary requires an option and value".to_owned());
+                };
+                if !krusty_native::supports_binary_option(option, setting) {
+                    return Err(format!("unsupported Native binary option {selected}"));
+                }
+            }
             other if other.starts_with('-') => {
                 let occupancy = if SHARED_ARGUMENTS.contains(&other) {
                     crate::cli::argument_occupancy(release, argument)
@@ -175,6 +185,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
                 .map(|problem| crate::kotlinc_arguments::render(&problem.message)),
         )
         .chain(read.configuration_errors.iter().cloned())
+        .chain(read.retired_version_error)
         .collect::<Vec<_>>();
     if !problems.is_empty() {
         return Err(problems.join("\n"));
@@ -305,6 +316,19 @@ mod tests {
     }
 
     #[test]
+    fn the_kotlin_package_opt_in_is_a_shared_flag() {
+        let Invocation::Compile(options) =
+            parse(&arguments("-Xallow-kotlin-package a.kt")).expect("parses")
+        else {
+            panic!("not a compilation");
+        };
+        assert_eq!(
+            options.sources,
+            vec![NativeSource::plain(PathBuf::from("a.kt"))]
+        );
+    }
+
+    #[test]
     fn a_shared_flag_stands_alone_and_a_shared_value_follows_its_option() {
         let Invocation::Compile(options) = parse(&arguments(
             "-Xexpect-actual-classes a.kt -opt-in kotlin.ExperimentalStdlibApi b.kt",
@@ -410,6 +434,11 @@ mod tests {
                  '-progressive'"
             ))
         );
-        assert!(parse(&arguments("-progressive -language-version 2.4 a.kt")).is_ok());
+        let release = crate::cli::configured_reference().expect("a configured reference");
+        let stable = krusty::language_version::LanguageVersion::default_for(release);
+        assert!(parse(&arguments(&format!(
+            "-progressive -language-version {stable} a.kt"
+        )))
+        .is_ok());
     }
 }

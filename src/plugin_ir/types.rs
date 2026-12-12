@@ -46,6 +46,7 @@ pub(super) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIde
         TyKind::Fun(_) => return Err("a function type".into()),
         TyKind::DefinitelyNotNull(_) => return Err("a definitely non-null type".into()),
         TyKind::Intersection(_) => return Err("an intersection type".into()),
+        TyKind::Captured(..) => return Err("a captured type".into()),
         TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_) => {
             return Err("a projection outside a type argument".into())
         }

@@ -2,7 +2,7 @@
 
 use super::class_headers::ClassMemberHeader;
 use super::decline::KlibBodyDeclineReason;
-use super::klib_types::semantic_type;
+use super::klib_types::semantic_type_in;
 use crate::fx_hash::HashSet;
 use crate::metadata::klib_ir::tree::{KlibIrField, KlibIrMember};
 use crate::metadata::klib_ir::{KlibIrSymbol, KlibIrSymbolKind};
@@ -41,8 +41,12 @@ pub(super) fn declared_field<'a>(
     field: &'a KlibIrField,
     identities: &mut HashSet<&'a KlibIrSymbol>,
 ) -> Result<crate::libraries::KlibStoredField, KlibBodyDeclineReason> {
+    // A field may hold an instance of a class private to a file of the class's library.
+    let resolve = |signature: &crate::metadata::klib_ir::KlibIrSignature| {
+        super::same_library_class::classifier(header.bodies, &header.contract.module, signature)
+    };
     stored_field(field, identities, || {
-        semantic_type(header.arena, &header.types, field.ty)
+        semantic_type_in(header.arena, &header.types, field.ty, &resolve)
     })
 }
 

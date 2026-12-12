@@ -1,7 +1,6 @@
 //! Provider identities of published declarations, interned by their exact `IdSignature`.
 
 use crate::fx_hash::HashMap;
-use std::cell::RefCell;
 
 use super::declaration_signatures::{SignedFunction, SignedProperty};
 use crate::fir::{ExternalCallableId, ExternalPropertyId, ResolvedParameterIdentity};
@@ -13,6 +12,7 @@ use crate::libraries::{
 };
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::types::{SemanticCallableOwner, TypeName};
+use crate::worker_cells::SharedCell;
 
 #[derive(Default)]
 struct BodyContract {
@@ -32,6 +32,7 @@ struct PublishedDeclaration<'a> {
     module: Option<&'a str>,
     body: BodyContract,
     direct_c_function: Option<crate::libraries::DirectCFunction>,
+    struct_member: Option<crate::libraries::CStructMember>,
 }
 
 /// One identity per exact declaration signature. The signature, not a spelling or a parameter
@@ -41,16 +42,17 @@ pub(super) struct ExternalIdentities {
     /// API level of the compilation these identities are published for. It withholds a property
     /// whose `@SinceKotlin` is newer, the same gate a function uses.
     api_version: LanguageVersion,
-    realizations: RefCell<Vec<ExternalCallableRealization>>,
+    realizations: SharedCell<Vec<ExternalCallableRealization>>,
     /// Parallel to `realizations`: the declaring KLIB is a friend of this compilation.
-    internal_friends: RefCell<Vec<bool>>,
-    by_signature: RefCell<HashMap<(Option<String>, KlibDeclarationSignature), ExternalCallableId>>,
+    internal_friends: SharedCell<Vec<bool>>,
+    by_signature:
+        SharedCell<HashMap<(Option<String>, KlibDeclarationSignature), ExternalCallableId>>,
     /// Opaque identities for compiler-owned language declarations that have no serialized KLIB
     /// declaration, keyed by the exact language classifier which owns them.
-    language_invokes: RefCell<HashMap<TypeName, ExternalCallableId>>,
-    properties: RefCell<Vec<ExternalPropertyRealization>>,
+    language_invokes: SharedCell<HashMap<TypeName, ExternalCallableId>>,
+    properties: SharedCell<Vec<ExternalPropertyRealization>>,
     properties_by_signature:
-        RefCell<HashMap<(Option<String>, KlibPublicIdSignature), ExternalPropertyId>>,
+        SharedCell<HashMap<(Option<String>, KlibPublicIdSignature), ExternalPropertyId>>,
 }
 
 impl ExternalIdentities {
@@ -72,12 +74,13 @@ impl ExternalIdentities {
             Some(crate::types::SemanticCallRole::KotlinFunctionInvoke)
         );
         function.callable.declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
+        // The realization table is held across the lookup, so two threads that publish one
+        // declaration agree on its identity.
+        let mut realizations = self.realizations.borrow_mut();
         if let Some(identity) = self.language_invokes.borrow().get(&owner).copied() {
             function.callable.external_identity = Some(identity);
             return;
         }
-
-        let mut realizations = self.realizations.borrow_mut();
         let identity = ExternalCallableId::from_raw(
             u32::try_from(realizations.len())
                 .expect("too many external callable declarations for packed FIR identity"),
@@ -92,6 +95,7 @@ impl ExternalIdentities {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -102,6 +106,7 @@ impl ExternalIdentities {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
         });
         self.language_invokes.borrow_mut().insert(owner, identity);
     }
@@ -121,7 +126,10 @@ impl ExternalIdentities {
             .map(KlibBodyCompanionReceiver::new);
         self.assign_callable(
             PublishedDeclaration {
-                signature: KlibDeclarationSignature::Public(signed.signature.clone()),
+                signature: match signed.file_local {
+                    Some((file, slot)) => KlibDeclarationSignature::FileLocal { file, slot },
+                    None => KlibDeclarationSignature::Public(signed.signature.clone()),
+                },
                 kind,
                 parameters: &signed.parameters.physical,
                 internal_friend: signed.internal_friend,
@@ -146,6 +154,7 @@ impl ExternalIdentities {
                     ),
                 },
                 direct_c_function: signed.direct_c_function.clone(),
+                struct_member: None,
             },
             &mut function.callable,
         );
@@ -187,6 +196,7 @@ impl ExternalIdentities {
                     ),
                 },
                 direct_c_function: None,
+                struct_member: signed.getter_member,
             },
             &mut property.getter,
         );
@@ -222,6 +232,7 @@ impl ExternalIdentities {
                         ),
                     },
                     direct_c_function: None,
+                    struct_member: signed.setter_member,
                 },
                 setter,
             );
@@ -283,6 +294,7 @@ impl ExternalIdentities {
                     ..Default::default()
                 },
                 direct_c_function: None,
+                struct_member: None,
             },
             &mut callable,
         );
@@ -313,6 +325,7 @@ impl ExternalIdentities {
                 module,
                 body: BodyContract::default(),
                 direct_c_function: None,
+                struct_member: None,
             },
             &mut callable,
         );
@@ -325,6 +338,7 @@ impl ExternalIdentities {
         signed: &SignedProperty,
         property: &PropertyInfo,
     ) -> ExternalPropertyId {
+        let mut properties = self.properties.borrow_mut();
         if let Some(identity) = self
             .properties_by_signature
             .borrow()
@@ -333,7 +347,6 @@ impl ExternalIdentities {
         {
             return identity;
         }
-        let mut properties = self.properties.borrow_mut();
         let identity = ExternalPropertyId::from_raw(
             u32::try_from(properties.len())
                 .expect("too many external property declarations for packed FIR identity"),
@@ -366,8 +379,10 @@ impl ExternalIdentities {
             module,
             body,
             direct_c_function,
+            struct_member,
         } = published;
         let key = (module.map(str::to_owned), signature.clone());
+        let mut realizations = self.realizations.borrow_mut();
         if let Some(identity) = self.by_signature.borrow().get(&key).copied() {
             callable.external_identity = Some(identity);
             if internal_friend {
@@ -381,7 +396,6 @@ impl ExternalIdentities {
             }
             return;
         }
-        let mut realizations = self.realizations.borrow_mut();
         let identity = ExternalCallableId::from_raw(
             u32::try_from(realizations.len())
                 .expect("too many external callable declarations for packed FIR identity"),
@@ -399,6 +413,7 @@ impl ExternalIdentities {
                 declaration: signature,
             }),
             direct_c_function,
+            struct_member,
             klib_body_companion_receiver: body.companion_receiver,
             klib_body_type_parameters: body.type_parameters,
             klib_body_declaration_modifiers: body.declaration_modifiers,
@@ -411,6 +426,7 @@ impl ExternalIdentities {
                 .is_some_and(|defaults| defaults.as_slice().contains(&true)),
             default_parameters: body.parameter_defaults.unwrap_or_default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
         });
         self.by_signature.borrow_mut().insert(key, identity);
     }

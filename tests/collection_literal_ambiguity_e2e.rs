@@ -1,4 +1,4 @@
-//! The type of a collection literal passed for a type variable.
+//! Collection literals checked against callable parameter types.
 //!
 //! kotlinc builds such a literal from the classifier its variable's other bounds name. One
 //! classifier builds it; several leave it ambiguous, and the error lists every candidate
@@ -91,6 +91,38 @@ fn assert_same(stem: &str, source: &str, expected_count: usize) {
 }
 
 #[test]
+fn sequence_literals_use_the_factory_selected_by_companion_blocks() {
+    let body = include_str!("box_regressions/collectionLiteralFactories.kt")
+        .strip_prefix("// LANGUAGE: +CollectionLiterals -CompanionBlocks\n")
+        .expect("shared regression begins with its language directive");
+    let settings: &[&str] = if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        &["", "-CompanionBlocks", "+CompanionBlocks"]
+    } else {
+        &["-CompanionBlocksAndExtensions"]
+    };
+    for setting in settings {
+        let source = format!("// LANGUAGE: +CollectionLiterals {setting}\n{body}");
+        // PLATFORM-SPECIFIC: JVM class-byte identity against kotlinc verifies the selected
+        // `Sequence` factory (`sequenceOf` vs `Sequence.Companion.of`); portable execution of the
+        // same declarations runs through `tests/box_regressions/collectionLiteralFactories.kt`.
+        let class = "CollectionLiteralFactoriesKt";
+        let comparison =
+            common::assert_class_code_matches_kotlinc("CollectionLiteralFactories", &source, class);
+        assert!(
+            comparison.reference_bytes == comparison.krusty_bytes,
+            "{}",
+            common::exact_class_difference(
+                class,
+                &comparison.reference_bytes,
+                &comparison.krusty_bytes,
+            )
+        );
+    }
+}
+
+#[test]
 fn lower_and_upper_bound_classifiers_leave_a_standard_literal_ambiguous() {
     // `MutableSet<E>` from the first argument and the expected `Set<*>` both declare a factory.
     assert_same(
@@ -149,4 +181,117 @@ fn an_ambiguous_literal_in_an_anonymous_object_body_is_reported() {
          }\n",
         1,
     );
+}
+
+#[test]
+fn member_collection_literals_use_the_selected_element_type() {
+    let source = r#"// LANGUAGE: +CollectionLiterals +ContextSensitiveResolutionUsingExpectedType
+
+enum class Entry { FIRST, SECOND }
+
+class Receiver {
+    fun take(entries: List<Entry>) {}
+}
+
+fun first(receiver: Receiver) {
+    receiver.take([FIRST, SECOND])
+    receiver.take([FIRST, MISSING])
+}
+
+fun second(receiver: Receiver?) {
+    receiver?.take([FIRST, SECOND])
+}
+"#;
+    let mut reference_args = common::language_directives::kotlinc_args(source);
+    reference_args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(
+        &[("MemberCollectionLiteral.kt", source)],
+        &reference_args,
+    );
+}
+
+#[test]
+fn value_mismatches_cover_the_written_collection_literal() {
+    let source = r#"// LANGUAGE: +CollectionLiterals
+
+class P
+
+class A<T> {
+    companion object {
+        operator fun of(vararg p: P): A<String> = A<String>()
+        fun of(p: P): A<Char> = A<Char>()
+    }
+}
+
+val top: A<Char> = [P()]
+fun default(p: A<Char> = [P()]) {}
+
+fun test() {
+    val x: A<String> = []
+    val y: A<String> = [P()]
+
+    val z: A<Char> = []
+    val t: A<Char> = [P()]
+    var mutable: A<Char> = A<Char>()
+    mutable = [P()]
+    val wrapped: A<Char> = ([P()])
+}
+"#;
+    use krusty::diag::{DiagSink, DiagnosticNames, Severity};
+    use krusty::kotlin_version::KotlinVersion;
+
+    let carets = |report: &str| {
+        report
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && line.bytes().all(|byte| byte == b'^'))
+            .map(str::len)
+            .collect::<Vec<_>>()
+    };
+    let work = common::scratch_dir().expect("create collection literal initializer fixture");
+    let file = work.join("Initializer.kt");
+    std::fs::write(&file, source).expect("write collection literal initializer fixture");
+    let args = [
+        file.to_string_lossy().into_owned(),
+        "-d".into(),
+        work.join("classes").to_string_lossy().into_owned(),
+        LANGUAGE.to_owned(),
+        "-nowarn".into(),
+    ];
+    // Exercise both profiles even while CI's active Kotlin matrix contains only 2.4.21.
+    for (release, expected_widths) in [
+        (KotlinVersion::V2_4_21, [1; 6]),
+        (KotlinVersion::V2_5_0, [5, 5, 2, 5, 5, 1]),
+    ] {
+        let version = release.to_string();
+        let lib = common::kotlinc_server::kotlinc_lib_for_release(&version)
+            .expect("pinned Kotlin compiler");
+        let (reference_code, reference) = common::byte_dump::with_recorded_diagnostics(|| {
+            common::kotlinc_server::kotlinc_compile_for_release(&version, &args)
+                .expect("pinned Kotlin reference diagnostics")
+        });
+        assert_eq!(reference_code, 1, "{release}: {reference}");
+        let mut features = krusty::features::LangFeatures::for_release_default(release);
+        features.apply_directive("+CollectionLiterals");
+        let mut diagnostics = DiagSink::new();
+        diagnostics.diags = common::front_end_diagnostic_records_with_features_for(
+            krusty::compilation_target::CompilationTarget::Jvm,
+            source,
+            &[lib.join("kotlin-stdlib.jar")],
+            Some(common::jdk_modules().as_path()),
+            &features,
+        );
+        diagnostics
+            .diags
+            .retain(|diagnostic| diagnostic.severity == Severity::Error);
+        let actual = diagnostics.render_all(&[("Initializer.kt", source)], DiagnosticNames::Hidden);
+        assert_eq!(
+            common::compiler_errors(&actual),
+            common::compiler_errors(&reference),
+            "{release}: collection literal diagnostics"
+        );
+        assert_eq!(carets(&reference), expected_widths, "{release}");
+        assert_eq!(carets(&actual), expected_widths, "{release}");
+    }
+    let _ = std::fs::remove_dir_all(work);
 }

@@ -31,6 +31,18 @@ struct LambdaFrame {
     args_size: u16,
 }
 
+/// kotlinc's inlined callable reference keeps a declaration parameter that erases to
+/// `Object`. An expected `String?` for a declared `Any?` is a contravariant use, not a
+/// `checkcast` to `String`. A primitive expected type stays, so `Int` still boxes to `Any`
+/// inside the adapter. A different class (`String` for `CharSequence`) stays the expected type.
+fn inlined_reference_keeps_declared_object(expected: Ty, declared: Ty) -> bool {
+    expected.is_reference()
+        && declared.is_reference()
+        && !declared.mentions_ty_param()
+        && type_descriptor(declared) == "Ljava/lang/Object;"
+        && type_descriptor(expected) != type_descriptor(declared)
+}
+
 fn lambda_frame(capture_types: &[Ty], parameter_types: &[Ty]) -> LambdaFrame {
     let mut slot = 0u16;
     let mut slots = vec![(0u16, Ty::Error); capture_types.len() + parameter_types.len()];
@@ -152,12 +164,21 @@ impl Emitter<'_> {
         if let Some((impl_fn, captures, inline_body, arity, function_type)) =
             callable_reference_template(self.ir, argument)
         {
+            // Cloned before the literal is built: the adapter's parameters stay the expected
+            // function type, and only the inlined carrier may use the declaration.
+            let declared_parameters = match self.ir.expr(argument) {
+                IrExpr::CallableReference(reference) if reference.adaptation.is_none() => {
+                    reference.declaration_parameters.clone()
+                }
+                _ => Box::default(),
+            };
             let (mut literal, arity) = self.callable_reference_literal(
                 impl_fn,
                 captures,
                 inline_body,
                 arity,
                 function_type,
+                &declared_parameters,
             )?;
             // kotlinc places a bound reference as a lambda that captures its receiver at the
             // receiver expression's own type, not at the class that declares the member, so a
@@ -249,6 +270,7 @@ impl Emitter<'_> {
         inline_body: u32,
         arity: usize,
         function_type: Ty,
+        declared_parameters: &[Ty],
     ) -> Result<(LiteralLambda, usize), &'static str> {
         let TyKind::Fun(signature) = function_type.non_null().kind() else {
             return Err("a callable reference has no function type");
@@ -263,8 +285,17 @@ impl Emitter<'_> {
         // continuation its `invoke` is passed after the function type's parameters.
         let semantic = placed_lambda_parameters(signature, arity, &[])
             .ok_or("a callable reference has no checked function type with each argument's type")?;
+        let mut carriers = physical_parameters.to_vec();
+        if carriers.len() == declared_parameters.len() {
+            for (carrier, declared) in carriers.iter_mut().zip(declared_parameters.iter().copied())
+            {
+                if inlined_reference_keeps_declared_object(*carrier, declared) {
+                    *carrier = declared;
+                }
+            }
+        }
         let result_semantic = self.ir.logical_type(inline_body).unwrap_or(signature.ret);
-        let (parameter_types, parameter_coercions) = physical_parameters
+        let (parameter_types, parameter_coercions) = carriers
             .iter()
             .zip(semantic.iter())
             .map(|(&physical, &semantic)| self.inline_parameter(semantic, physical))
@@ -742,7 +773,11 @@ impl Emitter<'_> {
             std::mem::replace(&mut self.next_inline_frame_identity, 0);
         // It numbers its own inline scopes, as kotlinc's lambda method has a codegen of its own.
         let caller_inline_scopes = self.inline_scopes;
-        self.inline_scopes = caller_inline_scopes.map(|_| Default::default());
+        self.inline_scopes =
+            caller_inline_scopes.map(|caller| krusty::jvm::inliner::InlineScopes {
+                reference: caller.reference,
+                ..Default::default()
+            });
         let caller_inline_scope_units = std::mem::take(&mut self.inline_scope_units);
         let states_before = self.machine_next_ordinal;
         let caller_continuation = match continuation_slot {
@@ -886,8 +921,9 @@ impl Emitter<'_> {
         };
         // kotlinc closes the outermost scope at the end of the lambda's method, after its return:
         // the marker it declared first, then the body's own locals in declaration order, then the
-        // parameters. A nested block's locals closed earlier, where the block ended. A body that
-        // returns locally closed its own block where the returns join, holding its locals.
+        // parameters. Parameter destructuring puts the components after the marker and the body
+        // locals before it. Nested blocks close earlier, and a body that returns locally closes
+        // where the returns join.
         if self.record_locals {
             let end = u16::try_from(scratch.bytes.len())
                 .map_err(|_| "an inline lambda's code is too long")?;
@@ -900,20 +936,48 @@ impl Emitter<'_> {
                         (!class.is_empty()).then(|| format!("$i$a$-{callee}-{class}"))
                     })
                     .ok_or("a spliced lambda frame has no realized class provenance")?;
-            scratch.add_local_entry(
-                marker_start,
-                Some(end - marker_start),
-                args_size,
-                &marker,
-                "I",
-            );
-            record_body_locals(body_scope_locals, end, &mut scratch);
-            for local in body_locals {
-                let length = end.saturating_sub(local.start);
-                local.record(Some(length), &mut scratch);
+            let mut locals = body_scope_locals;
+            locals.extend(body_locals.into_iter().map(|mut local| {
+                local.explicit_end = None;
+                local
+            }));
+            let add_marker = |scratch: &mut CodeBuilder| {
+                scratch.add_local_entry(
+                    marker_start,
+                    Some(end - marker_start),
+                    args_size,
+                    &marker,
+                    "I",
+                );
+            };
+            let component = |local: &crate::ir_emit::block_scope::OpenLocal| {
+                local.destructured_parameter_component && local.inline_frame.is_none()
+            };
+            if crate::debug_local_names::destructures_parameter(self.ir, impl_fn) {
+                let (parameters, body) = locals.into_iter().partition(component);
+                record_body_locals(body, end, &mut scratch);
+                add_marker(&mut scratch);
+                record_body_locals(parameters, end, &mut scratch);
+            } else {
+                add_marker(&mut scratch);
+                record_body_locals(locals, end, &mut scratch);
             }
-            let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
+            let identities = self
+                .ir
+                .facts(impl_fn)
+                .params
+                .as_ref()
+                .map(|info| &info.identities);
             let reference_parameters = callable_reference_template(self.ir, argument).is_some();
+            let context_local_names = if reference_parameters {
+                None
+            } else {
+                crate::parameter_names::anonymous_context_local_names(
+                    self.ir,
+                    impl_fn,
+                    &self.ir.functions[impl_fn as usize].params,
+                )
+            };
             for (index, &ty) in parameter_types.iter().enumerate() {
                 // A suspend reference's adapter takes its continuation last, as a suspend
                 // literal's implementation does, and kotlinc names it the same.
@@ -953,6 +1017,13 @@ impl Emitter<'_> {
                                         },
                                     ),
                                 )
+                            }
+                            krusty::ir::IrParameterRole::AnonymousContextParameter { .. } => {
+                                context_local_names
+                                    .as_ref()
+                                    .and_then(|names| names.get(own_captures + index))
+                                    .cloned()
+                                    .flatten()
                             }
                             _ => crate::parameter_names::local_variable(identity, ""),
                         })
@@ -1050,8 +1121,9 @@ impl Emitter<'_> {
     /// The names kotlinc's `capturedVars` give the lambda `impl_fn`'s first `count` parameters, its
     /// captured values: `$x` for a captured local `x`. A callable reference `argument`'s bound
     /// receiver, which its template places after the reference's captures, is `receiver`, the
-    /// value kotlinc's `InlineCallableReferenceToLambda` binds it to; kotlinc's copy of a plain lambda
-    /// stores it as `$receiver`, and of a suspend lambda as `receiver`. A captured receiver of a
+    /// value kotlinc's `InlineCallableReferenceToLambda` binds it to; a value bound for the
+    /// declaration's `i`-th context parameter is `c<i>`. Before Kotlin 2.5 a plain callable
+    /// reference keeps the `$receiver` spelling in its capture. A captured receiver of a
     /// literal is the parameter kotlinc lifts it to: `this$0` for the enclosing instance,
     /// `$this_f` for the receiver of `f`.
     fn capture_names(
@@ -1061,17 +1133,39 @@ impl Emitter<'_> {
         count: usize,
         suspend: bool,
     ) -> Vec<Option<String>> {
-        let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
+        let identities = self
+            .ir
+            .facts(impl_fn)
+            .params
+            .as_ref()
+            .map(|info| &info.identities);
         let bound_receiver = match self.ir.expr(argument) {
             IrExpr::CallableReference(reference) => {
                 reference.bound_receiver.map(|_| reference.captures.len())
             }
             _ => None,
         };
+        let bound_contexts = match self.ir.expr(argument) {
+            IrExpr::CallableReference(reference) => reference.bound_context_slots(),
+            _ => 0..0,
+        };
+        let receiver_name = if !suspend
+            && self
+                .ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::InlineCallableReferenceReceiverHasDollarPrefix)
+        {
+            "$receiver"
+        } else {
+            "receiver"
+        };
         (0..count)
             .map(|index| {
+                if bound_contexts.contains(&index) {
+                    return Some(format!("c{index}"));
+                }
                 if bound_receiver == Some(index) {
-                    return Some(if suspend { "receiver" } else { "$receiver" }.to_string());
+                    return Some(receiver_name.to_string());
                 }
                 let identity = identities?.get(index)?;
                 if let Some((owner, parameter)) = identity.constructor_receiver() {
@@ -1183,7 +1277,7 @@ impl Emitter<'_> {
             locals: &locals,
         };
         self.cw
-            .read_emitted_code(ACC_STATIC, "invoke", descriptor, &code)
+            .read_emitted_code(ACC_STATIC, "invoke", descriptor, &code, scratch)
     }
 }
 

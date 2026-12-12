@@ -266,6 +266,9 @@ impl Checker<'_> {
             args,
             arg_tys,
         } = call_args;
+        // Selection has already chosen this callable. An inapplicable member extension yielded
+        // earlier must not suppress the report-mode diagnostics of the argument re-check.
+        self.clear_retained_member_extension_rejection(call);
         let SelectedParameters {
             applied: params,
             declared: declared_params,
@@ -280,11 +283,7 @@ impl Checker<'_> {
         let slots = match map_call_args(
             args,
             arg_names,
-            &call_sig.param_names,
-            params.len(),
-            call_sig.required,
-            &call_sig.param_defaults,
-            call_sig.vararg_index,
+            crate::libraries::ParameterSlots::of(call_sig, params.len()),
             trailing_lambda,
         ) {
             Ok(slots) => slots,
@@ -350,6 +349,7 @@ impl Checker<'_> {
             // A nested generic call is completed against its parameter only once that parameter
             // is a type of this site. Until the enclosing call solves the selected call's open
             // variables, the nested call keeps its own and joins that enclosing system instead.
+            let parameter_is_inferred = crate::types::ty_names_call_formal(declared, site);
             let open_at_call = call_site_params
                 .and_then(|call_site| call_site.get(parameter))
                 .is_some_and(|&call_site| {
@@ -448,9 +448,26 @@ impl Checker<'_> {
             }
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation { expected, declared },
+                ParameterTypeExpectation {
+                    expected,
+                    declared,
+                    enhanced: !vararg_element
+                        && call_sig
+                            .java_declared_nonnull_params
+                            .get(parameter)
+                            .copied()
+                            .unwrap_or(false),
+                },
                 argument,
-                actual,
+                self.captured_call_argument(
+                    scope,
+                    argument,
+                    actual,
+                    super::receiver_capture::InferredParameter {
+                        expected,
+                        inferred: parameter_is_inferred,
+                    },
+                ),
                 call_sig
                     .lambda_receiver_params
                     .get(parameter)

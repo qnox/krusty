@@ -21,8 +21,10 @@ use krusty::fx_hash::{HashMap, HashSet};
 mod absent_arguments;
 mod accessor_property_entries;
 pub(super) mod any_members;
-mod array_storage;
+pub(super) mod array_storage;
 mod arrays;
+mod binary_operations;
+use binary_operations::{opcode, Opcode};
 mod boxing;
 mod callable_reference_identity;
 mod char_array_text;
@@ -32,8 +34,9 @@ pub(in crate::codegen) use class_statics::FileInitialization;
 mod dependency_exports;
 mod enums;
 mod exceptions;
-mod function_values;
+pub(super) mod function_values;
 mod generated_members;
+use generated_members::Operand;
 mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
@@ -221,7 +224,7 @@ pub(super) fn lower_file(
         runtime
             .callable_references
             .begin_file(module_name, ir, dependency_exports)?;
-    let call_targets = callable_registry.file_calls(
+    let mut call_targets = callable_registry.file_calls(
         ir,
         callables,
         module_facts,
@@ -229,6 +232,7 @@ pub(super) fn lower_file(
         laid_out_classes,
         module,
     )?;
+    callable_registry.reserve_lambda_accessors(ir, plan.interfaces(), module, &mut call_targets);
     let inert_singleton_bindings = krusty::backend::inert_staged_singleton_bindings(
         ir,
         |expression| {
@@ -323,10 +327,32 @@ pub(super) fn lower_file(
             continue;
         }
         if let Some(js) = js_code_functions::js_code_function(ir, callables, id as FunId)? {
+            let import = if let Some(initializer) = js.dependency_initializer {
+                let initializer = indices[initializer as usize]
+                    .ok_or("a JavaScript function with an un-emitted file initializer")?;
+                let import = module.declare();
+                let mut code = Code::default();
+                code.call(initializer);
+                for parameter in 0..function.params.len() as u32 {
+                    code.local_get(parameter);
+                }
+                code.call(import);
+                module.define(
+                    index,
+                    Function {
+                        ty: signature,
+                        locals: Vec::new(),
+                        code,
+                    },
+                );
+                import
+            } else {
+                index
+            };
             runtime.js_functions.import(
                 module,
                 (runtime.chars, runtime.string),
-                index,
+                import,
                 signature,
                 js.code,
                 js.crossings,
@@ -662,6 +688,7 @@ fn expression_type(
         IrExpr::Variable { .. }
         | IrExpr::SetValue { .. }
         | IrExpr::SetStatic { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::SetField { .. }
         | IrExpr::PropertyWrite { .. }
         | IrExpr::While { .. }
@@ -676,6 +703,15 @@ fn expression_type(
                 .get(slot)
                 .ok_or_else(|| format!("a read of value {slot} before its declaration"))?,
         },
+        // A cast or coercion to a type parameter the call site does not reify checks no class and
+        // leaves the reference as it was, at that parameter's erasure, whatever type an inlined
+        // copy of it is checked at (`v as T` with `T` an `Int`): a use at that type unboxes it.
+        IrExpr::TypeOp {
+            op: IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion,
+            type_operand,
+            erased,
+            ..
+        } if type_operand.non_null().is_ty_param() => erased.unwrap_or(*type_operand),
         // A member access common lowering produced after checking has its declaration's type,
         // which is what the instruction leaves on the stack; a use at a narrower type casts.
         IrExpr::EnclosingInstance { inner, outer, .. } if ir.checked_type(id).is_none() => {
@@ -797,6 +833,9 @@ struct Loop {
     label: Option<String>,
     exit: u32,
     next: u32,
+    /// Whether the loop's post-test condition is being lowered. kotlinc-wasm cannot compile a
+    /// `continue` written there, so none is realized.
+    in_condition: bool,
 }
 
 struct Body<'a> {
@@ -855,6 +894,9 @@ struct Body<'a> {
     /// `kotlin.Enum`'s `name` and `ordinal` for the enum constant whose construction is being
     /// lowered, taken by that construction's allocation.
     enum_base: Option<(Box<str>, u32)>,
+    /// The callable reference a fun-interface conversion is wrapping in place while its operand is
+    /// emitted, whose context arguments kotlinc-wasm leaves out of the reference's identity.
+    fused_reference: Option<krusty::ir::ExprId>,
 }
 
 impl<'a> Body<'a> {
@@ -924,6 +966,7 @@ impl<'a> Body<'a> {
             cleanups: Vec::new(),
             scope: krusty::ir::IrEnclosure::File,
             enum_base: None,
+            fused_reference: None,
         }
     }
 
@@ -965,6 +1008,24 @@ impl<'a> Body<'a> {
         self.locals.push(ty);
         self.next_local += 1;
         self.next_local - 1
+    }
+
+    /// Emit a synthetic function with a separate instruction stream and local indices.
+    fn synthetic_code<T>(
+        &mut self,
+        parameters: u32,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Code, Vec<ValType>) {
+        let saved_code = std::mem::take(&mut self.code);
+        let saved_locals = std::mem::take(&mut self.locals);
+        let saved_next = std::mem::replace(&mut self.next_local, parameters);
+        let saved_depth = std::mem::replace(&mut self.depth, 0);
+        let result = emit(self);
+        let code = std::mem::replace(&mut self.code, saved_code);
+        let locals = std::mem::replace(&mut self.locals, saved_locals);
+        self.next_local = saved_next;
+        self.depth = saved_depth;
+        (result, code, locals)
     }
 
     /// The checked Kotlin type of an expression, or `None` when it does not complete (`return`,
@@ -1025,6 +1086,9 @@ impl<'a> Body<'a> {
 
     /// Evaluate `id` for its effect only.
     fn statement(&mut self, id: u32) -> Result<(), Unsupported> {
+        if self.is_elided_initializer_store(id)? {
+            return Ok(());
+        }
         let carried = self.carrier_of(id)?;
         self.expression(id)?;
         if carried.is_some() {
@@ -1053,6 +1117,22 @@ impl<'a> Body<'a> {
 
     /// Evaluate `id` and convert its value to the carrier of `target`.
     fn value(&mut self, id: u32, target: Ty) -> Result<(), Unsupported> {
+        let stored = match *self.ir.expr(id) {
+            IrExpr::GetValue(slot) if !self.cells.contains_key(&slot) => {
+                self.values.get(&slot).copied()
+            }
+            _ => None,
+        };
+        let reference = |ty: Ty| matches!(carrier(ty), Ok(Some(ValType::Ref { .. })));
+        if let Some((local, declared)) =
+            stored.filter(|&(_, declared)| reference(declared) && reference(target))
+        {
+            // A reference slot read where a reference is wanted hands over the reference it
+            // holds. Reading it at its checked type first would unbox a boxed value an erased
+            // local holds and box it again: a new reference where kotlinc keeps the same one.
+            self.code.local_get(local);
+            return self.coerce_emitted_value(declared, target);
+        }
         let source_ty = self.completing_type(id)?;
         self.expression(id)?;
         // An operand may return, throw or enter a loop it never leaves before its enclosing value
@@ -1217,7 +1297,8 @@ impl<'a> Body<'a> {
                     }
                 }
                 Some(value) => {
-                    let local = self.local(value);
+                    let ty = self.ir.erased_inline_declaration_type(id).unwrap_or(ty);
+                    let local = self.local(carrier(ty)?.unwrap_or(value));
                     self.values.insert(index, (local, ty));
                     if self.inert_singleton_bindings.contains(&id) {
                         // The nullable reference local's Wasm default is sufficient: every read
@@ -1260,6 +1341,7 @@ impl<'a> Body<'a> {
                     self.guard_lateinit(reference, &name)?;
                 }
             }
+            IrExpr::RunClassActivation(steps) => self.run_activation_steps(&steps, None)?,
             IrExpr::SetStatic { index, value } => {
                 let ty = self.ir.statics[index as usize].ty;
                 self.value(value, ty)?;
@@ -1329,7 +1411,11 @@ impl<'a> Body<'a> {
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
             IrExpr::Continue { label } => {
-                let target = self.find_loop(label.as_deref())?.next;
+                let frame = self.find_loop(label.as_deref())?;
+                if frame.in_condition {
+                    return Err("a `continue` in a do/while condition".to_string());
+                }
+                let target = frame.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
             IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
@@ -1524,6 +1610,26 @@ impl<'a> Body<'a> {
                 args,
             } if let Callee::External {
                 target,
+                defaults,
+                extension_receiver_parameter,
+                ..
+            } = &**call_callee
+                && defaults.is_empty()
+                && let Some(call) = self.array_storage_call(*target) =>
+            {
+                self.lower_array_storage_call(
+                    call,
+                    dispatch_receiver,
+                    *extension_receiver_parameter,
+                    &args,
+                )?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
+            } if let Callee::External {
+                target,
                 params,
                 defaults,
                 extension_receiver_parameter: None,
@@ -1688,6 +1794,16 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver,
                 args,
+            } if let Callee::External { target, params, ret, defaults, .. } = &**call_callee
+                && defaults.is_empty()
+                && self.is_throwable_suppressed_setter(*target) =>
+            {
+                self.throwable_suppressed_write(dispatch_receiver, &args, params, *ret)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
             } if let Callee::External {
                 target,
                 params,
@@ -1710,6 +1826,15 @@ impl<'a> Body<'a> {
                     *extension_receiver_parameter,
                 )?;
                 self.intrinsic(operation, dispatch_receiver, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: Some(receiver),
+                args,
+            } if function_values::is_function_value_invocation(self.ir, self.callables, id)
+                && let Callee::External { params, ret, .. } = &**call_callee =>
+            {
+                self.invoke_function(receiver, &args, params, *ret)?;
             }
             IrExpr::Call {
                 dispatch_receiver: Some(receiver),
@@ -1980,6 +2105,21 @@ impl<'a> Body<'a> {
                 self.array_storage_read(element, *receiver)?;
             }
             IrExpr::Checked(ref checked_op)
+                if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    dispatch: krusty::ir::IrPropertyDispatch::Ordinary,
+                    receiver: Some(receiver),
+                    arguments,
+                    parameters,
+                    ..
+                } = &**checked_op
+                    && parameters.is_empty()
+                    && arguments.is_empty()
+                    && self.is_string_chars_property(*target) =>
+            {
+                self.string_storage(*receiver)?;
+            }
+            IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead { target, .. } =
                     &**checked_op
                     && self.is_array_size_property(*target) =>
@@ -2017,7 +2157,9 @@ impl<'a> Body<'a> {
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
                     target,
-                    dispatch,
+                    dispatch:
+                        dispatch @ (krusty::ir::IrPropertyDispatch::Ordinary
+                        | krusty::ir::IrPropertyDispatch::Super { .. }),
                     receiver,
                     arguments,
                     parameters,
@@ -2032,6 +2174,25 @@ impl<'a> Body<'a> {
                 // every other read dispatches, since a class may override the accessor.
                 let own = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
                 self.throwable_field_read(field, own, *receiver, arguments, *result)?;
+            }
+            IrExpr::Checked(ref checked_op)
+                if let krusty::ir::IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    dispatch:
+                        krusty::ir::IrPropertyDispatch::Ordinary
+                        | krusty::ir::IrPropertyDispatch::Super { .. },
+                    receiver,
+                    arguments,
+                    parameters,
+                    result,
+                    source_receiver: Some(_),
+                    ..
+                } = &**checked_op
+                    && self.callables.property(*target)
+                        .and_then(|property| property.setter)
+                        .is_some_and(|setter| self.is_throwable_suppressed_setter(setter)) =>
+            {
+                self.throwable_suppressed_write(*receiver, arguments, parameters, *result)?;
             }
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
@@ -2160,13 +2321,25 @@ impl<'a> Body<'a> {
                 sam,
                 ..
             } => {
-                self.function_value(
-                    id,
-                    impl_fn,
-                    &captures,
-                    function_values::FunctionEquality::Identity,
-                    sam.as_deref(),
-                )?;
+                let equality = match sam.as_deref() {
+                    Some(target) => self.sam_conversion_equality(target, captures.len())?,
+                    None => function_values::FunctionEquality::Identity,
+                };
+                // kotlinc-wasm drops the contexts a reference converted in place binds from the
+                // conversion's equality and hash.
+                self.fused_reference = sam
+                    .as_deref()
+                    .filter(|target| {
+                        target.function_adapter
+                            && self
+                                .runtime
+                                .library()
+                                .fused_conversion_ignores_reference_contexts
+                    })
+                    .and_then(|_| captures.first().copied());
+                let value = self.function_value(id, impl_fn, &captures, equality, sam.as_deref());
+                self.fused_reference = None;
+                value?;
             }
             IrExpr::CallableReference(reference) => self.callable_reference(id, &reference)?,
             IrExpr::InvokeFunction {
@@ -2282,10 +2455,12 @@ impl<'a> Body<'a> {
                 }
             }
         }
-        if !exhaustive && carried.is_some() {
-            // A `when` used as a value covers every case; the frontend proved the last condition
-            // holds whenever the earlier ones do not.
-            self.code.unreachable();
+        if !exhaustive && (carried.is_some() || self.ir.whens.exhaustive.contains_key(&id)) {
+            // A `when` the frontend proved exhaustive has no `else`: the last condition holds
+            // whenever the earlier ones do not, unless the hierarchy it was checked against
+            // gained a member after it was compiled. Kotlin's answer to that is
+            // `NoWhenBranchMatchedException`, which a program may catch.
+            self.no_when_branch_matched()?;
         }
         for _ in 0..open {
             self.close();
@@ -2328,6 +2503,7 @@ impl<'a> Body<'a> {
             label: label.clone(),
             exit,
             next,
+            in_condition: false,
         });
         self.statement(body)?;
         self.loops.pop();
@@ -2336,15 +2512,25 @@ impl<'a> Body<'a> {
             // The update is still the loop's own code: a counted loop over an inclusive bound
             // leaves from it before stepping past the last value.
             self.loops.push(Loop {
-                label,
+                label: label.clone(),
                 exit,
                 next: top,
+                in_condition: false,
             });
             self.statement(update)?;
             self.loops.pop();
         }
         if post_test {
+            // A post-test condition is still inside its loop: kotlinc resolves a `break` written
+            // there to this `do`/`while`.
+            self.loops.push(Loop {
+                label,
+                exit,
+                next: top,
+                in_condition: true,
+            });
             self.value(cond, Ty::Boolean)?;
+            self.loops.pop();
             let depth = self.relative(top);
             self.code.br_if(depth);
         } else {
@@ -2355,329 +2541,6 @@ impl<'a> Body<'a> {
         self.close();
         Ok(())
     }
-
-    fn binary(
-        &mut self,
-        id: u32,
-        op: IrBinOp,
-        lhs: u32,
-        rhs: u32,
-        zero_divisor: Option<krusty::ir::ZeroDivisorCheck>,
-    ) -> Result<(), Unsupported> {
-        let (Some(left), Some(right)) = (self.type_of(lhs)?, self.type_of(rhs)?) else {
-            // An operand that does not complete: emit up to it and stop.
-            self.expression(lhs)?;
-            if self.type_of(lhs)?.is_some() {
-                self.expression(rhs)?;
-            }
-            return Ok(());
-        };
-        let Some(result) = self.type_of(id)? else {
-            return Err(format!("the operator {op:?} answering `Nothing`"));
-        };
-        // Generated Elvis and safe-call guards compare an actual null operand by identity;
-        // invoking user equals(null) here would change whether the guarded value is present.
-        let null_guard = matches!(op, IrBinOp::Eq | IrBinOp::Ne)
-            && (matches!(self.ir.expr(lhs), IrExpr::Const(IrConst::Null))
-                || matches!(self.ir.expr(rhs), IrExpr::Const(IrConst::Null)));
-        // The `Unit` value is the runtime singleton object, so an identity test against it
-        // materializes that reference instead of treating the operand as carrier-less.
-        let identity_operand = |ty: Ty| -> Result<bool, Unsupported> {
-            Ok(ty == Ty::Unit || matches!(carrier(ty)?, Some(ValType::Ref { .. })))
-        };
-        if (matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) || null_guard)
-            && identity_operand(left)?
-            && identity_operand(right)?
-        {
-            for (operand, ty) in [(lhs, left), (rhs, right)] {
-                self.expression(operand)?;
-                if ty == Ty::Unit {
-                    let unit = self.runtime.unit_object(self.module);
-                    self.code.global_get(unit);
-                }
-            }
-            self.code.ref_eq();
-            if matches!(op, IrBinOp::Ne | IrBinOp::RefNe) {
-                self.code.op(EQZ32);
-            }
-            return Ok(());
-        }
-        let shift = matches!(op, IrBinOp::Shl | IrBinOp::Shr | IrBinOp::Ushr);
-        let unsigned = if shift {
-            left.is_unsigned() || result.is_unsigned()
-        } else {
-            left.is_unsigned() || right.is_unsigned()
-        };
-        // Equality, shifts and the bitwise connectives are sign-agnostic on the carrier (a shift
-        // takes its right-shift kind from `unsigned` below). Addition, subtraction and
-        // multiplication have the same bits for a two's-complement unsigned value, so they use
-        // those instructions on purpose. Division, remainder and the signed comparisons still
-        // need an unsigned instruction this lowering does not select yet.
-        if unsigned
-            && !matches!(
-                op,
-                IrBinOp::Eq
-                    | IrBinOp::Ne
-                    | IrBinOp::Add
-                    | IrBinOp::Sub
-                    | IrBinOp::Mul
-                    | IrBinOp::Shl
-                    | IrBinOp::Shr
-                    | IrBinOp::Ushr
-                    | IrBinOp::BitAnd
-                    | IrBinOp::BitOr
-                    | IrBinOp::BitXor
-            )
-        {
-            return Err(format!("an ordinary operator on `{}`", describe(left)));
-        }
-        // The operator's checked result fixes the instruction's operand width; a comparison
-        // compares at the wider of its operands' carriers.
-        let operand = if is_comparison(op) {
-            let (Some(l), Some(r)) = (carrier(left)?, carrier(right)?) else {
-                return Err("an operator on `Unit`".into());
-            };
-            match (rank(l), rank(r)) {
-                (Some(a), Some(b)) => Some(if a >= b { l } else { r }),
-                _ => return Err(format!("the operator {op:?} on references")),
-            }
-        } else {
-            carrier(result)?
-        };
-        let Some(operand) = operand else {
-            return Err("an operator on `Unit`".into());
-        };
-        let operand_ty = if result == Ty::Boolean && !is_comparison(op) {
-            Ty::Boolean
-        } else {
-            widened(operand)
-        };
-        self.value(lhs, operand_ty)?;
-        if shift {
-            self.value(rhs, Ty::Int)?;
-            if operand == ValType::I64 {
-                self.code.op(EXTEND_I32_S);
-            }
-        } else {
-            self.value(rhs, operand_ty)?;
-        }
-        // Unsignedness is a checked semantic fact; the I32/I64 carrier itself deliberately does
-        // not encode it. Shifts take an ordinary Int count, so the value (left operand) decides.
-        let opcode = opcode(op, operand, unsigned)
-            .ok_or_else(|| format!("the operator {op:?} on `{}`", describe(left)))?;
-        if let Some(check) = zero_divisor {
-            self.emit_zero_divisor_check(operand, check)?;
-        }
-        match opcode {
-            Opcode::Plain(opcode) => {
-                self.code.op(opcode);
-            }
-            Opcode::Call(RuntimeCall::DivideI32) => {
-                self.code.call(self.runtime.i32_div);
-            }
-            Opcode::Call(RuntimeCall::DivideI64) => {
-                self.code.call(self.runtime.i64_div);
-            }
-            Opcode::Call(RuntimeCall::RemainderF32) => {
-                self.code.call(self.runtime.floating_remainder.f32);
-            }
-            Opcode::Call(RuntimeCall::RemainderF64) => {
-                self.code.call(self.runtime.floating_remainder.f64);
-            }
-        }
-        // `Char`, `UByte` and `UShort` arithmetic stays inside the value's own width.
-        self.mask_narrow_bits(result);
-        Ok(())
-    }
-
-    /// Keep a narrow `i32` result in its own bits. `UInt` and `ULong` already fill their carrier.
-    fn mask_narrow_bits(&mut self, result: Ty) {
-        let mask = match result {
-            Ty::Char | Ty::UShort => Some(0xffff),
-            Ty::UByte => Some(0xff),
-            _ => None,
-        };
-        if let Some(mask) = mask {
-            self.code.i32_const(mask).op(AND32);
-        }
-    }
-
-    fn equality(
-        &mut self,
-        op: IrBinOp,
-        mode: EqualityMode,
-        lhs: u32,
-        rhs: u32,
-    ) -> Result<(), Unsupported> {
-        let left = self.carrier_of(lhs)?;
-        let right = self.carrier_of(rhs)?;
-        let negate = matches!(op, IrBinOp::Ne | IrBinOp::RefNe);
-        match (left, right) {
-            (Some(STRING), Some(STRING)) => {
-                self.expression(lhs)?;
-                self.expression(rhs)?;
-                if matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) {
-                    self.code.ref_eq();
-                } else {
-                    self.code.call(self.runtime.string_equals);
-                }
-            }
-            (Some(l), Some(r)) if rank(l).is_some() && rank(r).is_some() => {
-                let wide = if rank(l) >= rank(r) { l } else { r };
-                if matches!(wide, ValType::F32 | ValType::F64) && mode != EqualityMode::Ieee754 {
-                    return Err("structural floating-point equality".into());
-                }
-                let ty = widened(wide);
-                self.value(lhs, ty)?;
-                self.value(rhs, ty)?;
-                let opcode = match wide {
-                    ValType::I32 => EQ32,
-                    ValType::I64 => EQ64,
-                    ValType::F32 => 0x5b,
-                    _ => 0x61,
-                };
-                self.code.op(opcode);
-            }
-            (Some(ValType::Ref { .. }), Some(ValType::Ref { .. }))
-                if matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) =>
-            {
-                self.expression(lhs)?;
-                self.expression(rhs)?;
-                self.code.ref_eq();
-            }
-            (Some(ValType::Ref { .. }), Some(ValType::Ref { .. })) => {
-                self.object_equality(lhs, rhs)?
-            }
-            // `Unit` has one value, so two `Unit` operands are equal, by identity as well.
-            (None, None) => {
-                self.statement(lhs)?;
-                self.statement(rhs)?;
-                self.code.i32_const(1);
-            }
-            // `Unit` against a reference: its instance, compared as any object is.
-            (None, Some(ValType::Ref { .. })) | (Some(ValType::Ref { .. }), None)
-                if matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) =>
-            {
-                self.value(lhs, objects::any())?;
-                self.value(rhs, objects::any())?;
-                self.code.ref_eq();
-            }
-            (None, Some(ValType::Ref { .. })) | (Some(ValType::Ref { .. }), None) => {
-                self.object_equality(lhs, rhs)?
-            }
-            // `any == 3`: the primitive side is boxed and the left value's `equals` decides, as
-            // kotlinc's `Intrinsics.areEqual` does. IEEE-754 equality of a nullable floating
-            // value is a different relation and stays unsupported.
-            (Some(ValType::Ref { .. }), Some(scalar))
-            | (Some(scalar), Some(ValType::Ref { .. }))
-                if rank(scalar).is_some()
-                    && matches!(op, IrBinOp::Eq | IrBinOp::Ne)
-                    && mode != EqualityMode::Ieee754 =>
-            {
-                self.object_equality(lhs, rhs)?
-            }
-            _ => {
-                return Err("an equality between values of these types".into());
-            }
-        }
-        if negate {
-            self.code.op(EQZ32);
-        }
-        Ok(())
-    }
-}
-
-fn is_comparison(op: IrBinOp) -> bool {
-    matches!(
-        op,
-        IrBinOp::Lt
-            | IrBinOp::Le
-            | IrBinOp::Gt
-            | IrBinOp::Ge
-            | IrBinOp::Eq
-            | IrBinOp::Ne
-            | IrBinOp::RefEq
-            | IrBinOp::RefNe
-    )
-}
-
-enum RuntimeCall {
-    DivideI32,
-    DivideI64,
-    RemainderF32,
-    RemainderF64,
-}
-
-enum Opcode {
-    Plain(u8),
-    Call(RuntimeCall),
-}
-
-/// The instruction realizing `op` over operands carried as `operand`.
-fn opcode(op: IrBinOp, operand: ValType, unsigned: bool) -> Option<Opcode> {
-    use IrBinOp::*;
-    let plain = match (operand, op) {
-        (ValType::I32, Add) => ADD32,
-        (ValType::I32, Sub) => SUB32,
-        (ValType::I32, Mul) => MUL32,
-        (ValType::I32, Div) => return Some(Opcode::Call(RuntimeCall::DivideI32)),
-        (ValType::I32, Rem) => REM_S32,
-        (ValType::I32, Lt) => LT_S32,
-        (ValType::I32, Le) => LE_S32,
-        (ValType::I32, Gt) => GT_S32,
-        (ValType::I32, Ge) => GE_S32,
-        (ValType::I32, Eq | RefEq) => EQ32,
-        (ValType::I32, Ne | RefNe) => NE32,
-        (ValType::I32, And | BitAnd) => AND32,
-        (ValType::I32, Or | BitOr) => OR32,
-        (ValType::I32, BitXor) => XOR32,
-        (ValType::I32, Shl) => SHL32,
-        (ValType::I32, Shr) if unsigned => SHR_U32,
-        (ValType::I32, Shr) => SHR_S32,
-        (ValType::I32, Ushr) => SHR_U32,
-        (ValType::I64, Add) => ADD64,
-        (ValType::I64, Sub) => SUB64,
-        (ValType::I64, Mul) => MUL64,
-        (ValType::I64, Div) => return Some(Opcode::Call(RuntimeCall::DivideI64)),
-        (ValType::I64, Rem) => REM_S64,
-        (ValType::I64, Lt) => LT_S64,
-        (ValType::I64, Le) => LE_S64,
-        (ValType::I64, Gt) => GT_S64,
-        (ValType::I64, Ge) => GE_S64,
-        (ValType::I64, Eq | RefEq) => EQ64,
-        (ValType::I64, Ne | RefNe) => NE64,
-        (ValType::I64, BitAnd) => AND64,
-        (ValType::I64, BitOr) => OR64,
-        (ValType::I64, BitXor) => XOR64,
-        (ValType::I64, Shl) => SHL64,
-        (ValType::I64, Shr) if unsigned => SHR_U64,
-        (ValType::I64, Shr) => SHR_S64,
-        (ValType::I64, Ushr) => SHR_U64,
-        (ValType::F32, Add) => 0x92,
-        (ValType::F32, Sub) => 0x93,
-        (ValType::F32, Mul) => 0x94,
-        (ValType::F32, Div) => 0x95,
-        (ValType::F32, Rem) => return Some(Opcode::Call(RuntimeCall::RemainderF32)),
-        (ValType::F32, Eq) => 0x5b,
-        (ValType::F32, Ne) => 0x5c,
-        (ValType::F32, Lt) => 0x5d,
-        (ValType::F32, Gt) => 0x5e,
-        (ValType::F32, Le) => 0x5f,
-        (ValType::F32, Ge) => 0x60,
-        (ValType::F64, Add) => 0xa0,
-        (ValType::F64, Sub) => 0xa1,
-        (ValType::F64, Mul) => 0xa2,
-        (ValType::F64, Div) => 0xa3,
-        (ValType::F64, Rem) => return Some(Opcode::Call(RuntimeCall::RemainderF64)),
-        (ValType::F64, Eq) => 0x61,
-        (ValType::F64, Ne) => 0x62,
-        (ValType::F64, Lt) => 0x63,
-        (ValType::F64, Gt) => 0x64,
-        (ValType::F64, Le) => 0x65,
-        (ValType::F64, Ge) => 0x66,
-        _ => return None,
-    };
-    Some(Opcode::Plain(plain))
 }
 
 fn callee_kind(callee: &Callee) -> String {

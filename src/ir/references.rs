@@ -196,6 +196,10 @@ pub struct IrCallableReference {
     pub bound_contexts: u32,
     pub bound_receiver: Option<ExprId>,
     pub function_type: Ty,
+    /// The adapter's own inputs after applying the selected declaration's type to flexible
+    /// parameters and whole-vararg arrays. Captures are excluded. Empty when no input
+    /// specialization was recorded.
+    pub adapter_input_types: Box<[Ty]>,
     pub declaration_parameters: Box<[Ty]>,
     pub declaration_result: Ty,
     pub declaration_suspend: bool,
@@ -203,9 +207,93 @@ pub struct IrCallableReference {
     /// Classifier an unbound inherited instance member was written on. Realization uses this
     /// identity directly. Every other reference, including a member extension, leaves it empty.
     pub reflection_owner: Option<crate::types::TypeName>,
+    /// Reflective function classifiers this reference implements. Recorded once from the checked
+    /// function type ([`record_reflective_classifiers`]); a backend maps these identities onto its
+    /// own markers and does not choose the arities again. Empty until that recording, and empty
+    /// afterwards for a property, a function-value conversion, or an adapted reference.
+    /// The compatibility profile may retain a suspend conversion as a reflective adapter.
+    /// A reflective function with context parameters has an empty list of numbered classifiers.
+    pub reflective_classifiers: Option<Box<[crate::types::TypeName]>>,
+}
+
+/// The reflective classifiers `function_type` implements.
+///
+/// A non-suspend reference implements `KFunction` at its source arity. A suspend reference
+/// implements `KSuspendFunction` at that source arity and `KFunction` at the physical arity, which
+/// counts the continuation after the source parameters. A function type with context parameters
+/// has no numbered reflective classifier.
+fn reflective_classifier_identities(function_type: Ty) -> Box<[crate::types::TypeName]> {
+    let TyKind::Fun(signature) = function_type.non_null().kind() else {
+        return Box::new([]);
+    };
+    if signature.context_count != 0 {
+        return Box::new([]);
+    }
+    let source = signature.params.len();
+    let identity = crate::libraries::function_classifiers::reflective_function_classifier_identity;
+    if !signature.suspend {
+        return Box::new([identity(source, false)]);
+    }
+    let Some(physical) = source.checked_add(1) else {
+        return Box::new([identity(source, true)]);
+    };
+    Box::new([identity(source, true), identity(physical, false)])
+}
+
+/// Write each callable reference's reflective classifiers onto the node.
+pub fn record_reflective_classifiers(ir: &mut IrFile) {
+    let keeps_suspend_adapter_reference = !ir
+        .reference
+        .has(crate::kotlin_version::Quirk::KlibSuspendConversionProducesIdentityClosure);
+    for expression in &mut ir.exprs {
+        if let IrExpr::CallableReference(reference) = expression {
+            reference.reflective_classifiers = match reference.target {
+                // With the platform defect fixed, the shared preparation keeps the
+                // JVM-compatible reflective suspend adapter instead of making a closure.
+                IrCallableReferenceTarget::FunctionValueConversion { .. }
+                    if keeps_suspend_adapter_reference && reference.adds_suspension_to_value() =>
+                {
+                    Some(reflective_classifier_identities(reference.function_type))
+                }
+                IrCallableReferenceTarget::Property(_)
+                | IrCallableReferenceTarget::FunctionValueConversion { .. } => None,
+                _ if reference.is_adapted() => None,
+                _ => Some(reflective_classifier_identities(reference.function_type)),
+            };
+        }
+    }
 }
 
 impl IrCallableReference {
+    /// The reference's expected Java function input can be platform-flexible even when the
+    /// selected Kotlin declaration requires a non-null value. Keep that contract in the
+    /// generated adapter's signature without strengthening explicitly nullable inputs.
+    pub(crate) fn apply_adapter_target_type(input: &mut Ty, target: Ty) {
+        if matches!(input.kind(), TyKind::PlatformNullable(_)) && !target.upper_bound_admits_null()
+        {
+            *input = input.platform_lower_bound();
+        }
+    }
+
+    /// A whole-vararg array input keeps the selected declaration's array type. The adapter's
+    /// invocation type and the checked argument plan stay independent of this input refinement.
+    pub(crate) fn apply_vararg_adapter_target_type(input: &mut Ty, target: Ty, whole_array: bool) {
+        if whole_array && input.non_null().is_reference_array() && target.is_reference_array() {
+            *input = target;
+        } else {
+            Self::apply_adapter_target_type(input, target);
+        }
+    }
+
+    /// Whether this adapter converts an ordinary function value to a suspend function value.
+    pub(crate) fn adds_suspension_to_value(&self) -> bool {
+        matches!(self.target, IrCallableReferenceTarget::FunctionValueConversion { .. })
+            && self.declaration_parameters.first().is_some_and(|source| {
+                matches!(source.non_null().kind(), TyKind::Fun(signature) if !signature.suspend)
+            })
+            && matches!(self.function_type.non_null().kind(), TyKind::Fun(signature) if signature.suspend)
+    }
+
     /// Whether the reference differs from a plain one to its declaration: it adapts the argument
     /// list, the result, or the suspension. Context arguments bound by themselves are not an
     /// adaptation.
@@ -238,13 +326,13 @@ impl IrCallableReference {
     }
 
     /// The conversion bits an adapted reference reports: vararg (1), suspend (2) and Unit (4).
-    /// kotlinc reports a vararg conversion only for a function; a constructor reference
-    /// collecting its inputs into a vararg keeps the plain flag.
-    pub fn adaptation_flags(&self) -> u8 {
-        let constructor = self.constructs();
+    pub fn adaptation_flags(&self, profile: crate::kotlin_version::ReferenceProfile) -> u8 {
+        let reports_vararg = !self.constructs()
+            || profile
+                .has(crate::kotlin_version::Quirk::ConstructorReferenceReportsVarargConversion);
         let mut flags = u8::from(self.suspend_conversion()) << 1;
         if let Some(adaptation) = self.adaptation.as_deref() {
-            let vararg_conversion = adaptation.vararg_conversion() && !constructor;
+            let vararg_conversion = adaptation.vararg_conversion() && reports_vararg;
             let unit_conversion =
                 adaptation.result_type.get() == Ty::Unit && self.declaration_result != Ty::Unit;
             flags |= u8::from(vararg_conversion)
@@ -305,6 +393,12 @@ impl IrCallableReference {
 }
 
 impl IrFile {
+    /// Whether a callable reference spreads an array supplied whole to its vararg slot.
+    pub(crate) fn callable_reference_spreads_whole_vararg_input(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::CallableReferenceSpreadsWholeVarargInput)
+    }
+
     /// Build the implementation body of a function-like reference after the frontend has selected
     /// its target and adaptation. Kotlin `Unit` is `void` only at a declared-call boundary; a
     /// `FunctionN.invoke` result is a value and therefore returns the `kotlin.Unit` singleton after
@@ -382,6 +476,42 @@ impl IrFile {
             returned,
             arity,
         ))
+    }
+
+    /// Make the reference's adapter the implementation of a lambda: the reference's captures and
+    /// bound receiver are the lambda's captured values, and a capture-free adapter gets the
+    /// generated parameter frame and adapter provenance a SAM-converted source lambda's class
+    /// realization reads. Returns the implementation, its captures and its arity, as
+    /// [`Self::callable_reference_inline_template`] does.
+    pub fn reference_as_lambda_implementation(
+        &mut self,
+        expression: ExprId,
+    ) -> Option<(FunId, Vec<ExprId>, usize)> {
+        let (implementation, captures, _, arity) =
+            self.callable_reference_inline_template(expression)?;
+        let parameters = u8::try_from(arity).ok()?;
+        // A capture-free reference has a complete generated parameter frame; it can use the
+        // same typed SAM-class realization as a source lambda without inventing capture names.
+        if captures.is_empty() {
+            let identities = (0..parameters)
+                .map(|ordinal| {
+                    crate::ir::IrParameterIdentity::generated(
+                        crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue {
+                            ordinal: u32::from(ordinal),
+                        },
+                        None,
+                    )
+                })
+                .collect();
+            self.facts_mut(implementation).params =
+                Some(crate::ir::FnParamInfo::identities(identities));
+            self.lambda_own_params_from.insert(implementation, 0);
+            self.record_lambda_class_provenance(
+                implementation,
+                crate::ir::type_reflection::LambdaClassProvenance::SynthesizedAdapter,
+            );
+        }
+        Some((implementation, captures, arity))
     }
 }
 
@@ -619,5 +749,110 @@ impl IrFile {
             } => self.is_delegated_property_operand(*arg),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod reflective_classifier_tests {
+    use super::*;
+    use crate::types::Ty;
+
+    fn reference(function_type: Ty) -> IrCallableReference {
+        IrCallableReference {
+            target: IrCallableReferenceTarget::FunctionInvoke,
+            adapter: 0,
+            captures: Vec::new(),
+            bound_receiver: None,
+            bound_contexts: 0,
+            function_type,
+            declaration_parameters: Box::new([]),
+            declaration_result: Ty::Unit,
+            declaration_suspend: matches!(function_type.kind(), TyKind::Fun(signature) if signature.suspend),
+            adaptation: None,
+            adapter_input_types: Box::default(),
+            reflection_owner: None,
+            reflective_classifiers: None,
+        }
+    }
+
+    fn identity(arity: usize, suspend: bool) -> crate::types::TypeName {
+        crate::libraries::function_classifiers::reflective_function_classifier_identity(
+            arity, suspend,
+        )
+    }
+
+    #[test]
+    fn a_suspend_reference_implements_both_reflective_families() {
+        let function_type = Ty::fun_suspend(vec![Ty::Int], Ty::Int);
+        assert_eq!(
+            reflective_classifier_identities(function_type).as_ref(),
+            &[identity(1, true), identity(2, false)]
+        );
+    }
+
+    #[test]
+    fn a_plain_reference_implements_only_its_source_classifier() {
+        let function_type = Ty::fun(vec![Ty::Int], Ty::String);
+        assert_eq!(
+            reflective_classifier_identities(function_type).as_ref(),
+            &[identity(1, false)]
+        );
+    }
+
+    #[test]
+    fn context_parameters_have_no_numbered_reflective_classifier() {
+        let function_type = Ty::fun_suspend_context(vec![Ty::String, Ty::Int], Ty::Unit, 1);
+        assert!(reflective_classifier_identities(function_type).is_empty());
+    }
+
+    #[test]
+    fn recording_excludes_synthesized_function_value_conversions() {
+        let mut ir = IrFile::default();
+        let mut converted = reference(Ty::fun_suspend(vec![Ty::Int], Ty::Unit));
+        converted.target = IrCallableReferenceTarget::FunctionValueConversion { ordinal: 0 };
+        let id = ir.add_expr(IrExpr::CallableReference(Box::new(converted)));
+        record_reflective_classifiers(&mut ir);
+        let IrExpr::CallableReference(recorded) = ir.expr(id) else {
+            panic!("the node is a callable reference");
+        };
+        assert!(recorded.reflective_classifiers.is_none());
+    }
+
+    #[test]
+    fn recording_keeps_the_compatibility_profile_suspend_adapter() {
+        let mut ir = IrFile::default();
+        ir.reference = ir.reference.with_quirk(
+            crate::kotlin_version::Quirk::KlibSuspendConversionProducesIdentityClosure,
+            false,
+        );
+        let mut converted = reference(Ty::fun_suspend(vec![Ty::Int], Ty::Unit));
+        converted.target = IrCallableReferenceTarget::FunctionValueConversion { ordinal: 0 };
+        converted.declaration_parameters = Box::new([Ty::fun(vec![Ty::Int], Ty::Unit), Ty::Int]);
+        let id = ir.add_expr(IrExpr::CallableReference(Box::new(converted)));
+        record_reflective_classifiers(&mut ir);
+        let IrExpr::CallableReference(recorded) = ir.expr(id) else {
+            panic!("the node is a callable reference");
+        };
+        assert_eq!(
+            recorded.reflective_classifiers.as_deref(),
+            Some([identity(1, true), identity(2, false)].as_slice())
+        );
+    }
+
+    #[test]
+    fn recording_writes_the_identities_onto_the_reference() {
+        let mut ir = IrFile::default();
+        let function_type = Ty::fun_suspend(vec![Ty::Int], Ty::Unit);
+        let id = ir.add_expr(IrExpr::CallableReference(Box::new(reference(
+            function_type,
+        ))));
+        record_reflective_classifiers(&mut ir);
+        let IrExpr::CallableReference(recorded) = ir.expr(id) else {
+            panic!("the node is a callable reference");
+        };
+        assert_eq!(
+            recorded.reflective_classifiers.as_deref(),
+            Some(reflective_classifier_identities(function_type).as_ref())
+        );
     }
 }

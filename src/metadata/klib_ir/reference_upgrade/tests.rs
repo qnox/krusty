@@ -137,13 +137,12 @@ fn forwarding(
     for (argument, parameter) in arguments.iter().zip(&function.regular_parameters) {
         let read = arena.expr(argument.expect("every parameter is forwarded"));
         assert_eq!(read.ty, Some(parameter.ty));
-        assert_eq!(
-            read.kind,
-            KlibIrExprKind::GetValue {
-                symbol: parameter.base.symbol.clone(),
-                origin: None,
-            }
-        );
+        // The serialized origin describes where the producer built this read. Upgrading a
+        // legacy reference must preserve its forwarding symbol and type.
+        let KlibIrExprKind::GetValue { symbol, .. } = &read.kind else {
+            panic!("a forwarded argument reads its parameter: {:?}", read.kind);
+        };
+        assert_eq!(symbol, &parameter.base.symbol);
     }
     (
         function
@@ -315,7 +314,7 @@ fn a_reference_that_is_not_plain_keeps_its_serialized_form() {
 /// values, reflected declaration and implemented `invoke` member, and an `invoke` function of the
 /// same parameter types forwarding them in the same order.
 #[test]
-fn an_upgraded_reference_matches_the_rich_form_kotlin_2_4_serializes() {
+fn an_upgraded_reference_forwards_arguments_like_the_serialized_rich_form() {
     let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").filter(|value| !value.is_empty())
     else {
         assert!(

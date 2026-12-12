@@ -19,6 +19,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 mod quirk_directives;
 mod quirks;
@@ -56,12 +57,6 @@ impl KotlinVersion {
     /// The numeric boundary of the 2.5 release family, which a quirk fixed in 2.5 is bounded by.
     pub const V2_5_0: Self = Self::new(2, 5, 0);
     pub const V2_4_21: Self = Self::new(2, 4, 21);
-    pub const V2_5_0_RC2: Self = Self {
-        major: 2,
-        minor: 5,
-        patch: 0,
-        pre: PreRelease::Rc(2),
-    };
 
     /// Whether this is a pre-release (`-BetaN`, `-RC`, `-RCN`) rather than a stable release.
     pub const fn is_pre_release(self) -> bool {
@@ -116,12 +111,7 @@ impl KotlinVersion {
     /// through a flag, the environment or [`Self::supported`], so no compilation selects it by
     /// accident. Only the manifest says which releases these are.
     pub fn modeled() -> Vec<Self> {
-        let manifest = include_str!("../../../kotlin-versions");
-        let mut versions = manifest_versions(manifest);
-        versions.extend(manifest_modeled_versions(manifest));
-        versions.sort();
-        versions.dedup();
-        versions
+        modeled_releases().to_vec()
     }
 
     /// The newest stable reference version the manifest lists: krusty's headline version, and the
@@ -174,6 +164,20 @@ fn parse_pre_release_number(text: &str) -> Option<u16> {
     text.parse().ok()
 }
 
+/// [`KotlinVersion::modeled`], read from the manifest once per process. The manifest is compiled
+/// in, and a record lookup asks for these releases on every query.
+fn modeled_releases() -> &'static [KotlinVersion] {
+    static RELEASES: OnceLock<Vec<KotlinVersion>> = OnceLock::new();
+    RELEASES.get_or_init(|| {
+        let manifest = include_str!("../../../kotlin-versions");
+        let mut versions = manifest_versions(manifest);
+        versions.extend(manifest_modeled_versions(manifest));
+        versions.sort();
+        versions.dedup();
+        versions
+    })
+}
+
 fn manifest_versions(manifest: &str) -> Vec<KotlinVersion> {
     manifest
         .lines()
@@ -218,7 +222,7 @@ impl<T> ReleaseRecords<T> {
     /// The record a supported release reads; `None` for a release the manifest does not list.
     pub fn get(&self, version: KotlinVersion) -> Option<&'static T> {
         let records = self.records;
-        if !KotlinVersion::modeled().contains(&version) {
+        if !modeled_releases().contains(&version) {
             return None;
         }
         records
@@ -385,7 +389,7 @@ impl ReferenceProfile {
     /// output.
     pub fn bundled_plugins(&self) -> BundledPlugins {
         BundledPlugins {
-            compose_singletons_in_getter: self.release >= KotlinVersion::V2_5_0_RC2,
+            compose_singletons_in_getter: self.release >= KotlinVersion::V2_5_0,
         }
     }
 
@@ -453,6 +457,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_modeled_releases_are_read_from_the_manifest_once() {
+        assert!(std::ptr::eq(modeled_releases(), modeled_releases()));
+        assert_eq!(modeled_releases(), KotlinVersion::modeled());
+    }
+
+    #[test]
     fn versions_order_numerically_not_lexically() {
         let v = |text| KotlinVersion::parse(text).unwrap();
         assert!(v("2.4.10") > v("2.4.9"));
@@ -469,7 +479,6 @@ mod tests {
         assert!(version("2.5.0-Beta2") < version("2.5.0-RC"));
         assert!(version("2.5.0-RC") < version("2.5.0-RC2"));
         assert!(version("2.5.0-RC2") < version("2.5.0"));
-        assert_eq!(version("2.5.0-RC2"), KotlinVersion::V2_5_0_RC2);
         assert!(version("2.5.0-RC").is_pre_release());
         assert!(!version("2.5.0").is_pre_release());
         assert_eq!(version("2.5.0-RC").to_string(), "2.5.0-RC");
@@ -502,16 +511,13 @@ mod tests {
 
     #[test]
     fn a_modeled_line_adds_a_release_without_supporting_it() {
-        let manifest = "# comment\n2.4.21 -\n#modeled 2.5.0-RC2 because its tables are vendored\n";
+        let manifest = "# comment\n2.4.21 -\n#modeled 2.5.0 because its tables are vendored\n";
         assert_eq!(manifest_versions(manifest), [KotlinVersion::V2_4_21]);
-        assert_eq!(
-            manifest_modeled_versions(manifest),
-            [KotlinVersion::V2_5_0_RC2]
-        );
-        assert!(manifest_modeled_versions("2.4.21 -\n# modeled 2.5.0-RC2\n").is_empty());
+        assert_eq!(manifest_modeled_versions(manifest), [KotlinVersion::V2_5_0]);
+        assert!(manifest_modeled_versions("2.4.21 -\n# modeled 2.5.0\n").is_empty());
         assert_eq!(
             KotlinVersion::modeled(),
-            [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0_RC2]
+            [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0]
         );
     }
 
@@ -525,9 +531,9 @@ mod tests {
     fn the_manifest_is_the_supported_set() {
         let supported = KotlinVersion::supported();
         assert!(supported.contains(&KotlinVersion::V2_4_21));
-        // RC2 is modeled (its tables and gated behaviour are in the tree) but not yet claimed.
-        assert!(!supported.contains(&KotlinVersion::V2_5_0_RC2));
-        assert!(KotlinVersion::modeled().contains(&KotlinVersion::V2_5_0_RC2));
+        // The modeled release has tables for isolated tests before it joins the supported set.
+        assert!(!supported.contains(&KotlinVersion::V2_5_0));
+        assert!(KotlinVersion::modeled().contains(&KotlinVersion::V2_5_0));
         assert!(!supported.contains(&KotlinVersion::parse("2.5.0-Beta2").unwrap()));
         assert_eq!(supported.last().copied(), Some(KotlinVersion::V2_4_21));
         assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_4_21);
@@ -574,7 +580,7 @@ mod tests {
         );
         assert_eq!(target_from(None), Ok(KotlinVersion::V2_4_21));
         assert_eq!(target_from(None), Ok(KotlinVersion::newest()));
-        assert!(target_from(Some("2.5.0-RC2".into())).is_err());
+        assert!(target_from(Some("2.5.0".into())).is_err());
         assert!(target_from(Some(String::new())).is_err());
         assert!(target_from(Some("2.4.20".into())).is_err());
         assert!(target_from(Some("2.4.99".into())).is_err());
@@ -589,6 +595,6 @@ mod tests {
                 .compose_singletons_in_getter
         };
         assert!(!in_getter(KotlinVersion::V2_4_21));
-        assert!(in_getter(KotlinVersion::V2_5_0_RC2));
+        assert!(in_getter(KotlinVersion::V2_5_0));
     }
 }

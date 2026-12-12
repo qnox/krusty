@@ -222,7 +222,7 @@ fn creating_getter(
         dispatch_receiver: Some(singletons),
         param_checks: Vec::new(),
     });
-    ir.fn_source_names.insert(getter, name);
+    ir.facts_mut(getter).source_name = Some(name);
     ir.set_method_visibility(getter, Visibility::Internal);
     getter
 }
@@ -255,6 +255,7 @@ fn property(
     IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: name.to_string(),
+        declaration_span: None,
         diagnostic_span: None,
         getter_diagnostic_span: None,
         setter_diagnostic_span: None,

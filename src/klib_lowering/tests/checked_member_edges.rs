@@ -122,3 +122,101 @@ fn a_reached_member_freezes_its_class_initialization() {
         Some(crate::types::SemanticCallRole::KotlinAnyHashCode)
     );
 }
+
+#[test]
+fn a_read_enum_freezes_its_inherited_dispatch_member() {
+    let target = crate::compilation_target::CompilationTarget::WasmWasi;
+    let Some(stdlib) = crate::toolchain::kotlin_stdlib_klib(target) else {
+        return;
+    };
+    let libraries =
+        KlibLibraries::open(&[crate::klib_libraries::KlibLibraryInput::platform_stdlib(
+            stdlib,
+            crate::klib_libraries::KlibStdlibSemantics::Wasm,
+        )])
+        .expect("open the Wasm WASI stdlib");
+    let enum_class = libraries
+        .classifier(type_name("kotlin/Enum"))
+        .expect("Enum");
+    let compare = enum_class.declared_callables["compareTo"].functions()[0]
+        .callable
+        .external_identity
+        .expect("the enum comparison's provider identity");
+    let realization = libraries
+        .external_callable(compare)
+        .expect("the provider declaration");
+    let compare = realization
+        .klib_body_callable()
+        .expect("the comparison body")
+        .identity();
+    let facts = crate::resolve::for_checked_klib_bodies_reading(
+        &libraries,
+        libraries.declaration_bodies(),
+        [],
+        &[],
+        &[type_name("kotlin/time/DurationUnit")],
+    )
+    .expect("freeze the enum's initialization and inherited dispatch");
+    assert!(facts.member_edges().contains_key(compare));
+}
+
+/// A compilation's consumers extend one checked graph: walking two root sets one after the other
+/// freezes what walking both together does, and the later walk keeps what the earlier froze.
+#[test]
+fn successive_walks_extend_one_graph() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let selected = |class: &str| {
+        let class = libraries.classifier(type_name(class)).expect("class");
+        let constructor = class
+            .constructors
+            .iter()
+            .find(|constructor| constructor.params.is_empty())
+            .or_else(|| class.constructors.first())
+            .expect("constructor");
+        libraries
+            .external_callable(constructor.external_identity.expect("constructor identity"))
+            .expect("constructor realization")
+    };
+    let range = selected("kotlin/ranges/IntRange");
+    let progression = selected("kotlin/ranges/LongRange");
+    let range = range.klib_body_callable().expect("IntRange body");
+    let progression = progression.klib_body_callable().expect("LongRange body");
+
+    let together = libraries.for_compilation();
+    let both = crate::resolve::for_checked_klib_bodies(
+        &together,
+        together.declaration_bodies(),
+        [range, progression],
+        &[],
+    )
+    .expect("both roots are checked");
+
+    let shared = libraries.for_compilation();
+    let first =
+        crate::resolve::for_checked_klib_bodies(&shared, shared.declaration_bodies(), [range], &[])
+            .expect("the first root is checked");
+    let second = crate::resolve::for_checked_klib_bodies(
+        &shared,
+        shared.declaration_bodies(),
+        [progression],
+        &[],
+    )
+    .expect("the second root is checked");
+
+    let keys = |facts: &crate::ir::CheckedKlibDependencyFacts| {
+        let mut keys = facts.member_edges().keys().cloned().collect::<Vec<_>>();
+        keys.sort_by_key(|key| format!("{key:?}"));
+        keys
+    };
+    assert!(keys(&first)
+        .iter()
+        .all(|key| second.member_edges().contains_key(key)));
+    assert_eq!(keys(&second), keys(&both));
+    assert_eq!(
+        second.builtin_implementations().len(),
+        both.builtin_implementations().len()
+    );
+}

@@ -1,0 +1,14 @@
+# classifier	targets	from	until	literal parameters	enum from	enum parameter	enum classifier
+kotlin/Deprecated	all	-	-	-	2.5.0	level	kotlin/DeprecationLevel
+kotlin/DeprecatedSinceKotlin	all	-	-	warningSince,errorSince,hiddenSince	-	-	-
+kotlin/EqualityBound	all	2.5.0	-	-	-	-	-
+kotlin/IntroducedAt	all	-	2.5.0	-	-	-	-
+kotlin/NumericClass	all	2.5.0	-	-	-	-	-
+kotlin/SinceKotlin	all	-	-	version	-	-	-
+kotlin/WasExperimental	all	-	-	-	-	-	-
+kotlin/annotation/Target	all	-	-	-	2.5.0	allowedTargets	kotlin/annotation/AnnotationTarget
+java/lang/Deprecated	jvm	-	-	-	-	-	-
+java/lang/annotation/Target	jvm	-	-	-	2.5.0	value	java/lang/annotation/ElementType
+kotlin/jvm/JvmInline	jvm	-	-	-	-	-	-
+kotlin/jvm/JvmName	jvm	-	-	name	-	-	-
+kotlin/jvm/JvmRecord	jvm	-	-	-	-	-	-

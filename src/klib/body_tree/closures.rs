@@ -14,7 +14,7 @@ use crate::metadata::id_signature::{
 use crate::metadata::semantic::KotlinType;
 use crate::types::{Ty, TyKind};
 
-impl Translation<'_, '_> {
+impl Translation<'_> {
     /// A lambda: its implementation function's body translated as the body of a local function,
     /// whose leading parameters read the values the lambda captures where they are declared.
     pub(super) fn lambda(
@@ -83,9 +83,7 @@ impl Translation<'_, '_> {
             return None;
         }
         let function = *ir.checked_callable_functions.get(&callable)?;
-        let (signature, None) = self.scope.declarations.get(function)? else {
-            return None;
-        };
+        let (signature, _) = self.scope.declarations.get(function)?;
         let TyKind::Fun(shape) = reference.function_type.kind() else {
             return None;
         };
@@ -107,9 +105,9 @@ impl Translation<'_, '_> {
             arity: shape.params.len(),
             captured: Vec::new(),
             ty,
-            name: ir.fn_source_names.get(&function)?.clone(),
+            name: ir.facts(function).source_name.as_ref()?.clone(),
             overridden_class: "kotlin/reflect/KFunction",
-            reflection_target: Some(CallTarget::Public(signature.clone())),
+            reflection_target: Some(signature.clone()),
             origin: None,
         })
     }
@@ -161,6 +159,7 @@ impl Translation<'_, '_> {
                 assigned: assigned_locals(ir, body),
                 loops: Vec::new(),
                 lambda: Some(id),
+                inline_return: None,
             };
         let enclosing = std::mem::replace(&mut self.frame, frame);
         let statements = match ir.expr(body) {

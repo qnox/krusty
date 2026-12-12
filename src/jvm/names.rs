@@ -5,6 +5,9 @@ use crate::types::{InternalName, Ty, TyKind, TypeName};
 /// Kotlin's JVM runtime provides numbered function interfaces only through `Function22`.
 pub const MAX_NUMBERED_FUNCTION_ARITY: usize = 22;
 
+/// Suffix of the JVM suspend template a caller copies when inlining.
+pub(super) const FOR_INLINE_SUFFIX: &str = "$$forInline";
+
 /// Physical JVM functional-interface names. This table is representation state and must not leak
 /// into parser, resolver, checked FIR, or common IR; those phases retain `kotlin/FunctionN` or the
 /// structural [`Ty::Fun`] shape.
@@ -53,6 +56,52 @@ pub fn file_class_name(file_stem: &str, package: Option<&str>) -> String {
     match package {
         Some(p) if !p.is_empty() => format!("{}/{}", p.replace('.', "/"), base),
         _ => base,
+    }
+}
+
+/// The checked annotation identities that can change a file's JVM class layout.
+pub(crate) fn file_class_layout_annotations() -> [crate::types::TypeName; 3] {
+    [
+        crate::types::type_name("kotlin/jvm/JvmName"),
+        crate::types::type_name("kotlin/jvm/JvmPackageName"),
+        crate::types::type_name("kotlin/jvm/JvmMultifileClass"),
+    ]
+}
+
+/// The JVM package part, public multifile facade, and package computed from checked file
+/// annotations. Both external source references and backend emission use this naming rule.
+pub fn checked_file_class_layout(
+    file_stem: &str,
+    annotations: &[crate::types::ResolvedAnnotation],
+) -> (String, Option<String>, Option<String>) {
+    fn annotation_string(
+        annotations: &[crate::types::ResolvedAnnotation],
+        annotation: crate::types::TypeName,
+    ) -> Option<String> {
+        annotations.iter().find_map(|application| {
+            if application.annotation != annotation {
+                return None;
+            }
+            match application.arguments.first()? {
+                (_, crate::types::AnnotationValue::String(value)) => Some(value.to_lossy()),
+                _ => None,
+            }
+        })
+    }
+
+    let segment = crate::names::file_part_short_name(file_stem);
+    let [name, package, multifile] = file_class_layout_annotations();
+    let name = annotation_string(annotations, name);
+    let package = annotation_string(annotations, package);
+    match name {
+        Some(facade)
+            if annotations
+                .iter()
+                .any(|application| application.annotation == multifile) =>
+        {
+            (format!("{facade}__{segment}"), Some(facade), package)
+        }
+        name => (name.unwrap_or(segment), None, package),
     }
 }
 
@@ -346,6 +395,20 @@ pub fn type_descriptor(ty: Ty) -> String {
     descriptor
 }
 
+/// The JVM class token stored in an annotation's class-literal value. An unsigned value
+/// class names its own declaration even when the value itself is stored in a signed carrier.
+pub(crate) fn annotation_class_literal_descriptor(ty: Ty) -> String {
+    let unsigned_class = if ty.is_unsigned() {
+        ty.kotlin_class_internal()
+    } else {
+        boxed_primitive_array_element(ty)
+    };
+    match unsigned_class {
+        Some(class) => format!("L{};", classfile_internal_name_of(class)),
+        None => type_descriptor(crate::types::stored_value_ty(ty)),
+    }
+}
+
 /// Whether `left` and `right` emit the same JVM descriptor.
 ///
 /// `type_descriptor` builds that spelling for the class file. A comparison only needs the shape:
@@ -477,6 +540,8 @@ fn descriptor_shape(ty: Ty) -> DescriptorShape {
         | TyKind::OutProjection(bound)
         | TyKind::StarProjection(bound)
         | TyKind::RawProjection(bound) => descriptor_shape(bound),
+        // A capture erases to its upper bound, as a type parameter does.
+        TyKind::Captured(_, bounds) => descriptor_shape(bounds.upper),
         TyKind::InProjection(_) => {
             DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::java_object()))
         }
