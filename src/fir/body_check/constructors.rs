@@ -1142,6 +1142,17 @@ fn checked_delegation_target(
                         checker.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
                     });
             }
+            if let Some(callable) = super::redeclared_members::redeclared_constructor(
+                checker.index,
+                checker.source.raw(),
+                *owner,
+                declaration_params,
+            ) {
+                return Ok(FirConstructorTarget::Module {
+                    declaration: callable,
+                    annotation: None,
+                });
+            }
             let resolved = |types: &[Ty]| {
                 types
                     .iter()

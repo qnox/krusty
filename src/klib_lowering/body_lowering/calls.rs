@@ -1616,6 +1616,7 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;

@@ -587,6 +587,7 @@ fn referenced_property(
 pub(super) fn publish_referenced(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
+    redeclares_dependency: impl Fn(TypeName) -> bool,
 ) -> Result<(), FirFileLoweringFailure> {
     let mut callables = HashSet::default();
     let mut properties = HashSet::default();
@@ -756,7 +757,7 @@ pub(super) fn publish_referenced(
     for &declaration in ir.checked_classifier_classes.keys() {
         let Some(header) = index
             .classifier_header(declaration)
-            .filter(|header| header.redeclares_dependency())
+            .filter(|header| redeclares_dependency(header.classifier))
         else {
             continue;
         };
