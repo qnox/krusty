@@ -1788,7 +1788,7 @@ impl<'a> Body<'a> {
                 && defaults.is_empty()
                 && let Some(field) = self.throwable_field(*target) =>
             {
-                self.throwable_field_read(field, dispatch_receiver, &args, *ret)?;
+                self.throwable_field_read(field, false, dispatch_receiver, &args, *ret)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -2158,8 +2158,8 @@ impl<'a> Body<'a> {
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
                     target,
                     dispatch:
-                        krusty::ir::IrPropertyDispatch::Ordinary
-                        | krusty::ir::IrPropertyDispatch::Super { .. },
+                        dispatch @ (krusty::ir::IrPropertyDispatch::Ordinary
+                        | krusty::ir::IrPropertyDispatch::Super { .. }),
                     receiver,
                     arguments,
                     parameters,
@@ -2170,8 +2170,10 @@ impl<'a> Body<'a> {
                     && parameters.is_empty()
                     && let Some(field) = self.throwable_field_property(*target) =>
             {
-                // A `super` read of the base accessor uses the same storage.
-                self.throwable_field_read(field, *receiver, arguments, *result)?;
+                // A `super` read names the base's own accessor, which reads the runtime's storage;
+                // every other read dispatches, since a class may override the accessor.
+                let own = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
+                self.throwable_field_read(field, own, *receiver, arguments, *result)?;
             }
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyWrite {
