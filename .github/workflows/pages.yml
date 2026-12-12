@@ -18,6 +18,12 @@ on:
     paths:
       - "site/**"
       - ".github/workflows/pages.yml"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "crates/krusty-browser/**"
+      - "crates/krusty-core/**"
+      - "crates/krusty-wasm/**"
+      - "src/**"
       # The compatibility page is built from these.
       - "docs/COMPATIBILITY.md"
       - "crates/krusty-core/src/kotlin_version/quirks.rs"
@@ -94,6 +100,17 @@ jobs:
               -p 'pct-*' -p 'jvm-byte-equality-*' -p 'native-pct-*'
           fi
           echo "KRUSTY_METRICS_INPUT=$in" >> "$GITHUB_ENV"
+      - name: build and test the browser compiler
+        env:
+          CARGO_BUILD_JOBS: 2
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen 0.2.125" ]]; then
+            cargo install --locked wasm-bindgen-cli --version 0.2.125
+          fi
+          bash site/scripts/build-demo.sh
+          KRUSTY_BROWSER_TEST=1 node --test site/test/compose-demo.test.mjs
       - name: build
         working-directory: site
         run: npm ci && npm run build && npm test

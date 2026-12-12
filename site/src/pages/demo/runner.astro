@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:" />
+  <title>Program runner</title>
+</head>
+<body>
+<script is:inline>
+  addEventListener("message", function run(event) {
+    if (event.source !== parent || !event.data?.loader) return;
+    removeEventListener("message", run);
+
+    const workerSource = `
+      self.onmessage = async ({ data: { loader, wasm } }) => {
+        const url = URL.createObjectURL(new Blob([loader], { type: "text/javascript" }));
+        try {
+          const { run } = await import(url);
+          let output = "";
+          await run(wasm, (text) => { output += text; });
+          self.postMessage({ output });
+        } catch (error) {
+          self.postMessage({ error: String(error) });
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      };
+    `;
+    const url = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
+    const worker = new Worker(url, { type: "module" });
+    function finish(message) {
+      worker.terminate();
+      URL.revokeObjectURL(url);
+      parent.postMessage(message, event.origin);
+    }
+    worker.onmessage = ({ data }) => finish(data);
+    worker.onerror = (error) => finish({ error: error.message || "Program execution failed." });
+    worker.postMessage(event.data, [event.data.wasm.buffer]);
+  });
+</script>
+</body>
+</html>
