@@ -474,6 +474,8 @@ pub(super) fn prepared_inline_header(
         None => None,
     };
     let first_slot = u32::from(receiver_slot.is_some());
+    let first_regular =
+        function.context_parameters.len() + usize::from(function.extension_receiver.is_some());
     let mut defaults = Vec::with_capacity(serialized.len());
     let mut extension_receiver = false;
     let mut varargs = vararg_parameters::VarargParameters::default();
@@ -481,6 +483,12 @@ pub(super) fn prepared_inline_header(
         serialized.iter().zip(declared).zip(&identities).enumerate()
     {
         if let ResolvedParameterIdentity::ProducerValue(name) = identity {
+            if index < first_regular {
+                return Err(mismatch(
+                    "a prepared copy places an appended parameter outside its regular value slots"
+                        .to_owned(),
+                ));
+            }
             if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
                 || parameter.name != name.as_ref()
             {

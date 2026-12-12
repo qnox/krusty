@@ -529,7 +529,8 @@ pub(super) fn compiled_expansion_modes(
     modifiers: &[InlineParameterModifier],
     callable: Option<KlibBodyCallable<'_>>,
 ) -> Result<(Vec<InlineParameterModifier>, Vec<InlineExpansionMode>), KlibBodyDeclineReason> {
-    let appended = callable
+    let compiled_callable = callable.filter(|callable| callable.compiled_parameters().is_some());
+    let appended = compiled_callable
         .and_then(KlibBodyCallable::compiled_parameters)
         .map_or(
             0,
@@ -541,7 +542,28 @@ pub(super) fn compiled_expansion_modes(
         )
     })?;
     let receiver = header.extension_receiver_index();
-    let mut modes = expansion_modes(&header.params()[..declared_count], receiver, modifiers)?;
+    let source_params =
+        compiled_callable.map_or(&header.params()[..declared_count], KlibBodyCallable::params);
+    // A companion extension holds its implicit receiver outside the normalized source parameters.
+    let separate_receiver =
+        compiled_callable.is_some_and(|callable| callable.companion_receiver().is_some());
+    let source_receiver = if separate_receiver { None } else { receiver };
+    let mut modes = expansion_modes(source_params, source_receiver, modifiers)?;
+    if separate_receiver {
+        let index = receiver
+            .filter(|&index| index <= modes.len())
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "the compiled inline body is missing its companion receiver".to_owned(),
+                )
+            })?;
+        modes.insert(index, InlineExpansionMode::Receiver);
+    }
+    if modes.len() != declared_count {
+        return Err(KlibBodyDeclineReason::SignatureMismatch(
+            "the compiled inline body has a different number of source parameters".to_owned(),
+        ));
+    }
     let mut modifiers = modifiers_with_receiver(modifiers, receiver);
     modes.resize(header.params().len(), InlineExpansionMode::Materialize);
     modifiers.resize(header.params().len(), InlineParameterModifier::None);
