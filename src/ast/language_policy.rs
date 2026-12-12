@@ -86,6 +86,10 @@ pub struct FileLanguagePolicy {
     /// `+UnitConversionsOnArbitraryExpressions`: a call argument whose function value returns
     /// non-`Unit` may be converted to a function type returning `Unit`.
     pub unit_conversions_on_arbitrary_expressions: bool,
+    /// A `@kotlin.NumericClass` class converts to and from the builtin integers its annotation
+    /// names (KT-87284). The annotation has no language feature: kotlinc gives it this meaning
+    /// from release 2.5.0, so this is the release's, not the language version's, policy.
+    pub numeric_class_conversions: bool,
     /// `-ImprovedCapturedTypeApproximationInInference`: the capture a supertype walk introduces
     /// (a capture read through its bound at another class) is approximated to its projections
     /// before it is related, so it is no longer the capture the rest of the call mentions.
@@ -176,6 +180,8 @@ pub struct FileLanguagePolicy {
     /// The separate `CompanionBlocks` feature checks properties of a companion block as static.
     /// The earlier combined feature checks them as members of the surrounding classifier.
     pub companion_blocks_use_static_members: bool,
+    /// Whether a collection literal can resolve `of` in its classifier's associated scope.
+    pub companion_blocks: bool,
     /// `+CompanionExtensions` (or the combined `+CompanionBlocksAndExtensions`): a written
     /// `companion fun/val C.name` is named through `C`. A file that turned the feature off cannot
     /// name one, whichever file or dependency declared it.

@@ -186,6 +186,10 @@ pub struct Options {
     /// derives the JVM target from it. A release other than the selected JDK's own is read from
     /// that release's signatures in the JDK's `lib/ct.sym` (see [`Options::compilation_inputs`]).
     pub jdk_release: Option<u16>,
+    /// `-Xbackend-threads=<n>`: how many threads the compilation spends on a module's files once
+    /// their signatures are final. `None` is one per core the process may use, which is also what
+    /// kotlinc's `0` asks for. The classes and diagnostics are the same for any number.
+    pub worker_threads: Option<std::num::NonZeroUsize>,
     /// The compiler-plugin switches (`-Xplugin`, `-P`, `-Xcompiler-plugin`), resolved against krusty's
     /// extension registry by [`Options::resolve_plugins`].
     pub plugins: PluginConfig,
@@ -274,6 +278,7 @@ impl Default for Options {
             jvm_target_major: None,
             jvm_enable_preview: false,
             jdk_release: None,
+            worker_threads: None,
             kotlin_reference_version: None,
             quirk_fixes: krusty::kotlin_version::QuirkFixes::NONE,
             metadata_version: None,
@@ -1323,6 +1328,40 @@ mod tests {
                 expected,
                 "-Xjvm-default={value}"
             );
+        }
+    }
+
+    /// kotlinc reads `-Xbackend-threads` as a thread count, with `0` for one per core.
+    #[test]
+    fn backend_threads_sets_the_worker_thread_count() {
+        let threads = |args: &[&str]| parse_args(args).worker_threads.map(|n| n.get());
+        assert_eq!(threads(&["x.kt"]), None);
+        assert_eq!(threads(&["-Xbackend-threads=3", "x.kt"]), Some(3));
+        assert_eq!(threads(&["-Xbackend-threads=0", "x.kt"]), None);
+        // The last occurrence wins, as for every single-valued kotlinc argument.
+        assert_eq!(
+            threads(&["-Xbackend-threads=3", "-Xbackend-threads=0", "x.kt"]),
+            None
+        );
+    }
+
+    /// kotlinc's own words for a value that is not a thread count (measured on 2.5.0).
+    #[test]
+    fn backend_threads_rejects_what_kotlinc_rejects() {
+        for (value, error) in [
+            (
+                "x",
+                "cannot parse -Xbackend-threads value: \"x\". Please use an integer number",
+            ),
+            (
+                "",
+                "cannot parse -Xbackend-threads value: \"\". Please use an integer number",
+            ),
+            ("-1", "-Xbackend-threads value cannot be negative"),
+        ] {
+            let opts = parse_args(&[&format!("-Xbackend-threads={value}"), "x.kt"]);
+            assert_eq!(opts.errors, [error], "-Xbackend-threads={value}");
+            assert_eq!(opts.worker_threads, None);
         }
     }
 

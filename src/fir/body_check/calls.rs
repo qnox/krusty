@@ -3,6 +3,7 @@
 use super::inline_body_plan::publish as publish_inline_body_plan;
 use super::*;
 
+mod companion_calls;
 mod member_extensions;
 mod super_calls;
 mod targets;
@@ -143,7 +144,10 @@ impl BodyFirChecker<'_> {
         };
         Ok(FirExprKind::Call(FirCall {
             target: FirCallTarget::Intrinsic {
-                operation: FirIntrinsic::PrimitiveCompare { operand },
+                operation: FirIntrinsic::PrimitiveCompare {
+                    operand,
+                    direct_relational: !selected.actualized_expect_member,
+                },
                 receiver: Some(operand),
                 parameters: vec![operand].into_boxed_slice(),
                 result,
@@ -290,10 +294,11 @@ impl BodyFirChecker<'_> {
         else {
             return false;
         };
-        matches!(
-            Self::primitive_compare_operand(selected),
-            Some(Ty::Float | Ty::Double)
-        )
+        !selected.actualized_expect_member
+            && matches!(
+                Self::primitive_compare_operand(selected),
+                Some(Ty::Float | Ty::Double)
+            )
     }
 
     pub(super) fn qualified_call(
@@ -531,145 +536,6 @@ impl BodyFirChecker<'_> {
             ),
             _ => None,
         }
-    }
-
-    fn classifier_call(
-        &mut self,
-        expression: ExprId,
-        arguments: &[ExprId],
-        member: &crate::libraries::LibraryMember,
-    ) -> Result<FirExprKind, BodyCheckFailure> {
-        let span = self.file.expr_span(expression);
-        let classifier = member
-            .owner
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
-        let operation = match member.implicit_classifier_callable {
-            Some(crate::libraries::ImplicitClassifierCallable::EnumValues) => {
-                crate::fir::FirClassifierCallable::EnumValues
-            }
-            Some(crate::libraries::ImplicitClassifierCallable::EnumValueOf) => {
-                crate::fir::FirClassifierCallable::EnumValueOf
-            }
-            None => {
-                return Err(self.failure(span, BodyCheckFailureKind::MissingStableCallTarget));
-            }
-        };
-        let parameter_types = member.params.clone();
-        let parameters = parameter_types
-            .iter()
-            .copied()
-            .map(ResolvedTy::new)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
-        let result = ResolvedTy::new(member.ret)
-            .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
-        Ok(FirExprKind::Call(FirCall {
-            target: FirCallTarget::Classifier {
-                classifier,
-                operation,
-                parameters: parameters.clone().into_boxed_slice(),
-                result,
-            },
-            dispatch_receiver: None,
-            extension_receiver: None,
-            parameter_types: parameters.clone().into_boxed_slice(),
-            arguments: self.call_arguments_with_context(
-                expression,
-                arguments,
-                &parameter_types,
-                std::iter::empty(),
-                self.declared_argument_vararg(
-                    self.file.expr_span(expression),
-                    member.call_sig.vararg_index,
-                    0,
-                )?,
-            )?,
-            substitutions: Box::new([]),
-        }))
-    }
-
-    fn selected_companion_call(
-        &mut self,
-        expression: ExprId,
-        arguments: &[ExprId],
-        member: &crate::libraries::LibraryMember,
-    ) -> Result<FirExprKind, BodyCheckFailure> {
-        if member.implicit_classifier_callable.is_some() {
-            return self.classifier_call(expression, arguments, member);
-        }
-        let span = self.file.expr_span(expression);
-        let dispatch_receiver = member
-            .singleton_dispatch
-            .as_deref()
-            .map(|singleton| self.singleton_call_receiver(expression, singleton))
-            .transpose()?;
-        let parameters =
-            self.selected_call_parameters(expression, member.stable_declaration, &member.params)?;
-        let (target, substitutions) = if let Some(declaration) = member.stable_declaration {
-            let callable = self
-                .index
-                .callable_for_declaration(declaration)
-                .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
-            (
-                FirCallTarget::Module(callable.id),
-                self.call_substitutions(expression, declaration)?,
-            )
-        } else {
-            self.external_call_target_with_identity(
-                expression,
-                ExternalCallTarget {
-                    declaration: member.external_identity.ok_or_else(|| {
-                        self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
-                    })?,
-                    singleton_dispatch: member
-                        .singleton_dispatch
-                        .as_deref()
-                        .map(|singleton| singleton.classifier),
-                    receiver: member
-                        .singleton_dispatch
-                        .as_deref()
-                        .map(|singleton| singleton.ty()),
-                    declared_receiver: None,
-                    declaring_receiver: None,
-                    parameters: parameters.clone(),
-                    result: member.ret,
-                    declared_result: member.declared_ret,
-                    overridden_results: &member.overridden_results,
-                    semantic_role: member.semantic_role,
-                    intrinsic_const: targets::is_intrinsic_const(&member.annotations),
-                    numeric_unary: crate::libraries::intrinsic_const_numeric::selected_member_unary(
-                        member,
-                    ),
-                    overridden_declarations: &member.overridden_declarations,
-                    suspend: member.suspend(),
-                    inline: member.inline,
-                    inline_plan: member.inline_body_plan.as_deref(),
-                    inline_receiver_parameter: None,
-                    inline_signature: member.generic_sig.as_ref(),
-                    reified_type_parameter_ordinals: &member
-                        .call_sig
-                        .reified_type_parameter_ordinals,
-                },
-            )?
-        };
-        Ok(FirExprKind::Call(FirCall {
-            target,
-            dispatch_receiver,
-            extension_receiver: None,
-            parameter_types: self.published_parameter_types(span, &parameters)?,
-            arguments: self.call_arguments_with_context(
-                expression,
-                arguments,
-                &parameters,
-                std::iter::empty(),
-                self.declared_argument_vararg(
-                    self.file.expr_span(expression),
-                    member.call_sig.vararg_index,
-                    0,
-                )?,
-            )?,
-            substitutions,
-        }))
     }
 
     fn selected_extension_call(
@@ -1025,9 +891,10 @@ impl BodyFirChecker<'_> {
         match selected {
             Some(ResolvedCall::Member(selected)) => {
                 let (target, substitutions) = self.member_call_target(expression, selected)?;
+                let declaration = self.resolved_member_declaration(selected);
                 let parameters = self.selected_call_parameters(
                     expression,
-                    selected.member.stable_declaration,
+                    declaration,
                     &selected.member.params,
                 )?;
                 Ok(ExpressionMemberOperatorTarget {
@@ -1111,7 +978,7 @@ impl BodyFirChecker<'_> {
         };
         match call {
             Some(ResolvedCall::Member(selected)) => {
-                let target = if let Some(declaration) = selected.member.stable_declaration {
+                let target = if let Some(declaration) = self.resolved_member_declaration(selected) {
                     self.index
                         .callable_for_declaration(declaration)
                         .map(|callable| FirCallTarget::Module(callable.id))
@@ -2196,11 +2063,9 @@ impl BodyFirChecker<'_> {
             )?,
         };
         let (target, substitutions) = self.member_call_target(expression, selected)?;
-        let parameters = self.selected_call_parameters(
-            expression,
-            selected.member.stable_declaration,
-            &selected.member.params,
-        )?;
+        let declaration = self.resolved_member_declaration(selected);
+        let parameters =
+            self.selected_call_parameters(expression, declaration, &selected.member.params)?;
         Ok(FirExprKind::Call(FirCall {
             target,
             dispatch_receiver: Some(receiver),
@@ -2278,7 +2143,7 @@ impl BodyFirChecker<'_> {
         let (target, substitutions) = self.member_call_target(value, selected)?;
         let parameters = self.selected_call_parameters(
             value,
-            selected.member.stable_declaration,
+            self.resolved_member_declaration(selected),
             &selected.member.params,
         )?;
         let mut arguments = selected
@@ -2333,12 +2198,27 @@ impl BodyFirChecker<'_> {
         }))
     }
 
+    fn resolved_member_declaration(
+        &self,
+        selected: &crate::symbol_resolver::ResolvedMember,
+    ) -> Option<DeclarationId> {
+        selected.member.stable_declaration.or_else(|| {
+            super::redeclared_members::redeclared_library_member(
+                self.index,
+                self.source.raw(),
+                &selected.member,
+                selected.context_args.len(),
+            )
+            .map(|(declaration, _)| declaration)
+        })
+    }
+
     pub(super) fn member_call_target(
         &self,
         expression: ExprId,
         selected: &crate::symbol_resolver::ResolvedMember,
     ) -> Result<(FirCallTarget, Box<[FirTypeSubstitution]>), BodyCheckFailure> {
-        if let Some(declaration) = selected.member.stable_declaration {
+        if let Some(declaration) = self.resolved_member_declaration(selected) {
             crate::trace_compiler!(
                 "fir",
                 "publish member call expression={expression:?} declaration={declaration:?} name={} type_args={:?}",

@@ -9,6 +9,19 @@ use super::{ExprId, FnParamInfo, FunId, IrFile};
 use crate::contracts::ResolvedContract;
 use crate::spelling::DeclaredSpellings;
 
+/// One deprecated overload an inline function's `@IntroducedAt` parameters publish, with the body
+/// kotlinc's inliner leaves in it: the function's own body expanded over the parameters the
+/// overload keeps and the declared defaults of the ones it omits.
+#[derive(Clone, Debug)]
+pub struct IrVersionWrapper {
+    /// The parameters the overload keeps, as indices into the function's physical parameters. Each
+    /// is read as the value of its own index in `body`.
+    pub kept: Vec<usize>,
+    /// The expansion of the function over the overload's parameters, ending in the function's
+    /// result.
+    pub body: ExprId,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FunctionFacts {
     /// Source parameter names and, when present, default-value expressions.
@@ -59,6 +72,10 @@ pub struct FunctionFacts {
     /// the Kotlin one; a target whose signature spells a type variable's instantiation by its
     /// reference form reads this to know the position was generic.
     pub type_variable_parameters: Option<Vec<usize>>,
+    /// The overloads of an inline function whose `@IntroducedAt` parameters version it, newest
+    /// first, that expand its body. A copy of the function does not inherit them: they are
+    /// published for the declaration once.
+    pub version_wrappers: Vec<IrVersionWrapper>,
 }
 
 impl FunctionFacts {

@@ -622,7 +622,13 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
         let ((left_sequence, left_site), (right_sequence, right_site)) = (site(left), site(right));
         sequence_rank(left_sequence)
             .cmp(&sequence_rank(right_sequence))
-            .then_with(|| popup_body_order(enclosing(&left_site.path), enclosing(&right_site.path)))
+            .then_with(|| {
+                popup_body_order(
+                    ir,
+                    (left_sequence, enclosing(&left_site.path)),
+                    (right_sequence, enclosing(&right_site.path)),
+                )
+            })
             .then_with(|| own_position(&left_site.path).cmp(&own_position(&right_site.path)))
     });
     // A lambda's body owner: the declared member (every one of which precedes the lifted local
@@ -659,7 +665,13 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
                     .in_parameter_default
                     .cmp(&site(right).1.in_parameter_default)
             })
-            .then_with(|| popup_body_order(&site(left).1.path, &site(right).1.path))
+            .then_with(|| {
+                popup_body_order(
+                    ir,
+                    (&site(left).0, &site(left).1.path),
+                    (&site(right).0, &site(right).1.path),
+                )
+            })
     });
     for (slot, function) in slots
         .into_iter()
@@ -711,12 +723,27 @@ fn owning_function(path: &[krusty::fir::FirLiftingStep]) -> &[krusty::fir::FirLi
 /// Postfix order of two bodies (or lambdas) of one sequence: a nested one finishes before the one
 /// enclosing it, and siblings finish in source order.
 fn popup_body_order(
-    left: &[krusty::fir::FirLiftingStep],
-    right: &[krusty::fir::FirLiftingStep],
+    ir: &IrFile,
+    (left_sequence, left): (
+        &krusty::ir::IrLiftingSequence,
+        &[krusty::fir::FirLiftingStep],
+    ),
+    (right_sequence, right): (
+        &krusty::ir::IrLiftingSequence,
+        &[krusty::fir::FirLiftingStep],
+    ),
 ) -> std::cmp::Ordering {
+    // Siblings finish in the sequence's source order, not in position order: a SAM adapter takes a
+    // position after every source callable but an order beside the value it adapts.
+    let order = |sequence: &krusty::ir::IrLiftingSequence, step: &krusty::fir::FirLiftingStep| {
+        ir.lifting_sequences
+            .get(sequence)
+            .and_then(|entries| entries.get(&step.position))
+            .map_or(step.position, |entry| entry.order)
+    };
     for (left_step, right_step) in left.iter().zip(right) {
         if left_step.position != right_step.position {
-            return left_step.position.cmp(&right_step.position);
+            return order(left_sequence, left_step).cmp(&order(right_sequence, right_step));
         }
     }
     // One path is a prefix of the other: the longer (nested) one finishes first.

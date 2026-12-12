@@ -60,13 +60,14 @@ impl JavaCompilation {
     }
 
     /// Compile the Java sources with the javac of `java_home` against the Kotlin classes already in
-    /// `jar`, then `classpath`, and append every class file javac writes to `jar`.
+    /// `jar`, then `classpath`, append every class file javac writes to `jar`, and return the
+    /// sorted jar entry names that were appended.
     pub fn compile_into(
         &self,
         java_home: &Path,
         classpath: &[PathBuf],
         jar: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let javac = java_home
             .join("bin")
             .join(if cfg!(windows) { "javac.exe" } else { "javac" });
@@ -121,7 +122,9 @@ impl JavaCompilation {
         let mut entries = Vec::new();
         collect_entries(&classes, &classes, &mut entries)?;
         entries.sort();
-        super::append_entries(jar, entries)
+        let entry_names: Vec<String> = entries.iter().map(|(name, _)| name.clone()).collect();
+        super::append_entries(jar, entries)?;
+        Ok(entry_names)
     }
 }
 

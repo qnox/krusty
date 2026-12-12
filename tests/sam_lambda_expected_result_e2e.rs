@@ -165,3 +165,33 @@ fn a_body_disagreeing_with_the_declared_result_is_still_rejected() {
         ),
     );
 }
+
+#[test]
+fn a_typed_function_keeps_its_result_in_java_sam_overload_selection() {
+    let source = r#"
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+private fun <T> submit(executor: ExecutorService, block: () -> T): T =
+    executor.submit(block).get()
+
+fun box(): String {
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+        val effect: () -> Unit = {}
+        if (executor.submit(effect).get() != null) return "Runnable returned a value"
+        return submit(executor) { "OK" }
+    } finally {
+        executor.shutdown()
+    }
+}
+"#;
+    let classpath = [common::stdlib_jar(), common::jdk_modules()];
+    let oracle = common::compiler_diagnostics(&[("Use.kt", source)], &classpath);
+    assert_eq!(
+        (oracle.reference_code, oracle.reference_stderr.as_str()),
+        (0, "")
+    );
+    assert_eq!((oracle.krusty_code, oracle.krusty_stderr.as_str()), (0, ""));
+    common::expect_box_ok_with_stdlib(source, "typedFunctionSamResult");
+}

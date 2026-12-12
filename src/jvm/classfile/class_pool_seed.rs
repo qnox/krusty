@@ -21,6 +21,9 @@ impl ClassWriter {
         // The primary constructor's DECLARED annotations (`class C @Mark constructor(…)`), visible
         // then invisible — interned at the constructor's own annotation visit.
         ctor_annotations: &[crate::ir::AppliedAnnotation],
+        // Where the constructor's `@Throws` classes are read from (SOURCE-retained, so they are
+        // not among `ctor_annotations`): ASM interns them right after the signature.
+        ctor_declared: &crate::ir::DeclarationAnnotations,
     ) {
         // Primary constructor: name + descriptor are interned at method entry, before its body.
         self.cp.utf8("<init>");
@@ -28,6 +31,9 @@ impl ClassWriter {
         // The ctor's generic Signature (`(Ljava/util/List<Ljava/lang/String;>;)V`) — right after the desc.
         if let Some(s) = sigs.ctor {
             self.cp.utf8(s);
+        }
+        for class in super::method_annotations::throws_classes(ctor_declared) {
+            self.cp.class(&class);
         }
         for name in method_parameters
             .iter()
