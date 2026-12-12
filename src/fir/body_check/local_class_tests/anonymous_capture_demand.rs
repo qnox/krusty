@@ -1,6 +1,83 @@
 use super::*;
 
 #[test]
+fn initializer_lambdas_capture_the_constructor_operand() {
+    let (index, bodies) = checked_streamed_bodies(
+        r#"
+        inline fun cross(crossinline text: (Int) -> String): Any = object {
+            val callback: () -> (() -> String) = { { text(5) } }
+        }
+        inline fun plain(noinline text: (Int) -> String): Any = object {
+            val callback: () -> (() -> String) = { { text(5) } }
+        }
+        fun later(text: (Int) -> String): Any = object {
+            val callback: () -> (() -> String) = { { text(5) } }
+            fun read(): String = text(9)
+        }
+        "#,
+    );
+    for (name, stored) in [("cross", false), ("plain", false), ("later", true)] {
+        let maker = bodies
+            .iter()
+            .find(|body| {
+                index.declaration_name(DeclarationId::from_raw(body.owner().raw())) == Some(name)
+            })
+            .expect("one object construction body");
+        let object = (0..maker.expression_count())
+            .find_map(
+                |raw| match &maker.expr(FirExprId::from_raw(raw as u32))?.kind {
+                    FirExprKind::AnonymousObject(object) => Some(object),
+                    _ => None,
+                },
+            )
+            .expect("the construction returns an anonymous object");
+        let [capture] = object.captures.as_ref() else {
+            panic!("the object constructor takes one lexical value");
+        };
+        assert_eq!(capture.stored, stored, "{name}");
+        assert_eq!(
+            capture.source,
+            FirLocalClassCaptureSource::Value(maker.parameters()[0].value)
+        );
+        let initializer = bodies
+            .iter()
+            .find(|body| {
+                let declaration = DeclarationId::from_raw(body.owner().raw());
+                index.declaration_name(declaration) == Some("callback")
+                    && index
+                        .declaration_anchor(declaration)
+                        .and_then(|anchor| anchor.owner)
+                        == Some(object.declaration)
+            })
+            .expect("the object's callback initializer");
+        let FirExprKind::Lambda { body: outer, .. } =
+            &initializer.expr(root_expression(initializer)).unwrap().kind
+        else {
+            panic!("the initializer constructs the outer lambda");
+        };
+        let FirExprKind::Lambda { body: inner, .. } =
+            &outer.expr(root_expression(outer)).unwrap().kind
+        else {
+            panic!("the outer lambda constructs the inner lambda");
+        };
+        for (enclosing_depth, body) in [(0, outer), (1, inner)] {
+            let [capture] = body.captures() else {
+                panic!("each lambda forwards one constructor capture");
+            };
+            assert_eq!(capture.enclosing_depth, enclosing_depth);
+            assert_eq!(
+                capture.source,
+                crate::fir::FirCaptureSource::ConstructorPrefix {
+                    owner: object.declaration,
+                    field: 0,
+                }
+            );
+            assert_eq!(body.implicit_receiver_captures(), []);
+        }
+    }
+}
+
+#[test]
 fn forwarded_nested_object_reads_the_actual_enclosing_capture_owner() {
     let source =
         include_str!("../../../../tests/box_regressions/captureStorageForwardedNestedObject.kt");
