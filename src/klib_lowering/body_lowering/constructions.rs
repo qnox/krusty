@@ -15,6 +15,9 @@ use crate::types::Ty;
 pub(super) struct ConstructorOperands {
     pub(super) declaration: super::super::constructor_calls::ConstructorDeclaration,
     pub(super) external_target: Option<crate::fir::ExternalCallableId>,
+    /// The constructor of the module being compiled the call constructs through, for a class the
+    /// module redeclares.
+    pub(super) program: Option<crate::fir::DeclarationId>,
     pub(super) local_access: Option<crate::ir::IrConstructorAccess>,
     /// The constructor of the class this unit materializes that a dependency constructor call
     /// selects.
@@ -102,15 +105,20 @@ impl BodyLowering<'_> {
                 self.semantic(argument)
             })
             .collect::<Lowered<Vec<_>>>()?;
-        let (declaration, external_target, local_access, materialized, body) =
+        let (declaration, external_target, program, local_access, materialized, body) =
             match &access.symbol.signature {
                 KlibIrSignature::Public(callee)
                     if !self.linker.links_privately(&access.symbol.signature) =>
                 {
                     let linked = self.linker.link_constructor(self.ir, callee, role)?;
+                    let (external, program) = match linked.target {
+                        super::ConstructorTarget::External(target) => (Some(target), None),
+                        super::ConstructorTarget::Program(declaration) => (None, Some(declaration)),
+                    };
                     (
                         linked.declaration,
-                        Some(linked.target),
+                        external,
+                        program,
                         None,
                         linked.materialized,
                         linked.body,
@@ -121,7 +129,14 @@ impl BodyLowering<'_> {
                     if linked.object {
                         return Err(mismatch("a constructor call creates an object's instance"));
                     }
-                    (linked.declaration, None, Some(linked.access), None, None)
+                    (
+                        linked.declaration,
+                        None,
+                        None,
+                        Some(linked.access),
+                        None,
+                        None,
+                    )
                 }
             };
         // An inner class's type applies its outer class's type arguments after its own; the call
@@ -169,6 +184,7 @@ impl BodyLowering<'_> {
         Ok(ConstructorOperands {
             declaration,
             external_target,
+            program,
             local_access,
             materialized,
             body,
@@ -176,6 +192,87 @@ impl BodyLowering<'_> {
             args,
             defaults,
         })
+    }
+
+    /// `Array<T>(size, init)` as kotlinc's array-constructor lowering writes it: the allocation,
+    /// then a loop storing `init(index)` into each slot.
+    fn array_initialization(
+        &mut self,
+        array_type: Ty,
+        size: ExprId,
+        initializer: ExprId,
+        initializer_type: Ty,
+    ) -> Lowered<ExprId> {
+        use crate::ir::{Callee, IrBinOp, IrConst, IrIntrinsic};
+        let element = array_type.type_args()[0];
+        let mut statements = Vec::new();
+        let hold = |this: &mut Self, value: ExprId, ty: Ty, statements: &mut Vec<ExprId>| {
+            let slot = this.locals.anonymous_slot();
+            statements.push(this.ir.add_expr(IrExpr::Variable {
+                index: slot,
+                ty,
+                init: Some(value),
+                named: false,
+            }));
+            slot
+        };
+        let size_slot = hold(self, size, Ty::Int, &mut statements);
+        let size_read = self.ir.add_expr(IrExpr::GetValue(size_slot));
+        let allocation = self.ir.add_expr(IrExpr::NewArray {
+            array_type,
+            size: size_read,
+        });
+        let array_slot = hold(self, allocation, array_type, &mut statements);
+        let initializer_slot = hold(self, initializer, initializer_type, &mut statements);
+        let zero = self.ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+        let index_slot = hold(self, zero, Ty::Int, &mut statements);
+        let index = self.ir.add_expr(IrExpr::GetValue(index_slot));
+        let bound = self.ir.add_expr(IrExpr::GetValue(size_slot));
+        let condition = self
+            .ir
+            .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index, bound));
+        let function = self.ir.add_expr(IrExpr::GetValue(initializer_slot));
+        let argument = self.ir.add_expr(IrExpr::GetValue(index_slot));
+        let value = self.ir.add_expr(IrExpr::InvokeFunction {
+            func: function,
+            args: vec![argument],
+            params: vec![Ty::Int],
+            ret: element,
+        });
+        let array = self.ir.add_expr(IrExpr::GetValue(array_slot));
+        let position = self.ir.add_expr(IrExpr::GetValue(index_slot));
+        let set = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: IrIntrinsic::ArraySet,
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: Some(array),
+            args: vec![position, value],
+        });
+        let body = self.ir.add_expr(IrExpr::Block {
+            stmts: vec![set],
+            value: None,
+        });
+        let index = self.ir.add_expr(IrExpr::GetValue(index_slot));
+        let one = self.ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let increment = self.ir.add_arithmetic(IrBinOp::Add, index, one, Ty::Int);
+        let update = self.ir.add_expr(IrExpr::SetValue {
+            var: index_slot,
+            value: increment,
+        });
+        statements.push(self.ir.add_expr(IrExpr::While {
+            cond: condition,
+            body,
+            update: Some(update),
+            post_test: false,
+            label: None,
+            inline_return_frame: false,
+        }));
+        let result = self.ir.add_expr(IrExpr::GetValue(array_slot));
+        Ok(self.ir.add_expr(IrExpr::Block {
+            stmts: statements,
+            value: Some(result),
+        }))
     }
 
     pub(super) fn constructor_call(
@@ -187,6 +284,7 @@ impl BodyLowering<'_> {
         let ConstructorOperands {
             declaration,
             external_target,
+            program,
             local_access,
             materialized,
             body,
@@ -225,6 +323,15 @@ impl BodyLowering<'_> {
             Some(_) => return unsupported("an unmodelled constructor semantic role"),
             None => {}
         }
+        if declaration.is_reference_array_initializer() {
+            let ([_, initializer_type], [size, initializer]) = (params.as_slice(), args.as_slice())
+            else {
+                return Err(mismatch(
+                    "an array initialization does not supply its size and initializer",
+                ));
+            };
+            return self.array_initialization(ty, *size, *initializer, *initializer_type);
+        }
         // A class the target lays out runs its constructor's own statements in this unit.
         if let Some(function) = body {
             let callee = if defaults.is_empty() {
@@ -258,6 +365,12 @@ impl BodyLowering<'_> {
             .or(materialized);
         if let Some(target) = target {
             self.ir.construction_targets.insert(site, target);
+        }
+        if let Some(constructor) = program {
+            self.ir
+                .module_constructions
+                .selected
+                .insert(site, constructor);
         }
         Ok(site)
     }

@@ -477,7 +477,7 @@ pub(super) fn compile_multifile(
         match javac_first(
             &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
             &java_blocks,
-            cp_jars,
+            &super::kotlin_diagnostics_jvm_conformance::javac_runtime_classpath(cp_jars),
         ) {
             Some(classes) => {
                 java_classes = classes.shipped;
@@ -488,6 +488,7 @@ pub(super) fn compile_multifile(
                     module: box_reference_classes::MAIN_MODULE,
                     kotlin: &blocks,
                     common: 0,
+                    fragments: &[],
                     java: &java_blocks,
                     compiled_java: &[],
                 };
@@ -502,6 +503,7 @@ pub(super) fn compile_multifile(
         module: box_reference_classes::MAIN_MODULE,
         kotlin: &blocks,
         common: 0,
+        fragments: &[],
         java: &[],
         compiled_java: &java_blocks,
     };
@@ -578,7 +580,8 @@ fn compile_kotlin_first(
         // (module dependency dirs) stay on javac's classpath.
         let kotlindir = root.join("kotlin");
         write_classes_to_dir(&kotlin_classes, &kotlindir)?;
-        let mut javac_cp = cp_jars.to_vec();
+        let mut javac_cp =
+            super::kotlin_diagnostics_jvm_conformance::javac_runtime_classpath(cp_jars);
         javac_cp.push(kotlindir);
         let (javadir, java_classes) = common::javac_compile_on(
             &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
@@ -617,6 +620,7 @@ pub(super) fn compile_blocks(
             module: box_reference_classes::MAIN_MODULE,
             kotlin: blocks,
             common: 0,
+            fragments: &[],
             java: &[],
             compiled_java: &[],
         },
@@ -637,6 +641,7 @@ struct UnitSources<'a> {
     module: &'a str,
     kotlin: &'a [(String, String)],
     common: usize,
+    fragments: &'a [krusty::source::SourceFragment],
     java: &'a [(String, String)],
     /// The unit's Java sources javac already compiled: not compiler inputs, but the module's
     /// leading directives may travel with one of them, and they still configure the unit.
@@ -657,6 +662,7 @@ fn compile_blocks_mixed(
         module,
         kotlin: blocks,
         common,
+        fragments,
         java: java_blocks,
         compiled_java,
     } = sources;
@@ -709,7 +715,11 @@ fn compile_blocks_mixed(
         .enumerate()
         .map(|(index, (stem, content))| {
             let input = krusty::source::SourceInput::kotlin(content).with_file_stem(stem);
-            if index < sources.common {
+            let input = match fragments.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
+            if index < common {
                 input.common()
             } else {
                 input
@@ -862,12 +872,13 @@ fn compile_module_units(
             }
         }
         let (files, java_files) = (&m.files, &m.java_files);
-        // The unit's `dependsOn` chain sources come first and are common sources, as in kotlinc's
-        // `-Xcommon-sources` compilation of one platform module.
+        // Both compiler invocations see the folded `dependsOn` chain as an HMPP fragment graph.
+        let fragments = m.source_memberships().map_err(harness)?;
         let kotlin_only = UnitSources {
             module: &m.name,
             kotlin: files,
             common: m.common_file_count,
+            fragments: &fragments,
             java: &[],
             compiled_java: &[],
         };
@@ -898,7 +909,7 @@ fn compile_module_units(
             match javac_first(
                 &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
                 java_files,
-                &cp,
+                &super::kotlin_diagnostics_jvm_conformance::javac_runtime_classpath(&cp),
             ) {
                 Some(JavacFirst {
                     shipped: java_classes,

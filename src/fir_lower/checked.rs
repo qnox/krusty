@@ -700,6 +700,11 @@ impl BodyLowering<'_> {
                     .ok_or(FirLoweringFailure::MissingProperty(*property))?;
             }
             FirPropertyReferenceTarget::Classifier { .. } => {}
+            // Only a KLIB body lowering records an emitted property, and it builds the checked
+            // reference itself.
+            FirPropertyReferenceTarget::Emitted { .. } => {
+                return Err(FirLoweringFailure::UnsupportedPropertyReferenceTarget);
+            }
             FirPropertyReferenceTarget::External { getter, setter, .. } => {
                 if !matches!(getter.as_ref(), FirPropertyTarget::External { .. })
                     || setter
@@ -1652,7 +1657,7 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
                 inline_dependency: *inline_dependency,
             }
         }
-        crate::fir::FirIntrinsic::PrimitiveCompare { operand } => {
+        crate::fir::FirIntrinsic::PrimitiveCompare { operand, .. } => {
             crate::ir::IrIntrinsic::PrimitiveCompare {
                 operand: operand.get(),
                 relational_operator: false,

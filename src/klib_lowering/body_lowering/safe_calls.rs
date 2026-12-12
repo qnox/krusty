@@ -24,7 +24,7 @@ pub(super) enum NullProvenRead {
 
 impl NullProvenRead {
     /// The proof a `read` names, when it is a field read on a value or a read of a value.
-    fn field_read(
+    fn from_read(
         arena: &crate::metadata::klib_ir::tree::KlibIrArena,
         read: KlibIrExprId,
     ) -> Option<Self> {
@@ -204,7 +204,10 @@ impl BodyLowering<'_> {
         ) {
             return None;
         }
-        NullProvenRead::field_read(self.arena, read)
+        match NullProvenRead::from_read(self.arena, read) {
+            proof @ Some(NullProvenRead::Field { .. }) => proof,
+            _ => None,
+        }
     }
 
     /// `read`, already lowered as `lowered` of the nullable `actual`, as a value of the non-null
@@ -212,24 +215,26 @@ impl BodyLowering<'_> {
     /// checked FIR lowering places, to the definitely-non-null form of `actual` (`String` for
     /// `String?`, `T & Any` for a `T` whose bound admits `null`), which is then a value of each
     /// non-null supertype `expected` of that form.
-    pub(super) fn null_proven_field(
+    pub(super) fn null_proven_read(
         &mut self,
         read: KlibIrExprId,
         lowered: ExprId,
         actual: Ty,
         expected: Ty,
-    ) -> Option<ExprId> {
-        let proof = NullProvenRead::field_read(self.arena, read)?;
+    ) -> Lowered<Option<ExprId>> {
+        let Some(proof) = NullProvenRead::from_read(self.arena, read) else {
+            return Ok(None);
+        };
         if !self.null_proven.contains(&proof) {
-            return None;
+            return Ok(None);
         }
         // A safe-call temporary is read afresh under the cast its null test proves.
         if matches!(proof, NullProvenRead::Value(_)) {
-            if let Ok(Some(cast)) = self.null_proven_receiver(read, expected) {
-                return Some(cast);
+            if let Some(cast) = self.null_proven_receiver(read, expected)? {
+                return Ok(Some(cast));
             }
         }
-        self.definitely_non_null_view(lowered, actual, expected)
+        Ok(self.definitely_non_null_view(lowered, actual, expected))
     }
 
     /// `lowered`, of a nullable type parameter's type `actual` (`T?`), as a value of the non-null

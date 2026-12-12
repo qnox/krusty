@@ -518,7 +518,11 @@ impl<'a> BodyLowering<'a> {
         let reference = if held {
             self.field_designation(self.arena.expr(reference), reference_ty)?
         } else {
-            self.operand(reference, reference_ty)?
+            // An inline helper's reference is its lambda's result, typed with the erasure of the
+            // function class's result in a KLIB produced before Kotlin 2.4; the access consumes
+            // the invoked value itself, at the type its function type declares.
+            let lowered = self.operand(reference, reference_ty)?;
+            self.without_erasure_coercion(lowered)
         };
         // The field's storage type types every operand; until the reference is resolved, the
         // intrinsic's type argument, the referenced property's type, does.
@@ -611,9 +615,16 @@ impl<'a> BodyLowering<'a> {
         let property = match &reference.kind {
             KlibIrExprKind::RichPropertyReference {
                 reflection_target: Some(property),
+                setter: Some(_),
                 ..
             } => property,
-            KlibIrExprKind::PropertyReference { access, .. } => &access.symbol,
+            // An atomic access writes its designated field, so only a reference with a setter
+            // designates one; a getter-only reference is the `KProperty` a delegate receives.
+            KlibIrExprKind::PropertyReference {
+                access,
+                setter: Some(_),
+                ..
+            } => &access.symbol,
             _ => return false,
         };
         self.instance_storage.as_ref().is_some_and(|frame| {

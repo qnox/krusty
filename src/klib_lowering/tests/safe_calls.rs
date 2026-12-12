@@ -140,9 +140,13 @@ fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one
 /// `a != null`, as kotlinc serializes it: the negation of the `EQEQ` null comparison.
 fn non_null_test(body: &mut Body) -> KlibIrExprId {
     let read = body.param(0);
-    let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
-    let equals = body.builtin(eqeq(), vec![read, null], Some("EQEQ"));
+    let equals = null_test(body, read);
     body.builtin(not(), vec![equals], Some("EXCLEQ"))
+}
+
+fn null_test(body: &mut Body, read: KlibIrExprId) -> KlibIrExprId {
+    let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+    body.builtin(eqeq(), vec![read, null], Some("EQEQ"))
 }
 
 /// kotlinc serializes the smart cast of an immutable local or a parameter to the non-null type as
@@ -162,13 +166,35 @@ fn a_nullable_read_with_no_null_proof_does_not_pass_as_its_smart_cast() {
 
     let mutable = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
         let value = body.param(0);
-        let (variable, symbol) =
-            body.variable_with(T::NullableBoolean, Some(value), 1 << 1, "DEFINED");
-        let condition = non_null_test(body);
+        let (variable, symbol) = body.var(T::NullableBoolean, value);
+        let read = body.get(&symbol, T::NullableBoolean);
+        let condition = null_test(body, read);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let assignment = body.set(&symbol, null);
         let read = body.get(&symbol, T::NullableBoolean);
         let negated = body.builtin(not(), vec![read], None);
-        let otherwise = body.boolean(false);
-        let guarded = body.when_("IF", vec![(condition, negated)], otherwise, T::Boolean);
+        let present = body.block(
+            vec![assignment, KlibIrStatement::Expression(negated)],
+            T::Boolean,
+        );
+        let absent = body.boolean(false);
+        let otherwise = body.boolean(true);
+        let guarded = body.expr(
+            T::Boolean,
+            KlibIrExprKind::When {
+                branches: vec![
+                    KlibIrBranch {
+                        condition,
+                        result: absent,
+                    },
+                    KlibIrBranch {
+                        condition: otherwise,
+                        result: present,
+                    },
+                ],
+                origin: None,
+            },
+        );
         Some(vec![variable, body.ret(guarded)])
     });
     assert_eq!(

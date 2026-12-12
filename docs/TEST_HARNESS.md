@@ -424,16 +424,17 @@ still recompiles. Set `KRUSTY_SECOND_JAVA_HOME` to a JDK of another feature rele
 `a_changed_producing_jdk_misses_the_reference_cache_across_processes` also check the cross-JDK miss.
 Recording each of those compiles into the archive as well rewrote the whole archive per store and
 pushed a cold scored run past its deadline. In CI each JVM conformance row restores that directory
-from its base commit's GHA cache (`box-reference-classes-<version>-…`), and master saves it under
-its own commit, so a pull request pays kotlinc only for cases whose inputs it changed. The outer key
-names only the Kotlin version: a change to how references are planned, invoked, or laid out bumps
-`REF_CACHE_SALT` in `tests/box_reference_classes.rs`, which re-keys every entry, while any other
-harness edit keeps the cache. A read refreshes an entry's `OK`/`REJECTED` marker time, and before
-master saves, `scripts/prune-reference-cache.sh` drops entries unread for a week, so the cache
+from its base commit's GHA cache (`box-reference-classes-<version>-…`), master prunes and saves
+updated entries via `scripts/kotlinc-cache-delta.py`, and queue runs upload incremental deltas
+merged into master's caches by `.github/workflows/kotlinc-cache.yml` regardless of job outcome.
+The outer key names only the Kotlin version: a change to how references are planned, invoked, or
+laid out bumps `REF_CACHE_SALT` in `tests/box_reference_classes.rs`, which re-keys every entry,
+while any other harness edit keeps the cache. A read refreshes an entry's `OK`/`REJECTED` marker
+time, and `scripts/kotlinc-cache-delta.py` drops entries unread for a week, so the cache
 tracks the current suite instead of growing with every input it ever compiled. The Native and Wasm
 rows keep their own copy (`box-reference-classes-<target>-<version>-…`) for the JVM oracles of their
-focused tests. A row without one starts from the JVM row's cache, and its first save keeps only the
-entries that run read or compiled. Each entry additionally uses the recorded-byte archive's process-memoized content
+focused tests. A row without one starts from the JVM row's cache, and only the entries that row read
+or compiled are pruned/saved or uploaded as deltas. Each entry additionally uses the recorded-byte archive's process-memoized content
 identity for the complete selected kotlinc installation, the exact JDK selected to run kotlinc and
 javac (`KRUSTY_REF_JAVA_HOME` before `JAVA_HOME`), the mock JDK when selected, and every explicit
 classpath dependency. Those immutable inputs are hashed once per process. Replacing a distribution
@@ -828,8 +829,9 @@ configuration and properties, the directive-selected KLIB libraries, the toolcha
 the format salt in
 `tests/box_klib_bytes/reference-format`. The harness's own sources are not hashed, so bump that salt
 whenever the way the reference is produced or stored changes. In CI each row restores the newest
-`box-klib-references-<salt hash>-<os>-<arch>-<target>-<version>-…` entry from its base, and master
-saves a new entry only when the run added reference archives (`scripts/cache-entries.sh`). The CI
+`box-klib-references-<salt hash>-<os>-<arch>-<target>-<version>-…` entry, master prunes and saves
+updated entries via `scripts/kotlinc-cache-delta.py`, and queue runs upload incremental deltas
+merged into master's caches regardless of job outcome. The CI
 key hashes the same salt file, so a bump starts every row from an empty cache rather than saving
 the new archives beside the old ones.
 

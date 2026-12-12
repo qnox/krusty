@@ -9,9 +9,9 @@
 use super::safe_calls::NullProvenRead;
 use super::BodyLowering;
 use crate::metadata::klib_ir::tree::{KlibIrExprId, KlibIrExprKind, KlibIrStatement};
-use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature};
+use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbolKind};
 
-use super::super::ir_builtins::BuiltinOperator;
+use super::super::ir_builtins::{BuiltinCallDisposition, BuiltinOperator};
 
 impl BodyLowering<'_> {
     /// The reads `condition` proves non-null when it evaluates to `outcome`.
@@ -39,16 +39,24 @@ impl BodyLowering<'_> {
                 let KlibIrSignature::Public(callee) = &access.symbol.signature else {
                     return;
                 };
-                let operands = super::calls::arguments(access)
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>();
-                match (self.builtins.operator(callee), operands.as_slice()) {
-                    (Some(BuiltinOperator::Not), [operand]) => {
+                if access.symbol.kind != KlibIrSymbolKind::Function
+                    || !access.type_arguments.is_empty()
+                {
+                    return;
+                }
+                let Ok(BuiltinCallDisposition::Common(operation)) = self
+                    .builtins
+                    .call_disposition(callee, || self.linker.requires_declaration(callee))
+                else {
+                    return;
+                };
+                let operands = super::calls::arguments(access);
+                match (operation, operands.as_slice()) {
+                    (BuiltinOperator::Not, [Some(operand)]) => {
                         self.collect_condition_proofs(*operand, !outcome, proofs);
                     }
                     // `x == null` is false exactly when `x` is not null.
-                    (Some(BuiltinOperator::Equals), [left, right]) if !outcome => {
+                    (BuiltinOperator::Equals, [Some(left), Some(right)]) if !outcome => {
                         let tested = if self.is_null_constant(*right) {
                             *left
                         } else if self.is_null_constant(*left) {
@@ -93,6 +101,9 @@ impl BodyLowering<'_> {
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
         };
+        if self.cell_element(symbol).is_some() {
+            return None;
+        }
         let stable = self.header.value(symbol).is_some()
             || self
                 .locals

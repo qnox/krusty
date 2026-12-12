@@ -101,7 +101,8 @@ impl IrPropertyFunctionReference {
                     _ => None,
                 }
             }
-            crate::fir::FirPropertyReferenceTarget::Classifier { .. } => None,
+            crate::fir::FirPropertyReferenceTarget::Classifier { .. }
+            | crate::fir::FirPropertyReferenceTarget::Emitted { .. } => None,
         }
     }
 

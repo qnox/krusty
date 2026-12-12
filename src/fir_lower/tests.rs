@@ -1339,6 +1339,7 @@ fn local_function_is_lifted_once_and_receives_its_checked_capture() {
             declaration: crate::fir::BodyLocalCallableDeclarationId::new(body.owner(), 0),
             callable,
             suspend: false,
+            operator: false,
             tailrec: false,
             body: Box::new(nested),
         },
@@ -2735,6 +2736,7 @@ fn block_bodied_local_function_keeps_its_explicit_return() {
             declaration: crate::fir::BodyLocalCallableDeclarationId::new(body.owner(), 0),
             callable,
             suspend: false,
+            operator: false,
             tailrec: false,
             body: Box::new(nested),
         },
@@ -2859,7 +2861,7 @@ fn common_ir_sink_consumes_scheduled_function_body_and_defaults() {
     sink.accept_inline_bodies(&index, &inline_bodies).unwrap();
     sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)
         .unwrap();
-    sink.finish(&index).unwrap();
+    sink.finish(&index, |_| false).unwrap();
 
     assert_eq!(ir.functions.len(), 1);
     assert_eq!(ir.functions[0].name, "sum");
@@ -2921,7 +2923,7 @@ fn common_ir_sink_prepares_inline_bodies_before_ordinary_callers() {
     sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)
         .unwrap();
     assert_eq!(sink.attached_body_count(), 2);
-    sink.finish(&index).unwrap();
+    sink.finish(&index, |_| false).unwrap();
     assert!(no_inline_insertions.is_empty());
 }
 

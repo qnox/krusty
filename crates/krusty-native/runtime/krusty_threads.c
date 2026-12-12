@@ -29,6 +29,16 @@
      `kt_native_enter` (a callback from the C function it called) re-enters as itself. */
 #include "krusty_internal.h"
 
+#if defined(__APPLE__) || defined(_WIN32)
+static void kt_thread_main(void *start);
+#endif
+
+#if defined(__APPLE__)
+#include "krusty_darwin_threads.h"
+#elif defined(_WIN32)
+#include "krusty_windows_threads.h"
+#else
+
 /* ---- the lock ----------------------------------------------------------------------------------
 
    A futex mutex: 0 free, 1 held, 2 held with waiters (Drepper, "Futexes Are Tricky", mutex 2). The
@@ -59,6 +69,10 @@ static void kt_unlock(void) {
     }
 }
 
+#define kt_current_thread_id kt_sys_gettid
+
+#endif
+
 /* ---- the registry ------------------------------------------------------------------------------
 
    Every attached thread, changed only by the holder. */
@@ -83,7 +97,7 @@ KThread *kt_running;
 
 /* A record lives in its own mapping: a thread can be detached while others run, and the heap is for
    Kotlin values, not for the runtime's bookkeeping. */
-static KThread *kt_thread_new(uintptr_t stack_bottom, long tid) {
+static KThread *kt_thread_new(uintptr_t stack_bottom, KThreadId tid) {
     KThread *thread = (KThread *)kt_map(sizeof(KThread));
     thread->stack_bottom = stack_bottom;
     thread->tid = tid;
@@ -138,7 +152,7 @@ static void kt_end_on_uncaught(const KThread *thread) {
 
 void kt_end_on_uncaught_current(void) { kt_end_on_uncaught(kt_running); }
 
-static KThread *kt_thread_of(long tid) {
+static KThread *kt_thread_of(KThreadId tid) {
     for (KThread *thread = kt_threads; thread != NULL; thread = thread->next) {
         if (thread->tid == tid) {
             return thread;
@@ -149,7 +163,7 @@ static KThread *kt_thread_of(long tid) {
 
 /* A host supplies the OS-thread lifetime; callbacks still supply each temporary stack boundary. */
 KThread *kt_thread_lifetime_begin(void) {
-    long tid = kt_sys_gettid();
+    KThreadId tid = kt_current_thread_id();
     kt_lock();
     if (kt_thread_of(tid) != NULL) {
         KT_FAIL("krusty: the OS thread already has a runtime lifetime\n");
@@ -164,7 +178,7 @@ KThread *kt_thread_lifetime_begin(void) {
 }
 
 void kt_thread_lifetime_end(KThread *thread) {
-    long tid = kt_sys_gettid();
+    KThreadId tid = kt_current_thread_id();
     kt_lock();
     /* Authenticate the current owner before dereferencing its token. A host balances one begin
        and end on the same OS thread; a token is invalid after its end. */
@@ -178,7 +192,7 @@ void kt_thread_lifetime_end(KThread *thread) {
 
 KRef *kt_thread_object_slot(const void *canonical_declaration_token) {
     KThread *thread = kt_running;
-    if (thread == NULL || thread->tid != kt_sys_gettid() || !thread->persistent ||
+    if (thread == NULL || thread->tid != kt_current_thread_id() || !thread->persistent ||
         canonical_declaration_token == NULL) {
         KT_FAIL("krusty: object slots require an active registered OS-thread lifetime\n");
     }
@@ -220,7 +234,7 @@ void kt_runtime_init(void *stack_bottom) {
         return;
     }
     kt_lock();
-    kt_running = kt_thread_new((uintptr_t)stack_bottom, kt_sys_gettid());
+    kt_running = kt_thread_new((uintptr_t)stack_bottom, kt_current_thread_id());
     kt_running->number = KT_MAIN_THREAD;
     kt_running->persistent = true;
 }
@@ -239,6 +253,7 @@ _Static_assert(offsetof(KThread, registers) == 0, "kt_native_enter stores regist
 _Static_assert(offsetof(KThread, saved_sp) == 8 * KT_SAVED_REGISTERS,
                "kt_native_enter stores the stack pointer after the registers");
 
+#if defined(__linux__)
 KThread *kt_native_release(void);
 
 #if defined(__x86_64__)
@@ -299,6 +314,8 @@ __asm__(".text\n"
 #error "krusty native: unsupported architecture"
 #endif
 
+#endif
+
 /* The C half of `kt_native_enter`, entered by a tail call with the caller's return address still in
    place, so its return is the entry's. The stack pointer the entry recorded is the caller's at the
    call: every Kotlin frame of this thread lies at or above it. */
@@ -313,7 +330,7 @@ void kt_native_leave(KThread *thread) { kt_acquire(thread); }
 /* ---- in from foreign code ----------------------------------------------------------------------- */
 
 void kt_callback_enter(KThreadEntry *entry, void *stack_bottom) {
-    long tid = kt_sys_gettid();
+    KThreadId tid = kt_current_thread_id();
     kt_lock();
     KThread *thread = kt_thread_of(tid);
     entry->attached = thread == NULL;
@@ -379,9 +396,11 @@ void kt_callback_leave(KThreadEntry *entry) {
 
 /* ---- threads the runtime starts ----------------------------------------------------------------
 
-   The one platform-specific step is creating the kernel thread: here `clone(2)` on a stack the
-   runtime maps, as Go does. A target that must start threads through a C library replaces
-   `kt_spawn` with `pthread_create`; everything around it is the same. */
+   Linux uses clone on a runtime-owned 8 MiB stack. Darwin and Windows use their platform
+   thread libraries and inherit the worker stack size those libraries choose. The registry
+   and the mutator lifecycle are shared. */
+
+#if defined(__linux__)
 
 #define KT_THREAD_STACK_BYTES ((size_t)8 * 1024 * 1024)
 #define KT_GUARD_BYTES ((size_t)4096)
@@ -466,16 +485,20 @@ __asm__(".text\n"
 #error "krusty native: unsupported architecture"
 #endif
 
-/* What a started thread runs first: become the holder as itself, run the routine, and leave. It
-   never returns: the thread ends here, after leaving the registry, so nothing scans its stack once
-   the joiner may free it. */
-__attribute__((noreturn)) static void kt_thread_main(void *start) {
+#endif
+
+/* A started thread becomes the holder, runs the routine, and leaves the registry before its
+   platform entry returns or exits so no collection scans a stack the joiner can free. */
+#if defined(__linux__)
+__attribute__((noreturn))
+#endif
+static void kt_thread_main(void *start) {
     KThread *thread = (KThread *)start;
     uintptr_t bottom = 0;
     kt_os_thread_begin();
     kt_lock();
     kt_running = thread;
-    thread->tid = kt_sys_gettid();
+    thread->tid = kt_current_thread_id();
     thread->stack_bottom = (uintptr_t)&bottom;
     thread->released = false;
     kt_pending = NULL;
@@ -488,9 +511,12 @@ __attribute__((noreturn)) static void kt_thread_main(void *start) {
     kt_running = NULL;
     kt_unlock();
     kt_os_thread_end();
+#if defined(__linux__)
     kt_sys_exit_thread();
+#endif
 }
 
+#if defined(__linux__)
 static long kt_spawn(KThreadHandle *handle, KThread *thread) {
     handle->stack = kt_map(KT_THREAD_STACK_BYTES);
     /* A guard below the stack: a thread that recurses past its stack faults on it, deterministically,
@@ -500,6 +526,8 @@ static long kt_spawn(KThreadHandle *handle, KThread *thread) {
     return kt_clone(KT_CLONE_THREAD_FLAGS, (char *)handle->stack + KT_THREAD_STACK_BYTES, &handle->exited,
                     kt_thread_main, thread);
 }
+
+#endif
 
 KThreadHandle *kt_thread_start(void (*routine)(KRef), KRef argument) {
     /* The new thread is registered before it exists, released and with nothing on its stack yet,
@@ -520,12 +548,17 @@ KThreadHandle *kt_thread_start(void (*routine)(KRef), KRef argument) {
 
 void kt_thread_join(KThreadHandle *handle) {
     KThread *self = kt_native_enter();
+#if defined(__linux__)
     while (__atomic_load_n(&handle->exited, __ATOMIC_ACQUIRE) != 0) {
         /* The kernel's wake when a thread ends is a shared futex wake. */
         kt_sys_futex_wait_shared(&handle->exited, 1);
     }
     kt_native_leave(self);
     kt_unmap(handle->stack, KT_THREAD_STACK_BYTES);
+#else
+    kt_wait_for_thread(handle);
+    kt_native_leave(self);
+#endif
     kt_unmap(handle, sizeof(KThreadHandle));
 }
 
