@@ -701,3 +701,22 @@ fn tied_inner_class_rows_follow_their_classes_pool_order() {
     );
     assert_eq!(mixed, table(&[(9, 1), (4, 2), (7, 3), (5, 4)]));
 }
+
+#[test]
+fn the_default_constructor_descriptor_follows_the_primary_pool_range() {
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    add_static(&mut writer, "primary", "()V", |code, _| code.ret_void());
+    let last_primary_local = writer.cp.utf8("primaryLocal");
+    let descriptor = "(ILkotlin/jvm/internal/DefaultConstructorMarker;)V";
+
+    writer.seed_plain_constructor_tail(Some(descriptor));
+
+    let primary_end = writer.methods[0]
+        .rewrite_source
+        .as_ref()
+        .and_then(|source| source.pool_end)
+        .expect("primary method pool range");
+    // A method's range ends at the last slot it interned; the default stub's header follows it.
+    assert_eq!(primary_end, last_primary_local);
+    assert_eq!(primary_end + 1, writer.cp.utf8(descriptor));
+}

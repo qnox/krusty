@@ -180,7 +180,7 @@ fn a_subclass_uses_the_selected_secondary_constructor_capture_prefix() {
 /// parameter, ahead of the arguments written in source.
 #[test]
 fn an_inner_class_reads_a_superclass_capture_from_the_enclosing_instance() {
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
     ]));

@@ -1,6 +1,6 @@
 //! A target-neutral continuation object for a suspend function whose body can suspend.
 
-use crate::fx_hash::HashSet;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
     Callee, ClassId, ExprId, IrCatch, IrClass, IrCtorArg, IrCtorParameterProvenance, IrEnclosure,
     IrExpr, IrField, IrFile, IrFunction, IrFunctionOverride, IrGeneratedParameterRole,
@@ -44,9 +44,29 @@ pub(super) fn realize(
         .get(&function)
         .cloned()
         .ok_or(ReentryDecline::UnsupportedCallShape)?;
-    super::machine_normalization::normalize(ir, function, body, function_result, suspend_functions);
+    let pre_values = super::value_namespace::function_value_types(ir, function, body);
+    let mut type_parameters = machine_type_parameters(ir, function);
+    adopt_value_type_parameters(
+        &mut type_parameters,
+        &source_parameters,
+        function_result,
+        &pre_values,
+    );
+    super::machine_normalization::normalize(
+        ir,
+        function,
+        body,
+        function_result,
+        suspend_functions,
+        &type_parameters,
+    );
     let source_values = super::value_namespace::function_value_types(ir, function, body);
-    let type_parameters = machine_type_parameters(ir, function);
+    adopt_value_type_parameters(
+        &mut type_parameters,
+        &source_parameters,
+        function_result,
+        &source_values,
+    );
     let parameter_names = type_parameters
         .iter()
         .map(|parameter| parameter.semantic_name.clone())
@@ -451,6 +471,68 @@ pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeP
             Some(parameter)
         })
         .collect()
+}
+
+fn adopt_value_type_parameters(
+    type_parameters: &mut Vec<IrTypeParameter>,
+    source_parameters: &[Ty],
+    function_result: Ty,
+    source_values: &HashMap<u32, Ty>,
+) {
+    let mut slots: Vec<(u32, Ty)> = source_values
+        .iter()
+        .map(|(&slot, &ty)| (slot, ty))
+        .collect();
+    slots.sort_by_key(|&(slot, _)| slot);
+    adopt_captured_type_parameters(
+        type_parameters,
+        source_parameters
+            .iter()
+            .copied()
+            .chain(std::iter::once(function_result))
+            .chain(slots.into_iter().map(|(_, ty)| ty)),
+    );
+}
+
+/// A lambda implementation names the type parameters of the callable around it in its frame values
+/// (`var listener: Listener<E>?` in a lambda of a generic inline function) without declaring them.
+/// The machine is a generic class of its own, so each such parameter becomes one of its parameters,
+/// keeping its identity and bound. A bound that names yet another parameter brings that one in too.
+fn adopt_captured_type_parameters(
+    type_parameters: &mut Vec<IrTypeParameter>,
+    values: impl Iterator<Item = Ty>,
+) {
+    let mut captured = Vec::new();
+    let mut declared = type_parameters
+        .iter()
+        .map(|parameter| parameter.semantic_name.clone())
+        .collect::<Vec<_>>();
+    for ty in values {
+        crate::types::undeclared_type_parameters(ty, &declared, &mut captured);
+    }
+    let mut cursor = 0;
+    while let Some(&parameter) = captured.get(cursor) {
+        cursor += 1;
+        let (Some(name), Some(bound)) = (parameter.ty_param_name(), parameter.ty_param_bound())
+        else {
+            continue;
+        };
+        if crate::types::declares_formal(&declared, name) {
+            continue;
+        }
+        declared.push(name.to_string());
+        crate::types::undeclared_type_parameters(bound, &declared, &mut captured);
+        let bounds = vec![(bound, false)];
+        type_parameters.push(IrTypeParameter {
+            name: crate::types::type_parameter_source_name(name).to_string(),
+            semantic_name: name.to_string(),
+            erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
+            bounds,
+            variance: crate::types::TypeVariance::Invariant,
+            reified: false,
+            captured_from_enclosing: false,
+        });
+    }
 }
 
 /// The machine's classifier: `$Continuation$<file>$<function>` in the unit's package. A function

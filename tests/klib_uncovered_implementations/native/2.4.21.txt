@@ -150,7 +150,6 @@ module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[11:setUShortAt
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[11:toByteArray] member=9066543123725242054 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[12:toUByteArray] member=11718232564903223263 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[15:immutableBlobOf] member=3143324480924071126 mask=0
-module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[16:identityHashCode] member=18214242679487014732 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[25:processUnhandledException] member=17523971183375129743 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[31:terminateWithUnhandledException] member=17322365668526680910 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[8:getIntAt] member=15061082021382402644 mask=0

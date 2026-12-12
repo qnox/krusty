@@ -85,6 +85,7 @@ mod statement;
 mod string_concatenation;
 mod tailrec;
 mod type_operations;
+mod version_wrappers;
 mod when_expressions;
 use when_expressions::CheckedWhen;
 #[cfg(test)]

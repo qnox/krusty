@@ -613,6 +613,9 @@ fn publish_inherited_interface_function_plans(
                 overridable_declared_functions(source, Ty::obj_name(supertype.classifier), name),
                 |function| function_target(index, function),
             );
+            // The implementing class's family of `name` is the same for every overload the
+            // interface declares; it is read once, and only when an overload needs it.
+            let family = std::cell::OnceCell::new();
             for applied in overridable_declared_functions(source, supertype.applied.get(), name) {
                 let Some(overridden) = function_target(index, &applied) else {
                     continue;
@@ -625,7 +628,10 @@ fn publish_inherited_interface_function_plans(
                 };
                 let applied_parameters = applied_parameters_with_receiver(&applied);
                 let applied_result = applied.ret.apply(applied.callable.ret).canonical_semantic();
-                let candidates = crate::symbol_resolver::members_in_hierarchy(source, root, name)
+                let candidates = family
+                    .get_or_init(|| {
+                        crate::symbol_resolver::members_in_hierarchy(source, root, name)
+                    })
                     .functions()
                     .iter()
                     .filter(|candidate| {
@@ -758,6 +764,7 @@ fn publish_inherited_interface_property_plans(
                 declared_contextless_properties(source, Ty::obj_name(supertype.classifier), name),
                 |property| target(index, property),
             );
+            let family = std::cell::OnceCell::new();
             for applied in declared_contextless_properties(source, supertype.applied.get(), name) {
                 let Some(overridden) = target(index, &applied) else {
                     continue;
@@ -768,7 +775,10 @@ fn publish_inherited_interface_property_plans(
                 let Some(declared) = raw.get(&overridden) else {
                     continue;
                 };
-                let candidates = crate::symbol_resolver::members_in_hierarchy(source, root, name)
+                let candidates = family
+                    .get_or_init(|| {
+                        crate::symbol_resolver::members_in_hierarchy(source, root, name)
+                    })
                     .properties()
                     .iter()
                     .filter(|candidate| {
@@ -1319,7 +1329,7 @@ fn append_function_override_edges(
                     &implementation.formals,
                 ),
                 crate::types::ty_canonicalize_params(
-                    applied.ret.apply(applied.callable.ret).canonical_semantic(),
+                    crate::symbol_resolver::inherited_override_result(&applied),
                     applied_formals,
                 ),
             ) || !seen.insert(overridden)

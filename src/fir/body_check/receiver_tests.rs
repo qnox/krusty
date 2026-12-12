@@ -707,7 +707,7 @@ fn super_declarations(
 fn a_super_call_names_its_dependency_or_module_declaration() {
     let mut paths = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
     paths.extend(crate::toolchain::jdk_modules());
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let (body, index) = checked_function_body_with_platform(
         "open class Base {\n\
              open fun toString(x: Int): String = \"base\"\n\

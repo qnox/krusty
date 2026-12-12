@@ -106,6 +106,19 @@ impl KlibIrArena {
         })
     }
 
+    /// Whether a class or function of this arena declares the type parameter `symbol`.
+    pub(crate) fn declares_type_parameter(&self, symbol: &KlibIrSymbol) -> bool {
+        self.classes
+            .iter()
+            .flat_map(|class| &class.type_parameters)
+            .chain(
+                self.functions
+                    .iter()
+                    .flat_map(|function| &function.type_parameters),
+            )
+            .any(|parameter| parameter.base.symbol == *symbol)
+    }
+
     /// The `index`th function of this arena, in decoding order.
     pub fn function_at(&self, index: usize) -> &KlibIrFunction {
         &self.functions[index]

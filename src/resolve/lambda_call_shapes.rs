@@ -469,20 +469,32 @@ impl Checker<'_> {
                 ) {
                     return None;
                 }
-                let param =
-                    semantic.params.get(parameter_index).copied().map(|param| {
-                        crate::symbol_resolver::ty_subst_keep_unbound(param, &binds)
-                    })?;
-                let param = packed_vararg_element(
-                    param,
-                    is_packed_vararg_argument(
-                        candidate.call_sig.vararg_index,
-                        parameter_index,
-                        arg_names,
-                        source_index,
-                        self.file.is_spread_arg(args[source_index]),
-                    ),
+                let parameter = *semantic.params.get(parameter_index)?;
+                let declared = candidate
+                    .source_inputs
+                    .as_ref()
+                    .and_then(|inputs| inputs.signature.params.get(parameter_index))
+                    .copied()
+                    .unwrap_or(parameter);
+                let packed = is_packed_vararg_argument(
+                    candidate.call_sig.vararg_index,
+                    parameter_index,
+                    arg_names,
+                    source_index,
+                    self.file.is_spread_arg(args[source_index]),
                 );
+                let specialized = crate::symbol_resolver::ty_subst_keep_unbound(parameter, &binds);
+                let param = packed_vararg_element(specialized, packed);
+                let param = if matches!(self.file.expr(args[source_index]), Expr::Lambda { .. })
+                    && !param.non_null().is_fun()
+                {
+                    crate::symbol_resolver::callback_parameter_type(
+                        packed_vararg_element(declared, packed),
+                        param,
+                    )
+                } else {
+                    param
+                };
                 functional_argument_expectation(
                     self.libraries,
                     &self.fed_source(),
@@ -1326,11 +1338,10 @@ impl Checker<'_> {
             argument_map
                 .iter()
                 .map(|&parameter| {
-                    overload
-                        .call_sig
-                        .inline_modifiers
-                        .get(parameter)
-                        .map(|inlining| inlining.boxes_captures())
+                    crate::types::InlineParameterModifier::parameter_boxes_captures(
+                        &overload.call_sig.inline_modifiers,
+                        parameter,
+                    )
                 })
                 .collect(),
         );
@@ -1564,6 +1575,7 @@ impl Checker<'_> {
             signature.ret,
         );
         let symbolic = crate::symbol_resolver::infer_generic_symbolic_return_constraints(
+            &self.fed_source(),
             signature.ret,
             expected,
             &signature.formals,

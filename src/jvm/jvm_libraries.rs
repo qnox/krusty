@@ -110,6 +110,7 @@ use crate::types::{
     ty_subst, ty_subst_all, ty_subst_keep_unbound, type_name, SemanticCallableOwner, Ty, TyKind,
     TypeName, TypeNameList,
 };
+use crate::worker_cells::SharedCell;
 
 use java_operator_convention::{
     java_method_has_operator_convention, publish_classfile_member_shape, ClassfileMemberShape,
@@ -120,14 +121,12 @@ use java_operator_convention::{
 const PLATFORM_DEFAULT_IMPORT_PACKAGES: &[&str] = &["java.lang", "kotlin.jvm"];
 
 /// A platform backed by a JVM classpath (dirs + jars + the JDK jimage). The classpath is shared
-/// (`Rc`) with the JVM backend/emitter so the bytecode inliner reads inline-function bodies through
+/// (`Arc`) with the JVM backend/emitter so the bytecode inliner reads inline-function bodies through
 /// the same lazily-populated caches — all within the `jvm` module, never through the `SymbolSource`
 /// abstraction.
 pub struct JvmLibraries {
-    cp: std::rc::Rc<Classpath>,
-    /// Java source declarations for the current mixed-source module. The guard owns only parsed,
-    /// normalized class headers and restores any outer request overlay when this provider drops.
-    source_headers: std::cell::RefCell<Option<super::classpath::StubOverlayGuard>>,
+    cp: std::sync::Arc<Classpath>,
+    source_headers: SharedCell<source_module_headers::SourceModuleHeaders>,
     common_expectations: std::sync::Arc<super::common_metadata::CommonExpectationIndex>,
     optional_annotations: super::optional_annotations::OptionalAnnotationIndex,
     builtins_customizer: JvmBuiltInsCustomizer,
@@ -137,20 +136,18 @@ pub struct JvmLibraries {
     /// `ConcurrentMapPurelyImplemented` for this compilation: whether `ConcurrentHashMap` and
     /// `ConcurrentSkipListMap` purely implement `ConcurrentMap`.
     concurrent_map_purely_implemented: bool,
-    /// Builtin implementation facts, which depend only on this compilation's declarations.
-    builtin_implementations: crate::symbol_source::BuiltinImplementationMemo,
+    /// Memos of this compilation's declarations; its settings reset them.
+    memos: crate::symbol_source::ProviderMemos,
     /// Classifiers whose `@SinceKotlin` callable of a given name this compilation withheld.
     /// Keyed by the declaration's receiver or owner, not by the shared classpath cache.
-    api_withheld:
-        std::cell::RefCell<crate::fx_hash::HashMap<TypeName, crate::fx_hash::HashSet<String>>>,
+    api_withheld: SharedCell<crate::fx_hash::HashMap<TypeName, crate::fx_hash::HashSet<String>>>,
     /// Classifier currently having its exact declaration map materialized. This is construction state,
     /// not a lookup fallback: recursive metadata reads observe the same immutable raw signature.
-    building_types:
-        std::cell::RefCell<crate::fx_hash::HashMap<TypeName, std::sync::Arc<LibraryType>>>,
+    building_types: crate::worker_cells::ThreadEntries<TypeName, std::sync::Arc<LibraryType>>,
     /// Kotlin metadata for selecting a member read's stability in separate friend scopes, keyed
     /// by accessor owner, name and JVM descriptor. The shared property record carries the
     /// compilation-wide answer for ordinary source sets.
-    scoped_property_stability: std::cell::RefCell<static_properties::PropertyStabilityByAccessor>,
+    scoped_property_stability: SharedCell<static_properties::PropertyStabilityByAccessor>,
     java_package_nullness: java_nullness_scope::JavaPackageNullness,
 }
 
@@ -964,7 +961,7 @@ impl JvmLibraries {
     }
 
     pub fn new(
-        cp: std::rc::Rc<Classpath>,
+        cp: std::sync::Arc<Classpath>,
     ) -> Result<JvmLibraries, crate::libraries::PlatformInitializationError> {
         cp.validate_builtins()
             .map_err(|error| crate::libraries::PlatformInitializationError {
@@ -985,76 +982,11 @@ impl JvmLibraries {
             builtins_customizer: JvmBuiltInsCustomizer,
             api_version: LanguageVersion::default(),
             concurrent_map_purely_implemented: false,
-            builtin_implementations: Default::default(),
+            memos: Default::default(),
             api_withheld: Default::default(),
             building_types: Default::default(),
             scoped_property_stability: Default::default(),
             java_package_nullness: Default::default(),
-        })
-    }
-
-    fn metadata_static_companion_consts_for_class(
-        &self,
-        ci: &crate::jvm::classreader::ClassInfo,
-    ) -> crate::fx_hash::HashMap<String, LibraryConst> {
-        let Some(companion) = self
-            .cp
-            .find_nested_class(ci.this_class, crate::names::COMPANION_OBJECT_NAME)
-        else {
-            return crate::fx_hash::HashMap::default();
-        };
-        let prop_rets: crate::fx_hash::HashMap<_, _> = self
-            .cp
-            .class_members(&companion)
-            .class_properties
-            .iter()
-            .filter_map(|p| p.ret_class.map(|ret| (p.name.clone(), ret)))
-            .collect();
-        Self::const_fields(&ci.fields, |f| {
-            prop_rets
-                .get(&f.name)
-                .map(|&ret| kotlin_type_name_to_ty(ret))
-        })
-    }
-
-    fn constants_for_class(
-        &self,
-        semantic: TypeName,
-        ci: &crate::jvm::classreader::ClassInfo,
-    ) -> crate::fx_hash::HashMap<String, LibraryConst> {
-        if let Some(owner) = semantic.nested_owner() {
-            if self
-                .cp
-                .builtin_companion_object(owner)
-                .is_some_and(|(_, companion)| companion == semantic)
-            {
-                return Self::const_fields(&ci.fields, |field| {
-                    Some(declared_desc_to_ty(&field.descriptor))
-                });
-            }
-            if let Some(outer) = self.cp.find_name(owner) {
-                let is_companion = super::metadata::class_companion_name(&outer)
-                    .and_then(|name| crate::types::existing_type_name_nested_child(owner, &name))
-                    == Some(semantic);
-                if is_companion {
-                    return self.metadata_static_companion_consts_for_class(&outer);
-                }
-            }
-        }
-        let declared: crate::fx_hash::HashMap<_, _> = self
-            .cp
-            .class_members(ci)
-            .class_properties
-            .iter()
-            .filter(|property| property.is_const)
-            .filter_map(|property| {
-                property
-                    .ret_class
-                    .map(|ty| (property.name.as_str(), kotlin_type_name_to_ty(ty)))
-            })
-            .collect();
-        Self::const_fields(&ci.fields, |field| {
-            declared.get(field.name.as_str()).copied()
         })
     }
 
@@ -1633,21 +1565,21 @@ impl JvmLibraries {
                         },
                     );
                 }
-                if uses_java_type_semantics {
+                if let Some(java_nullable) = platform_nullable_params {
                     self.publish_java_parameter_names(
                         ci.this_class,
                         &mut member,
                         m,
                         constructor_enclosing_prefix,
                     );
-                }
-                if let Some(java_nullable) = platform_nullable_params {
                     java_nullability::publish_call(
                         &mut member,
                         java_nullable,
                         internal_name,
                         m,
                         nullness,
+                        constructor_enclosing_prefix,
+                        &physical_params,
                     );
                 }
                 let is_constructor = constructor_declaration.is_some()
@@ -3166,8 +3098,8 @@ impl JvmLibraries {
 
     /// Build the classifier half of the provider's unified symbol record.
     fn classifier_record(&self, internal_name: TypeName) -> Option<std::sync::Arc<LibraryType>> {
-        if let Some(building) = self.building_types.borrow().get(&internal_name) {
-            return Some(building.clone());
+        if let Some(building) = self.building_types.get(internal_name) {
+            return Some(building);
         }
         if let Some(hit) = self
             .cp
@@ -3211,7 +3143,7 @@ impl JvmLibraries {
                         self.register_external_constructor(internal_name, constructor);
                     }
                     let raw = std::sync::Arc::new(classifier.clone());
-                    self.building_types.borrow_mut().insert(internal_name, raw);
+                    self.building_types.insert(internal_name, raw);
                     let receiver = Ty::obj_name(internal_name);
                     // These mappings depend only on the classifier hierarchy being materialized.
                     // Reusing the one normalized set across its source-name slots avoids repeating
@@ -3265,7 +3197,7 @@ impl JvmLibraries {
                     classifier
                         .companion
                         .retain(|member| !member.deprecated_hidden());
-                    self.building_types.borrow_mut().remove(&internal_name);
+                    self.building_types.remove(internal_name);
                     crate::libraries::add_core_builtin_declarations(&mut classifier, internal_name);
                     // Core declarations added after classpath decoding are ordinary provider
                     // declarations too. Assign their stable external identities at this boundary so
@@ -3304,7 +3236,7 @@ impl JvmLibraries {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         use crate::libraries::{Callables, ResolvedSymbols};
         if let Some(cached) = self.cp.cached_symbols(self.class_view(), namespace, name) {
             return cached;
@@ -3567,6 +3499,18 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
     /// kotlinc's JVM `FirJvmSuspensionPointInsideMutexLockChecker`.
     fn rejects_suspension_in_critical_sections(&self) -> bool {
         true
+    }
+
+    fn has_pending_source_constants(&self) -> bool {
+        !self.source_headers.borrow().links.is_empty()
+    }
+
+    fn advance_source_constants(
+        &self,
+        files: &[crate::libraries::SourceConstantFile<'_>],
+        classes: &[crate::libraries::SourceConstantClass<'_>],
+    ) -> bool {
+        self.resolve_java_source_constants(files, classes)
     }
 
     fn install_source_module_headers(
@@ -4013,7 +3957,7 @@ mod tests {
     mod mapped_builtins;
     mod signature_parsing;
 
-    fn initialized_libraries(classpath: std::rc::Rc<super::Classpath>) -> super::JvmLibraries {
+    fn initialized_libraries(classpath: std::sync::Arc<super::Classpath>) -> super::JvmLibraries {
         super::JvmLibraries::new(classpath).expect("JVM provider initialization")
     }
 
@@ -4035,7 +3979,7 @@ mod tests {
         ) else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
         ));
         let sequence = libraries
@@ -4060,7 +4004,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let applied = |name| Ty::obj_args(name, &[Ty::Int, Ty::String]);
@@ -4090,7 +4034,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let extension = Ty::fun_with_shape(vec![Ty::Int], Ty::String, 0, true, false);
@@ -4109,7 +4053,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let classifier = libraries
@@ -4130,7 +4074,7 @@ mod tests {
         let Some(jdk) = crate::toolchain::jdk_modules() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![jdk]),
         ));
         let classifier = libraries
@@ -4150,7 +4094,7 @@ mod tests {
         let sam = crate::symbol_resolver::semantic_sam_signature(&libraries, parameter)
             .expect("Supplier SAM declaration");
         assert!(
-            crate::symbol_resolver::sam_return_matches(&libraries, &libraries, sam.ret, Ty::Null,),
+            crate::symbol_resolver::sam_return_matches(&libraries, sam.ret, Ty::Null, false),
             "withInitial parameter={parameter:?}, SAM return={:?}",
             sam.ret,
         );
@@ -4185,7 +4129,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let classifier = libraries
@@ -4243,7 +4187,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let companion = type_name("kotlin/Int$Companion");
@@ -4262,7 +4206,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let symbols = libraries.symbols(
@@ -4307,7 +4251,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let symbols =
@@ -4413,7 +4357,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let symbols = libraries.symbols(
@@ -4453,7 +4397,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let symbols = libraries.symbols(
@@ -4531,7 +4475,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let symbols = libraries.symbols(SymbolNamespace::Package(type_name("kotlin")), "Array");
@@ -4597,7 +4541,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let symbols = libraries.symbols(
@@ -4632,7 +4576,7 @@ mod tests {
         ) else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
         ));
         let property = crate::symbol_resolver::SymbolResolver::new(&libraries)
@@ -4653,7 +4597,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let symbols = libraries.symbols(SymbolNamespace::Package(type_name("kotlin")), "Boolean");
@@ -4680,7 +4624,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let symbols = libraries.symbols(SymbolNamespace::Package(type_name("kotlin")), "Cloneable");
@@ -4704,7 +4648,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = initialized_libraries(std::rc::Rc::new(
+        let libraries = initialized_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ));
         let metadata = libraries
@@ -4842,7 +4786,7 @@ mod tests {
             &|candidate: &str| candidate == "java/lang/Object",
         )
         .expect("member stubs");
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
         classpath.set_stub_overlay(stubs);
         let libraries = initialized_libraries(classpath);
 
@@ -4891,7 +4835,7 @@ mod tests {
             &|candidate: &str| candidate == "java/lang/Object",
         )
         .expect("field-hiding stubs");
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
         classpath.set_stub_overlay(stubs);
         let libraries = initialized_libraries(classpath);
         let resolver = crate::symbol_resolver::SymbolResolver::new(&libraries);
@@ -4927,7 +4871,7 @@ mod tests {
             &|candidate: &str| matches!(candidate, "java/lang/Object" | "java/lang/String"),
         )
         .expect("protected associated-property stub");
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
         classpath.set_stub_overlay(stubs);
         let libraries = initialized_libraries(classpath);
 
@@ -4961,7 +4905,7 @@ mod tests {
             },
         )
         .expect("generic field stubs");
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
         classpath.set_stub_overlay(stubs);
         let libraries = initialized_libraries(classpath);
         let shape = libraries
@@ -5001,9 +4945,9 @@ mod tests {
 
     #[test]
     fn source_names_normalize_raw_collections_without_collapsing_mutability() {
-        let libs = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            Vec::new(),
-        )));
+        let libs = initialized_libraries(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(Vec::new()),
+        ));
 
         assert_eq!(
             libs.canonical_source_type_name(type_name("java/util/List")),

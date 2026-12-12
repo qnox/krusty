@@ -6,10 +6,12 @@ use crate::libraries::{CompilerIntrinsic, LibConst, PrimitiveBinaryIntrinsic};
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
 
+use super::constant_evaluation::selected_scalar_operation;
 use super::{
     checked_constant_expression, BuiltinUnaryOperation, CallArgKind, CheckedConstantExpression,
     ResolvedCall, SyntheticOperatorCall,
 };
+use crate::libraries::builtin_member_realization::ScalarMemberOperation;
 
 impl super::Checker<'_> {
     pub(super) fn implicit_integer_coercion_applies(
@@ -128,8 +130,21 @@ pub(super) fn checked_integer_constant(
     }
 
     let ty = *context.expression_types.get(expression.0 as usize)?;
+    if contains_compare_member(context, expression) || contains_character_code(context, expression)
+    {
+        // The `Int` result of `compareTo` or of `Char.code` is an ordinary value, not an integer
+        // literal.
+        return None;
+    }
     if let Some(constant) = checked_constant_expression(context, expression, ty) {
         return match (ty.non_null(), constant.value) {
+            (Ty::Int, LibConst::Int(_))
+                if contains_explicit_member_arithmetic(context, expression) =>
+            {
+                // Kotlin widens such a value to `Long` but never narrows it to `Byte` or `Short`:
+                // only the operator spelling keeps the literal's magnitude.
+                Some(IntegerConstant::ExplicitCall)
+            }
             (Ty::Int, LibConst::Int(value)) => Some(IntegerConstant::Signed(value)),
             (Ty::UInt, LibConst::Int(value))
                 if matches!(context.file.expr(expression), Expr::UIntLit(_))
@@ -147,32 +162,160 @@ pub(super) fn checked_integer_constant(
         .flatten()
 }
 
+/// Whether the operator/call tree under `expression` contains a `compareTo` call.
+fn contains_compare_member(context: CheckedConstantExpression<'_>, expression: ExprId) -> bool {
+    contains_scalar_member_operation(context, expression, |operation| {
+        matches!(
+            operation,
+            ScalarMemberOperation::Compare | ScalarMemberOperation::StringCompare
+        )
+    })
+}
+
+/// Whether the expression tree under `expression` reads `kotlin.Char.code`.
+fn contains_character_code(context: CheckedConstantExpression<'_>, expression: ExprId) -> bool {
+    if super::constant_evaluation::selected_character_code_receiver(context, expression).is_some() {
+        return true;
+    }
+    match context.file.expr(expression) {
+        Expr::Member { receiver, .. } => contains_character_code(context, *receiver),
+        Expr::Call { callee, args } => {
+            let receiver_matches = matches!(
+                context.file.expr(*callee),
+                Expr::Member { receiver, .. } if contains_character_code(context, *receiver)
+            );
+            receiver_matches
+                || args
+                    .iter()
+                    .any(|&arg| contains_character_code(context, arg))
+        }
+        Expr::Unary { operand, .. } => contains_character_code(context, *operand),
+        Expr::Binary { lhs, rhs, .. } => {
+            contains_character_code(context, *lhs) || contains_character_code(context, *rhs)
+        }
+        _ => integer_constant_branches(context.file, expression).is_some_and(|branches| {
+            branches
+                .into_iter()
+                .any(|branch| contains_character_code(context, branch))
+        }),
+    }
+}
+
+/// Whether the operator/call tree under `expression` contains an explicit call of a builtin
+/// arithmetic member (`1.plus(1)`, `1.unaryMinus()`). Such a call is an ordinary `Int` value,
+/// unlike the operator `1 + 1`: it does not carry integer-literal provenance, so `fooByte(1.plus(1))`
+/// and `fooByte(1.unaryMinus())` are type mismatches while `Long` widening still applies.
+fn contains_explicit_member_arithmetic(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+) -> bool {
+    contains_scalar_member_operation(context, expression, |operation| {
+        matches!(
+            operation,
+            ScalarMemberOperation::Binary(_) | ScalarMemberOperation::Unary(_)
+        )
+    })
+}
+
+fn contains_scalar_member_operation(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+    predicate: fn(ScalarMemberOperation) -> bool,
+) -> bool {
+    match context.file.expr(expression) {
+        Expr::Call { callee, args } => {
+            if context
+                .resolved_calls
+                .get(&expression)
+                .and_then(selected_scalar_operation)
+                .is_some_and(predicate)
+            {
+                return true;
+            }
+            let receiver_matches = matches!(
+                context.file.expr(*callee),
+                Expr::Member { receiver, .. }
+                    if contains_scalar_member_operation(context, *receiver, predicate)
+            );
+            receiver_matches
+                || args
+                    .iter()
+                    .any(|&arg| contains_scalar_member_operation(context, arg, predicate))
+        }
+        Expr::Unary { operand, .. } => {
+            contains_scalar_member_operation(context, *operand, predicate)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            contains_scalar_member_operation(context, *lhs, predicate)
+                || contains_scalar_member_operation(context, *rhs, predicate)
+        }
+        _ => integer_constant_branches(context.file, expression).is_some_and(|branches| {
+            branches
+                .into_iter()
+                .any(|branch| contains_scalar_member_operation(context, branch, predicate))
+        }),
+    }
+}
+
 /// Signed `Int` arithmetic whose selected operator is primitive and whose value is unavailable
 /// because a division or remainder by zero was reached.
 fn signed_division_by_zero(
     context: CheckedConstantExpression<'_>,
     expression: ExprId,
 ) -> Option<IntegerConstant> {
+    if let Expr::Unary {
+        op: UnOp::Plus | UnOp::Neg,
+        operand,
+    } = context.file.expr(expression)
+    {
+        return signed_division_by_zero(context, *operand);
+    }
+    let (lhs, rhs, div_or_rem) = signed_binary_arithmetic(context, expression)?;
+    let left = signed_piece(context, lhs)?;
+    let right = signed_piece(context, rhs)?;
+    let lost = matches!(
+        (left, right, div_or_rem),
+        (_, SignedPiece::Value(0), true)
+            | (SignedPiece::DivisionByZero, _, _)
+            | (_, SignedPiece::DivisionByZero, _)
+    );
+    lost.then_some(IntegerConstant::DivisionByZero)
+}
+
+/// The `(lhs, rhs, is_div_or_rem)` operands of a primitive signed `Int` binary operator or explicit
+/// arithmetic member call.
+fn signed_binary_arithmetic(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+) -> Option<(ExprId, ExprId, bool)> {
     match context.file.expr(expression) {
-        Expr::Unary {
-            op: UnOp::Plus | UnOp::Neg,
-            operand,
-        } => signed_division_by_zero(context, *operand),
         Expr::Binary { op, lhs, rhs, .. }
             if matches!(
                 op,
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
             ) && primitive_int_arithmetic(context, expression, *op) =>
         {
-            let left = signed_piece(context, *lhs)?;
-            let right = signed_piece(context, *rhs)?;
-            let lost = matches!(
-                (left, right, op),
-                (_, SignedPiece::Value(0), BinOp::Div | BinOp::Rem)
-                    | (SignedPiece::DivisionByZero, _, _)
-                    | (_, SignedPiece::DivisionByZero, _)
-            );
-            lost.then_some(IntegerConstant::DivisionByZero)
+            Some((*lhs, *rhs, matches!(op, BinOp::Div | BinOp::Rem)))
+        }
+        Expr::Call { callee, args } if args.len() == 1 => {
+            let Expr::Member { receiver, .. } = context.file.expr(*callee) else {
+                return None;
+            };
+            let ScalarMemberOperation::Binary(operation) = context
+                .resolved_calls
+                .get(&expression)
+                .and_then(selected_scalar_operation)?
+            else {
+                return None;
+            };
+            Some((
+                *receiver,
+                args[0],
+                matches!(
+                    operation,
+                    PrimitiveBinaryIntrinsic::Divide | PrimitiveBinaryIntrinsic::Remainder
+                ),
+            ))
         }
         _ => None,
     }
@@ -253,6 +396,7 @@ fn integer_constant(file: &File, expression: ExprId) -> Option<IntegerConstant> 
         } => match integer_constant(file, *operand)? {
             IntegerConstant::Signed(value) => value.checked_neg().map(IntegerConstant::Signed),
             IntegerConstant::DivisionByZero => Some(IntegerConstant::DivisionByZero),
+            IntegerConstant::ExplicitCall => Some(IntegerConstant::ExplicitCall),
             IntegerConstant::Unsigned(_) => None,
         },
         Expr::Binary { op, lhs, rhs, .. }
@@ -314,6 +458,9 @@ pub(super) fn selected_builtin_unary_integer_constant(
         }
         (BuiltinUnaryOperation::Negate, IntegerConstant::DivisionByZero) => {
             Some(IntegerConstant::DivisionByZero)
+        }
+        (BuiltinUnaryOperation::Negate, IntegerConstant::ExplicitCall) => {
+            Some(IntegerConstant::ExplicitCall)
         }
         (BuiltinUnaryOperation::Negate, IntegerConstant::Unsigned(_)) => None,
     }
@@ -613,6 +760,7 @@ mod tests {
             file: &file,
             expression_types: &info.expr_types,
             resolved_constants: &info.resolved_constants,
+            resolved_constant_receivers: &info.resolved_constant_receivers,
             resolved_calls: &info.resolved_calls,
             resolved_operator_calls: &info.resolved_operator_calls,
             resolved_enum_entries: &info.resolved_enum_entries,

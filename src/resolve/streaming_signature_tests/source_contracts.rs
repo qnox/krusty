@@ -31,7 +31,7 @@ fn bounded_contract_declaration_publishes_by_stable_identity() {
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(classpath),
             ))
             .expect("JVM provider initialization"),
@@ -100,7 +100,7 @@ fn generic_source_contract_uses_callee_type_parameter_identity_at_call_site() {
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(classpath),
             ))
             .expect("JVM provider initialization"),
@@ -180,7 +180,7 @@ fn pass_one_contract_is_visible_when_caller_source_streams_first() {
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(classpath),
             ))
             .expect("JVM provider initialization"),

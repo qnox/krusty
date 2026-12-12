@@ -15,8 +15,9 @@
 //!
 //! `KRUSTY_RECORD=1` or `KRUSTY_RECORD_CLASS_DUMPS=1` ignores a stored dump and recompiles. A
 //! release or RC with no matching dump fails locally instead of compiling. CI compiles that
-//! missing test with kotlinc instead of failing. Master stores the new recording and publishes
-//! that job's archive; a pull request leaves the restored archive unchanged. A restored entry is
+//! missing test with kotlinc instead of failing. Master saves the updated archive directly, and
+//! queue runs record touched slots via `KRUSTY_CLASS_DUMP_TOUCH_FILE` and upload incremental
+//! deltas merged into master's caches. A restored entry is
 //! replayed, so a run whose tests are already recorded does not call kotlinc. Every recorded run
 //! keeps its exit code and kotlinc diagnostics, whether the build succeeded or failed, so a later
 //! assert replays them. A class dump that has no exit code or diagnostics fails an assert that
@@ -448,9 +449,13 @@ fn load_files(
             && entry.fingerprint == fingerprint
     })?;
     let raw = slot.archive.blob(entry.blob)?.to_vec();
-    slot.touched
-        .insert(touched_entry(module, key, compiler, fingerprint));
+    let touched_slot = touched_entry(module, key, compiler, fingerprint);
+    slot.touched.insert(touched_slot.clone());
+    slot.unflushed_touches.insert(touched_slot);
     drop(cache);
+    if touch_log_path().is_some() {
+        ensure_flush_at_exit();
+    }
     decode_raw(&raw)
 }
 
@@ -470,8 +475,10 @@ fn store_files(
     let mut cache = dump_cache().lock().expect("class-dump cache");
     reconcile(&path, &mut cache);
     let slot = cache.entry(path).or_insert_with(CacheSlot::empty);
-    slot.touched
-        .insert(touched_entry(module, key, compiler, fingerprint));
+    let touched_slot = touched_entry(module, key, compiler, fingerprint);
+    slot.touched.insert(touched_slot.clone());
+    slot.unflushed_touches.insert(touched_slot);
+    let has_touch_log = touch_log_path().is_some();
     let module = sanitize(module);
     // One test can record two fixtures under one key. Keep each fingerprint's entries; replacing
     // the version slot would drop the earlier fixture and the next run would miss it.
@@ -512,6 +519,10 @@ fn store_files(
         (updated, unchanged)
     };
     if unchanged {
+        if has_touch_log {
+            drop(cache);
+            ensure_flush_at_exit();
+        }
         return;
     }
     slot.archive
@@ -576,9 +587,27 @@ struct CacheSlot {
     /// Entries this process looked up or stored. A pruning run keeps only these for the compiler
     /// versions it exercised, so an archive restored from an earlier run sheds what no test uses.
     touched: BTreeSet<TouchedEntry>,
+    /// Subset of `touched` not yet appended to `KRUSTY_CLASS_DUMP_TOUCH_FILE`.
+    unflushed_touches: BTreeSet<TouchedEntry>,
 }
 
 type TouchedEntry = (String, String, bool, KotlinVersion, u128);
+
+fn touch_log_path() -> Option<PathBuf> {
+    std::env::var_os("KRUSTY_CLASS_DUMP_TOUCH_FILE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn format_touched_entry(entry: &TouchedEntry) -> String {
+    let (module, key, rc, version, fingerprint) = entry;
+    let version = if *rc {
+        format!("{version}-RC")
+    } else {
+        version.to_string()
+    };
+    format!("{module}\t{key}\t{version}\t{fingerprint:032x}\n")
+}
 
 fn touched_entry(
     module: &str,
@@ -602,6 +631,7 @@ impl CacheSlot {
             archive: Archive::empty(),
             pending: Vec::new(),
             touched: BTreeSet::new(),
+            unflushed_touches: BTreeSet::new(),
         }
     }
 
@@ -944,6 +974,7 @@ fn reconcile_with(path: &Path, cache: &mut HashMap<PathBuf, CacheSlot>, mode: Re
                         archive,
                         pending: Vec::new(),
                         touched: BTreeSet::new(),
+                        unflushed_touches: BTreeSet::new(),
                     },
                 );
             }
@@ -964,7 +995,8 @@ fn reconcile_with(path: &Path, cache: &mut HashMap<PathBuf, CacheSlot>, mode: Re
                         stamp: Some(stamp),
                         archive,
                         pending: Vec::new(),
-                        touched: BTreeSet::new(),
+                        touched: slot.touched,
+                        unflushed_touches: slot.unflushed_touches,
                     },
                 );
             }
@@ -1004,6 +1036,7 @@ fn reconcile_with(path: &Path, cache: &mut HashMap<PathBuf, CacheSlot>, mode: Re
             archive: disk,
             pending: slot.pending,
             touched: slot.touched,
+            unflushed_touches: slot.unflushed_touches,
         },
     );
 }
@@ -1063,9 +1096,50 @@ fn read_archive(path: &Path) -> Option<Archive> {
     Archive::try_parse(try_decompress(&bytes)?)
 }
 
+fn flush_touched_to(touch_file: Option<&Path>) {
+    flush_touched_entries(None, touch_file);
+}
+
+fn flush_touched_entries(only_archive: Option<&Path>, touch_file: Option<&Path>) {
+    let entries: Vec<TouchedEntry> = {
+        let mut cache = dump_cache().lock().expect("class-dump cache");
+        let mut drained = Vec::new();
+        for (path, slot) in cache.iter_mut() {
+            if only_archive.is_some_and(|target| target != path.as_path()) {
+                continue;
+            }
+            if !slot.unflushed_touches.is_empty() {
+                drained.extend(std::mem::take(&mut slot.unflushed_touches));
+            }
+        }
+        drained
+    };
+    let Some(touch_file) = touch_file else {
+        return;
+    };
+    if entries.is_empty() {
+        return;
+    }
+    if let Some(parent) = touch_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut text = String::new();
+    for entry in &entries {
+        text.push_str(&format_touched_entry(entry));
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(touch_file)
+    {
+        let _ = file.write_all(text.as_bytes());
+    }
+}
+
 /// Write every archive this process has changed. A directory that has already been removed is
 /// skipped, so a test that deletes its scratch root does not recreate it.
 fn flush_dirty_archives(prune: bool) {
+    flush_touched_to(touch_log_path().as_deref());
     let paths: Vec<PathBuf> = {
         let cache = dump_cache().lock().expect("class-dump cache");
         cache
@@ -1091,6 +1165,7 @@ pub fn flush_recorded_class_dumps() {
 }
 
 fn flush_archive(root: &Path) {
+    flush_touched_entries(Some(&archive_path(root)), touch_log_path().as_deref());
     flush_archive_pruning(root, false);
 }
 

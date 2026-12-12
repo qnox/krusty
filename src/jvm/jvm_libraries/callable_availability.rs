@@ -11,7 +11,7 @@ impl JvmLibraries {
     /// Select which `@SinceKotlin` declarations this compilation may call.
     pub fn with_api_version(mut self, api_version: LanguageVersion) -> Self {
         self.api_version = api_version;
-        self.builtin_implementations = Default::default();
+        self.memos = Default::default();
         self
     }
 
@@ -19,7 +19,7 @@ impl JvmLibraries {
     /// the language feature `ConcurrentMapPurelyImplemented` decides for this compilation.
     pub fn with_concurrent_map_purely_implemented(mut self, enabled: bool) -> Self {
         self.concurrent_map_purely_implemented = enabled;
-        self.builtin_implementations = Default::default();
+        self.memos = Default::default();
         self
     }
 

@@ -1,7 +1,7 @@
 use krusty::diag::DiagSink;
 use krusty::jvm::classpath::Classpath;
 use krusty::source::SourceInput;
-use std::rc::Rc;
+use std::sync::Arc;
 
 fn compile_sources(sources: &[(&str, &str)], class_major: Option<u16>) -> Vec<(String, Vec<u8>)> {
     let mut diags = DiagSink::new();
@@ -13,7 +13,7 @@ fn compile_sources(sources: &[(&str, &str)], class_major: Option<u16>) -> Vec<(S
         .iter()
         .map(|(_, stem)| (*stem).to_string())
         .collect::<Vec<_>>();
-    let cp = Rc::new(Classpath::new(Vec::new()));
+    let cp = Arc::new(Classpath::new(Vec::new()));
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
             .expect("JVM provider initialization"),

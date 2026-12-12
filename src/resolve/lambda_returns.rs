@@ -709,8 +709,8 @@ impl Checker<'_> {
             || signature
                 .params
                 .iter()
-                .zip(sam.params.iter())
-                .any(|(checked, expected)| !same_enhanced_sam_input(*checked, *expected))
+                .zip(sam.argument_parameters())
+                .any(|(&checked, expected)| !same_enhanced_sam_input(checked, expected))
             || signature.context_count != sam.context_count
             || signature.has_receiver != sam.has_receiver
             || signature.suspend != sam.suspend

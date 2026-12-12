@@ -60,6 +60,9 @@ impl<'checker, 'source> StablePathRead<'checker, 'source> {
                     None => local.ty,
                 }
             }
+            // The accessor's own field is read directly, so a longer path through it is a member
+            // read of the field's value, whose segments carry their own stability.
+            PathRoot::BackingField { stable, .. } => self.checker.field_ty.filter(|_| *stable)?,
             // A top-level property at the root of a longer path re-enters its accessor.
             PathRoot::TopLevel(property) => {
                 return (property.stability == PropertyPathStability::Stable
@@ -86,6 +89,7 @@ impl<'checker, 'source> StablePathRead<'checker, 'source> {
                 .visible_flow_value(scope, *identity)
                 .map(|(_, local)| local.declared_ty),
             (PathRoot::TopLevel(property), None) => Some(property.ty),
+            (PathRoot::BackingField { .. }, None) => self.checker.field_ty,
             // The receiver's own declared type, before any proof about `this`.
             (PathRoot::Receiver(identity), None) => self
                 .checker
