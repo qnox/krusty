@@ -4881,7 +4881,6 @@ compiler/testData/diagnostics/tests/smartCasts/explicitTypeArguments.kt
 compiler/testData/diagnostics/tests/smartCasts/extensionSafeCall.kt
 compiler/testData/diagnostics/tests/smartCasts/fakeSmartCastOnEquality.kt
 compiler/testData/diagnostics/tests/smartCasts/fieldExclExcl.kt
-compiler/testData/diagnostics/tests/smartCasts/fieldPlus.kt
 compiler/testData/diagnostics/tests/smartCasts/implicitReceiver.kt
 compiler/testData/diagnostics/tests/smartCasts/implicitThisOrLocalVar.kt
 compiler/testData/diagnostics/tests/smartCasts/incDecToNull.kt
@@ -4936,7 +4935,6 @@ compiler/testData/diagnostics/tests/smartCasts/localDelegatedProperty.kt
 compiler/testData/diagnostics/tests/smartCasts/localFunChanges.kt
 compiler/testData/diagnostics/tests/smartCasts/localObjectChanges.kt
 compiler/testData/diagnostics/tests/smartCasts/longElvisChain.kt
-compiler/testData/diagnostics/tests/smartCasts/loops/WhileTrueWithBreakInIfCondition.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/callBreakBetweenInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/callBreakSecondInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/callBreakThirdInsideDoWhile.kt
@@ -4978,7 +4976,6 @@ compiler/testData/diagnostics/tests/smartCasts/objectLiterals/exclexclArgument.k
 compiler/testData/diagnostics/tests/smartCasts/objectLiterals/exclexclTwoArgument.kt
 compiler/testData/diagnostics/tests/smartCasts/objectLiterals/kt7110.kt
 compiler/testData/diagnostics/tests/smartCasts/openInSealed.kt
-compiler/testData/diagnostics/tests/smartCasts/ownerDeclaresBothModifies.kt
 compiler/testData/diagnostics/tests/smartCasts/propertyAsCondition.kt
 compiler/testData/diagnostics/tests/smartCasts/propertyToNotNull.kt
 compiler/testData/diagnostics/tests/smartCasts/publicVals/accessThrowOtherModule.kt
@@ -4995,8 +4992,6 @@ compiler/testData/diagnostics/tests/smartCasts/safeAs.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/argument.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/childProperty.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/falseChain.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/insideIfExpr.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverInLongChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverWithExclExcl.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/propertyChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/safeCallIsAlwaysNullable.kt
@@ -5032,7 +5027,6 @@ compiler/testData/diagnostics/tests/smartCasts/variables/capturedLoopVariable.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/capturedWithControlJumps.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/ifElseBlockInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/ifElseBlockInsideDoWhileWithBreak.kt
-compiler/testData/diagnostics/tests/smartCasts/variables/lambdaBetweenArguments.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/objectMembers.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/propertyFromDependencyModule.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/propertyOfLocalClass.kt
@@ -5050,15 +5044,10 @@ compiler/testData/diagnostics/tests/smartCasts/varnotnull/classDelegationDepreca
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/classDelegationError.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/equalityAndIdentity.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/inference.kt
-compiler/testData/diagnostics/tests/smartCasts/varnotnull/initInTryReturnInCatch.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/leakingLambdaInCalledInPlace.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/nestedDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/nestedLoops.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/plusplusMinusminus.kt
-compiler/testData/diagnostics/tests/smartCasts/varnotnull/prefixNullableClassIncrement.kt
-compiler/testData/diagnostics/tests/smartCasts/varnotnull/setNotNullInTry.kt
-compiler/testData/diagnostics/tests/smartCasts/varnotnull/setNullInTry.kt
-compiler/testData/diagnostics/tests/smartCasts/varnotnull/setNullInTryFinally.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/toFlexibleType.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/unnecessaryWithMap.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/varCapturedInClosure.kt
