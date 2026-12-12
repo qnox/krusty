@@ -1,0 +1,15 @@
+[package]
+name = "krusty-browser"
+version = "0.0.1"
+edition = "2021"
+description = "In-browser Kotlin compiler for the Krusty Compose playground"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+krusty = { path = "../.." }
+krusty-wasm = { path = "../krusty-wasm" }
+wasm-bindgen = "=0.2.125"

@@ -1,0 +1,146 @@
+---
+import Base from "../../layouts/Base.astro";
+import sample from "../../demo/Main.kt?raw";
+---
+<Base
+  title="Krusty Compose Playground"
+  description="Edit Kotlin and run a Compose preview in your browser."
+>
+  <section class="band">
+    <div class="wrap">
+      <h1>Compose Playground</h1>
+      <p class="intro">Edit Kotlin and see the preview update. Krusty compiles and runs the code in your browser.</p>
+      <div class="workspace">
+        <section class="pane editor-pane">
+          <div class="toolbar">
+            <label for="demo-source">Main.kt</label>
+            <div class="actions">
+              <label class="live"><input id="demo-live" type="checkbox" checked /> Auto-run</label>
+              <button id="demo-run" type="button">Run</button>
+            </div>
+          </div>
+          <div class="editor">
+            <pre id="demo-highlight" aria-hidden="true"><code></code></pre>
+            <textarea id="demo-source" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off">{sample}</textarea>
+          </div>
+        </section>
+        <section class="pane preview-pane" aria-labelledby="demo-preview-heading">
+          <div class="toolbar">
+            <h2 id="demo-preview-heading">Live preview</h2>
+            <span id="demo-status" role="status">Loading compiler…</span>
+          </div>
+          <div class="preview">
+            <pre id="demo-output" aria-live="polite"></pre>
+          </div>
+          <pre id="demo-diagnostics" aria-live="polite" hidden></pre>
+        </section>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<script>
+  import "../../demo/playground.js";
+</script>
+
+<style>
+  h1 { margin: 0; }
+  .intro { color: var(--muted); margin: .55rem 0 1.6rem; }
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 1rem;
+    align-items: start;
+  }
+  .pane {
+    min-width: 0;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .toolbar {
+    min-height: 3.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    padding: .5rem .85rem;
+    background: var(--sunken);
+    border-bottom: 1px solid var(--line);
+    font-weight: 650;
+  }
+  h2 { font: inherit; margin: 0; }
+  .actions { display: flex; align-items: center; gap: .9rem; }
+  .live { display: flex; align-items: center; gap: .35rem; white-space: nowrap; }
+  .live input { accent-color: var(--accent); }
+  .live, #demo-status { font-size: .85rem; }
+  #demo-status { color: var(--muted); text-align: right; }
+  button {
+    background: var(--accent);
+    color: var(--surface);
+    border: 0;
+    border-radius: var(--radius-small);
+    padding: .42rem .9rem;
+    font: inherit;
+    cursor: pointer;
+  }
+  .editor { position: relative; }
+  .editor :is(pre, textarea) {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: clamp(24rem, 55vh, 39rem);
+    padding: 1rem;
+    margin: 0;
+    border: 0;
+    font: .83rem/1.65 var(--font-mono);
+    font-variant-ligatures: none;
+    white-space: pre;
+    tab-size: 4;
+  }
+  .editor pre {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .editor code { font: inherit; padding: 0; background: none; }
+  .editor textarea {
+    position: relative;
+    color: transparent;
+    caret-color: var(--fg);
+    background: transparent;
+    overflow: auto;
+    resize: none;
+  }
+  .editor textarea::selection { color: transparent; background: color-mix(in srgb, var(--accent) 25%, transparent); }
+  .editor textarea:focus-visible { outline-offset: -2px; }
+  .editor :global(.token.comment) { color: var(--muted); }
+  .editor :global(.token.keyword), .editor :global(.token.annotation) { color: var(--accent); }
+  .editor :global(.token.string), .editor :global(.token.char) { color: var(--ok); }
+  .editor :global(.token.number), .editor :global(.token.boolean) { color: var(--rust); }
+  .preview { min-height: 14rem; display: grid; align-items: center; }
+  #demo-output {
+    margin: 0;
+    padding: 1.5rem;
+    font: 650 var(--step-1)/1.45 var(--font-display);
+    text-align: center;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  #demo-diagnostics {
+    margin: 0;
+    padding: .85rem;
+    border-top: 1px solid var(--line);
+    font: .8rem/1.6 var(--font-mono);
+    color: var(--bad);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 48rem) {
+    .workspace { grid-template-columns: minmax(0, 1fr); }
+    .editor :is(pre, textarea) { height: 23rem; }
+    .preview { min-height: 9rem; }
+  }
+</style>

@@ -28,6 +28,7 @@ pub const DECLINE_PREFIX: &str = "krusty: the wasm backend does not support ";
 
 pub struct WasmBackend {
     target: WasmTarget,
+    browser_loader: bool,
     entry: krusty::backend::ProgramEntry,
     /// An explicit `-Xwasm-enable-array-range-checks`; otherwise each file's reference release
     /// decides.
@@ -38,8 +39,17 @@ impl WasmBackend {
     pub fn new(target: WasmTarget) -> Self {
         Self {
             target,
+            browser_loader: false,
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             array_range_checks: None,
+        }
+    }
+
+    /// Emit an ES module that accepts program bytes and a text output callback.
+    pub fn for_browser() -> Self {
+        Self {
+            browser_loader: true,
+            ..Self::new(WasmTarget::Js)
         }
     }
 
@@ -589,15 +599,16 @@ impl Backend for WasmBackend {
         }
         started.module.define(start, Function { ty, locals, code });
         started.module.export_function("_start", start);
+        let loader = if self.browser_loader {
+            super::host::browser_loader(&started.runtime.js_functions)
+        } else {
+            started
+                .host
+                .loader(module_name, &started.runtime.js_functions)
+        };
         vec![
             (format!("{module_name}.wasm"), started.module.encode()),
-            (
-                format!("{module_name}.mjs"),
-                started
-                    .host
-                    .loader(module_name, &started.runtime.js_functions)
-                    .into_bytes(),
-            ),
+            (format!("{module_name}.mjs"), loader.into_bytes()),
         ]
     }
 }

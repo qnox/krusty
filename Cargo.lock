@@ -845,6 +845,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "krusty-browser"
+version = "0.0.1"
+dependencies = [
+ "krusty",
+ "krusty-wasm",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "krusty-build"
 version = "0.0.1"
 dependencies = [
