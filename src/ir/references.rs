@@ -327,13 +327,14 @@ impl IrCallableReference {
 
     /// The conversion bits an adapted reference reports: vararg (1), suspend (2) and Unit (4).
     pub fn adaptation_flags(&self, profile: crate::kotlin_version::ReferenceProfile) -> u8 {
-        let allow_after_default =
+        let reports_empty_and_after_default =
             profile.has(crate::kotlin_version::Quirk::ConstructorReferenceReportsVarargConversion);
-        let reports_vararg = !self.constructs() || allow_after_default;
+        let reports_vararg = !self.constructs() || reports_empty_and_after_default;
         let mut flags = u8::from(self.suspend_conversion()) << 1;
         if let Some(adaptation) = self.adaptation.as_deref() {
-            let vararg_conversion =
-                adaptation.vararg_conversion(allow_after_default) && reports_vararg;
+            let vararg_conversion = adaptation
+                .vararg_conversion(reports_empty_and_after_default)
+                && reports_vararg;
             let unit_conversion =
                 adaptation.result_type.get() == Ty::Unit && self.declaration_result != Ty::Unit;
             flags |= u8::from(vararg_conversion)
@@ -917,7 +918,7 @@ mod reflective_classifier_tests {
 
         let empty = adapted(&[], false);
         assert_eq!(empty.adaptation_flags(profile_2_4) & 1, 0);
-        assert_eq!(empty.adaptation_flags(profile_2_5) & 1, 0);
+        assert_eq!(empty.adaptation_flags(profile_2_5) & 1, 1);
 
         let defaulted = adapted(&[0], true);
         assert_eq!(defaulted.adaptation_flags(profile_2_4) & 1, 0);

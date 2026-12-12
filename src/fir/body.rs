@@ -979,10 +979,12 @@ impl FirReferenceAdaptation {
             || (self.result_type.get() == Ty::Unit && declaration_result != Ty::Unit)
     }
 
-    /// Whether the reference reports a vararg conversion: it collects non-empty inputs into a
-    /// vararg that kotlinc's argument mapping did not take as the whole array (and, prior to
-    /// `allow_after_default`, was not preceded by or on a parameter with a default value).
-    pub fn vararg_conversion(&self, allow_after_default: bool) -> bool {
+    /// Whether the reference reports a vararg conversion: it collects inputs into a vararg that
+    /// kotlinc's argument mapping did not take as the whole array. Prior to
+    /// `reports_empty_and_after_default` (`!ConstructorReferenceReportsVarargConversion`), kotlinc
+    /// omits the flag when no arguments are collected or when a default parameter occurs at or
+    /// before the vararg parameter.
+    pub fn vararg_conversion(&self, reports_empty_and_after_default: bool) -> bool {
         self.arguments.iter().any(|argument| {
             matches!(
                 argument,
@@ -992,7 +994,8 @@ impl FirReferenceAdaptation {
                     mapped_whole: false,
                     default_at_or_before,
                     ..
-                } if !values.is_empty() && (allow_after_default || !*default_at_or_before)
+                } if reports_empty_and_after_default
+                    || (!values.is_empty() && !*default_at_or_before)
             )
         })
     }
