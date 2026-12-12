@@ -1007,11 +1007,23 @@ fn compose_result_functions_are_byte_identical_to_kotlinc() {
 
 #[test]
 fn compose_result_callbacks_preserve_the_compiled_abi_and_trace_order() {
-    let stem = "resultCallbackParameters";
-    let source = krusty::conformance::prepare_test_source(
+    assert_compose_callback_runtime(
+        "resultCallbackParameters",
         include_str!("fixtures/compose/resultCallbackParameters.kt"),
-        krusty::conformance::TestTarget::Jvm,
     );
+}
+
+#[test]
+fn compose_result_callbacks_materialize_plain_function_values() {
+    assert_compose_callback_runtime(
+        "materializedResultCallbacks",
+        include_str!("fixtures/compose/materializedResultCallbacks.kt"),
+    );
+}
+
+fn assert_compose_callback_runtime(stem: &str, source: &str) {
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
     box_reference_classes::checked_prepared_box(&source, stem)
         .expect("the reference compiler compiles the ABI fixture and its box() returns OK");
     let classpath = common::classpath_jars_for(&source);
