@@ -4153,8 +4153,6 @@ compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/throw.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/uselessElvisInCall.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/uselessElvisRightIsNull.kt
 compiler/testData/diagnostics/tests/platformTypes/override.kt
-compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexible.kt
-compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexibleLowerConstraintDisabled.kt
 compiler/testData/diagnostics/tests/platformTypes/rawOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawSamOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/errorType.kt
