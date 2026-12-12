@@ -875,14 +875,11 @@ inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/Generi
 inference/pcla/specialCallsWithLambdas.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/plusAssignInsideLambda.kt
-inference/safeCastWithElvis.kt
 inference/tryCatchAtAssignmentWithSmartCast.kt
 inference/whenAtAssignmentWithSmartCast.kt
 inference/whenAtAssignmentWithSmartCastInsideCapturedLambda.kt
 initializers/initializers5.kt
 initializers/initializers9.kt
-initializers/throw1.kt
-initializers/throw2.kt
 inline/LocalEntitiesInAnonymousObjectInInlineCallables.kt
 inline/blocksMaterialization.kt
 inline/callableReference.kt
@@ -1286,7 +1283,6 @@ primitiveTypes/equalityWithObject/intEqualsNullableInt.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 primitiveTypes/equalsHashCodeToString.kt
-primitiveTypes/kt16732.kt
 primitiveTypes/kt2275.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
