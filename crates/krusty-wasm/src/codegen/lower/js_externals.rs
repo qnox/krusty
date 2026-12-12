@@ -87,6 +87,11 @@ pub(super) fn define(
         },
     );
     code.call(import);
+    // JavaScript returns a Wasm i32 here. Fit it to the declared signed Kotlin result before
+    // callers consume the carrier as a Byte or Short.
+    if let IrJsExternalType::Kotlin(ty @ (Ty::Byte | Ty::Short)) = external.result {
+        crate::numeric_conversions::fit(&mut code, Ty::Int, ty);
+    }
     module.define(
         index,
         Function {

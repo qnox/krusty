@@ -4,7 +4,12 @@ globalThis.browserBeacon = {
         if (message !== "beacon") throw new Error("unexpected message");
         return this.value;
     },
+    byteCode() {
+        return 255;
+    },
 };
+
+globalThis.shortCode = 65534;
 
 globalThis.exports = {
     value: 8,
