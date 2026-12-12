@@ -202,7 +202,7 @@ const NAME_CHUNK: usize = 1 << NAME_CHUNK_BITS;
 const NAME_CHUNKS: usize = 1 << 12;
 /// Distinct type-parameter names the table can hold. Every id below it fits in a `u32`.
 const NAME_CAPACITY: usize = NAME_CHUNK * NAME_CHUNKS;
-const _: () = assert!(NAME_CAPACITY <= u32::MAX as usize + 1);
+const _: () = assert!(NAME_CAPACITY - 1 <= u32::MAX as usize);
 
 /// One lazily allocated block of name slots.
 type NameChunk = Box<[OnceLock<&'static str>]>;
