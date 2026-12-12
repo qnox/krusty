@@ -1997,3 +1997,45 @@ fn annotation_impl_tostring_chunks_stringbuilder_at_23_parts() {
         "expected LargeAnn (23 parts) to chunk appends with astore_1/aload_1/pop:\n{large_ts}"
     );
 }
+
+#[test]
+fn inherited_default_forwarder_coerces_specialized_reference_argument() {
+    let cases: [(&str, &str, &[&str]); 2] = [
+        (
+            "InCustomObjectRange",
+            "class A(val z: Int) : Comparable<A> {\n\
+                 override fun compareTo(other: A): Int = z.compareTo(other.z)\n\
+             }\n\n\
+             operator fun A.rangeTo(that: A): ClosedRange<A> = object : ClosedRange<A> {\n\
+                 override val endInclusive: A get() = that\n\
+                 override val start: A get() = this@rangeTo\n\
+             }\n\n\
+             fun box(): String {\n\
+                 if (!(A(2) in A(1)..A(12))) return \"Fail 1\"\n\
+                 if (A(2) !in A(1)..A(12)) return \"Fail 2\"\n\
+                 return \"OK\"\n\
+             }\n",
+            &[
+                "A",
+                "InCustomObjectRangeKt",
+                "InCustomObjectRangeKt$rangeTo$1",
+            ],
+        ),
+        (
+            "ArrayDefaultForwarder",
+            "interface ArrI<T> { fun take(x: T): Int = 1 }\n\
+             class ArrC : ArrI<Array<String>>\n\n\
+             fun box(): String = if (ArrC().take(arrayOf(\"a\")) == 1) \"OK\" else \"F\"\n",
+            &["ArrI", "ArrC", "ArrayDefaultForwarderKt"],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
