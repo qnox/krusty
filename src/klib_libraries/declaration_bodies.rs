@@ -938,6 +938,21 @@ impl KlibDeclarationBodies {
             .is_some_and(|library| self.wasm_js_libraries.contains(library))
     }
 
+    /// The producer's top-level function declared directly at this file-local slot.
+    pub(crate) fn file_private_function_root(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        if !matches!(
+            identity.declaration,
+            KlibDeclarationSignature::FileLocal { .. }
+        ) {
+            return None;
+        }
+        let library = *self.modules.get(&identity.module)?;
+        self.libraries[library].file_private_function_root(&ir_signature(&identity.declaration))
+    }
+
     /// Annotation constructors of the ordinary file that owns the exact function.
     pub(crate) fn function_file_annotations(
         &self,

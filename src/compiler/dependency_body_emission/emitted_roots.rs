@@ -273,6 +273,14 @@ pub(super) fn declarations(
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             continue;
         }
+        if capabilities.target_imports_js_externals && !externals.contains_key(&identity) {
+            if let Some(contract) = crate::klib_lowering::js_externals::authenticate_file_private_global(platform, bodies, &identity)
+                .map_err(|reason| format!("an invalid KLIB JavaScript external declaration {identity:?}: {reason:?}"))?
+            {
+                js_externals.insert(identity, contract);
+                continue;
+            }
+        }
         // A top-level function private to its file, or a member of a class private to its
         // library, has no provider declaration either; only a body of its own module calls it, and
         // it is emitted with that body. One an earlier unit already emitted is that unit's export
