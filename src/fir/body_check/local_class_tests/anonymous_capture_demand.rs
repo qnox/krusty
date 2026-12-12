@@ -2,25 +2,26 @@ use super::*;
 
 #[test]
 fn initializer_lambdas_capture_the_constructor_operand() {
-    let (index, bodies) = checked_streamed_bodies(
-        r#"
-        inline fun cross(crossinline text: (Int) -> String): Any = object {
-            val callback: () -> (() -> String) = { { text(5) } }
-        }
-        inline fun plain(noinline text: (Int) -> String): Any = object {
-            val callback: () -> (() -> String) = { { text(5) } }
-        }
-        fun later(text: (Int) -> String): Any = object {
-            val callback: () -> (() -> String) = { { text(5) } }
-            fun read(): String = text(9)
-        }
-        "#,
-    );
-    for (name, stored) in [("cross", false), ("plain", false), ("later", true)] {
+    for (modifier, parameter, result, stored) in [
+        ("inline ", "crossinline ", "callback()()", false),
+        ("inline ", "noinline ", "callback()()", false),
+        ("", "", "callback()() + text(9)", true),
+    ] {
+        let source = format!(
+            r#"
+            interface Reader {{ fun read(): String }}
+            {modifier}fun create({parameter}text: (Int) -> String): Reader = object : Reader {{
+                private val callback: () -> (() -> String) = {{ {{ text(5) }} }}
+                override fun read(): String = {result}
+            }}
+            "#
+        );
+        let (index, bodies) = checked_streamed_bodies(&source);
         let maker = bodies
             .iter()
             .find(|body| {
-                index.declaration_name(DeclarationId::from_raw(body.owner().raw())) == Some(name)
+                index.declaration_name(DeclarationId::from_raw(body.owner().raw()))
+                    == Some("create")
             })
             .expect("one object construction body");
         let object = (0..maker.expression_count())
@@ -34,7 +35,7 @@ fn initializer_lambdas_capture_the_constructor_operand() {
         let [capture] = object.captures.as_ref() else {
             panic!("the object constructor takes one lexical value");
         };
-        assert_eq!(capture.stored, stored, "{name}");
+        assert_eq!(capture.stored, stored, "{source}");
         assert_eq!(
             capture.source,
             FirLocalClassCaptureSource::Value(maker.parameters()[0].value)
