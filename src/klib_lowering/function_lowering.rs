@@ -5,10 +5,11 @@
 //! structurally into semantic types. A dependency-only callee, one no checked call of the module
 //! selected, is declared from that header alone. When a provider record describes the same
 //! identity too ([`KlibBodyCallable`], the declaration a checked call selected and the backend
-//! handoff froze), both views must agree parameter by parameter in role, identity and type, and in
-//! the result; a disagreement is an internal inconsistency and declines rather than picking either
-//! side. Agreement also maps each serialized parameter symbol to the value index the body reads it
-//! by.
+//! handoff froze), the source parameter roles and identities and the result must agree. When a
+//! compiler transformed the entry's parameter types, the provider records the compiled types and
+//! generated parameter identities for that exact entry. Otherwise the source parameter types must
+//! agree too. Authentication also maps each serialized parameter symbol to the value index the
+//! body reads it by.
 
 use crate::fx_hash::HashMap;
 
@@ -893,6 +894,29 @@ fn header(
                 .map(|parameter| (SerializedRole::Value, parameter)),
         )
         .collect::<Vec<_>>();
+    let compiled = selected.and_then(|selected| {
+        let compiled = selected.compiled_parameters()?;
+        Some((selected.signature(), compiled))
+    });
+    let declared_count = if let Some((signature, compiled)) = compiled {
+        let exact_entry = matches!(
+            (signature, &function.base.symbol.signature),
+            (
+                crate::libraries::KlibDeclarationSignature::Public(selected),
+                KlibIrSignature::Public(serialized)
+            ) if selected == serialized
+        );
+        if !exact_entry
+            || !compiled.authenticates(arena, serialized.iter().map(|(_, parameter)| *parameter))
+        {
+            return Err(mismatch(
+                "the serialized parameters disagree with the provider's compiled entry".to_owned(),
+            ));
+        }
+        compiled.declared_count()
+    } else {
+        serialized.len()
+    };
     // A support body which never reads its exact extension-receiver parameter can accept an inert
     // ABI value when the checked call's receiver is an exact singleton value. Ordinary receiver
     // expressions remain evaluated by the target. This covers both a serialized
@@ -923,6 +947,7 @@ fn header(
     }
     varargs.authenticate(selected, function.companion_extension_class.is_some())?;
     let ret = semantic_type(arena, types, function.return_type)?;
+    identities.truncate(declared_count);
     let resolved = match selected {
         None => identities.into_iter().collect::<Option<Vec<_>>>().ok_or(
             KlibBodyDeclineReason::UnsupportedDeclaration(
@@ -933,16 +958,23 @@ fn header(
             selected,
             function,
             companion_extension_classifier,
-            &params,
+            &params[..declared_count],
             ret,
             identities,
         )?,
     };
     let mut values = HashMap::default();
-    let identities = resolved
+    let mut identities = resolved
         .iter()
         .map(IrParameterIdentity::resolved)
         .collect::<Vec<_>>();
+    if let Some((_, compiled)) = compiled {
+        identities.extend(
+            compiled
+                .appended_identities()
+                .map(|identity| IrParameterIdentity::resolved(&identity)),
+        );
+    }
     let first_parameter = match value_receiver {
         Some(_) if !function.context_parameters.is_empty() => {
             return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
@@ -963,12 +995,16 @@ fn header(
         }
         None => 0,
     };
-    for (index, ((role, parameter), identity)) in serialized.iter().zip(&resolved).enumerate() {
-        let stable_read = parameter_role(*role, identity).ok_or_else(|| {
-            mismatch(format!(
-                "parameter {index} is a {role:?} parameter serialized and {identity:?} selected"
-            ))
-        })?;
+    for (index, (role, parameter)) in serialized.iter().enumerate() {
+        let stable_read = match resolved.get(index) {
+            Some(identity) => parameter_role(*role, identity).ok_or_else(|| {
+                mismatch(format!(
+                    "parameter {index} is a {role:?} parameter serialized and {identity:?} selected"
+                ))
+            })?,
+            // These trailing value slots have the provider's generated identity.
+            None => true,
+        };
         let index = u32::try_from(index + first_parameter).expect("a parameter list fits u32");
         if values
             .insert(
@@ -1120,7 +1156,7 @@ fn cross_check(
         }
         let selected_index = index - usize::from(receiver_index.is_some_and(|slot| index > slot));
         let chosen = &selected.params()[selected_index];
-        if ty != chosen {
+        if selected.compiled_parameters().is_none() && ty != chosen {
             return Err(mismatch(format!(
                 "parameter {index} is {ty:?} serialized and {chosen:?} selected"
             )));

@@ -832,7 +832,8 @@ pub(super) fn resolved_local_variable(
     function_name: &str,
 ) -> Option<String> {
     match identity {
-        krusty::fir::ResolvedParameterIdentity::Source(name) => Some(name.to_string()),
+        krusty::fir::ResolvedParameterIdentity::Source(name)
+        | krusty::fir::ResolvedParameterIdentity::ProducerValue(name) => Some(name.to_string()),
         krusty::fir::ResolvedParameterIdentity::Unnamed { .. } => None,
         krusty::fir::ResolvedParameterIdentity::InterfaceDelegationValue { ordinal } => {
             Some(format!("p{ordinal}"))

@@ -1,5 +1,6 @@
 //! Materialized dependency storage and its private initialization frame in this closed unit.
 
+use super::super::member_override_abi::MemberSignature;
 use super::*;
 use crate::fx_hash::HashSet;
 use crate::ir::{IrClass, IrCtorArg, IrCtorParameterProvenance, IrExpr, IrField};
@@ -1173,25 +1174,38 @@ impl<'u, 's> Linker<'u, 's> {
     ) -> Result<(), KlibBodyDeclineReason> {
         // The implementation's own method when this unit declared it, and otherwise the
         // declaration the earlier unit exported (`realized`), which the edge names by callable.
-        let (method, name, params, result) = match realized {
+        let (method, name, params, result, parameter_identities) = match realized {
             None => {
                 let Some(method) = self.declared_member(body) else {
                     return Ok(());
                 };
                 let function = &ir.functions[method as usize];
+                let identities = match self.sources.callees.get(body) {
+                    Some(KlibCalleeFact::Selected(callables))
+                        if callables[0].compiled_parameters().is_some() =>
+                    {
+                        MemberSignature::selected(callables[0], self.sources.bodies)?.identities
+                    }
+                    _ => Vec::new(),
+                };
                 (
                     Some(method),
                     function.name.clone(),
                     function.params.clone(),
                     function.ret,
+                    identities,
                 )
             }
-            Some(selected) => (
-                None,
-                selected.name().to_owned(),
-                selected.params().to_vec(),
-                selected.ret(),
-            ),
+            Some(selected) => {
+                let signature = MemberSignature::selected(selected, self.sources.bodies)?;
+                (
+                    None,
+                    selected.name().to_owned(),
+                    signature.params,
+                    signature.ret,
+                    signature.identities,
+                )
+            }
         };
         for declared in implemented {
             let Some(KlibCalleeFact::Selected(callables)) = self.sources.callees.get(declared)
@@ -1231,6 +1245,12 @@ impl<'u, 's> Linker<'u, 's> {
                 .reference_target(body)
                 .unwrap_or(target);
             let overridden = crate::fir::ResolvedFunctionOverrideTarget::External(target);
+            let signature = MemberSignature::selected(overridden_declaration, self.sources.bodies)?;
+            let (applied_parameters, applied_result) = self.applied_override_signature(
+                ir.declared_class_self_type(owner),
+                overridden_declaration,
+                &signature,
+            )?;
             let records = ir.function_overrides.entry(owner).or_default();
             if records.iter().any(|edge| edge.overridden == overridden) {
                 continue;
@@ -1247,15 +1267,13 @@ impl<'u, 's> Linker<'u, 's> {
                 collection_barrier: None,
                 overridden_is_interface: true,
                 name: name.clone(),
-                declared_parameters: overridden_declaration.params().to_vec(),
-                declared_result: overridden_declaration.ret(),
-                applied_parameters: overridden_declaration.params().to_vec(),
-                applied_result: overridden_declaration.ret(),
+                declared_parameters: signature.params,
+                declared_result: signature.ret,
+                applied_parameters,
+                applied_result,
                 implementation_parameters: params.clone(),
-                implementation_parameter_identities: Vec::new(),
-                overridden_parameter_identities: overridden_declaration
-                    .parameter_identities()
-                    .to_vec(),
+                implementation_parameter_identities: parameter_identities.clone(),
+                overridden_parameter_identities: signature.identities,
                 implementation_result: result,
                 suspend: false,
                 has_kotlin_superclass_override: false,
@@ -1263,6 +1281,32 @@ impl<'u, 's> Linker<'u, 's> {
             });
         }
         Ok(())
+    }
+
+    fn applied_override_signature(
+        &self,
+        receiver: Option<Ty>,
+        declaration: KlibBodyCallable<'_>,
+        signature: &MemberSignature,
+    ) -> Result<(Vec<Ty>, Ty), KlibBodyDeclineReason> {
+        let Some(class) = declaration.class_contract().filter(|class| {
+            declaration.compiled_parameters().is_some() && !class.parameters.formals.is_empty()
+        }) else {
+            return Ok((signature.params.clone(), signature.ret));
+        };
+        let applied = receiver
+            .and_then(|receiver| self.applied_supertype(receiver, class.classifier))
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "the compiled override has no applied declaring supertype".to_owned(),
+                )
+            })?;
+        super::super::same_library_class::substitute_applied_signature(
+            &signature.params,
+            signature.ret,
+            &class.parameters.formals,
+            applied.type_args(),
+        )
     }
 
     /// Declare `function`, a member dispatch on an instance of the materialized class `member`
@@ -1345,6 +1389,7 @@ impl<'u, 's> Linker<'u, 's> {
             ));
         }
         let class = member.class;
+        let receiver = member.contract.self_type();
         let realized_earlier = self.realized_classes.contains(&member.contract.classifier);
         let declared = if function.body.is_some() {
             self.queue(
@@ -1392,35 +1437,44 @@ impl<'u, 's> Linker<'u, 's> {
             ir.functions[declared as usize].params.clone(),
             ir.functions[declared as usize].ret,
         );
-        let records = ir
-            .function_overrides
-            .entry(implementation_owner)
-            .or_default();
+        let implementation_signature = MemberSignature::selected(selected, self.sources.bodies)?;
         for (declaration, target, owner, interface) in edges {
-            records.push(crate::ir::IrFunctionOverride {
-                implementation: crate::fir::ResolvedFunctionOverrideTarget::External(
-                    implementation,
-                ),
-                implementation_function: Some(declared),
-                implementation_owner,
-                overridden: crate::fir::ResolvedFunctionOverrideTarget::External(target),
-                overridden_owner: owner,
-                overridden_semantic_role: declaration.semantic_role(),
-                collection_barrier: None,
-                overridden_is_interface: interface,
-                name: function.name.clone(),
-                declared_parameters: declaration.params().to_vec(),
-                declared_result: declaration.ret(),
-                applied_parameters: declaration.params().to_vec(),
-                applied_result: declaration.ret(),
-                implementation_parameters: params.clone(),
-                implementation_parameter_identities: selected.parameter_identities().to_vec(),
-                overridden_parameter_identities: declaration.parameter_identities().to_vec(),
-                implementation_result: result,
-                suspend: false,
-                has_kotlin_superclass_override: false,
-                depth: 0,
-            });
+            let declaration_signature =
+                MemberSignature::selected(declaration, self.sources.bodies)?;
+            let (applied_parameters, applied_result) = self.applied_override_signature(
+                Some(receiver),
+                declaration,
+                &declaration_signature,
+            )?;
+            ir.function_overrides
+                .entry(implementation_owner)
+                .or_default()
+                .push(crate::ir::IrFunctionOverride {
+                    implementation: crate::fir::ResolvedFunctionOverrideTarget::External(
+                        implementation,
+                    ),
+                    implementation_function: Some(declared),
+                    implementation_owner,
+                    overridden: crate::fir::ResolvedFunctionOverrideTarget::External(target),
+                    overridden_owner: owner,
+                    overridden_semantic_role: declaration.semantic_role(),
+                    collection_barrier: None,
+                    overridden_is_interface: interface,
+                    name: function.name.clone(),
+                    declared_parameters: declaration_signature.params,
+                    declared_result: declaration_signature.ret,
+                    applied_parameters,
+                    applied_result,
+                    implementation_parameters: params.clone(),
+                    implementation_parameter_identities: implementation_signature
+                        .identities
+                        .clone(),
+                    overridden_parameter_identities: declaration_signature.identities,
+                    implementation_result: result,
+                    suspend: false,
+                    has_kotlin_superclass_override: false,
+                    depth: 0,
+                });
         }
         if realized_earlier {
             // An earlier unit published this member; this unit's copy only completes the class's
