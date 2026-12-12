@@ -463,8 +463,17 @@ impl BodyFirChecker<'_> {
                 .map_err(|error| {
                     self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                 })?;
-            let target = if let Some(declaration) =
-                constructor.stable_declaration.or(indexed_constructor)
+            let target = if let Some(declaration) = constructor
+                .stable_declaration
+                .or_else(|| {
+                    super::redeclared_members::redeclared_constructor_declaration(
+                        self.index,
+                        self.source.raw(),
+                        constructor_owner,
+                        constructor.constructor_declaration_params(),
+                    )
+                })
+                .or(indexed_constructor)
             {
                 let callable = self
                     .index
