@@ -642,6 +642,20 @@ impl Options {
 
     /// Resolve the requested compiler plugins ([`krusty::plugins::command_line::resolve`]).
     pub fn resolve_plugins(&self, classpath: &[PathBuf]) -> PluginResolution {
+        self.resolve_plugins_with(classpath, false)
+    }
+
+    /// Resolve the requested compiler plugins with krusty's out-of-process module-IR plugin host
+    /// enabled ([`krusty::plugins::command_line::resolve_with_module_ir_host`]).
+    pub fn resolve_plugins_with_module_ir_host(&self, classpath: &[PathBuf]) -> PluginResolution {
+        self.resolve_plugins_with(classpath, true)
+    }
+
+    fn resolve_plugins_with(
+        &self,
+        classpath: &[PathBuf],
+        module_ir_host: bool,
+    ) -> PluginResolution {
         let classpath = classpath
             .iter()
             .map(|entry| entry.display().to_string())
@@ -651,12 +665,21 @@ impl Options {
             .map(ToString::to_string)
             .collect::<Vec<_>>();
         let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
-        krusty::plugins::command_line::resolve(
-            &self.plugins,
-            &classpath,
-            &self.module_name,
-            &reproduced_releases,
-        )
+        if module_ir_host {
+            krusty::plugins::command_line::resolve_with_module_ir_host(
+                &self.plugins,
+                &classpath,
+                &self.module_name,
+                &reproduced_releases,
+            )
+        } else {
+            krusty::plugins::command_line::resolve(
+                &self.plugins,
+                &classpath,
+                &self.module_name,
+                &reproduced_releases,
+            )
+        }
     }
 }
 
@@ -935,8 +958,8 @@ Common options (kotlinc-compatible):
   -Xlambdas=indy|class  emit lambdas through LambdaMetafactory, or as kotlin.jvm.internal.Lambda
                         classes
   -Xsam-conversions=indy|class emit SAM conversions through LambdaMetafactory or as classes
-  -Xplugin=<jar>,<jar>  compiler plugins; kotlinx.serialization runs as krusty's native pass,
-                        any other plugin is an error (krusty cannot run FIR/IR plugin jars)
+  -Xplugin=<jar>,<jar>  compiler plugins; built-in plugins run natively and unknown IR
+                        plugins run via the JVM plugin host
   -P plugin:<id>:<key>=<value>
                         pass an option to a plugin
   -Xkotlin-reference-version=<v>
@@ -2829,5 +2852,70 @@ mod tests {
     #[test]
     fn default_module_name_is_main() {
         assert_eq!(parse_args(&["f.kt"]).module_name, "main");
+    }
+
+    #[test]
+    fn module_ir_host_resolution_forwards_unknown_jars_and_validates_errors() {
+        let dir = scratch("hosted_plugin_cli");
+        let jar = jar_declaring(
+            &dir,
+            "widget-plugin.jar",
+            REGISTRAR_SERVICE,
+            &["org.example.widget.WidgetRegistrar"],
+        );
+        let resolution = parse_args(&[
+            &format!("-Xplugin={jar}"),
+            "-P",
+            "plugin:org.example.widget:mode=strict",
+            "f.kt",
+        ])
+        .resolve_plugins_with_module_ir_host(&[]);
+        assert!(resolution.errors.is_empty(), "{:?}", resolution.errors);
+        assert_eq!(resolution.hosted_jars.len(), 1);
+        assert_eq!(resolution.hosted_jars[0].jar, jar);
+        assert_eq!(
+            resolution.hosted_jars[0].registrars,
+            vec!["org.example.widget.WidgetRegistrar"]
+        );
+        assert_eq!(
+            resolution.hosted_options,
+            vec!["plugin:org.example.widget:mode=strict"]
+        );
+        assert_eq!(
+            resolution.notes,
+            vec![PluginDiagnostic::HostedModuleIr { jar }.message()]
+        );
+
+        let junk = dir.join("not-a-jar.jar");
+        std::fs::write(&junk, b"junk").unwrap();
+        let junk_str = junk.display().to_string();
+        let junk_res = parse_args(&[&format!("-Xplugin={junk_str}"), "f.kt"])
+            .resolve_plugins_with_module_ir_host(&[]);
+        assert!(junk_res.hosted_jars.is_empty());
+        assert_eq!(
+            junk_res.errors,
+            vec![PluginDiagnostic::Unsupported { plugin: junk_str }.message()]
+        );
+
+        let ksp = builtin_plugin_jar(&dir, "ksp.jar", krusty::plugins::cli::KSP_PLUGIN_ID);
+        let ksp_res = parse_args(&[&format!("-Xplugin={ksp}"), "f.kt"])
+            .resolve_plugins_with_module_ir_host(&[]);
+        assert_eq!(
+            ksp_res.errors,
+            vec![PluginDiagnostic::HostUnavailable {
+                plugin_id: krusty::plugins::cli::KSP_PLUGIN_ID.to_string(),
+            }
+            .message()]
+        );
+
+        let orphan_opt = parse_args(&["-P", "plugin:org.example.widget:mode=strict", "f.kt"])
+            .resolve_plugins_with_module_ir_host(&[]);
+        assert_eq!(
+            orphan_opt.errors,
+            vec![PluginDiagnostic::Unsupported {
+                plugin: "plugin id 'org.example.widget'".to_string(),
+            }
+            .message()]
+        );
     }
 }

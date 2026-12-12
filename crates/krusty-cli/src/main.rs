@@ -341,7 +341,7 @@ fn refusals(opts: &cli::Options) -> Result<Vec<String>, String> {
     if let Some(report) = invalid {
         return Err(report);
     }
-    let plugins = opts.resolve_plugins(&[]);
+    let plugins = opts.resolve_plugins_with_module_ir_host(&[]);
     Ok(opts
         .refusals
         .iter()
@@ -862,7 +862,7 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
         .compilation_inputs()
         .map_err(|error| format!("krusty: {error}\n"))?;
     let effective_classpath = inputs.effective_classpath().to_vec();
-    let plugins = opts.resolve_plugins(&effective_classpath);
+    let plugins = opts.resolve_plugins_with_module_ir_host(&effective_classpath);
     for note in &plugins.notes {
         stderr(format_args!("info: {note}\n"));
     }
@@ -878,6 +878,50 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
             .collect::<String>()
             .into());
     }
+    let hosted_plugins = plugins.hosted_jars;
+    let hosted_options = plugins.hosted_options;
+    let mut started_host = if hosted_plugins.is_empty() {
+        None
+    } else {
+        if !opts.sources.iter().all(|path| path.ends_with(".kt")) {
+            return Err(CompileError {
+                report: "error: hosted compiler plugins are only supported on Kotlin-only compilations\n"
+                    .to_string(),
+                plugin_refusal: true,
+            });
+        }
+        struct PrintedWriter<'a, 'b>(Printed<'a>, std::marker::PhantomData<&'b ()>);
+        impl std::io::Write for PrintedWriter<'_, '_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let text = String::from_utf8_lossy(buf);
+                (self.0)(format_args!("{text}"));
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writer = PrintedWriter(stderr, std::marker::PhantomData);
+        let started = krusty_cli::plugin_host::start_hosted_plugins(
+            version,
+            &hosted_plugins,
+            &hosted_options,
+            &mut writer,
+        )
+        .map_err(|failure| match failure {
+            krusty_cli::plugin_host::HostedPluginFailure::Refusal(message) => CompileError {
+                report: format!("error: {message}\n"),
+                plugin_refusal: true,
+            },
+            krusty_cli::plugin_host::HostedPluginFailure::CompilationError(message) => {
+                CompileError {
+                    report: format!("error: {message}\n"),
+                    plugin_refusal: false,
+                }
+            }
+        })?;
+        Some(started)
+    };
     let source_friend_paths = opts
         .sources
         .iter()
@@ -953,15 +997,53 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
     // module; nothing reaches `-d` unless the compilation succeeds.
     let mut output = StagedOutput::new(&opts.dest);
     let mut emitted = 0;
-    krusty::compiler::emit_analyzed_to(analysis, &stems, &backend, &mut diags, &mut |(
-        rel,
-        bytes,
-    )| {
-        if rel.ends_with(".class") {
-            emitted += 1;
+    if let Some(started) = started_host.as_mut() {
+        if !diags.has_errors() {
+            started
+                .open_session(opts, &inputs)
+                .map_err(|failure| match failure {
+                    krusty_cli::plugin_host::HostedPluginFailure::Refusal(message) => {
+                        CompileError {
+                            report: format!("error: {message}\n"),
+                            plugin_refusal: true,
+                        }
+                    }
+                    krusty_cli::plugin_host::HostedPluginFailure::CompilationError(message) => {
+                        CompileError {
+                            report: format!("error: {message}\n"),
+                            plugin_refusal: false,
+                        }
+                    }
+                })?;
+            krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin(
+                analysis,
+                &stems,
+                &opts.sources,
+                &backend,
+                &mut started.host,
+                &mut diags,
+                &mut |_, (rel, bytes)| {
+                    if rel.ends_with(".class") {
+                        emitted += 1;
+                    }
+                    output.write(&rel, &bytes);
+                },
+            );
         }
-        output.write(&rel, &bytes);
-    });
+    } else {
+        krusty::compiler::emit_analyzed_to(
+            analysis,
+            &stems,
+            &backend,
+            &mut diags,
+            &mut |(rel, bytes)| {
+                if rel.ends_with(".class") {
+                    emitted += 1;
+                }
+                output.write(&rel, &bytes);
+            },
+        );
+    }
 
     // Render each diagnostic against ITS OWN source file (by `Diagnostic::file`), once — not the
     // whole list against every file, which mis-attributed multi-file errors to the wrong source.

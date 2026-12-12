@@ -431,6 +431,35 @@ fn registrars_share_one_storage_and_each_reports_what_it_added() {
 }
 
 #[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn load_registrars_filters_to_requested_registrars_and_refuses_missing_names() {
+    let (runtime, env) = runtime();
+    let jar = fixture_jar("filtered", &["fixture.First", "fixture.Second"]);
+    let (_marker, option) = marker("filtered");
+    let mut host = start(&runtime, &env);
+    assert_eq!(
+        host.load_registrars(
+            std::slice::from_ref(&jar),
+            &["fixture.Second".into()],
+            std::slice::from_ref(&option),
+        )
+        .unwrap(),
+        [fixture_plugin("fixture.Second", "fixture.second", 1)]
+    );
+    let err = host
+        .load_registrars(&[jar], &["fixture.Missing".into()], &[option])
+        .unwrap_err();
+    assert_eq!(
+        err,
+        HostError::Plugin {
+            message:
+                "the plugin classpath does not declare the requested registrar(s): fixture.Missing"
+                    .into()
+        }
+    );
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn unloading_disposes_the_registrars_resources_and_closes_the_jars() {
