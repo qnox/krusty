@@ -24,7 +24,7 @@ pub(super) mod any_members;
 pub(super) mod array_storage;
 mod arrays;
 mod binary_operations;
-use binary_operations::{Opcode, opcode};
+use binary_operations::{opcode, Opcode};
 mod boxing;
 mod callable_reference_identity;
 mod char_array_text;
@@ -94,9 +94,9 @@ pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerInt
         )
 }
 
-use krusty::backend::class_tables::AnyMember;
 use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::ModuleSlotPlan;
+use krusty::backend::class_tables::AnyMember;
 use krusty::backend::{CheckedBackendCallables, DependencyExportSignatures};
 use krusty::ir::{Callee, ClassId, FunId, IrBinOp, IrConst, IrExpr, IrFile, IrIntrinsic, IrTypeOp};
 use krusty::types::{EqualityMode, Ty, TyKind, TypeName};

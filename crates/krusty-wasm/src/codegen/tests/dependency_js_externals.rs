@@ -1,4 +1,4 @@
-use super::{Entry, WasmBackend, WasmTarget, compile_program_with_provider};
+use super::{compile_program_with_provider, Entry, WasmBackend, WasmTarget};
 use krusty::compiler::Backend;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 

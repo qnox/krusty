@@ -704,7 +704,8 @@ fn validate_selected_function_modifiers(
         use crate::metadata::function_flags;
         let flags = function.base.flags;
         let metadata_external = modifiers.is_external || inherits_external_status;
-        let serialized_external = flags & function_flags::IS_EXTERNAL != 0 || inherits_external_status;
+        let serialized_external =
+            flags & function_flags::IS_EXTERNAL != 0 || inherits_external_status;
         if modifiers.is_inline != (flags & function_flags::IS_INLINE != 0)
             || modifiers.is_suspend != (flags & function_flags::IS_SUSPEND != 0)
             || metadata_external != serialized_external
