@@ -1595,3 +1595,68 @@ fun box(): String {
         "expected immediately-invoked lambdas not to shift later ordinals to `box$lambda$6`:\n{text}"
     );
 }
+
+#[test]
+fn annotation_impl_tostring_chunks_stringbuilder_at_23_parts() {
+    let source = r#"
+annotation class SmallAnn(val a: Int, val b: String)
+
+annotation class LargeAnn(
+    val m1: Int,
+    val m2: Int,
+    val m3: Int,
+    val m4: Int,
+    val m5: Int,
+    val m6: Int,
+    val m7: Int,
+    val m8: Int,
+    val m9: Int,
+    val m10: Int,
+    val m11: Int,
+)
+
+fun makeSmall() = SmallAnn(1, "x").toString()
+fun makeLarge() = LargeAnn(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11).toString()
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("annotation_tostring_chunks", source) else {
+        return;
+    };
+    let small = common::javap(&[
+        "-c",
+        "-p",
+        "-v",
+        &dir.join("BKt$annotationImpl$SmallAnn$0.class")
+            .to_string_lossy(),
+    ])
+    .expect("pooled JavaRunner unavailable");
+    let large = common::javap(&[
+        "-c",
+        "-p",
+        "-v",
+        &dir.join("BKt$annotationImpl$LargeAnn$0.class")
+            .to_string_lossy(),
+    ])
+    .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let small_ts = &small[small.find(" toString()").expect("SmallAnn toString")..];
+    assert!(
+        small_ts.contains("locals=1, args_size=1"),
+        "expected SmallAnn (5 parts) not to spill StringBuilder:\n{small_ts}"
+    );
+    assert!(
+        !small_ts.contains("astore_1"),
+        "expected SmallAnn (5 parts) not to emit astore_1:\n{small_ts}"
+    );
+
+    let large_ts = &large[large.find(" toString()").expect("LargeAnn toString")..];
+    assert!(
+        large_ts.contains("locals=2, args_size=1"),
+        "expected LargeAnn (23 parts) to spill StringBuilder in slot 1:\n{large_ts}"
+    );
+    assert!(
+        large_ts.contains("astore_1") && large_ts.contains("aload_1") && large_ts.contains("pop"),
+        "expected LargeAnn (23 parts) to chunk appends with astore_1/aload_1/pop:\n{large_ts}"
+    );
+}
