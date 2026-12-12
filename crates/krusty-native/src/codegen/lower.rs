@@ -60,6 +60,7 @@ mod references;
 mod reified_templates;
 mod representation;
 mod scope;
+mod shared_data;
 mod statics;
 mod strings;
 mod struct_members;
@@ -136,7 +137,14 @@ fn isa_for(
         .map_err(|error| format!("target triple `{}` ({error})", target.triple()))?;
     let mut flags = settings::builder();
     for (name, value) in [
-        ("is_pic", "false"),
+        (
+            "is_pic",
+            if target.os == crate::Os::MacOs {
+                "true"
+            } else {
+                "false"
+            },
+        ),
         ("opt_level", "none"),
         ("enable_verifier", if verify { "true" } else { "false" }),
         ("use_colocated_libcalls", "false"),
@@ -457,16 +465,8 @@ pub fn lower_file(
     let comdat_objects = std::mem::take(&mut lowering.comdat_objects);
     let mut product = module.finish();
     for data in comdat_objects {
-        use cranelift_object::object::write::{Comdat, SymbolSection};
         let symbol = product.data_symbol(data);
-        let SymbolSection::Section(section) = product.object.symbol(symbol).section else {
-            return Err("a program-wide static object without its own section".into());
-        };
-        product.object.add_comdat(Comdat {
-            kind: cranelift_object::object::ComdatKind::Any,
-            symbol,
-            sections: vec![section],
-        });
+        shared_data::add_shared_data_comdat(&mut product.object, symbol)?;
     }
     let object = product
         .emit()

@@ -25,6 +25,8 @@ impl Os {
     pub fn host() -> Option<Self> {
         match std::env::consts::OS {
             "linux" => Some(Self::Linux),
+            "windows" => Some(Self::Windows),
+            "macos" => Some(Self::MacOs),
             _ => None,
         }
     }
@@ -57,7 +59,8 @@ impl NativeTarget {
     /// The host, when krusty targets it. `None` is not a failure — it means this machine is not
     /// itself a supported target, which does not stop it from building for ones that are.
     pub fn host() -> Option<Self> {
-        Some(Self::new(Arch::host()?, Os::host()?))
+        let target = Self::new(Arch::host()?, Os::host()?);
+        Self::ALL.contains(&target).then_some(target)
     }
 
     /// The triple passed to the C compiler. The `gnu` component names the ABI, not a libc: the
@@ -69,11 +72,12 @@ impl NativeTarget {
     /// The dynamic loader a program that imports from shared libraries names as its interpreter:
     /// the GNU C library's, at the path the psABI supplement of each architecture fixes for it.
     /// A program that imports nothing is static and names none.
-    pub fn dynamic_loader(self) -> &'static str {
+    pub fn dynamic_loader(self) -> Option<&'static str> {
         match (self.os, self.arch) {
-            (Os::Linux, Arch::X86_64) => "/lib64/ld-linux-x86-64.so.2",
-            (Os::Linux, Arch::Aarch64) => "/lib/ld-linux-aarch64.so.1",
-            (Os::Linux, Arch::Riscv64) => "/lib/ld-linux-riscv64-lp64d.so.1",
+            (Os::Linux, Arch::X86_64) => Some("/lib64/ld-linux-x86-64.so.2"),
+            (Os::Linux, Arch::Aarch64) => Some("/lib/ld-linux-aarch64.so.1"),
+            (Os::Linux, Arch::Riscv64) => Some("/lib/ld-linux-riscv64-lp64d.so.1"),
+            (Os::Windows | Os::MacOs, _) => None,
         }
     }
 
@@ -104,6 +108,12 @@ impl NativeTarget {
                 "thread_db",
                 "util",
             ],
+            // libSystem is the one library behind the C library, math, threads, `dl` and
+            // `resolv` names: Kotlin/Native's macOS `posix.def` asks for `-ldl -lresolv`.
+            Os::MacOs => &["System", "c", "dl", "m", "pthread", "resolv"],
+            // The runtime stands in for no Windows library: `ws2_32`, which Kotlin/Native's
+            // `posix.def` names, is a separate DLL.
+            Os::Windows => &[],
         }
     }
 
@@ -113,7 +123,9 @@ impl NativeTarget {
         match (self.os, self.arch) {
             (Os::Linux, Arch::X86_64) => Some("linux_x64"),
             (Os::Linux, Arch::Aarch64) => Some("linux_arm64"),
-            (Os::Linux, Arch::Riscv64) => None,
+            (Os::Windows, Arch::X86_64) => Some("mingw_x64"),
+            (Os::MacOs, Arch::Aarch64) => Some("macos_arm64"),
+            _ => None,
         }
     }
 
@@ -177,7 +189,7 @@ mod tests {
         assert_eq!(
             error,
             "unknown native target `linux-s390x`; supported: linux-x86_64, linux-aarch64, \
-             linux-riscv64"
+             linux-riscv64, windows-x86_64, macos-aarch64"
         );
     }
 

@@ -271,12 +271,16 @@ fn native_program(
 ) -> Result<Result<Vec<u8>, String>, String> {
     let root = super::super::reference_recording_support::kotlin_native_root()
         .ok_or("no exact Native distribution")?;
+    let target = super::native_target()?;
+    let output = work.join("program");
+    let mut options = krusty_native::NativeCompileOptions::new(Vec::new(), target);
+    options.output = Some(output.clone());
     let mut arguments: Vec<OsString> = vec![
         // ExtTestCaseGroupProvider supplies these opt-ins to every Native compilation.
         "-opt-in=kotlin.native.internal.InternalForKotlinNative".into(),
         "-opt-in=kotlin.native.internal.InternalForKotlinNativeTests".into(),
         "-target".into(),
-        super::native_target()?
+        target
             .konan_name()
             .ok_or("unsupported Konan target")?
             .into(),
@@ -284,7 +288,7 @@ fn native_program(
     arguments
         .extend(super::super::reference_recording_support::kotlin_native_program_arguments(&root));
     arguments.extend(["-produce", "program", "-output"].map(OsString::from));
-    arguments.push(work.join("program").into());
+    arguments.push(output.into());
     for library in libraries {
         arguments.push("-library".into());
         arguments.push(library.into());
@@ -303,7 +307,7 @@ fn native_program(
         return compiler_rejection(compile.status, "Native program", &compile.stderr).map(Err);
     }
     let run = super::super::reference_recording_support::run_program_bounded(Command::new(
-        work.join("program.kexe"),
+        options.output_path(),
     ));
     if !run.status.success() {
         return Err(format!(

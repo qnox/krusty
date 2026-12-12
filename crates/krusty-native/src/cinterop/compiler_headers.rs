@@ -27,6 +27,8 @@ fn predefined_macros(target: NativeTarget) -> &'static str {
         (Os::Linux, Arch::X86_64) => include_str!("predefined/x86_64-unknown-linux-gnu.h"),
         (Os::Linux, Arch::Aarch64) => include_str!("predefined/aarch64-unknown-linux-gnu.h"),
         (Os::Linux, Arch::Riscv64) => include_str!("predefined/riscv64-unknown-linux-gnu.h"),
+        (Os::Windows, _) => include_str!("predefined/x86_64-pc-windows-msvc.h"),
+        (Os::MacOs, _) => include_str!("predefined/aarch64-apple-darwin.h"),
     }
 }
 
@@ -70,6 +72,15 @@ mod tests {
         assert_eq!(
             expand(NativeTarget::new(Arch::Aarch64, Os::Linux), source),
             "8 8 1 __x86_64__ 1"
+        );
+        let source = "__SIZEOF_LONG__ __SIZEOF_POINTER__ _WIN64 __APPLE__";
+        assert_eq!(
+            expand(NativeTarget::new(Arch::X86_64, Os::Windows), source),
+            "4 8 1 __APPLE__"
+        );
+        assert_eq!(
+            expand(NativeTarget::new(Arch::Aarch64, Os::MacOs), source),
+            "8 8 _WIN64 1"
         );
     }
 

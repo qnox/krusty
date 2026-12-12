@@ -98,34 +98,54 @@ impl InterfaceTables {
         address: impl Fn(&Target) -> Result<u64, ProgramLinkError>,
         file_offset: impl Fn(u64) -> Option<u64>,
     ) -> Result<(), ProgramLinkError> {
+        self.write_pointers(at, address, |site, value, descriptor| {
+            let start = if descriptor {
+                file_offset(site)
+            } else {
+                Some(offset + (site - at))
+            }
+            .and_then(|offset| usize::try_from(offset).ok())
+            .ok_or_else(missing_table_bytes)?;
+            let field = image
+                .get_mut(start..)
+                .and_then(|bytes| bytes.first_chunk_mut::<8>())
+                .ok_or_else(missing_table_bytes)?;
+            if descriptor && *field != [0; 8] {
+                return Err(ProgramLinkError::Unsupported(
+                    "a type's interface table field is already filled".into(),
+                ));
+            }
+            *field = value.to_le_bytes();
+            Ok(())
+        })
+    }
+
+    /// Initialize table words and descriptor pointers. Position-independent image writers can
+    /// record a loader fixup for every nonzero pointer delivered by the callback.
+    pub(super) fn write_pointers(
+        &self,
+        at: u64,
+        address: impl Fn(&Target) -> Result<u64, ProgramLinkError>,
+        mut write: impl FnMut(u64, u64, bool) -> Result<(), ProgramLinkError>,
+    ) -> Result<(), ProgramLinkError> {
         for table in &self.tables {
+            let table_at = at + table.offset;
             for (index, entry) in table.entries.iter().enumerate() {
                 let value = match entry {
                     Some(function) => address(function)?,
                     None => 0,
                 };
-                let start = (offset + table.offset) as usize + index * 8;
-                image[start..start + 8].copy_from_slice(&value.to_le_bytes());
+                write(table_at + index as u64 * 8, value, false)?;
             }
             let field = address(&table.ty)? + u64::from(ITABLE_OFFSET);
-            let start = file_offset(field)
-                .and_then(|start| usize::try_from(start).ok())
-                .filter(|start| start + 8 <= image.len())
-                .ok_or_else(|| {
-                    ProgramLinkError::Unsupported(
-                        "a type with an interface table has no bytes in the image".into(),
-                    )
-                })?;
-            if image[start..start + 8] != [0; 8] {
-                return Err(ProgramLinkError::Unsupported(
-                    "a type's interface table field is already filled".into(),
-                ));
-            }
-            let table_at = at + table.offset;
-            image[start..start + 8].copy_from_slice(&table_at.to_le_bytes());
+            write(field, table_at, true)?;
         }
         Ok(())
     }
+}
+
+fn missing_table_bytes() -> ProgramLinkError {
+    ProgramLinkError::Unsupported("a type with an interface table has no bytes in the image".into())
 }
 
 #[cfg(test)]
