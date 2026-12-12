@@ -277,6 +277,48 @@ impl Checker<'_> {
             })
     }
 
+    /// Whether a function value of type `actual` is rejected where `expected` is required at a
+    /// `context` boundary: its parameters (contravariant) or result (covariant) do not fit, or it
+    /// reaches `expected` only through a conversion that boundary does not admit. `(Int) -> Int?`
+    /// is not a `(String) -> String?`. A type that still names an unsolved variable, a type
+    /// parameter, or an error is decided where it is solved, and a call argument is related where
+    /// the call is resolved, against the formals it solves.
+    pub(super) fn function_value_is_rejected(
+        &self,
+        context: &str,
+        expected: Ty,
+        actual: Ty,
+        expected_sig: &FnSig,
+        actual_sig: &FnSig,
+    ) -> bool {
+        let settled = |ty: Ty| {
+            !ty.mentions_ty_param()
+                && !ty.mentions_type_variable()
+                && !ty.mentions_pending()
+                && !ty.mentions_error()
+        };
+        // A result is coerced to `Unit` where `Unit` is expected: the operand's own result is then
+        // no part of the relation (`function_value_needs_conversion` decides where that coercion
+        // is not allowed).
+        // A function type returning `Nothing` is how the type of a body that already reported its
+        // own `return` error is recorded; its result is not compared a second time.
+        let related = if matches!(expected_sig.ret, Ty::Unit | Ty::Nothing) {
+            actual_sig.with_components(actual_sig.params.to_vec(), expected_sig.ret)
+        } else {
+            actual
+        };
+        let mismatched = !is_call_argument_context(context)
+            && settled(expected)
+            && settled(actual)
+            && !crate::assignable::is_assignable(
+                &crate::assignable::TyCtx::new(),
+                self,
+                related,
+                expected,
+            );
+        mismatched || self.function_value_needs_conversion(context, expected_sig, actual_sig)
+    }
+
     /// Whether a function value of shape `actual` reaches `expected` at a `context` boundary only
     /// through a function-value conversion, which only a call argument admits: a regular value
     /// where a `suspend` function is expected (or the reverse, which never converts), or a value
@@ -287,7 +329,7 @@ impl Checker<'_> {
         expected: &FnSig,
         actual: &FnSig,
     ) -> bool {
-        if matches!(context, "argument" | "generic argument") {
+        if is_call_argument_context(context) {
             return false;
         }
         let converts_result = expected.ret == Ty::Unit
@@ -297,4 +339,9 @@ impl Checker<'_> {
             && !actual.ret.mentions_pending();
         expected.suspend != actual.suspend || converts_result
     }
+}
+
+/// Whether a value is checked as a call argument, which is related where the call is resolved.
+fn is_call_argument_context(context: &str) -> bool {
+    matches!(context, "argument" | "generic argument")
 }
