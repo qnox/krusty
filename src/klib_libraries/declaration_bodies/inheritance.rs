@@ -482,7 +482,7 @@ impl KlibDeclarationBodies {
         scope: ClassScope,
     ) -> Result<Option<(&KlibIrArena, &KlibIrClass)>, ()> {
         let wanted = KlibIrSignature::Public(signature.clone());
-        self.select_body_class(body_module, scope, |trees| {
+        self.class_in_owner_scope(body_module, scope, |trees| {
             trees
                 .classes_at_path(signature)
                 .filter(|(_, class)| class.base.symbol.signature == wanted)
@@ -571,7 +571,7 @@ impl KlibDeclarationBodies {
         body_module: &str,
         member: &KlibPublicIdSignature,
     ) -> Result<Option<(&KlibIrArena, &KlibIrClass)>, ()> {
-        self.select_body_class(body_module, ClassScope::SerializedReference, |trees| {
+        self.class_in_owner_scope(body_module, ClassScope::SerializedReference, |trees| {
             trees.classes_owning_member(member)
         })
     }
@@ -579,7 +579,7 @@ impl KlibDeclarationBodies {
     /// The Wasm whole-program policy arbitrates copies of the same exact class signature by
     /// program input order. A member identifies the owner's path, so different class signatures
     /// at that path still conflict. Producer-graph queries retain their unique-owner rule.
-    fn select_body_class<'a, I>(
+    fn class_in_owner_scope<'a, I>(
         &'a self,
         body_module: &str,
         scope: ClassScope,
