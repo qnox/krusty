@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use krusty_plugin_api::ir::{
-    BodyIr, CallIr, CallableIdentity, CallableKind, Callee, ClassName, Classifier, Constant,
-    ExpressionIr, ExpressionKind, FileIr, FunctionIr, ModuleIr, ParameterIr, Span, StatementIr,
-    TypeIdentity, ValueId, VariableIr, Visibility,
+    BodyIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, ClassName, Classifier,
+    Constant, ExpressionIr, ExpressionKind, FileIr, FunctionIr, ModuleIr, ParameterIr, Span,
+    StatementIr, TypeIdentity, ValueId, VariableIr, Visibility,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 use krusty_plugin_host::{Host, HostError, HostRuntime, SessionRequest};
 
+#[path = "../../crates/krusty-plugin-host/tests/support/power_assert.rs"]
+mod power_assert_support;
 #[path = "../../crates/krusty-plugin-host/tests/support/mod.rs"]
 mod support;
 use support::{kotlinc, runtime, start};
@@ -37,6 +39,18 @@ const HOLDER: &str = concat!(
 const SAMPLE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/crates/krusty-plugin-host/tests/fixtures/module_ir/Sample.kt"
+);
+const POWER_ASSERT_SOURCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssert.kt"
+);
+const CLASS_AND_OBJECT_SOURCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/module_ir/ClassAndObject.kt"
+);
+const POWER_ASSERT_CLASS_SOURCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertClass.kt"
 );
 
 fn stdlib(runtime: &HostRuntime) -> PathBuf {
@@ -248,6 +262,7 @@ fn sample() -> ModuleIr {
                                 file: 0,
                                 function: 1,
                             },
+                            origin: CallOrigin::None,
                             ty: kotlin("Int", false),
                             type_arguments: Vec::new(),
                             arguments: vec![get(70, 71, 1), get(73, 74, 1)],
@@ -301,6 +316,7 @@ fn sample() -> ModuleIr {
                     156,
                     ExpressionKind::Call(Box::new(CallIr {
                         callee: Callee::External(Box::new(println)),
+                        origin: CallOrigin::None,
                         ty: kotlin("Unit", false),
                         type_arguments: Vec::new(),
                         arguments: vec![get(151, 155, 0)],
@@ -330,6 +346,7 @@ fn sample() -> ModuleIr {
             package: "sample".into(),
             text: std::fs::read_to_string(SAMPLE).unwrap(),
             functions: vec![twice, add, greet],
+            classes: Vec::new(),
         }],
     }
 }
@@ -375,6 +392,7 @@ fn rewritten_sample() -> ModuleIr {
                 span: Span::UNDEFINED,
                 kind: ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(println.clone())),
+                    origin: CallOrigin::None,
                     ty: kotlin("Unit", false),
                     type_arguments: Vec::new(),
                     arguments: vec![Some(name)],
@@ -426,8 +444,8 @@ fn the_host_is_a_module_ir_plugin_that_returns_the_module_its_plugins_leave() {
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn ir_a_plugin_leaves_that_the_plugin_ir_does_not_cover_refuses_the_module() {
     assert_eq!(
-        rewrite_refusal("branch"),
-        "a plugin produced an expression, which krusty's plugin IR does not cover yet: WHEN type=kotlin.Int origin=null"
+        rewrite_refusal("loop"),
+        "a plugin produced an expression, which krusty's plugin IR does not cover yet: WHILE label=null origin=WHILE_LOOP"
     );
 }
 
@@ -476,6 +494,56 @@ fn a_property_getter_call_a_plugin_adds_comes_back_naming_the_property() {
         }))
     );
     assert_eq!(call.arguments.len(), 1);
+}
+
+/// Property accessor calls and `when` branches rewritten by a plugin round-trip back through the
+/// host without losing their structure.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn property_accessor_and_branch_rewrites_round_trip_through_the_host() {
+    let (runtime, _) = runtime();
+    let mut accessor_host = host_with(
+        &runtime,
+        &[rewrite_plugin(&runtime)],
+        &["plugin:fixture.rewrite:mode=accessor".into()],
+    );
+    let returned_accessor = accessor_host
+        .generate(&sample())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let StatementIr::Expression(expr) = &returned_accessor.files[0].functions[0].body.statements[0]
+    else {
+        panic!("expected rewritten property read statement");
+    };
+    let ExpressionKind::Call(call) = &expr.kind else {
+        panic!("expected call expression, got {:?}", expr.kind);
+    };
+    let Callee::External(identity) = &call.callee else {
+        panic!("expected external property callee");
+    };
+    assert_eq!(
+        identity.kind,
+        CallableKind::Property {
+            name: "length".into(),
+        }
+    );
+
+    let mut branch_host = host_with(
+        &runtime,
+        &[rewrite_plugin(&runtime)],
+        &["plugin:fixture.rewrite:mode=branch".into()],
+    );
+    let returned_branch = branch_host
+        .generate(&sample())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let StatementIr::Expression(ret_stmt) =
+        &returned_branch.files[0].functions[0].body.statements[2]
+    else {
+        panic!("expected rewritten return statement");
+    };
+    let ExpressionKind::Return(inner) = &ret_stmt.kind else {
+        panic!("expected return expression");
+    };
+    assert!(matches!(inner.kind, ExpressionKind::When(_)));
 }
 
 /// The plugin IR's function has no modifiers or annotations, so a plugin that adds either is
@@ -845,4 +913,339 @@ fn a_function_with_what_the_plugin_ir_does_not_carry_is_refused_where_it_is_writ
             "{text}"
         );
     }
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn the_host_rewrites_a_module_and_krusty_emits_and_runs_its_bytecode() {
+    let (runtime, _) = runtime();
+    let mut host = host_with(&runtime, &[rewrite_plugin(&runtime)], &[]);
+    let source = "package rewrite_e2e\n\
+                  fun add(x: Int): Int { return x }\n\
+                  fun box(): String {\n\
+                      val v = add(41)\n\
+                      return \"x\".repeat(v)\n\
+                  }\n";
+    let stem = "RewriteRun";
+    let path = temporary("rewrite-run/RewriteRun.kt");
+    let path_str = path.to_string_lossy().into_owned();
+
+    let mut diags = krusty::diag::DiagSink::new();
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(stem)];
+    let stems = [stem.to_string()];
+    let paths = [path_str];
+    let jdk = runtime.java_home.join("lib/modules");
+    let stdlib_path = stdlib(&runtime);
+    let classpath = arc_classpath(&stdlib_path, &jdk);
+    let platform = Box::new(
+        krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone()).expect("the JVM provider"),
+    );
+    let backend = krusty_jvm::JvmBackend::new(classpath);
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        krusty::frontend::PlatformProvider::jvm(platform),
+        &krusty::features::Session::from(
+            krusty::features::LangFeatures::from_source_in_environment(source),
+        ),
+        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+        &mut diags,
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+
+    let mut classes = Vec::new();
+    krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut host,
+        &mut diags,
+        &mut |_, (path, bytes)| {
+            if let Some(internal) = path.strip_suffix(".class") {
+                classes.push((internal.to_string(), bytes));
+            }
+        },
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    assert_eq!(
+        crate::common::run_box(&classes, "rewrite_e2e.RewriteRunKt", &[stdlib_path]).as_deref(),
+        Some("x".repeat(42).as_str())
+    );
+}
+
+fn arc_classpath(stdlib: &Path, jdk: &Path) -> std::sync::Arc<krusty::jvm::classpath::Classpath> {
+    std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
+        stdlib.to_path_buf(),
+        jdk.to_path_buf(),
+    ]))
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_encodes_power_assert_ir_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let expected = kotlinc_dump(&runtime, POWER_ASSERT_SOURCE);
+    let (module, diags) = krusty_ir_at(
+        &runtime,
+        POWER_ASSERT_SOURCE,
+        &[POWER_ASSERT_SOURCE.to_string()],
+        &[],
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let module = module.expect("encoded PowerAssert module IR");
+    let out = temporary("power-assert-host-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    host.generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn the_real_power_assert_plugin_matches_kotlinc_on_jvm_and_wasm() {
+    verify_real_power_assert_on_jvm_and_wasm(
+        POWER_ASSERT_SOURCE,
+        "PowerAssert",
+        "powerassert.PowerAssertKt",
+        &["\nrequire(a == b)\n", "\nmyAssert(a == b)\n"],
+        str::to_string,
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_classes_and_objects_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let expected = kotlinc_dump(&runtime, CLASS_AND_OBJECT_SOURCE);
+    let (module, diags) = krusty_ir_at(
+        &runtime,
+        CLASS_AND_OBJECT_SOURCE,
+        &[CLASS_AND_OBJECT_SOURCE.to_string()],
+        &[],
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let module = module.expect("encoded ClassAndObject module IR");
+    let out = temporary("class-object-host-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    host.generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn the_real_power_assert_plugin_rewrites_class_and_object_members_on_jvm_and_wasm() {
+    verify_real_power_assert_on_jvm_and_wasm(
+        POWER_ASSERT_CLASS_SOURCE,
+        "PowerAssertClass",
+        "powerassert.PowerAssertClassKt",
+        &[
+            "\nmyAssert(helper(a) == b)\n",
+            "\nrequire(this.helper(a) == b)\n",
+        ],
+        normalize_suite_identity,
+    );
+}
+
+fn normalize_suite_identity(output: &str) -> String {
+    assert!(
+        output.contains("Suite@"),
+        "expected object identity toString output in PowerAssert diagram, got: {output:?}"
+    );
+    let mut normalized = String::with_capacity(output.len());
+    let mut rest = output;
+    while let Some(pos) = rest
+        .find("powerassert.Suite@")
+        .or_else(|| rest.find("Suite@"))
+    {
+        let prefix_len = if rest[pos..].starts_with("powerassert.Suite@") {
+            "powerassert.Suite@".len()
+        } else {
+            "Suite@".len()
+        };
+        normalized.push_str(&rest[..pos]);
+        normalized.push_str("<Suite>");
+        let after = &rest[pos + prefix_len..];
+        let hash_len = after
+            .bytes()
+            .take_while(|byte| byte.is_ascii_hexdigit())
+            .count();
+        rest = &after[hash_len..];
+    }
+    normalized.push_str(rest);
+    normalized
+}
+
+fn verify_real_power_assert_on_jvm_and_wasm(
+    source_path: &str,
+    stem: &str,
+    entry_fqn: &str,
+    expected_snippets: &[&str],
+    normalize: fn(&str) -> String,
+) {
+    let (runtime, env) = runtime();
+    let power_assert_jar = PathBuf::from(power_assert_support::power_assert(&env));
+    let options = vec![
+        "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require".to_string(),
+        "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.check".to_string(),
+        "plugin:org.jetbrains.kotlin.powerassert:function=powerassert.myAssert".to_string(),
+    ];
+
+    let kotlinc_classes_dir = temporary(&format!("power-assert-kotlinc-{stem}"));
+    let _ = std::fs::remove_dir_all(&kotlinc_classes_dir);
+    std::fs::create_dir_all(&kotlinc_classes_dir).unwrap();
+    let plugin_flag = format!("-Xplugin={}", power_assert_jar.display());
+    let mut args = vec![OsStr::new(&plugin_flag)];
+    for opt in &options {
+        args.push(OsStr::new("-P"));
+        args.push(OsStr::new(opt));
+    }
+    kotlinc(
+        &runtime,
+        &[stdlib(&runtime)],
+        &kotlinc_classes_dir,
+        &[Path::new(source_path)],
+        &args,
+    );
+    let kotlinc_classes = collect_class_bytes(&kotlinc_classes_dir);
+    let expected = crate::common::run_box(&kotlinc_classes, entry_fqn, &[stdlib(&runtime)])
+        .expect("kotlinc PowerAssert box() result");
+    for snippet in expected_snippets {
+        assert!(
+            expected.contains(snippet),
+            "expected transformed power-assert diagram containing {snippet:?}, got: {expected:?}"
+        );
+    }
+
+    let source_text = std::fs::read_to_string(source_path).unwrap();
+    let stems = vec![stem.to_string()];
+    let paths = vec![source_path.to_string()];
+
+    // Run real power-assert plugin via host on JVM backend.
+    let jvm_stdlib = stdlib(&runtime);
+    let jdk = runtime.java_home.join("lib/modules");
+    let jvm_classpath = arc_classpath(&jvm_stdlib, &jdk);
+    let jvm_platform = Box::new(
+        krusty::jvm::jvm_libraries::JvmLibraries::new(jvm_classpath.clone())
+            .expect("the JVM provider"),
+    );
+    let mut jvm_host = host_with(&runtime, std::slice::from_ref(&power_assert_jar), &options);
+    let mut jvm_diags = krusty::diag::DiagSink::new();
+    let jvm_analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+        &[krusty::source::SourceInput::kotlin(&source_text).with_file_stem(stem)],
+        krusty::frontend::PlatformProvider::jvm(jvm_platform),
+        &krusty::features::Session::from(
+            krusty::features::LangFeatures::from_source_in_environment(&source_text),
+        ),
+        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+        &mut jvm_diags,
+    );
+    assert!(!jvm_diags.has_errors(), "{:#?}", jvm_diags.diags);
+    let jvm_backend = krusty_jvm::JvmBackend::new(jvm_classpath);
+    let mut jvm_classes = Vec::new();
+    krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin(
+        jvm_analysis,
+        &stems,
+        &paths,
+        &jvm_backend,
+        &mut jvm_host,
+        &mut jvm_diags,
+        &mut |_, (path, bytes)| {
+            if let Some(internal) = path.strip_suffix(".class") {
+                jvm_classes.push((internal.to_string(), bytes));
+            }
+        },
+    );
+    assert!(!jvm_diags.has_errors(), "{:#?}", jvm_diags.diags);
+    let jvm_actual = crate::common::run_box(&jvm_classes, entry_fqn, &[jvm_stdlib])
+        .expect("krusty JVM PowerAssert box() result");
+    assert_eq!(normalize(&jvm_actual), normalize(&expected));
+
+    // Run real power-assert plugin via host on Wasm backend.
+    let wasm_stdlib = krusty::toolchain::kotlin_stdlib_klib(
+        krusty::compilation_target::CompilationTarget::WasmJs,
+    )
+    .expect("WasmJs stdlib KLIB");
+    let wasm_libraries = krusty::klib_libraries::KlibLibraries::open(&[
+        krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+            wasm_stdlib,
+            krusty::klib_libraries::KlibStdlibSemantics::Wasm,
+        ),
+    ])
+    .expect("open WasmJs stdlib KLIB");
+    let mut wasm_host = host_with(&runtime, std::slice::from_ref(&power_assert_jar), &options);
+    let mut wasm_diags = krusty::diag::DiagSink::new();
+    let wasm_analysis = krusty::frontend::analyze_source_set_streaming(
+        &[krusty::source::SourceInput::kotlin(&source_text).with_file_stem(stem)],
+        krusty::frontend::PlatformProvider::new(
+            krusty::compilation_target::CompilationTarget::WasmJs,
+            Box::new(wasm_libraries.for_compilation()),
+        ),
+        &krusty::features::Session::from(
+            krusty::features::LangFeatures::from_source_in_environment(&source_text),
+        ),
+        &mut wasm_diags,
+    );
+    assert!(!wasm_diags.has_errors(), "{:#?}", wasm_diags.diags);
+    let wasm_backend = krusty_wasm::WasmBackend::new(krusty_wasm::WasmTarget::Js)
+        .with_entry(krusty::backend::Entry::Box);
+    let mut wasm_artifacts = Vec::new();
+    krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin(
+        wasm_analysis,
+        &stems,
+        &paths,
+        &wasm_backend,
+        &mut wasm_host,
+        &mut wasm_diags,
+        &mut |_, artifact| wasm_artifacts.push(artifact),
+    );
+    assert!(!wasm_diags.has_errors(), "{:#?}", wasm_diags.diags);
+    let wasm_dir = temporary(&format!("power-assert-wasm-run-{stem}"));
+    let _ = std::fs::remove_dir_all(&wasm_dir);
+    std::fs::create_dir_all(&wasm_dir).unwrap();
+    let mut loader = None;
+    for (name, bytes) in &wasm_artifacts {
+        std::fs::write(wasm_dir.join(name), bytes).unwrap();
+        if name.ends_with(".mjs") {
+            loader = Some(wasm_dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on PowerAssert Wasm module");
+    assert!(
+        output.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(normalize(wasm_actual), normalize(&expected));
+}
+
+fn collect_class_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("class") {
+                let rel = path.strip_prefix(base).unwrap();
+                let internal = rel
+                    .with_extension("")
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                out.push((internal, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
 }

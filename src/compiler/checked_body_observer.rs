@@ -20,6 +20,14 @@ pub(crate) struct ObservedSource<'a> {
     pub text: &'a str,
 }
 
+/// One live parser declaration unit before its bodies are checked.
+pub(crate) struct ObservedDeclarationUnit<'a> {
+    pub index: &'a ResolvedModuleIndex,
+    pub file: &'a File,
+    pub declarations: &'a ActiveSourceDeclarations,
+    pub source: SourceFileId,
+}
+
 /// One checked body, with what it was checked against.
 pub(crate) struct ObservedBody<'a> {
     pub index: &'a ResolvedModuleIndex,
@@ -34,6 +42,8 @@ pub(crate) struct ObservedBody<'a> {
 
 pub(crate) trait CheckedBodyObserver {
     fn begin_module(&mut self, module: ObservedModule<'_>);
+
+    fn observe_declaration_unit(&mut self, _unit: ObservedDeclarationUnit<'_>) {}
 
     fn observe(&mut self, body: ObservedBody<'_>);
 }

@@ -850,15 +850,18 @@ impl PluginRegistry {
         }
 
         // ...and a plugin activated purely via `-P plugin:<id>:…` (no jar) for an UNregistered id is
-        // equally unsupported — a plugin wired only by id must not slip through silently.
-        let mut flagged_ids: Vec<&str> = Vec::new();
-        for opt in &act.config.options {
-            let known = self.extensions.iter().any(|e| e.plugin_id == opt.id);
-            if !known && !flagged_ids.contains(&opt.id.as_str()) {
-                flagged_ids.push(&opt.id);
-                diagnostics.push(PluginDiagnostic::Unsupported {
-                    plugin: format!("plugin id '{}'", opt.id),
-                });
+        // equally unsupported — except when a module-IR host will validate options against the
+        // hosted jars it loads.
+        if !act.module_ir_host || hosted_jars.is_empty() {
+            let mut flagged_ids: Vec<&str> = Vec::new();
+            for opt in &act.config.options {
+                let known = self.extensions.iter().any(|e| e.plugin_id == opt.id);
+                if !known && !flagged_ids.contains(&opt.id.as_str()) {
+                    flagged_ids.push(&opt.id);
+                    diagnostics.push(PluginDiagnostic::Unsupported {
+                        plugin: format!("plugin id '{}'", opt.id),
+                    });
+                }
             }
         }
 
@@ -1524,6 +1527,54 @@ mod tests {
             resolved.diagnostics,
             vec![PluginDiagnostic::Unsupported { plugin: junk }]
         );
+    }
+
+    #[test]
+    fn a_driver_with_a_module_ir_host_allows_plugin_options_when_hosted_jars_are_present() {
+        let jar = plugin_jar("power-assert.jar", &[WIDGET_REGISTRAR]);
+        let c = cfg(&[
+            &format!("-Xplugin={jar}"),
+            "-P",
+            "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
+        ]);
+        let act = Activation {
+            module_ir_host: true,
+            ..activation(&c, &[])
+        };
+        let resolved = PluginRegistry::with_builtins().resolve(&act);
+        assert_eq!(
+            resolved.hosted_jars,
+            vec![HostedJar {
+                jar: jar.clone(),
+                registrars: vec![WIDGET_REGISTRAR.to_string()],
+            }]
+        );
+        assert_eq!(
+            resolved.diagnostics,
+            vec![PluginDiagnostic::HostedModuleIr { jar }]
+        );
+        assert!(!resolved.has_errors());
+    }
+
+    #[test]
+    fn a_driver_with_a_module_ir_host_still_rejects_unknown_plugin_options_without_hosted_jars() {
+        let c = cfg(&[
+            "-P",
+            "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
+        ]);
+        let act = Activation {
+            module_ir_host: true,
+            ..activation(&c, &[])
+        };
+        let resolved = PluginRegistry::with_builtins().resolve(&act);
+        assert!(resolved.hosted_jars.is_empty());
+        assert_eq!(
+            resolved.diagnostics,
+            vec![PluginDiagnostic::Unsupported {
+                plugin: "plugin id 'org.jetbrains.kotlin.powerassert'".to_string(),
+            }]
+        );
+        assert!(resolved.has_errors());
     }
 
     /// kotlinc finds a plugin through the registrar its jar declares, whatever the file is called; so

@@ -2,8 +2,8 @@
 //! checked FIR lowering produces for the same source.
 
 use krusty_plugin_api::ir::{
-    BodyIr, CallIr, Callee, ClassName, Classifier, ExpressionIr, ExpressionKind, FunctionIr,
-    ParameterIr, Span, StatementIr, TypeIdentity, ValueId, Visibility,
+    BodyIr, CallIr, CallOrigin, Callee, ClassName, Classifier, ExpressionIr, ExpressionKind,
+    FunctionIr, ParameterIr, Span, StatementIr, TypeIdentity, ValueId, Visibility,
 };
 
 use super::super::*;
@@ -69,6 +69,7 @@ fn module_returned_by_the_plugin() -> [FunctionIr; 2] {
                     file: 0,
                     function: 0,
                 },
+                origin: CallOrigin::None,
                 ty: int(),
                 type_arguments: Vec::new(),
                 arguments: vec![Some(expression(ExpressionKind::GetValue(ValueId(0))))],
