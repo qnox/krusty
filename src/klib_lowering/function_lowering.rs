@@ -1007,7 +1007,11 @@ fn header(
         .map(IrParameterIdentity::resolved)
         .collect::<Vec<_>>();
     if let Some((_, compiled)) = compiled {
-        identities.extend(compiled.appended_identities());
+        identities.extend(
+            compiled
+                .appended_identities()
+                .map(|identity| IrParameterIdentity::resolved(&identity)),
+        );
     }
     let first_parameter = match value_receiver {
         Some(_) if !function.context_parameters.is_empty() => {
