@@ -48,6 +48,67 @@ const BUNDLES: [&str; 3] = [
     "android/os/PersistableBundle",
     "android/util/SparseBooleanArray",
 ];
+const IBINDER: &str = "android/os/IBinder";
+const SERIALIZABLE: &str = "java/io/Serializable";
+/// The classifiers `IrParcelSerializerFactory` matches by name before it reaches the `Serializable`
+/// supertype check: the boxed primitives and strings, collections, maps, sparse arrays, ranges,
+/// `Duration`, `Uuid`, sizes and file descriptors, each of which is `Serializable` on the JVM.
+const DEDICATED_SERIALIZERS: &[&str] = &[
+    "java/lang/String",
+    "java/lang/CharSequence",
+    "java/lang/Byte",
+    "java/lang/Boolean",
+    "java/lang/Character",
+    "java/lang/Short",
+    "java/lang/Integer",
+    "java/lang/Long",
+    "java/lang/Float",
+    "java/lang/Double",
+    "java/io/FileDescriptor",
+    "android/util/Size",
+    "android/util/SizeF",
+    "android/util/SparseIntArray",
+    "android/util/SparseLongArray",
+    "android/util/SparseArray",
+    "kotlin/time/Duration",
+    "kotlin/uuid/Uuid",
+    "kotlin/ranges/IntRange",
+    "kotlin/ranges/CharRange",
+    "kotlin/ranges/LongRange",
+    "java/util/List",
+    "java/util/ArrayList",
+    "java/util/ArrayDeque",
+    "java/util/Set",
+    "java/util/HashSet",
+    "java/util/LinkedHashSet",
+    "java/util/NavigableSet",
+    "java/util/SortedSet",
+    "java/util/Map",
+    "java/util/HashMap",
+    "java/util/LinkedHashMap",
+    "java/util/SortedMap",
+    "java/util/NavigableMap",
+    "java/util/TreeMap",
+    "java/util/concurrent/ConcurrentHashMap",
+    "kotlin/collections/List",
+    "kotlin/collections/MutableList",
+    "kotlin/collections/ArrayList",
+    "kotlin/collections/ArrayDeque",
+    "kotlin/collections/Set",
+    "kotlin/collections/MutableSet",
+    "kotlin/collections/HashSet",
+    "kotlin/collections/LinkedHashSet",
+    "kotlin/collections/Map",
+    "kotlin/collections/MutableMap",
+    "kotlin/collections/HashMap",
+    "kotlin/collections/LinkedHashMap",
+    "kotlinx/collections/immutable/PersistentList",
+    "kotlinx/collections/immutable/ImmutableList",
+    "kotlinx/collections/immutable/PersistentSet",
+    "kotlinx/collections/immutable/ImmutableSet",
+    "kotlinx/collections/immutable/PersistentMap",
+    "kotlinx/collections/immutable/ImmutableMap",
+];
 const PARCELER: &str = "kotlinx/parcelize/Parceler";
 
 /// The plugin-owned body a generated member holds until [`super::generate`] completes it.
@@ -79,8 +140,10 @@ pub(super) fn record(
         Some(fact) if fact.in_module && fact.is_final && parcelized_here.contains(&classifier) => {
             ClassifierShape::FileParcelize
         }
-        // A value class is boxed to be parcelled, which is its own serializer.
-        Some(fact) if fact.value_class.is_some() => ClassifierShape::Other,
+        // A Parcelable value class is boxed to be parcelled, which is its own serializer.
+        Some(fact) if fact.value_class.is_some() && inherits(&*runtime, classifier, PARCELABLE) => {
+            ClassifierShape::Other
+        }
         // kotlinc parcels a final `@Parcelize` class of the module through its own `CREATOR`,
         // which only the classes of this file have here.
         Some(fact)
@@ -98,6 +161,17 @@ pub(super) fn record(
         _ if inherits(&*runtime, classifier, PARCELABLE) => ClassifierShape::Parcelable,
         // An enum that is not Parcelable is written by its name.
         Some(fact) if fact.kind == ClassifierDeclarationKind::Enum => ClassifierShape::Enum,
+        // The classifiers kotlinc's factory gives a serializer of their own ahead of the
+        // `Serializable` one, which this port does not implement yet.
+        _ if DEDICATED_SERIALIZERS
+            .iter()
+            .any(|dedicated| classifier.matches(dedicated)) =>
+        {
+            ClassifierShape::Other
+        }
+        Some(fact) if fact.kind == ClassifierDeclarationKind::Object => ClassifierShape::Other,
+        _ if inherits(&*runtime, classifier, IBINDER) => ClassifierShape::Other,
+        _ if inherits(&*runtime, classifier, SERIALIZABLE) => ClassifierShape::Serializable,
         _ => ClassifierShape::Other,
     };
     let inherited = |classifier: TypeName, target: &str| inherits(runtime, classifier, target);
@@ -238,11 +312,6 @@ fn parcelized_class(
     if !class.type_params.is_empty() {
         return Err("a generic parcelized class");
     }
-    if class.applied_annotations.applications().any(|annotation| {
-        super::is_runtime_annotation(annotation.internal) && !is_parcelize(annotation.internal)
-    }) {
-        return Err("a parcelized class with a Parcelize annotation other than @Parcelize");
-    }
     let owner = class.fq_name_id();
     let generated = |operation| {
         ir.plugin_declaration_functions
@@ -310,12 +379,6 @@ fn parcelized_class(
         write_to_parcel,
         properties,
     })
-}
-
-fn is_parcelize(annotation: TypeName) -> bool {
-    super::PARCELIZE_ANNOTATIONS
-        .iter()
-        .any(|parcelize| annotation.matches(parcelize))
 }
 
 fn rejection(
