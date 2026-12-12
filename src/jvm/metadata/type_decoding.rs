@@ -125,6 +125,11 @@ pub(super) fn decode_metadata_type(
             decoded,
             &type_annotations,
             argument_annotations.iter().map(Vec::as_slice),
+            if suspend_fun {
+                &[]
+            } else {
+                argument_annotations.last().map_or(&[], Vec::as_slice)
+            },
         )
     } else {
         let name = node

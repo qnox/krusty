@@ -490,6 +490,64 @@ fn function_type_annotations_reach_the_published_dependency() {
     assert_eq!(declaration.composable_parameters, [false, true, false]);
 }
 
+#[test]
+fn published_function_types_keep_parameter_and_result_annotation_sites() {
+    use crate::klib::KlibArchive;
+    use crate::klib_libraries::KlibLibraries;
+    use crate::libraries::SemanticPlatform;
+    use crate::symbol_source::{SymbolNamespace, SymbolSource};
+    use crate::types::{type_name, FnAnnotation, FnAnnotationSite, TyKind};
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_function_type_annotations/annotations.klib");
+    let archive = KlibArchive::open(&path).expect("open the kotlinc-js fixture");
+    let package_name = "fixture.annotatedfunctions";
+    let fragment = archive
+        .package_fragments()
+        .into_iter()
+        .find(|fragment| fragment.package_fqname == package_name)
+        .expect("the fixture publishes its package");
+    let bytes = archive.read(&fragment.entry).expect("read the package");
+    let package = parse_package_fragment_checked(&bytes).expect("decode the package");
+    let libraries = KlibLibraries::from_packages(vec![(
+        package_name.split('.').map(str::to_owned).collect(),
+        package,
+    )])
+    .expect("publish metadata declarations");
+    let symbols = libraries.symbols(
+        SymbolNamespace::Package(type_name("fixture/annotatedfunctions")),
+        "functionTypes",
+    );
+    let [function] = symbols.callables.functions() else {
+        panic!("one declared function");
+    };
+    let expected = [
+        FnAnnotation {
+            site: FnAnnotationSite::Type,
+            annotation: type_name("fixture/annotatedfunctions/Whole"),
+        },
+        FnAnnotation {
+            site: FnAnnotationSite::Parameter(0),
+            annotation: type_name("fixture/annotatedfunctions/Input"),
+        },
+        FnAnnotation {
+            site: FnAnnotationSite::Result,
+            annotation: type_name("fixture/annotatedfunctions/Output"),
+        },
+    ];
+    let parameters = function.semantic_params();
+    let [plain, suspended] = parameters.as_ref() else {
+        panic!("one ordinary and one suspend function type");
+    };
+    for (parameter, suspend) in [(plain, false), (suspended, true)] {
+        let TyKind::Fun(signature) = parameter.kind() else {
+            panic!("a Kotlin function type normalizes to a callable signature");
+        };
+        assert_eq!(signature.suspend, suspend);
+        assert_eq!(signature.annotations, expected);
+    }
+}
+
 /// `.kotlin_builtins` writes a function's annotations to `BuiltInsProtoBuf` field 150, a KLIB
 /// to field 170; both decode to the annotation's qualified identity.
 #[test]

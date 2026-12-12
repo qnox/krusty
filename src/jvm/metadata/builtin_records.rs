@@ -2,7 +2,7 @@
 //! constructors, and its top-level functions and properties.
 
 use crate::libraries::TypeKind;
-use crate::types::Visibility;
+use crate::types::{TypeName, Visibility};
 
 /// A type decoded from a `.kotlin_builtins` fragment. A bare internal name cannot express the two
 /// facets the fragment actually records — a class's type ARGUMENTS (`Set<Map.Entry<K, V>>`) and a
@@ -20,6 +20,7 @@ pub enum BuiltinTy {
         name: String,
         id: crate::metadata::semantic::KotlinTypeParameterId,
         nullable: bool,
+        type_annotations: Box<[TypeName]>,
     },
     InProjection(Box<BuiltinTy>),
     OutProjection(Box<BuiltinTy>),

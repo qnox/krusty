@@ -655,6 +655,7 @@ impl SemanticTables<'_> {
             name,
             id: metadata::KotlinTypeParameterId(id),
             nullable,
+            type_annotations: shape.type_annotations,
         })
     }
 
@@ -741,10 +742,16 @@ impl SemanticTables<'_> {
                     nullable: true,
                     shape,
                 },
-                metadata::KotlinType::Param { name, id, .. } => metadata::KotlinType::Param {
+                metadata::KotlinType::Param {
+                    name,
+                    id,
+                    type_annotations,
+                    ..
+                } => metadata::KotlinType::Param {
                     name,
                     id,
                     nullable: true,
+                    type_annotations,
                 },
                 metadata::KotlinType::InProjection(inner) => {
                     metadata::KotlinType::InProjection(inner)
