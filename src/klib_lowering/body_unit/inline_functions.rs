@@ -202,7 +202,14 @@ pub(super) fn declare(
     info.inline_modifiers = modifiers_with_receiver(&modifiers, receiver);
     info.expansion_modes = modes;
     if !declaration.type_parameters.is_empty() {
-        sign_type_parameters(ir, function, declaration, header, selected, is_interface)?;
+        sign_type_parameters(
+            ir,
+            function,
+            declaration,
+            header.type_parameters(),
+            selected,
+            is_interface,
+        )?;
     }
     ir.inline_fns.insert(function);
     ir.inline_only_fns.insert(function);
@@ -211,11 +218,11 @@ pub(super) fn declare(
 
 /// Record the type parameters of the generic inline `function`, as checked FIR records a source
 /// declaration's: the identities a call binds and the reified ones a target patches.
-fn sign_type_parameters(
+pub(super) fn sign_type_parameters(
     ir: &mut IrFile,
     function: FunId,
     declaration: &KlibIrFunction,
-    header: &FunctionHeader,
+    types: &super::super::klib_types::KlibTypeParameters,
     selected: Option<KlibBodyCallable<'_>>,
     is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
 ) -> Result<(), KlibBodyDeclineReason> {
@@ -229,17 +236,12 @@ fn sign_type_parameters(
         None => {
             let mut formals = Vec::with_capacity(declaration.type_parameters.len());
             for serialized in &declaration.type_parameters {
-                formals.push(
-                    header
-                        .type_parameters()
-                        .bound(&serialized.base.symbol)
-                        .ok_or_else(|| {
-                            KlibBodyDeclineReason::SignatureMismatch(
-                                "the inline function's header binds no formal for a type parameter"
-                                    .to_owned(),
-                            )
-                        })?,
-                );
+                formals.push(types.bound(&serialized.base.symbol).ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "the inline function's header binds no formal for a type parameter"
+                            .to_owned(),
+                    )
+                })?);
             }
             let reified = (0..)
                 .zip(&declaration.type_parameters)
@@ -270,11 +272,7 @@ fn sign_type_parameters(
             )));
         };
         let mut bounds = Vec::new();
-        for &bound in header
-            .type_parameters()
-            .declared_bounds(semantic.as_str())
-            .unwrap_or_default()
-        {
+        for &bound in types.declared_bounds(semantic.as_str()).unwrap_or_default() {
             // The implicit `Any?` bound is no declared constraint.
             if bound == Ty::nullable(Ty::obj("kotlin/Any")) {
                 continue;
