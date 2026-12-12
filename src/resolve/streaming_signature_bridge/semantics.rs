@@ -2584,8 +2584,18 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     parameters.insert(0, receiver.get());
                 }
                 let result = Ty::obj_args_name(nested, &arguments);
+                let compat = expected_function.is_some_and(|f| {
+                    !captured.type_params.is_empty()
+                        && f.ret.non_null().obj_internal() == Some(nested)
+                        && f.ret.non_null().type_args().len() == own
+                });
+                let ret = if compat {
+                    Ty::obj_args_name(nested, &arguments[..own])
+                } else {
+                    result
+                };
                 let function = self
-                    .contextual_callable_reference_type(scope, &parameters, result, expected)?
+                    .contextual_callable_reference_type(scope, &parameters, ret, expected)?
                     .map(crate::fir::ResolvedTy::get)
                     .unwrap_or_else(|| Ty::fun(parameters, result));
                 let ty = if unbound {

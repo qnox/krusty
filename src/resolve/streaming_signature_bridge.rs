@@ -334,39 +334,26 @@ impl ProductionSignatureSemantics<'_> {
         ]);
         let oracle = crate::symbol_resolver::SourceOracle(&source);
         let context = crate::assignable::TyCtx::new();
-        // A SAM/callable candidate can supply a still-open declaration type parameter as the
-        // contextual shape. That parameter is a constraint slot, not a concrete target against
-        // which the referenced declaration must already be assignable. Materialize those open
-        // slots from the reference's natural signature before compatibility; the resulting
-        // function then carries the evidence used to infer the enclosing call.
-        let mut parameters = expected.params.clone();
-        for (parameter, natural) in parameters.iter_mut().zip(natural_parameters) {
-            if parameter.non_null().is_ty_param() {
-                *parameter = *natural;
-            }
-        }
-        let expected_ret = if expected.ret.non_null().is_ty_param() {
-            result
-        } else {
-            expected.ret
-        };
-        let TyKind::Fun(contextual) = expected
-            .with_components(parameters.clone(), expected_ret)
-            .kind()
-        else {
-            unreachable!("a contextual callable-reference shape is a function type")
-        };
         if !super::callable_reference_selection::is_compatible(
             natural_parameters,
             result,
             false,
-            contextual,
+            expected,
             true,
             |actual, target| crate::assignable::is_subtype(&context, &oracle, actual, target),
         ) {
             return Err(Self::failure());
-        };
-        crate::fir::ResolvedTy::new(expected.with_components(parameters, expected_ret))
+        }
+        let plan: Vec<_> = (0..natural_parameters.len())
+            .map(super::callable_reference_selection::AdaptedRefArgument::Value)
+            .collect();
+        let contextual = super::callable_reference_selection::realize_expected_shape(
+            expected,
+            natural_parameters,
+            result,
+            &plan,
+        );
+        crate::fir::ResolvedTy::new(contextual)
             .map(Some)
             .map_err(|_| Self::failure())
     }
