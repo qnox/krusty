@@ -177,12 +177,17 @@ jobs:
           sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)"
           # Lets the runner's user sample every process and resolve kernel symbols.
           sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-      - name: drop sudo before third-party corpus builds
+      - name: drop sudo and docker socket before third-party corpus builds
         run: |
           set -euo pipefail
-          sudo sh -c 'rm -f /etc/sudoers.d/*runner* && sed -i "/^runner[[:space:]]/d" /etc/sudoers && gpasswd -d runner sudo 2>/dev/null || true'
+          sudo sh -c 'systemctl stop docker.socket docker.service 2>/dev/null || true; rm -f /var/run/docker.sock; find /etc/sudoers.d -mindepth 1 -maxdepth 1 ! -name README -delete; sed -i "/^runner[[:space:]]/d; /NOPASSWD/d" /etc/sudoers; (gpasswd -d runner sudo 2>/dev/null || true); (gpasswd -d runner docker 2>/dev/null || true)'
+          sudo -k
           if sudo -n true 2>/dev/null; then
             echo "passwordless sudo still active" >&2
+            exit 1
+          fi
+          if [ -e /var/run/docker.sock ]; then
+            echo "docker socket still present" >&2
             exit 1
           fi
       - name: build and test ${{ matrix.project }} with kotlinc and with krusty
