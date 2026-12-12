@@ -4,7 +4,10 @@ use krusty_plugin_api::ir::{
     ClassName, Classifier, TypeArgument, TypeIdentity, TypeParameterOwner,
 };
 
-use crate::types::{Ty, TyKind, TypeName};
+use crate::libraries::{
+    application_arguments_with_star_bounds, has_placeholder_star, SemanticPlatform,
+};
+use crate::types::{builtin_semantic, type_name_child, Ty, TyKind, TypeName};
 
 /// The type parameters a type may name, by their declared names: a dependency callable's own, in
 /// declaration order, plus an enclosing class's own type parameters when encoding its member. A
@@ -117,6 +120,100 @@ pub(super) fn class_name(name: TypeName) -> ClassName {
         package: package_name(class.namespace()),
         classes,
     }
+}
+
+/// `package`'s dot-separated segments interned from [`TypeName::ROOT`] without rendering.
+pub(crate) fn package_type_name(package: &str) -> Result<TypeName, String> {
+    if package.is_empty() {
+        return Ok(TypeName::ROOT);
+    }
+    let mut current = TypeName::ROOT;
+    for segment in package.split('.') {
+        if segment.is_empty() || segment.contains('/') {
+            return Err(format!("an invalid package name `{package}`"));
+        }
+        current = type_name_child(current, segment);
+    }
+    Ok(current)
+}
+
+/// `class`'s classifier identity interned via package and nested-class steps without rendering.
+pub(crate) fn classifier_type_name(class: &ClassName) -> Result<TypeName, String> {
+    let package = package_type_name(&class.package)?;
+    let Some((outer, nested)) = class.classes.split_first() else {
+        return Err("a classifier identity without a class name".into());
+    };
+    if outer.is_empty() || outer.contains('/') {
+        return Err(format!("an invalid class name `{outer}`"));
+    }
+    let mut current = type_name_child(package, outer);
+    for segment in nested {
+        if segment.is_empty() || segment.contains('/') {
+            return Err(format!("an invalid nested class name `{segment}`"));
+        }
+        current = current.nested_child(segment);
+    }
+    Ok(current)
+}
+
+/// Decodes `identity` back into a semantic [`Ty`], refusing annotations and unresolved type
+/// parameters. Star projections use the target parameter's declared bound from `platform` when
+/// its classifier is known.
+pub(crate) fn ty_from_identity(
+    identity: &TypeIdentity,
+    platform: &dyn SemanticPlatform,
+) -> Result<Ty, String> {
+    if !identity.annotations.is_empty() {
+        return Err("an annotated type".into());
+    }
+    let base = match &identity.classifier {
+        Classifier::Class { class, arguments } => {
+            let name = classifier_type_name(class)?;
+            if let Some(builtin) = builtin_semantic(name) {
+                if !arguments.is_empty() {
+                    return Err("a type argument on a non-generic builtin class".into());
+                }
+                builtin
+            } else {
+                let mut decoded = arguments
+                    .iter()
+                    .map(|argument| type_argument_from_identity(argument, platform))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if has_placeholder_star(&decoded) {
+                    if let Some(classifier) = platform.classifier(name) {
+                        decoded = application_arguments_with_star_bounds(
+                            &classifier.type_parameters,
+                            &decoded,
+                        );
+                    }
+                }
+                Ty::obj_args_name(name, &decoded)
+            }
+        }
+        Classifier::TypeParameter { .. } => {
+            return Err("a type parameter in a non-generic function body".into())
+        }
+    };
+    Ok(if identity.nullable {
+        Ty::nullable(base)
+    } else {
+        base
+    })
+}
+
+fn type_argument_from_identity(
+    argument: &TypeArgument,
+    platform: &dyn SemanticPlatform,
+) -> Result<Ty, String> {
+    Ok(match argument {
+        TypeArgument::Star => Ty::star_projection(Ty::nullable(Ty::obj_name(type_name_child(
+            type_name_child(TypeName::ROOT, "kotlin"),
+            "Any",
+        )))),
+        TypeArgument::In(inner) => Ty::in_projection(ty_from_identity(inner, platform)?),
+        TypeArgument::Out(inner) => Ty::out_projection(ty_from_identity(inner, platform)?),
+        TypeArgument::Invariant(inner) => ty_from_identity(inner, platform)?,
+    })
 }
 
 /// A package's dot-separated name, empty for the root package.

@@ -696,15 +696,16 @@ impl BodyEncoder<'_, '_> {
         if realization.callable.external_property_identity.is_some() {
             return Err(self.refuse(span, "a call to a property accessor"));
         }
-        let (identity, layout) = external_callable_identity(platform, &realization, receiver)
-            .map_err(|what| self.refuse(span, what))?;
-        Ok((Callee::External(Box::new(identity)), layout))
+        external_callable_identity(platform, &realization, receiver)
+            .map(|(identity, layout)| (Callee::External(Box::new(identity)), layout))
+            .map_err(|what| self.refuse(span, what))
     }
 }
 
-/// The dependency callable `realization`, named for a member call or accessor by `receiver`'s
-/// class, alongside its argument layout in kotlinc's parameter order.
-fn external_callable_identity(
+/// Maps `realization` (and `receiver` when it is a member) into the canonical [`CallableIdentity`]
+/// and parameter [`Layout`] used by both encoding and decoding for functions and property
+/// accessors.
+pub(crate) fn external_callable_identity(
     platform: &dyn crate::libraries::SemanticPlatform,
     realization: &crate::libraries::ExternalCallableRealization,
     receiver: Option<TypeName>,
@@ -714,6 +715,16 @@ fn external_callable_identity(
         ExternalCallableKind::TopLevel => (false, false),
         ExternalCallableKind::Extension => (false, true),
         ExternalCallableKind::Member => (true, false),
+        ExternalCallableKind::StaticFieldRead | ExternalCallableKind::StaticFieldWrite
+            if callable.external_property_identity.is_some() =>
+        {
+            (false, false)
+        }
+        ExternalCallableKind::InstanceFieldRead | ExternalCallableKind::InstanceFieldWrite
+            if callable.external_property_identity.is_some() =>
+        {
+            (true, false)
+        }
         other => return Err(format!("a call realized as {other:?}")),
     };
     if callable.context_count != 0 {
@@ -765,31 +776,32 @@ fn external_callable_identity(
         if !formals.is_empty() {
             return Err("a generic property accessor".into());
         }
-        let declared = callable
-            .declared_params
-            .as_deref()
-            .ok_or_else(|| "a property accessor without declared parameters".to_string())?;
-        let declared = declared
-            .iter()
-            .map(|ty| identity(*ty, parameters))
-            .collect::<Result<Vec<_>, _>>()?;
         let (kind, value_parameters) = if is_setter {
+            let declared = callable
+                .declared_params
+                .as_deref()
+                .ok_or_else(|| "a property accessor without declared parameters".to_string())?;
+            let declared = declared
+                .iter()
+                .map(|ty| identity(*ty, parameters))
+                .collect::<Result<Vec<_>, _>>()?;
             if declared.len() != 1 {
                 return Err("a setter without exactly one parameter".into());
             }
             (
                 CallableKind::PropertySetter {
-                    name: property.name.clone(),
+                    name: property.name,
                 },
                 declared,
             )
         } else {
+            let declared = callable.declared_params.as_deref().unwrap_or(&[]);
             if !declared.is_empty() {
                 return Err("a getter with unexpected parameters".into());
             }
             (
                 CallableKind::Property {
-                    name: property.name.clone(),
+                    name: property.name,
                 },
                 Vec::new(),
             )
@@ -853,11 +865,11 @@ fn external_callable_identity(
 }
 
 /// Where a callee's arguments go in kotlinc's parameter order.
-struct Layout {
-    dispatch: bool,
-    extension: bool,
-    values: usize,
-    type_parameters: usize,
+pub(crate) struct Layout {
+    pub(crate) dispatch: bool,
+    pub(crate) extension: bool,
+    pub(crate) values: usize,
+    pub(crate) type_parameters: usize,
 }
 
 fn conversion_kind(kind: &FirConversionKind) -> &'static str {
