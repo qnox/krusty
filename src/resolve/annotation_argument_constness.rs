@@ -249,7 +249,12 @@ impl<'a> Checker<'a> {
         } = self.file.expr(leaf)
         {
             if name == "class" {
-                if !self.class_literal_targets.contains_key(&leaf) {
+                if self
+                    .expr_lowers
+                    .get(&leaf)
+                    .and_then(ExprLowering::class_literal_constant)
+                    .is_none()
+                {
                     let kind = if self.expr_types[receiver.0 as usize] == Ty::Error {
                         if !self
                             .file

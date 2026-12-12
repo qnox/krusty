@@ -194,6 +194,7 @@ mod checker_symbol_queries;
 mod class_body_bindings;
 mod classifier_associated;
 mod classifier_binding;
+mod classifier_callable_references;
 mod classifier_capture_types;
 mod collection_literals;
 mod common_classifier_views;
@@ -1280,8 +1281,6 @@ pub struct TypeInfo {
     /// Declaration-scoped semantic identities for generic formals, keyed by declaration start and
     /// parallel to the source declaration's type-parameter list.
     resolved_declaration_type_parameters: HashMap<u32, Vec<String>>,
-    /// Classifier identity represented by an unbound `X::class` expression.
-    class_literal_targets: HashMap<ExprId, TypeName>,
     /// Fully checked annotation applications keyed by their classifier-reference occurrence.
     /// Lowering consumes these values directly and never reopens source scope or providers.
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
@@ -2231,7 +2230,10 @@ impl TypeInfo {
     }
 
     pub fn class_literal_target(&self, expression: ExprId) -> Option<TypeName> {
-        self.class_literal_targets.get(&expression).copied()
+        self.expr_lowers
+            .get(&expression)
+            .and_then(ExprLowering::class_literal_constant)
+            .map(|(classifier, _)| classifier)
     }
 
     /// Whether a checked call selected a class/object member rather than a top-level, extension, or
@@ -2964,6 +2966,7 @@ pub enum ExprLowering {
     /// models the result as `java/lang/Class` (its identity makes `==` agree with kotlinc's `KClass`).
     ClassLiteral {
         unbound: Option<Ty>,
+        bare_array: bool,
     },
     /// Invocation of a receiver-function value selected after ordinary member resolution.
     ReceiverFnInvoke {
@@ -15855,7 +15858,7 @@ fun rejected(owner: Owner) { owner.hidden() }
         };
         let Some(TyKind::TyParam(actual, _)) =
             info.expr_lowers.get(&literal).and_then(|lowering| {
-                let ExprLowering::ClassLiteral { unbound } = lowering else {
+                let ExprLowering::ClassLiteral { unbound, .. } = lowering else {
                     return None;
                 };
                 unbound.map(|ty| ty.kind())
@@ -22960,7 +22963,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_unsafe_variance_occurrences: HashSet::default(),
         resolved_declaration_type_parameters: HashMap::default(),
         lexical_type_parameter_bounds: Default::default(),
-        class_literal_targets: HashMap::default(),
         applied_annotations: Default::default(),
         bound_annotation_identities: HashMap::default(),
         ret_ty: Ty::Unit,
@@ -23991,7 +23993,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         active_declaration_spelling_facts: _,
         resolved_declaration_spellings,
         resolved_declaration_type_parameters,
-        class_literal_targets,
         applied_annotations,
         expr_lowers,
         resolved_sam_conversions,
@@ -24324,7 +24325,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_declaration_types,
         resolved_declaration_spellings,
         resolved_declaration_type_parameters,
-        class_literal_targets,
         applied_annotations,
         anonymous_object_captures_by_class,
         anonymous_object_captures_by_construction,
@@ -24908,7 +24908,6 @@ struct Checker<'a> {
     /// Local functions have no stable module header, but assignability still needs the same bound
     /// inventory while their bodies are checked.
     lexical_type_parameter_bounds: type_parameter_bounds::LexicalBoundsIndex,
-    class_literal_targets: HashMap<ExprId, TypeName>,
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
     /// Exact Pass-1 binding for each annotation occurrence owned by a bounded metadata fragment.
     /// The fragment consumes this handoff directly instead of reopening the temporary module
@@ -27056,23 +27055,35 @@ impl<'a> Checker<'a> {
 
     fn callable_ref_candidates(&self, recv: Ty, name: &str) -> CallableRefCandidates {
         use crate::symbol_resolver::{SymRecv, Symbol};
-        let mut candidates =
-            match self
-                .resolver()
-                .resolve_symbol(SymRecv::Value(recv), name, &[], &[])
-            {
-                Some(Symbol::Member(facets)) => CallableRefCandidates {
-                    property: self.visible_property_ref(recv, name, facets.property_ref.clone()),
-                    method: facets.method_ref.clone(),
-                    overloads: facets.overloads.clone(),
-                    inaccessible_extensions: facets.inaccessible_extensions.clone(),
-                    extension_property: facets.extension_property_ref(),
-                },
-                Some(Symbol::Instance(_))
-                | Some(Symbol::Companion(_))
-                | Some(Symbol::Constructor(_))
-                | None => CallableRefCandidates::none(),
-            };
+        let facets = match self
+            .resolver()
+            .resolve_symbol(SymRecv::Value(recv), name, &[], &[])
+        {
+            Some(Symbol::Member(facets)) => Some(*facets),
+            _ => None,
+        };
+        self.callable_ref_candidates_from_facets(recv, name, facets)
+    }
+
+    fn callable_ref_candidates_from_facets(
+        &self,
+        recv: Ty,
+        name: &str,
+        facets: Option<crate::symbol_resolver::MemberFacets>,
+    ) -> CallableRefCandidates {
+        let mut candidates = match facets {
+            Some(facets) => {
+                let extension_property = facets.extension_property_ref();
+                CallableRefCandidates {
+                    property: self.visible_property_ref(recv, name, facets.property_ref),
+                    method: facets.method_ref,
+                    overloads: facets.overloads,
+                    inaccessible_extensions: facets.inaccessible_extensions,
+                    extension_property,
+                }
+            }
+            None => CallableRefCandidates::none(),
+        };
         let (_, members, contains_body_local) = self.body_local_member_overload_rung(recv, name);
         if !contains_body_local {
             return self.hidden_members_yield_to_extensions(recv, candidates);
@@ -41912,203 +41923,44 @@ impl<'a> Checker<'a> {
             internal.render(),
         );
             // A callable inherited or declared by the companion is bound to that singleton when its
-            // callable shape fits. If it does not fit, the ordinary unbound outer-class candidates below
-            // remain eligible; the spelling alone does not decide between those two meanings.
-            let source = self.fed_source();
-            let companion_object = source
-                .classifier(internal)
-                .and_then(|classifier| classifier.companion_object.clone())
-                .map(|(_, companion)| {
-                    let companion_ty = Ty::obj_name(companion);
-                    let candidates = self.callable_ref_candidates(companion_ty, name);
-                    (companion, companion_ty, candidates)
-                });
-            if matches!(expected.map(|ty| ty.kind()), Some(TyKind::Fun(_))) {
-                if let Some((companion, companion_ty, candidates)) = companion_object.as_ref() {
-                    if let Some(selection) = self.select_bound_callable_ref(candidates, expected) {
-                        if let Some(ty) = self.record_bound_callable_ref(
+            // callable shape fits. If it does not fit, the ordinary unbound outer-class candidates
+            // remain eligible; the spelling alone does not decide between those two meanings. The
+            // order of the steps is the shared classifier reference precedence.
+            let companion_object = self.companion_callable_reference(internal, name);
+            let expects_function = matches!(expected.map(|ty| ty.kind()), Some(TyKind::Fun(_)));
+            // The outer step refines the expectation to its natural shape; later steps see it.
+            let mut expected = expected;
+            let mut outer_extension_candidates = None;
+            for step in
+                crate::symbol_resolver::SymbolResolver::classifier_reference_steps(expects_function)
+            {
+                let matched = match step {
+                    crate::symbol_resolver::ClassifierReferenceStep::CompanionMembers => self
+                        .resolve_unbound_companion_member_ref(
                             expression,
-                            CallableReferenceBinding::Bound,
-                            *companion_ty,
-                            selection,
+                            receiver,
+                            companion_object.as_ref(),
                             expected,
-                        ) {
-                            self.record_companion_receiver(
-                                expression,
-                                receiver,
-                                *companion,
-                                *companion_ty,
-                            );
-                            return Some(ty);
-                        }
-                    }
-                }
-            }
-            // The federated classifier answers with one property/member structure regardless of whether
-            // its declaration is in this module or a dependency. The selected target is handed to lowering
-            // verbatim; no provider-specific re-resolution remains there.
-            // Nullability on a callable-reference classifier LHS does not remove the
-            // classifier's instance-member rung (`A?::foo` denotes the same member as
-            // `A::foo`). Keep the nullable application only for the extension rung below,
-            // where `A?` is a semantically distinct extension receiver type.
-            let receiver_candidates = self.callable_ref_candidates(receiver_ty, name);
-            let expected = self.natural_reference_expectation(
-                expected,
-                &receiver_candidates,
-                Some(receiver_ty),
-            );
-            let (declared, synthetic) =
-                synthetic_property_references::by_level(self.select_callable_property_ref(
-                    receiver_candidates.property.as_ref(),
-                    &[receiver_ty],
-                    expected,
-                ));
-            if let Some(property) = declared {
-                return self.record_callable_property_ref(
-                    expression,
-                    CallableReferenceBinding::Unbound,
-                    receiver_ty,
-                    property,
-                    expected,
-                );
-            }
-            let expected_member_function = expected
-                .filter(|_| !self.active_reference_rejects_functions)
-                .map(|ty| ty.kind());
-            if let Some(TyKind::Fun(expected)) = expected_member_function {
-                let source = self.fed_source();
-                if let Some((selected, argument_mapping, type_arguments)) =
-                    callable_reference_selection::select_adapted_instance_candidate(
-                        callable_reference_selection::ReferenceSource {
-                            source: &source,
-                            profile: self.file.language.reference,
-                        },
-                        &receiver_candidates.overloads,
-                        self.file.language.callable_references_to_contextual,
-                        Some(receiver_ty),
-                        self.instance_reference_expectation(expected),
-                        |actual, target| self.receiver_is_assignable(actual, target),
-                        |left_params, right_params| {
-                            self.callable_ref_parameter_shape_at_least_as_specific(
-                                left_params,
-                                right_params,
-                            )
-                        },
-                    )
-                {
-                    let ret = selected.callable.ret;
-                    return Some(self.record_adapted_member_ref(
-                        expression,
-                        CallableReferenceBinding::Unbound,
-                        receiver_ty,
-                        selected.member_with_return(ret),
-                        AdaptedReferenceArguments {
-                            mapping: argument_mapping,
-                            type_arguments,
-                        },
-                        expected,
-                    ));
-                }
-            }
-            // Without an expected function shape, the preferred instance member determines the
-            // inferred reference type. With an expectation, every instance candidate was already
-            // tested above; committing the preferred but inapplicable member here would hide a
-            // receiverless associated/extension candidate on the next tower rung.
-            if expected.is_none() {
-                if let Some(member) = receiver_candidates.method.clone() {
-                    crate::trace_compiler!(
-                        "resolve",
-                        "unbound callable reference selected member {}.{}{} ret={:?}",
-                        member.owner.map(TypeName::render).unwrap_or_default(),
-                        member.name,
-                        member.descriptor,
-                        member.ret,
-                    );
-                    if let Some(ty) = self.record_member_ref(
-                        expression,
-                        CallableReferenceBinding::Unbound,
-                        receiver_ty,
-                        member,
-                    ) {
-                        return Some(ty);
-                    }
-                }
-            }
-            if let Some(property) = synthetic {
-                let unbound = CallableReferenceBinding::Unbound;
-                return self.record_callable_property_ref(
-                    expression,
-                    unbound,
-                    receiver_ty,
-                    property,
-                    expected,
-                );
-            }
-            let extension_candidates = if extension_receiver_ty == receiver_ty {
-                receiver_candidates.clone()
-            } else {
-                self.callable_ref_candidates(extension_receiver_ty, name)
-            };
-            let extension_selection = self.select_extension_callable_ref(
-                &extension_candidates,
-                extension_receiver_ty,
-                expected,
-                CallableReferenceBinding::Unbound,
-            );
-            if let Some(ty) = self.record_extension_callable_ref_selection(
-                expression,
-                ReferenceReceiver::Unbound(extension_receiver_ty),
-                name,
-                expected,
-                extension_selection,
-            ) {
-                return Some(ty);
-            }
-            // Extension callables on the companion use the same candidate record and overload selector
-            // as every other bound receiver. Ordinary companion members were considered above; keeping
-            // extension selection here preserves unbound outer-extension precedence when both fit.
-            if let Some((companion, companion_ty, candidates)) = companion_object {
-                if let Some(selection) = self.select_bound_callable_ref(&candidates, expected) {
-                    if let Some(ty) = self.record_bound_callable_ref(
-                        expression,
-                        CallableReferenceBinding::Bound,
-                        companion_ty,
-                        selection,
-                        expected,
-                    ) {
-                        self.record_companion_receiver(
+                        ),
+                    crate::symbol_resolver::ClassifierReferenceStep::Outer => self
+                        .resolve_unbound_outer_ref(
+                            expression,
+                            name,
+                            receiver_ty,
+                            extension_receiver_ty,
+                            &mut expected,
+                            &mut outer_extension_candidates,
+                        ),
+                    crate::symbol_resolver::ClassifierReferenceStep::CompanionExtensions => self
+                        .resolve_unbound_companion_extension_ref(
                             expression,
                             receiver,
-                            companion,
-                            companion_ty,
-                        );
-                        return Some(ty);
-                    }
-                }
-                let extension_selection = self.select_extension_callable_ref(
-                    &candidates,
-                    companion_ty,
-                    expected,
-                    CallableReferenceBinding::Bound,
-                );
-                if let Some(ty) = self.record_extension_callable_ref_selection(
-                    expression,
-                    ReferenceReceiver::Expression {
-                        ty: companion_ty,
-                        expression: receiver,
-                    },
-                    name,
-                    expected,
-                    extension_selection,
-                ) {
-                    if ty != Ty::Error {
-                        self.record_companion_receiver(
-                            expression,
-                            receiver,
-                            companion,
-                            companion_ty,
-                        );
-                    }
+                            name,
+                            companion_object.as_ref(),
+                            expected,
+                        ),
+                };
+                if let Some(ty) = matched {
                     return Some(ty);
                 }
             }
@@ -42118,7 +41970,7 @@ impl<'a> Checker<'a> {
                 }
             }
             let levels = expected_function
-                .and_then(|_| ReferenceCandidateLevels::of(&extension_candidates))?;
+                .and_then(|_| ReferenceCandidateLevels::of(outer_extension_candidates.as_ref()?))?;
             match self.report_misfit_callable_reference(expression, name, &levels) {
                 MisfitReference::Reported => Some(Ty::Error),
                 MisfitReference::Natural => {
@@ -42174,7 +42026,9 @@ impl<'a> Checker<'a> {
                 let Some(recv) = receiver else {
                     return unsupported(self);
                 };
-                let unbound = self.class_literal_unbound_receiver(scope, e, recv);
+                let (unbound, bare_array) = self
+                    .class_literal_unbound_receiver(scope, e, recv)
+                    .map_or((None, false), |(ty, bare_array)| (Some(ty), bare_array));
                 if unbound == Some(Ty::Error) {
                     return self.set(e, Ty::Error);
                 }
@@ -42197,14 +42051,13 @@ impl<'a> Checker<'a> {
                 }) else {
                     return unsupported(self);
                 };
-                if let Some(represented) = unbound
-                    .map(crate::types::stored_value_ty)
-                    .and_then(Ty::kotlin_class_internal)
-                {
-                    self.class_literal_targets.insert(e, represented);
-                }
-                self.expr_lowers
-                    .insert(e, ExprLowering::ClassLiteral { unbound });
+                self.expr_lowers.insert(
+                    e,
+                    ExprLowering::ClassLiteral {
+                        unbound,
+                        bare_array,
+                    },
+                );
                 return self.set(e, ty);
             }
             // A top-level reference without an expected type requires a unique overload.

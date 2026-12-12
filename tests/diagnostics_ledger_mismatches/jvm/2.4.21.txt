@@ -427,7 +427,6 @@ compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSy
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax3.kt
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax4.kt
 compiler/testData/diagnostics/tests/callableReference/callableReferenceInWhenExpression.kt
-compiler/testData/diagnostics/tests/callableReference/callableReferencesToCompanionMembers.kt
 compiler/testData/diagnostics/tests/callableReference/classVsPackage.kt
 compiler/testData/diagnostics/tests/callableReference/companionBlockInInnerClass.kt
 compiler/testData/diagnostics/tests/callableReference/compatibilityResolveWithVarargAndOperatorCall.kt
@@ -3761,7 +3760,6 @@ compiler/testData/diagnostics/tests/multiplatform/hmpp/hmppRedeclarationWithExpe
 compiler/testData/diagnostics/tests/multiplatform/hmpp/hmppSignatureClash.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/kt-55570.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/kt57320.kt
-compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/annotationMatching/typealiasedAsKClassArg.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/expectAndActualInTheSameModule.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/expectAndActualInTheSameModuleIncompatibilities.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsInComplexModuleStructure.kt
