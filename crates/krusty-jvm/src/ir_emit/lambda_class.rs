@@ -789,14 +789,16 @@ pub(super) fn sam_bootstrap_descriptors(
     // The instantiated method type is the interface method specialized to the converted type:
     // `Comparator<String> { a: CharSequence, b: CharSequence -> … }` is instantiated at
     // `(String, String)`, not at the wider types the lambda writes. A parameter read through a
-    // contravariant projection (`Comparator<in T>`) has no specialized type to instantiate at,
-    // and a suspend implementation's trailing continuation has no specialized counterpart, so
-    // those slots stay the implementation's own. So does a slot whose specialization erases to
-    // `Object` while the implementation takes a narrower class (`Pair2<Left & Right>` for
-    // written `a: Left, b: Right`): `Object` does not convert to the implementation's parameter.
-    // The same holds for a specialization that erases through a bound to a class the written
-    // parameter does not widen to (a type parameter bounded by `Left` and `Right` erases to
-    // `Left`), which kotlinc instantiates anyway and fails to link.
+    // contravariant projection (`Comparator<in T>`) has no specialized type to instantiate at, so
+    // it stays the implementation's own; when a suspend implementation's parameter count differs
+    // from the specialized signature (due to its trailing continuation), every slot keeps the
+    // implementation's own type. So does a slot whose specialization erases to `Object` (or an
+    // array of it) while the implementation takes a narrower reference class (`Pair2<Left & Right>`
+    // for written `a: Left, b: Right`): `Object` does not convert to the implementation's
+    // parameter. The same holds for a specialization that erases through a bound (including
+    // `Array<T>`) to a non-`Object` class the written parameter does not widen to (a type
+    // parameter bounded by `Left` and `Right` erases to `Left`), which kotlinc instantiates
+    // anyway and fails to link.
     let fixes_bound_erasure = !ir
         .reference
         .has(krusty::kotlin_version::Quirk::JvmSamLambdaBoundErasedSlotFailsToLink);
@@ -807,11 +809,12 @@ pub(super) fn sam_bootstrap_descriptors(
             .zip(lam_tys)
             .enumerate()
             .map(|(index, (&specialized, &own))| {
-                let erased_wider = is_erased_top(&krusty::jvm::names::type_descriptor(specialized))
-                    && !is_erased_top(&krusty::jvm::names::type_descriptor(own))
-                    && super::descriptor_is_reference(&krusty::jvm::names::type_descriptor(own));
+                let spec_desc = krusty::jvm::names::type_descriptor(specialized);
+                let own_desc = krusty::jvm::names::type_descriptor(own);
+                let erased_wider = erased_slot_wider_to_top(&spec_desc, &own_desc);
                 let bound_erased = fixes_bound_erasure
                     && specialized != own
+                    && !is_erased_top(&own_desc)
                     && erases_through_a_bound(target.parameters[index]);
                 if erased_wider
                     || bound_erased
@@ -869,19 +872,26 @@ fn has_bounded_erasure_mismatch(sam: &str, instantiated: &str) -> bool {
         && (sam_params
             .iter()
             .zip(inst_params)
-            .any(|(slot, specialized)| erased_top_against_bound(specialized, slot))
-            || erased_top_against_bound(inst_ret, sam_ret))
+            .any(|(slot, specialized)| erased_slot_wider_to_top(specialized, slot))
+            || erased_slot_wider_to_top(inst_ret, sam_ret))
 }
 
-/// `Object`/`Any` is not a subtype of a more specific reference. That is the mismatch
-/// `LambdaMetafactory` reports as "class java.lang.Object is not a subtype of …".
-fn erased_top_against_bound(specialized: &str, sam_slot: &str) -> bool {
-    is_erased_top(specialized) && descriptor_is_reference(sam_slot) && !is_erased_top(sam_slot)
+/// Whether `spec_desc` erases to `Object` (or matching-depth array of `Object`) while
+/// `own_desc` is a narrower reference descriptor.
+fn erased_slot_wider_to_top(mut spec_desc: &str, mut own_desc: &str) -> bool {
+    while let (Some(spec_elem), Some(own_elem)) =
+        (spec_desc.strip_prefix('['), own_desc.strip_prefix('['))
+    {
+        spec_desc = spec_elem;
+        own_desc = own_elem;
+    }
+    is_erased_top(spec_desc) && !is_erased_top(own_desc) && super::descriptor_is_reference(own_desc)
 }
 
 /// Whether the JVM erasure of `ty` is chosen by a bound, not by the type itself: a type parameter,
-/// a captured type or an intersection erases to one of its bounds, which a use of the type need
-/// not widen to.
+/// a captured type, an intersection, or a reference array of one erases through that bound,
+/// which a use of the type need not widen to. Generic classes erase to their raw class independent
+/// of type arguments, so reference arrays are the only compound type preserving element bounds.
 fn erases_through_a_bound(ty: Ty) -> bool {
     match ty.kind() {
         TyKind::Nullable(inner)
@@ -891,7 +901,7 @@ fn erases_through_a_bound(ty: Ty) -> bool {
         TyKind::TyParam(..) | TyKind::Var(..) | TyKind::Captured(..) | TyKind::Intersection(..) => {
             true
         }
-        _ => false,
+        _ => ty.is_reference_array() && ty.array_read_elem().is_some_and(erases_through_a_bound),
     }
 }
 
@@ -914,7 +924,7 @@ pub(super) fn bounded_erasure_needs_class(
 
 #[cfg(test)]
 mod specialization_tests {
-    use super::has_bounded_erasure_mismatch;
+    use super::{has_bounded_erasure_mismatch, Ty};
 
     #[test]
     fn object_parameter_does_not_link_against_a_bounded_sam_slot() {
@@ -939,5 +949,21 @@ mod specialization_tests {
             "(Ljava/lang/String;)V",
             "(Ljava/lang/String;)V"
         ));
+    }
+
+    #[test]
+    fn nested_reference_arrays_preserve_bound_erasure_and_object_peeling() {
+        let param = Ty::ty_param("T", Ty::obj("Left"));
+        assert!(super::erases_through_a_bound(Ty::array(param)));
+        assert!(super::erases_through_a_bound(Ty::array(Ty::array(param))));
+        assert!(!super::erases_through_a_bound(Ty::obj_args(
+            "kotlin/collections/List",
+            &[param],
+        )));
+        assert!(super::erased_slot_wider_to_top(
+            "[Ljava/lang/Object;",
+            "[LRight;"
+        ));
+        assert!(!super::erased_slot_wider_to_top("[LLeft;", "[I"));
     }
 }
