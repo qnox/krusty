@@ -1362,7 +1362,8 @@ impl Checker<'_> {
                 receiver: Some(_),
                 name,
             } if name == "class" => {
-                AnnotationValue::Class(Ty::obj_name(self.class_literal_targets.get(&e).copied()?))
+                let (_, ty) = self.expr_lowers.get(&e)?.class_literal_constant()?;
+                AnnotationValue::Class(ty)
             }
             Expr::Call { callee, args } => match self.selected_array_operation(e) {
                 Some(

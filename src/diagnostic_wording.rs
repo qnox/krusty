@@ -59,6 +59,15 @@ pub fn actual_without_expect(rendered: &str, listing: &str) -> String {
     format!("'{rendered}' has no corresponding 'expect' declaration{listing}")
 }
 
+/// The `EXPECT_ACTUAL_INCOMPATIBLE_*` family: an `expect` and an `actual` the reference compiler
+/// considers counterparts that disagree. `reason` is the measured sentence for the disagreement.
+pub fn expect_actual_incompatible(expect: &str, actual: &str, reason: &str) -> String {
+    format!(
+        "The 'expect' and the 'actual' declarations are incompatible.\n  \
+         expect: {expect}\n  actual: {actual}\n  reason: {reason}"
+    )
+}
+
 /// `NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS`; `listing` starts with its own line break.
 pub fn no_actual_class_members(rendered: &str, listing: &str) -> String {
     format!("'{rendered}' has no corresponding members for 'expect' class members:{listing}")
@@ -248,6 +257,15 @@ pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     NamedMessage {
         name: names::NO_VALUE_FOR_PARAMETER,
         message: format!("No value passed for parameter '{parameter}'."),
+    }
+}
+
+/// `NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY`: a block-body function with a result type whose body
+/// can reach its end.
+pub(crate) fn no_return_in_function_with_block_body() -> NamedMessage {
+    NamedMessage {
+        name: names::NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY,
+        message: "Missing return statement.".to_string(),
     }
 }
 

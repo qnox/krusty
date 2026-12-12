@@ -263,6 +263,7 @@ fn table(
         superclass: None,
         inherited: 0,
         dependency: true,
+        runtime_exception: false,
         entries,
         slots,
         function_invokes: physical.function_invokes.clone(),

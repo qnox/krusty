@@ -93,7 +93,6 @@ coroutines/inlinedTryCatchFinally.kt
 coroutines/intrinsicSemantics/intercepted.kt
 coroutines/intrinsicSemantics/releaseIntercepted.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
-coroutines/intrinsicSemantics/suspendCoroutineUninterceptedOrReturn.kt
 coroutines/kt21080.kt
 coroutines/kt28844.kt
 coroutines/kt45377.kt
@@ -234,7 +233,6 @@ specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/notEmptyMap.kt
 specialBuiltins/throwableComplex.kt
-specialBuiltins/throwableImpl.kt
 strings/kt2592.kt
 strings/kt3571.kt
 strings/surrogatePair.kt

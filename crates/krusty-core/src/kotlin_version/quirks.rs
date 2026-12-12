@@ -812,7 +812,7 @@ quirks! {
     /// keeps its contexts in its identity, and the JVM compares them either way.
     WasmFusedFunInterfaceReferenceIgnoresContexts {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
@@ -993,7 +993,7 @@ quirks! {
     /// and Kotlin/Wasm leave the value as `Any` and answer `"kept"`.
     WhileBreakPublishesFalseEdge {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [Native],
     }

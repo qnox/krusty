@@ -191,6 +191,10 @@ typedef struct KObjectHeader {
 #define KT_SLOT_EQUALS 0u    /* kt_boolean (*)(KRef self, KRef other) */
 #define KT_SLOT_HASH_CODE 1u /* kt_int (*)(KRef self) */
 #define KT_SLOT_TO_STRING 2u /* KRef (*)(KRef self) — a kotlin.String */
+/* The two slots after `Any`'s in the vtable of every `Throwable` and of every class extending one:
+   the getters of `message` and `cause`, which a class of the program may override. */
+#define KT_SLOT_THROWABLE_MESSAGE 3u /* KRef (*)(KRef self) — a kotlin.String, or NULL */
+#define KT_SLOT_THROWABLE_CAUSE 4u   /* KRef (*)(KRef self) — a kotlin.Throwable, or NULL */
 /* ---- memory ---------------------------------------------------------------------------------- */
 
 /* Record where the program's stack begins, and attach the calling thread as the first one that
@@ -675,21 +679,6 @@ kt_double kt_iterable_sum_of_double(KRef iterable, KRef selector);
    from the declaration's physical parameter, as it is for `plusAssign`. */
 KRef kt_iterable_plus_element(KRef iterable, KRef element);
 KRef kt_iterable_plus_all(KRef iterable, KRef tail);
-
-/* ---- lazy ---------------------------------------------------------------------------------- */
-
-/* `by lazy { … }`: the initializer until it has run, the value afterwards, and the one bit that
-   says which. The initializer is dropped once it has run, as Kotlin's own `SynchronizedLazyImpl`
-   does — it is no longer reachable from the program, so keeping it would keep its captures alive
-   for nothing.
-
-   Single-threaded for now: this target has no threads, and Kotlin's default mode synchronizes. When
-   threads arrive, this is where that lock goes. */
-extern const KType kt_type_lazy;
-
-KRef kt_lazy_of(KRef initializer);
-KRef kt_lazy_value(KRef lazy);
-kt_boolean kt_lazy_is_initialized(KRef lazy);
 
 /* ---- pairs --------------------------------------------------------------------------------- */
 
