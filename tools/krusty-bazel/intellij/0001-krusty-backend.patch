@@ -95,7 +95,7 @@ index e68fed938..7a2f1436c 100644
  load("//:rules/impl/builder-args.bzl", "init_builder_args")
  load("//:rules/impl/compiler-plugins.bzl", "collect_compiler_plugins_for_export", "compiler_plugins_from", "exported_compiler_plugins_from")
  load("//:rules/resource.bzl", "ResourceGroupInfo")
-@@ -234,30 +235,81 @@ def _run_jvm_builder(
+@@ -234,30 +235,80 @@ def _run_jvm_builder(
  
      java_runtime = ctx.attr._tool_java_runtime[java_common.JavaRuntimeInfo]
  
@@ -170,7 +170,6 @@ index e68fed938..7a2f1436c 100644
 +            execution_requirements = {
 +                "supports-workers": "1",
 +                "supports-multiplex-workers": "1",
-+                "supports-worker-cancellation": "1",
 +                "requires-worker-protocol": "json",
 +            },
 +            arguments = krusty_startup + [args],
