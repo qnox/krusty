@@ -150,7 +150,7 @@ impl BodyLowering<'_, '_, '_> {
         {
             return;
         }
-        let exprs = krusty::ir::value_namespace_expressions(&self.file.ir, root);
+        let exprs = krusty::ir::value_namespace_expressions(self.file.ir, root);
         let reassigned: krusty::fx_hash::HashSet<u32> = exprs
             .iter()
             .filter_map(|&expr| match self.file.ir.expr(expr) {
