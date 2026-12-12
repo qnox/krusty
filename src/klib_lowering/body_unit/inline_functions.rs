@@ -442,8 +442,25 @@ impl Expansion {
             .into_iter()
             .map(InlineOperand::Value)
             .collect::<Vec<_>>();
-        for (argument, mode) in args.into_iter().zip(modes) {
+        let ordinal_base = operands.len();
+        let body = Self::body(ir, function)?;
+        let modifiers = ir
+            .facts(function)
+            .params
+            .as_ref()
+            .map(|info| info.inline_modifiers.clone())
+            .unwrap_or_default();
+        for (ordinal, (argument, mode)) in args.into_iter().zip(modes).enumerate() {
+            let crossinline =
+                modifiers.get(ordinal) == Some(&crate::types::InlineParameterModifier::Crossinline);
             let lambda = match mode {
+                // A `crossinline` parameter the body hands on as a value, as an object literal
+                // captures it, is created: only a parameter the body invokes is expanded in place.
+                InlineExpansionMode::Splice
+                    if crossinline && used_as_value(ir, body, (ordinal_base + ordinal) as u32) =>
+                {
+                    None
+                }
                 InlineExpansionMode::Splice => self.lambda(ir, argument, &mut statements)?,
                 InlineExpansionMode::Receiver | InlineExpansionMode::Materialize => None,
             };
@@ -749,6 +766,36 @@ impl Expansion {
         })?;
         Ok(slot)
     }
+}
+
+/// Whether `body` reads the parameter `slot` as a value: anywhere but the callee of an invocation
+/// and the capture list of a lambda, which an expansion binds to the same lambda.
+fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
+    let mut pending = vec![body];
+    let mut seen = HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        let expected =
+            |child: ExprId| matches!(ir.expr(child), IrExpr::GetValue(read) if *read == slot);
+        match ir.expr(expression) {
+            IrExpr::InvokeFunction { func, args, .. } if expected(*func) => {
+                pending.extend(args.iter().copied());
+                continue;
+            }
+            IrExpr::Lambda { captures, .. } => {
+                pending.extend(captures.iter().copied().filter(|c| !expected(*c)));
+                continue;
+            }
+            _ => {}
+        }
+        if expected(expression) {
+            return true;
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    false
 }
 
 /// Whether the tree under `root` reads the local `slot`.

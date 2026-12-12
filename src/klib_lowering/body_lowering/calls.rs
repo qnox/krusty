@@ -208,13 +208,15 @@ impl BodyLowering<'_> {
         } else {
             &primitive.params
         };
+        let ret = if reference_literal { ty } else { primitive.ret };
         let operands = self.call_operands(
             access,
             ty,
             CalleeShape {
                 receiver: primitive.receiver,
                 params,
-                ret: if reference_literal { ty } else { primitive.ret },
+                ret,
+                declared_result: ret,
                 context_count: 0,
                 class_type_parameters: &primitive.class_type_parameters,
                 parameter_defaults: &[],
@@ -970,6 +972,7 @@ impl BodyLowering<'_> {
     ) -> Lowered<ExprId> {
         let declared_parameters = linked.params.clone();
         let declared_formals = linked.type_parameters.clone();
+        let declared_result = linked.ret;
         let linked = self.substituted(linked, access)?;
         let operands = self.call_operands(
             access,
@@ -978,6 +981,7 @@ impl BodyLowering<'_> {
                 receiver: linked.receiver,
                 params: &linked.params,
                 ret: linked.ret,
+                declared_result,
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 parameter_defaults: &linked.parameter_defaults,
@@ -1161,6 +1165,7 @@ impl BodyLowering<'_> {
                 receiver: None,
                 params: &local.params,
                 ret: local.ret,
+                declared_result: local.ret,
                 context_count: local.context_count,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
@@ -1230,6 +1235,7 @@ impl BodyLowering<'_> {
                 receiver: None,
                 params: &[parameter],
                 ret: result,
+                declared_result: selected.result,
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
@@ -1305,6 +1311,7 @@ impl BodyLowering<'_> {
                 receiver: None,
                 params: &params,
                 ret: result,
+                declared_result: selected.result,
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
@@ -1358,6 +1365,7 @@ impl BodyLowering<'_> {
                 receiver: None,
                 params: &params,
                 ret: substitute(selected.result),
+                declared_result: selected.result,
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
@@ -1488,6 +1496,7 @@ impl BodyLowering<'_> {
             &crate::fx_hash::HashMap::default(),
             target,
         )?;
+        let declared_result = linked.ret;
         if !linked.type_parameters.is_empty() {
             // The accessor's own formals are bound here; a declaring-class formal stays as written
             // until the dispatch receiver applies it.
@@ -1513,6 +1522,7 @@ impl BodyLowering<'_> {
                 receiver: linked.receiver,
                 params: &linked.params,
                 ret: linked.ret,
+                declared_result,
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 // An accessor declares no default a call may leave to.
@@ -1606,13 +1616,15 @@ impl BodyLowering<'_> {
         ty: Ty,
     ) -> Lowered<ExprId> {
         let written = [value];
+        let ret = if write { Ty::Unit } else { value };
         let CallOperands { receiver, args, .. } = self.call_operands(
             access,
             ty,
             CalleeShape {
                 receiver: Some(Ty::obj_name(owner)),
                 params: if write { &written } else { &[] },
-                ret: if write { Ty::Unit } else { value },
+                ret,
+                declared_result: ret,
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
@@ -1668,6 +1680,7 @@ impl BodyLowering<'_> {
         }
         let mut arguments = arguments.into_iter();
         let mut bindings = crate::fx_hash::HashMap::default();
+        let mut erased_receiver = false;
         let (receiver, receiver_type) = match callee.receiver {
             None => (None, None),
             Some(declared) => {
@@ -1679,7 +1692,8 @@ impl BodyLowering<'_> {
                 if callee.class_type_parameters.is_empty() {
                     (Some(self.operand(argument, declared)?), Some(declared))
                 } else {
-                    let lowered = self.expression(argument)?;
+                    let (lowered, erased) = self.generic_receiver(argument, declared)?;
+                    erased_receiver = erased;
                     let applied = self.class_arguments(lowered, declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
@@ -1699,11 +1713,18 @@ impl BodyLowering<'_> {
             crate::types::TyKind::Nullable(inner) => Ty::nullable(inner.projection_read_ty()),
             _ => substitute(callee.ret).projection_read_ty(),
         };
-        let ret = if self.linker.same_type(ret, ty) {
-            ty
+        let erased_receiver_formals = if erased_receiver {
+            callee.class_type_parameters
         } else {
-            return Err(mismatch("a call is typed apart from its callee's result"));
+            &[]
         };
+        let ret = super::call_result_types::checked_call_result(
+            callee.declared_result,
+            erased_receiver_formals,
+            ret,
+            ty,
+            |left, right| self.linker.same_type(left, right),
+        )?;
         let params = callee
             .params
             .iter()
@@ -1769,6 +1790,34 @@ impl BodyLowering<'_> {
             .collect::<Vec<_>>();
         let parameters = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
         crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
+    }
+
+    /// Read a generic member's receiver and apply its authenticated coercion. An erased atomic
+    /// read carries only the receiver's class, so its formals are captured from stars.
+    fn generic_receiver(
+        &mut self,
+        argument: KlibIrExprId,
+        declared: Ty,
+    ) -> Lowered<(ExprId, bool)> {
+        let lowered = self.expression(argument)?;
+        let actual = self.lowered_type(lowered);
+        if !actual.is_nullable() {
+            return Ok((lowered, false));
+        }
+        if let Some(proven) = self.null_proven_read(argument, lowered, actual, actual.non_null())? {
+            return Ok((proven, false));
+        }
+        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+        if actual == any_nullable {
+            if let Some(owner) = declared.kotlin_class_internal() {
+                let stars = vec![Ty::star_projection(any_nullable); declared.type_args().len()];
+                let projected = Ty::obj_args_name(owner, &stars);
+                if let Some(read) = self.atomic_reference_read(lowered, actual, projected) {
+                    return Ok((read, true));
+                }
+            }
+        }
+        Ok((lowered, false))
     }
 
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver
@@ -2179,6 +2228,8 @@ struct CalleeShape<'a> {
     receiver: Option<Ty>,
     params: &'a [Ty],
     ret: Ty,
+    /// The callee's result before any of the call's type arguments were applied.
+    declared_result: Ty,
     context_count: usize,
     class_type_parameters: &'a [String],
     /// Whether each parameter declares a default a call may leave it to.
