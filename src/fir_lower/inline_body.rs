@@ -1539,6 +1539,13 @@ impl BodyLowering<'_> {
         if invocation_operands.len() != arity {
             return None;
         }
+        let reference_declaration_parameters = match self.ir.expr(lambda) {
+            IrExpr::CallableReference(reference) if reference.adaptation.is_none() => {
+                (reference.declaration_parameters.len() == arity)
+                    .then(|| reference.declaration_parameters.clone())
+            }
+            _ => None,
+        };
 
         let mut reference_declarations = Vec::new();
         if callable_reference {
@@ -1715,7 +1722,11 @@ impl BodyLowering<'_> {
             // wider than the call's operand (`receiver.let { value: Supertype -> }`) types the
             // local, and the stored value is coerced to it, as kotlinc's `invoke` expansion does.
             let ty = if callable_reference {
-                ty
+                reference_declaration_parameters
+                    .as_ref()
+                    .and_then(|parameters| parameters.get(operand).copied())
+                    .filter(|declared| !declared.mentions_ty_param())
+                    .unwrap_or(ty)
             } else {
                 self.ir
                     .functions
