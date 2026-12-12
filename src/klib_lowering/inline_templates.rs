@@ -282,6 +282,7 @@ fn lower<'a>(
             callable,
             declaration.formals,
             calls.callees.source,
+            calls.callees.declarations,
             arena,
             function,
         )?
@@ -294,11 +295,8 @@ fn lower<'a>(
             Some(calls.callees.declarations),
         )?
     };
-    let modes = expansion_modes(
-        header.params(),
-        header.extension_receiver_index(),
-        declaration.inline_modifiers,
-    )?;
+    let (modifiers, modes) =
+        compiled_expansion_modes(&header, declaration.inline_modifiers, Some(callable))?;
     let template = declare_function(ir, &header);
     if let Some(classifier) = header.receiver_slot() {
         let declared = &mut ir.functions[template as usize];
@@ -310,10 +308,7 @@ fn lower<'a>(
         .params
         .as_mut()
         .expect("a declared function publishes its parameters");
-    info.inline_modifiers = modifiers_with_receiver(
-        declaration.inline_modifiers,
-        header.extension_receiver_index(),
-    );
+    info.inline_modifiers = modifiers;
     info.expansion_modes = modes;
     sign_template(ir, template, declaration, function, &calls)?;
     let builtins = IrBuiltinOperators::new();
@@ -525,6 +520,32 @@ pub(super) fn expansion_modes(
             InlineExpansionMode::declared(receiver == Some(index), ty.is_fun(), modifier)
         })
         .collect())
+}
+
+/// Preserve the source inliner's decisions for its declaration's slots. A parameter appended by
+/// a producer is a value supplied by the compiled caller and has no source inline modifier.
+pub(super) fn compiled_expansion_modes(
+    header: &FunctionHeader,
+    modifiers: &[InlineParameterModifier],
+    callable: Option<KlibBodyCallable<'_>>,
+) -> Result<(Vec<InlineParameterModifier>, Vec<InlineExpansionMode>), KlibBodyDeclineReason> {
+    let appended = callable
+        .and_then(KlibBodyCallable::compiled_parameters)
+        .map_or(
+            0,
+            crate::libraries::KlibCompiledFunctionParameters::appended_count,
+        );
+    let declared_count = header.params().len().checked_sub(appended).ok_or_else(|| {
+        KlibBodyDeclineReason::SignatureMismatch(
+            "the compiled inline body is missing appended parameters".to_owned(),
+        )
+    })?;
+    let receiver = header.extension_receiver_index();
+    let mut modes = expansion_modes(&header.params()[..declared_count], receiver, modifiers)?;
+    let mut modifiers = modifiers_with_receiver(modifiers, receiver);
+    modes.resize(header.params().len(), InlineExpansionMode::Materialize);
+    modifiers.resize(header.params().len(), InlineParameterModifier::None);
+    Ok((modifiers, modes))
 }
 
 /// The modifiers aligned with every parameter: the extension receiver writes none.

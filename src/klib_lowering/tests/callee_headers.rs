@@ -260,6 +260,74 @@ fn a_compiled_dependency_function_authenticates_the_provider_paired_parameter_ty
 }
 
 #[test]
+fn a_prepared_compiled_inline_copy_preserves_source_modes_and_generated_slots() {
+    use super::super::function_lowering::prepared_inline_header;
+    use crate::klib_libraries::{KlibLibraries, KlibLibraryInput};
+    use crate::symbol_source::{SymbolNamespace, SymbolSource};
+    use crate::types::{type_name, InlineExpansionMode};
+
+    // Kotlin/Wasm 2.5.0 with the Compose plugin, from Inline.kt beside the archive.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_compiled_inline/compileInline.klib");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)])
+        .expect("open the Kotlin/Wasm fixture");
+    let symbols = libraries.symbols(
+        SymbolNamespace::Package(type_name("fixture/compiledinline")),
+        "labeled",
+    );
+    let [function] = symbols.callables.functions() else {
+        panic!("the fixture declares one labeled function");
+    };
+    let selected = libraries
+        .external_callable(function.callable.external_identity.unwrap())
+        .expect("the selected provider realization");
+    let callable = selected.klib_body_callable().expect("a KLIB function");
+    let (arena, copy) = libraries
+        .inline_declaration_bodies()
+        .function(callable.identity())
+        .expect("the archive publishes a prepared copy for the exact compiled entry");
+    let declarations = libraries.declaration_bodies();
+    let header = prepared_inline_header(callable, &[], &libraries, declarations, arena, copy)
+        .expect("the prepared copy preserves the authenticated compiled parameters");
+    let [callback, composer, changed] = header.params() else {
+        panic!("the compiled body takes a callback and two generated values");
+    };
+    assert!(matches!(callback.kind(), TyKind::Fun(callback) if callback.params.len() == 2));
+    assert_eq!(
+        [*composer, *changed],
+        [
+            Ty::nullable(Ty::obj("androidx/compose/runtime/Composer")),
+            Ty::Int
+        ]
+    );
+    let (_, modes) = super::super::inline_templates::compiled_expansion_modes(
+        &header,
+        callable.inline_modifiers(),
+        Some(callable),
+    )
+    .expect("align the source modifiers with the compiled header");
+    assert_eq!(
+        modes,
+        [
+            InlineExpansionMode::Splice,
+            InlineExpansionMode::Materialize,
+            InlineExpansionMode::Materialize
+        ]
+    );
+
+    let mut renamed = copy.clone();
+    renamed.regular_parameters[2].name = "other".to_owned();
+    assert_eq!(
+        prepared_inline_header(callable, &[], &libraries, declarations, arena, &renamed)
+            .err()
+            .expect("the compiled suffix has the producer's exact identities"),
+        KlibBodyDeclineReason::SignatureMismatch(
+            "a prepared copy changes an appended parameter's identity".to_owned()
+        )
+    );
+}
+
+#[test]
 fn matching_function_modifiers_survive_the_provider_and_frozen_handoff() {
     use crate::metadata::semantic::{KotlinModality, KotlinPackage};
     for (inline, suspend, external, modality, flags) in [
@@ -344,6 +412,7 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
         selected,
         &[],
         &crate::libraries::EmptySymbolSource,
+        &crate::klib_libraries::KlibDeclarationBodies::default(),
         &tree.arena,
         &function,
     )
@@ -371,6 +440,7 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
             selected,
             &[],
             &crate::libraries::EmptySymbolSource,
+            &crate::klib_libraries::KlibDeclarationBodies::default(),
             &tree.arena,
             &function
         )
@@ -386,6 +456,7 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
             selected,
             &[],
             &crate::libraries::EmptySymbolSource,
+            &crate::klib_libraries::KlibDeclarationBodies::default(),
             &tree.arena,
             &flattened
         )
