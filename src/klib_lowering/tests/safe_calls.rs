@@ -217,10 +217,10 @@ fn a_nullable_type_parameter_cannot_be_returned_as_non_null_without_evidence() {
 
 #[test]
 fn a_guarded_nullable_type_parameter_can_supply_a_non_null_operand() {
-    let guarded = demo(&[("f", &[T::NullableP], T::Any)], |_, body| {
+    let guarded = demo(&[("f", &[T::NullableP, T::Any], T::Any)], |_, body| {
         let value = body.param(0);
         let condition = null_test(body, value);
-        let fallback = body.constant(T::String, KlibIrConstant::String("absent".into()));
+        let fallback = body.param(1);
         let leave = body.return_(fallback);
         let guard = body.expr(
             T::Unit,
