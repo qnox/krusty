@@ -2107,6 +2107,10 @@ fn rebase_initializer_values(
                     rebase(variable)?;
                 }
             }
+            IrExpr::When {
+                origin: crate::ir::IrWhenOrigin::SafeCallGuard { guarded_local },
+                ..
+            } => rebase(guarded_local)?,
             _ => {}
         }
     }

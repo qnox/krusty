@@ -3,6 +3,7 @@
 use super::scope::NarrowPath;
 use super::{Checker, CheckerScope, DeclinedFlowNarrowing, ReceiverNarrowing};
 use crate::ast::{Expr, ExprId, WhenCondition};
+use crate::diag::Span;
 use crate::fx_hash::HashMap;
 use crate::types::Ty;
 
@@ -204,11 +205,12 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         subject: Option<ExprId>,
         conditions: &[WhenCondition],
+        proof_site: Span,
     ) -> WhenNarrowings {
         let (mut alternatives, mut declined) = (Vec::new(), Vec::new());
         for &condition in conditions {
             let (casts, mut condition_declined) =
-                self.when_condition_narrowings(scope, subject, condition, true);
+                self.when_condition_narrowings(scope, subject, condition, true, proof_site);
             alternatives.push(casts);
             declined.append(&mut condition_declined);
         }
@@ -225,11 +227,12 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         subject: Option<ExprId>,
         conditions: &[WhenCondition],
+        proof_site: Span,
     ) -> WhenNarrowings {
         let (mut casts, mut declined) = (Vec::new(), Vec::new());
         for &condition in conditions {
             let (mut condition_casts, mut condition_declined) =
-                self.when_condition_narrowings(scope, subject, condition, false);
+                self.when_condition_narrowings(scope, subject, condition, false, proof_site);
             crate::trace_compiler!(
                 "smartcast",
                 "when fallthrough condition={} casts={condition_casts:?} declined={condition_declined:?}",
@@ -274,31 +277,39 @@ impl Checker<'_> {
         subject: Option<ExprId>,
         condition: WhenCondition,
         truth: bool,
+        proof_site: Span,
     ) -> WhenNarrowings {
         if let (Some(subject), WhenCondition::SubjectEquals(candidate)) = (subject, condition) {
-            if let Expr::BoolLit(candidate) = self.file.expr(candidate) {
-                let subject_truth = if truth { *candidate } else { !*candidate };
-                return self.condition_narrowings(scope, subject, subject_truth);
-            }
-            if matches!(self.file.expr(candidate), Expr::NullLit) {
-                let mut casts = Vec::new();
-                let mut declined = Vec::new();
-                if truth {
-                    self.null_branch_narrowings(scope, subject, &mut casts, &mut declined);
-                } else {
-                    self.null_check_narrowings(scope, subject, &mut casts, &mut declined);
+            let (mut casts, mut declined) = match self.file.expr(candidate) {
+                Expr::BoolLit(literal) => {
+                    self.condition_narrowings(scope, subject, *literal == truth)
                 }
-                return (casts, declined);
-            }
-            // The arm's value is compared with the subject, exactly as `subject == value`.
-            let (mut casts, mut declined) = (Vec::new(), Vec::new());
+                Expr::NullLit => {
+                    let (mut casts, mut declined) = (Vec::new(), Vec::new());
+                    if truth {
+                        self.null_branch_narrowings(scope, subject, &mut casts, &mut declined);
+                    } else {
+                        self.null_check_narrowings_at(
+                            scope,
+                            subject,
+                            &mut casts,
+                            &mut declined,
+                            proof_site,
+                        );
+                    }
+                    return (casts, declined);
+                }
+                _ => (Vec::new(), Vec::new()),
+            };
             if truth {
-                self.equality_holds_narrowings(
+                // The arm's value is compared with the subject, exactly as `subject == value`.
+                self.equality_holds_narrowings_at(
                     scope,
                     subject,
                     candidate,
                     &mut casts,
                     &mut declined,
+                    proof_site,
                 );
             }
             return (casts, declined);

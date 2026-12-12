@@ -305,7 +305,11 @@ unchanged.
   `cinterop -Xccall-mode direct` lays one out: manifest, module header and package fragments, with
   no IR and no bitcode. A dependency KLIB's body that calls one of its C functions links to that
   function's metadata declaration by exact signature, as to one a library serializes, and the call
-  is the same direct call a source call is. The library's declarations are those of the `.def`
+  is the same direct call a source call is. So does a struct member accessor: a class reaching
+  `kotlinx.cinterop.NativePointed` is carried as the address of the C struct it stands for, never
+  laid out, and an accessor the provider authenticated by its `@CStruct.MemberAt(offset)` loads or
+  stores the member's carrier at that address plus the offset (a struct-typed member is the
+  address itself). Array and bit-field members are not realized yet. The library's declarations are those of the `.def`
   file's own headers (all of them, or those its `headerFilter` names) and of its code, plus every
   struct, enum and typedef they reference. The library depends only on the standard library, so a
   referenced type from another header (`size_t`, `__va_list_tag`) is declared in it too, as

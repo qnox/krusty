@@ -1329,7 +1329,7 @@ fn append_function_override_edges(
                     &implementation.formals,
                 ),
                 crate::types::ty_canonicalize_params(
-                    applied.ret.apply(applied.callable.ret).canonical_semantic(),
+                    crate::symbol_resolver::inherited_override_result(&applied),
                     applied_formals,
                 ),
             ) || !seen.insert(overridden)

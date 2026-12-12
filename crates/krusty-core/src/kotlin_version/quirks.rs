@@ -812,7 +812,7 @@ quirks! {
     /// keeps its contexts in its identity, and the JVM compares them either way.
     WasmFusedFunInterfaceReferenceIgnoresContexts {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
@@ -948,6 +948,17 @@ quirks! {
         kind: Defect,
         platforms: [Native],
     }
+    /// When an inlined lambda parameter receives a safe-call primitive smart cast and is then
+    /// stored in a reference slot (`value?.let { val boxed: Any = it; boxed === original }`),
+    /// kotlinc-native keeps the guarded receiver's object box (`true`). kotlinc on the JVM and
+    /// kotlinc-wasm unbox the lambda parameter and box again (`false`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Native.
+    NativeSmartCastReusesGuardedPrimitiveBox {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
     /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
     /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
     /// no read of an atomic array but its elements', and reject `size` ("Function invocation is
@@ -993,7 +1004,7 @@ quirks! {
     /// and Kotlin/Wasm leave the value as `Any` and answer `"kept"`.
     WhileBreakPublishesFalseEdge {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [Native],
     }

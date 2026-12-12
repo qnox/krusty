@@ -719,6 +719,7 @@ impl Checker<'_> {
         member.params = params;
         Some(super::ResolvedCall::Member(
             crate::symbol_resolver::ResolvedMember {
+                actualized_expect_member: false,
                 receiver: char_sequence,
                 declaring_receiver: None,
                 physical_params: selected.callable.physical_params.clone(),

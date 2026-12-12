@@ -249,7 +249,12 @@ impl<'a> Checker<'a> {
         } = self.file.expr(leaf)
         {
             if name == "class" {
-                if !self.class_literal_targets.contains_key(&leaf) {
+                if self
+                    .expr_lowers
+                    .get(&leaf)
+                    .and_then(ExprLowering::class_literal_constant)
+                    .is_none()
+                {
                     let kind = if self.expr_types[receiver.0 as usize] == Ty::Error {
                         if !self
                             .file
@@ -291,6 +296,17 @@ impl<'a> Checker<'a> {
                     return self.non_constant_callable_name(leaf, *receiver);
                 }
                 _ => {}
+            }
+            if constant_evaluation::selected_character_code_receiver(
+                self.checked_constant_context(),
+                leaf,
+            )
+            .is_some()
+            {
+                if self.annotation_scalar_folds(leaf) {
+                    return None;
+                }
+                return self.non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression);
             }
         }
         self.non_constant_expression(leaf, constant_use)
@@ -554,28 +570,7 @@ impl<'a> Checker<'a> {
     /// simply not constant.
     fn non_constant_property_read(&self, expression: ExprId) -> Option<NonConstantArgument> {
         let lowering = self.expr_lowers.get(&expression)?;
-        let declaration =
-            constant_evaluation::ordinary_property_declaration(lowering).or_else(|| {
-                // A Java field can contribute HAS_CONSTANT to a Kotlin property's metadata while
-                // having no constant value usable as an annotation argument.
-                let metadata_only_field = match lowering {
-                    ExprLowering::TopLevelPropertyGet(access) => {
-                        access.property.producer == crate::libraries::PropertyProducer::Field
-                            && access.property.metadata_constant_read
-                    }
-                    ExprLowering::MemberPropertyRead {
-                        producer: crate::libraries::PropertyProducer::Field,
-                        metadata_constant_read: true,
-                        ..
-                    }
-                    | ExprLowering::AssociatedPropertyRead {
-                        metadata_constant_read: true,
-                        ..
-                    } => true,
-                    _ => false,
-                };
-                metadata_only_field.then_some(None)
-            })?;
+        let declaration = constant_evaluation::ordinary_property_declaration(lowering)?;
         let ty = self.expr_types[expression.0 as usize];
         if ty.kotlin_class_internal() == Some(crate::types::wk::kclass()) {
             return Some(NonConstantArgument::NotKClassLiteral);
@@ -584,7 +579,6 @@ impl<'a> Checker<'a> {
             return Some(NonConstantArgument::NotEnumConstant);
         }
         match self.source_property_flags(declaration) {
-            Some(flags) if flags.has(crate::fir::DeclarationFlags::CONST) => None,
             flags if Self::is_literal_val_candidate(flags) => {
                 Some(NonConstantArgument::NonConstVal)
             }

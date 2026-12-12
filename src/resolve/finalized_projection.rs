@@ -505,6 +505,14 @@ pub(crate) fn publish_compile_time_constants(index: &mut ResolvedModuleIndex, ta
         };
         index.publish_compile_time_constant(declaration, constant.clone());
     }
+    for property in table.ext_props.values().flatten() {
+        if let (Some(declaration), Some(constant)) = (
+            property.stable_declaration,
+            property.compile_time_constant.as_ref(),
+        ) {
+            index.publish_compile_time_constant(declaration, constant.clone());
+        }
+    }
     for class in table.classes.values() {
         for (name, constant) in &class.constants {
             let Some(declaration) = class
