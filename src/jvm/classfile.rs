@@ -57,6 +57,7 @@ pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec};
 pub use {
     copied_class::CopyError,
     inner_classes::{DeclarationPaths, TableOrders},
+    stack_widths::StackSnapshot,
 };
 
 pub const ACC_PUBLIC: u16 = 0x0001;

@@ -1545,51 +1545,17 @@ fn break_continue_in_expressions_pop_live_stack() {
     let cases: [(&str, &str, &[&str]); 3] = [
         (
             "PopSizesBreakContinue",
-            "fun foo(x: Long, y: Int, z: Double, s: String) {}\n\n\
-             fun box(): String {\n\
-                 while (true) {\n\
-                     try {\n\
-                         foo(0, 0, 0.0, \"\" + continue)\n\
-                     } finally {\n\
-                         foo(0, 0, 0.0, \"\" + break)\n\
-                     }\n\
-                 }\n\
-                 return \"OK\"\n\
-             }\n",
+            include_str!("box_regressions/popSizesBreakContinue.kt"),
             &["PopSizesBreakContinueKt"],
         ),
         (
             "BreakAndContinueInConcatExpr",
-            "fun testBreak(str: String): String {\n\
-                 var s = \"\"\n\
-                 for (i in 1..3) {\n\
-                     s += if (i < 2) str else break\n\
-                 }\n\
-                 return s\n\
-             }\n\n\
-             fun testContinue(): String {\n\
-                 var s = \"OK\"\n\
-                 for (i in 1..3) {\n\
-                     s = s + if (i < 2) \"\" else continue\n\
-                 }\n\
-                 return s\n\
-             }\n\n\
-             fun box(): String = if (testBreak(\"OK\") == \"OK\" && testContinue() == \"OK\") \"OK\" else \"F\"\n",
+            include_str!("box_regressions/breakAndContinueInConcatExpr.kt"),
             &["BreakAndContinueInConcatExprKt"],
         ),
         (
             "ElvisBreakInCallArg",
-            "class MyQueue { fun poll(): String? = null }\n\
-             class A {\n\
-                 val delayedQueue = MyQueue()\n\
-                 fun next() {\n\
-                     while (true) {\n\
-                         unblock(delayedQueue.poll() ?: break)\n\
-                     }\n\
-                 }\n\
-                 fun unblock(p: String) {}\n\
-             }\n\
-             fun box(): String { A().next(); return \"OK\" }\n",
+            include_str!("box_regressions/elvisBreakInCallArg.kt"),
             &["MyQueue", "A", "ElvisBreakInCallArgKt"],
         ),
     ];
@@ -1606,15 +1572,7 @@ fn break_continue_in_expressions_pop_live_stack() {
 
 #[test]
 fn compound_index_folds_constant_numeric_conversion() {
-    let source =
-        "operator fun IntArray.set(index: Long, elem: Int) { this[index.toInt()] = elem }\n\
-         operator fun IntArray.get(index: Long) = this[index.toInt()]\n\n\
-         fun box(): String {\n\
-             var l = IntArray(1)\n\
-             l[0.toLong()] = 4\n\
-             l[0.toLong()] += 6\n\
-             return if (l[0.toLong()] == 10) \"OK\" else \"Fail\"\n\
-         }\n";
+    let source = include_str!("box_regressions/longAsIndexConstantConversion.kt");
     match common::byte_diff_against_kotlinc("LongAsIndex", source, "LongAsIndexKt") {
         None => panic!("LongAsIndexKt: reference toolchain unavailable"),
         Some(Ok(())) => {}

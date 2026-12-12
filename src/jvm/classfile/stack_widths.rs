@@ -6,12 +6,27 @@
 
 use super::CodeBuilder;
 
+/// Snapshot of the live JVM operand-stack height and category widths at an emission point.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StackSnapshot {
+    height: i32,
+    widths: Vec<u8>,
+}
+
+impl StackSnapshot {
+    /// Total JVM stack words represented by this snapshot.
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+}
+
 /// Tracks the category width (`1` or `2` words) of each operand currently on the JVM stack,
 /// plus the saved stack layout at branch targets so dead/revived merge labels restore widths.
 #[derive(Clone, Default)]
 pub(super) struct StackWidths {
     slots: Vec<u8>,
     label_slots: Vec<Option<Vec<u8>>>,
+    saved_inline_prefixes: Vec<Vec<u8>>,
 }
 
 impl StackWidths {
@@ -92,6 +107,23 @@ impl StackWidths {
         }
     }
 
+    pub(super) fn save_inline_prefix(&mut self) {
+        self.saved_inline_prefixes
+            .push(std::mem::take(&mut self.slots));
+    }
+
+    pub(super) fn restore_inline_prefix(&mut self, saved_height: i32, result_height: i32) {
+        self.set_height(result_height);
+        let result = std::mem::take(&mut self.slots);
+        if let Some(mut prefix) = self.saved_inline_prefixes.pop() {
+            prefix.extend(result);
+            self.slots = prefix;
+        } else {
+            self.set_height(saved_height);
+            self.slots.extend(result);
+        }
+    }
+
     /// Widths from top of stack down that must be popped to reduce stack depth to `target_height`.
     pub(super) fn widths_above(&self, target_height: i32) -> Vec<u8> {
         let mut remaining = self.total_words();
@@ -131,6 +163,80 @@ impl CodeBuilder {
         self.stack_widths.set_height(self.cur_stack);
         if n > self.max_stack {
             self.max_stack = n;
+        }
+    }
+
+    /// Capture the current operand-stack height and category widths.
+    pub fn stack_snapshot(&self) -> StackSnapshot {
+        StackSnapshot {
+            height: self.cur_stack,
+            widths: self.stack_widths.slots.clone(),
+        }
+    }
+
+    /// Restore both the operand-stack height and exact category widths from `snapshot`.
+    pub fn restore_stack(&mut self, snapshot: &StackSnapshot) {
+        self.cur_stack = snapshot.height;
+        self.stack_widths.slots = snapshot.widths.clone();
+        if self.cur_stack > 0 && self.cur_stack as u16 > self.max_stack {
+            self.max_stack = self.cur_stack as u16;
+        }
+    }
+
+    /// Restore `snapshot` below a single result slot of `result_width` words (1 or 2; 0 for void).
+    pub fn restore_stack_with_result(&mut self, snapshot: &StackSnapshot, result_width: u8) {
+        self.restore_stack(snapshot);
+        if result_width > 0 {
+            self.stack_widths.push(result_width);
+            self.cur_stack += i32::from(result_width);
+            if self.cur_stack > 0 && self.cur_stack as u16 > self.max_stack {
+                self.max_stack = self.cur_stack as u16;
+            }
+        }
+    }
+
+    /// Replace the tracked stack slots with `widths` (ignoring zero-word entries).
+    pub fn set_stack_widths(&mut self, widths: impl IntoIterator<Item = u8>) {
+        self.stack_widths.slots.clear();
+        for width in widths {
+            self.stack_widths.push(width);
+        }
+        self.cur_stack = self.stack_widths.total_words();
+        if self.cur_stack > 0 && self.cur_stack as u16 > self.max_stack {
+            self.max_stack = self.cur_stack as u16;
+        }
+    }
+
+    /// Restore `snapshot` below additional slots of `extra_widths`.
+    pub fn restore_stack_with_widths(
+        &mut self,
+        snapshot: &StackSnapshot,
+        extra_widths: impl IntoIterator<Item = u8>,
+    ) {
+        self.restore_stack(snapshot);
+        for width in extra_widths {
+            self.stack_widths.push(width);
+            self.cur_stack += i32::from(width);
+        }
+        if self.cur_stack > 0 && self.cur_stack as u16 > self.max_stack {
+            self.max_stack = self.cur_stack as u16;
+        }
+    }
+
+    /// Save the live caller operand widths across an inline-stack bracket and reset height to 0.
+    pub fn save_inline_stack_prefix(&mut self) {
+        self.stack_widths.save_inline_prefix();
+        self.cur_stack = 0;
+    }
+
+    /// Restore the saved caller operand widths below the inline expansion's result.
+    pub fn restore_inline_stack_prefix(&mut self, saved_height: i32) {
+        let result_height = self.cur_stack.max(0);
+        self.stack_widths
+            .restore_inline_prefix(saved_height, result_height);
+        self.cur_stack = (saved_height + result_height).max(0);
+        if self.cur_stack as u16 > self.max_stack {
+            self.max_stack = self.cur_stack as u16;
         }
     }
 
@@ -217,5 +323,62 @@ mod tests {
         assert_eq!(code.stack_height(), 2);
         code.pop_stack_to(0);
         assert_eq!(code.bytes.last().copied(), Some(0x58)); // pop2, not two pops
+    }
+
+    #[test]
+    fn inline_stack_bracket_preserves_saved_category_2_prefix_below_result() {
+        let mut code = CodeBuilder::new(0);
+        code.lconst_0(); // [2]
+        assert_eq!(code.stack_height(), 2);
+        code.save_inline_stack_prefix();
+        assert_eq!(code.stack_height(), 0);
+        code.aconst_null(); // inline result [1]
+        code.restore_inline_stack_prefix(2);
+        assert_eq!(code.stack_height(), 3);
+        code.pop_stack_to(0);
+        assert_eq!(code.stack_height(), 0);
+        // Must pop result (`pop` = 0x57) then saved Long (`pop2` = 0x58), never three `pop`s.
+        assert_eq!(code.bytes, vec![0x09, 0x01, 0x57, 0x58]);
+    }
+
+    #[test]
+    fn stack_snapshot_restore_after_diverging_branch_preserves_category_2_prefix() {
+        let mut code = CodeBuilder::new(0);
+        let merge = code.new_label();
+        let next = code.new_label();
+        code.lconst_0(); // [2]
+        let entry = code.stack_snapshot();
+        code.iload(0); // [2, 1]
+        code.ifeq(next); // records [2] at next, current slots = [2]
+        code.pop2(); // simulate diverging pop_stack_to(0) before break
+        code.goto(merge); // dead=true
+        code.bind(next); // revives from ifeq
+        code.restore_stack(&entry); // [2]
+        assert_eq!(code.stack_height(), 2);
+        code.pop_stack_to(0);
+        assert_eq!(code.stack_height(), 0);
+        // Must pop saved Long with `pop2` (0x58), never two `pop`s.
+        assert_eq!(code.bytes.last().copied(), Some(0x58));
+
+        let mut joined = CodeBuilder::new(0);
+        joined.lconst_0(); // [2]
+        let joined_entry = joined.stack_snapshot();
+        joined.set_stack(0);
+        joined.restore_stack_with_result(&joined_entry, 2); // [2, 2]
+        joined.pop_stack_to(0);
+        assert_eq!(joined.bytes, vec![0x09, 0x58, 0x58]);
+    }
+
+    #[test]
+    fn restore_stack_with_widths_preserves_prefix_and_suffix_widths() {
+        let mut code = CodeBuilder::new(0);
+        code.dconst_0(); // [2]
+        let baseline = code.stack_snapshot();
+        code.set_stack_widths([1u8, 2u8]);
+        assert_eq!(code.stack_height(), 3);
+        code.restore_stack_with_widths(&baseline, [2u8, 1u8]); // [2, 2, 1]
+        assert_eq!(code.stack_height(), 5);
+        code.pop_stack_to(0);
+        assert_eq!(code.bytes, vec![0x0e, 0x57, 0x58, 0x58]);
     }
 }
