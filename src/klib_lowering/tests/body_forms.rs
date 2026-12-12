@@ -710,6 +710,47 @@ fn a_not_in_of_a_membership_call_negates_the_call() {
 }
 
 #[test]
+fn a_not_in_of_an_inlined_membership_negates_the_inline_block() {
+    const SHAPES: [Shape; 2] = [("has", &[T::Int], T::Boolean), ("f", &[T::Int], T::Boolean)];
+    let lowered = |inlined: bool| {
+        let demo = demo(&SHAPES, move |name, body| {
+            let a = body.param(0);
+            let value = match name {
+                "f" => {
+                    let signature = body.signatures["has"].clone();
+                    let has = body.call_signature(signature, vec![a], Some("NOT_IN"), T::Boolean);
+                    let membership = if inlined {
+                        // The prepared body inlined the `contains` the `in` called.
+                        body.expr(
+                            T::Boolean,
+                            KlibIrExprKind::Block {
+                                statements: vec![KlibIrStatement::Expression(has)],
+                                origin: Some("INLINE_ARGS_CONTAINER".to_owned()),
+                            },
+                        )
+                    } else {
+                        has
+                    };
+                    body.builtin(not(), vec![membership], Some("NOT_IN"))
+                }
+                _ => body.boolean(true),
+            };
+            Some(vec![body.ret(value)])
+        });
+        let mut unit = DependencyBodyUnit::default();
+        let f = demo.lower(&mut unit, "f", &["f", "has"]).expect("lowers");
+        validated(unit.ir());
+        lowered_body(&unit, f)
+    };
+    // The negation wraps the block the inlined call is the value of.
+    assert_eq!(
+        lowered(true),
+        "scope {scope {return@Some(0) negation Eq({ => call has(v0!: Int): Boolean}: Boolean, \
+         Boolean(false)): Boolean: Nothing}: Nothing}"
+    );
+}
+
+#[test]
 fn a_negation_of_another_source_form_declines() {
     let not_in = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
         let a = body.param(0);
@@ -1276,6 +1317,39 @@ fn an_implicit_cast_of_a_nullable_value_to_a_non_null_supertype() {
         } if *type_operand == target
     ));
     assert_eq!(ir.checked_type(returned), Some(target));
+}
+
+#[test]
+fn an_implicit_cast_of_a_primitive_to_another_numeric_primitive_coerces_it() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    let demo = demo(&[("f", &[T::Int], T::Double)], |_, body| {
+        let value = body.param(0);
+        let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::Double);
+        Some(vec![body.ret(cast)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "f", &[])
+        .expect("an implicit cast between numeric primitives is the coercion kotlinc performs");
+    let ir = unit.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns the converted parameter");
+    assert!(matches!(
+        ir.expr(returned),
+        IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            type_operand,
+            ..
+        } if *type_operand == Ty::Double
+    ));
+    assert_eq!(ir.checked_type(returned), Some(Ty::Double));
 }
 
 #[test]

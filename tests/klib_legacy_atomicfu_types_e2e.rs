@@ -25,6 +25,12 @@
 //! local typed by `atomicGetField`'s own `T`, passes that `Any?` to its `(Long) -> Long` action and
 //! compares-and-sets the field with it. kotlinc-native's `useAs` casts each such use to the type
 //! it expects, the cast Kotlin 2.4.21 serializes there itself; `close` runs through it.
+//!
+//! `LockFreeTaskQueue.size` calls a member of the generic `LockFreeTaskQueueCore` on the `Any?` its
+//! `atomicGetField` read returns, cast to `Any?` and given no cast to the class; kotlinc-native reads
+//! the reference as the class. Running that program also reaches a vtable entry (`withState`) the
+//! Native backend does not realize yet, so its krusty side is pinned where the KLIB bodies are
+//! lowered: each body lowers and the size reads the two fields it designates.
 
 use crate::common;
 use crate::klib_atomic_fields_e2e::AtomicFieldProbe;
@@ -65,6 +71,20 @@ fun box(): String {
     val queue = LockFreeTaskQueueCore<String>(8, false)
     if (!queue.close()) return "fail: not closed"
     return if (queue.close()) "OK" else "fail: closed twice"
+}
+
+fun main() {
+    print(box())
+}
+"#;
+
+const SIZE: &str = r#"@file:OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+
+import kotlinx.coroutines.internal.LockFreeTaskQueue
+
+fun box(): String {
+    val queue = LockFreeTaskQueue<String>(false)
+    return if (queue.size == 0) "OK" else "fail: size ${queue.size}"
 }
 
 fun main() {
@@ -241,4 +261,25 @@ fn a_legacy_atomicfu_update_casts_its_erased_value_to_its_primitive_use() {
         return;
     };
     compilation.expect_ok("LegacyAtomicUpdate");
+}
+
+#[test]
+fn a_legacy_atomicfu_read_of_a_reference_field_is_the_receiver_of_a_generic_member() {
+    let Some(compilation) = Compilation::against_coroutines(SIZE) else {
+        return;
+    };
+    let load = |class: &str, field: &str| {
+        (
+            format!("kotlinx.coroutines.internal.{class}"),
+            field.to_owned(),
+            "Load".to_owned(),
+        )
+    };
+    assert_eq!(
+        compilation.atomic_fields(),
+        vec![
+            load("LockFreeTaskQueue", "_cur$volatile"),
+            load("LockFreeTaskQueueCore", "_state$volatile"),
+        ]
+    );
 }

@@ -561,6 +561,14 @@ fn specialize_property_reference_target(
         FirPropertyReferenceTarget::Classifier { property_type, .. } => {
             specialize_resolved_ty(property_type, bindings)
         }
+        FirPropertyReferenceTarget::Emitted {
+            reflection_owner,
+            property_type,
+            ..
+        } => {
+            specialize_resolved_ty(reflection_owner, bindings);
+            specialize_resolved_ty(property_type, bindings);
+        }
         FirPropertyReferenceTarget::External {
             reflection_owner,
             getter,

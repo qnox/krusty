@@ -792,6 +792,12 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             .filter(|(_, function)| {
                 crate::backend::has_standalone_dependency_code(unit.ir(), *function)
             })
+            // A synthetic accessor the library generated for an inline function is no provider
+            // declaration: only the bodies of this unit call it, so nothing is published for it.
+            .filter(|(identity, _)| {
+                !(bodies.is_synthetic_accessor(identity)
+                    && platform.external_callable_by_dependency(identity).is_none())
+            })
             .map(|(identity, function)| (identity.clone(), function))
             .collect::<Vec<_>>();
         for (identity, function) in &closed {
