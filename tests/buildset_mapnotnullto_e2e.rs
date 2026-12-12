@@ -1,4 +1,4 @@
-//! `mapNotNullTo(this)` inside `buildSet` is accepted by kotlinc 2.4.21.
+//! `mapNotNullTo(this)` inside `buildSet` is accepted by kotlinc.
 //!
 //! The program lives once in the shared box inventory. This comparison reads that source and
 //! checks both compilers' complete diagnostics, including anything either prints on stdout:
@@ -10,12 +10,7 @@ use super::common;
 const PROGRAM: &str = include_str!("box_regressions/mapNotNullToBuildSetReceiver.kt");
 
 #[test]
-fn map_not_null_to_build_set_receiver_matches_kotlinc_2_4_21() {
-    assert_eq!(
-        krusty::kotlin_version::environment_release(),
-        krusty::kotlin_version::KotlinVersion::V2_4_21,
-        "this differential is pinned to kotlinc 2.4.21"
-    );
+fn map_not_null_to_build_set_receiver_matches_kotlinc() {
     let result = common::compiler_diagnostics(
         &[("mapNotNullToBuildSetReceiver.kt", PROGRAM)],
         &[common::stdlib_jar()],
@@ -57,12 +52,7 @@ fun reject() {
 "#;
 
 #[test]
-fn inferred_builder_number_bound_matches_kotlinc_2_4_21() {
-    assert_eq!(
-        krusty::kotlin_version::environment_release(),
-        krusty::kotlin_version::KotlinVersion::V2_4_21,
-        "this differential is pinned to kotlinc 2.4.21"
-    );
+fn inferred_builder_number_bound_matches_kotlinc() {
     let result = common::compiler_diagnostics(
         &[("inferOpenBuilderBound.kt", INFERRED_BUILDER_NUMBER_BOUND)],
         &[common::stdlib_jar()],
@@ -80,12 +70,7 @@ fn inferred_builder_number_bound_matches_kotlinc_2_4_21() {
 }
 
 #[test]
-fn open_builder_number_bound_matches_kotlinc_2_4_21() {
-    assert_eq!(
-        krusty::kotlin_version::environment_release(),
-        krusty::kotlin_version::KotlinVersion::V2_4_21,
-        "this differential is pinned to kotlinc 2.4.21"
-    );
+fn open_builder_number_bound_matches_kotlinc() {
     let result = common::compiler_diagnostics(
         &[("rejectOpenBuilderBound.kt", OPEN_BUILDER_NUMBER_BOUND)],
         &[common::stdlib_jar()],

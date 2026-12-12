@@ -750,7 +750,8 @@ fn replacement_within_upper(
     upper: Ty,
     admits: &mut impl FnMut(Ty, Ty) -> bool,
 ) -> bool {
-    upper.non_null().is_erased_top() || admits(replacement, upper)
+    (upper.is_semantic_top() && (upper.admits_null() || !replacement.admits_null()))
+        || admits(replacement, upper)
 }
 
 fn collect_ground_types(ty: Ty, enclosing: &[crate::types::TyParamName], out: &mut Vec<Ty>) {
