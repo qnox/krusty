@@ -1,11 +1,13 @@
 //! Checked composable callback parameter shapes and the source uses they admit.
 
 use crate::fx_hash::HashSet;
-use crate::ir::{ExprId, FunId, IrExpr, IrFile};
+use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile};
 use crate::plugins::{PluginRejection, PluginSourceView};
 use crate::types::{FnSig, Ty, TyKind, TypeName};
 
-use super::{unsupported, SLOTS_PER_INT};
+use super::{
+    simple_type_name, supplied_arguments, unsupported, ComposableLambda, Memoization, SLOTS_PER_INT,
+};
 
 /// The argument count for a composable callback the current lambda materializer can create.
 pub(super) fn composable_arity(
@@ -54,44 +56,33 @@ pub(super) fn declared_composable_callback(
     .then_some(signature)
 }
 
-/// A result callback already supplied by the caller uses its own compiled function type. Source
-/// arguments need result-aware lambda creation and placement before they can cross this boundary.
+/// Only operands with recorded result-lambda materialization can cross the physical ABI.
 pub(super) fn reject_result_callback_arguments(
     ir: &IrFile,
     source: &PluginSourceView<'_>,
     composable: TypeName,
-    functions: &HashSet<FunId>,
+    materialized: &[ComposableLambda],
     rejections: &mut Vec<PluginRejection>,
 ) {
-    let result_callback_hosts = ir
-        .package_functions
+    let materialized = materialized
         .iter()
-        .filter(|declaration| {
-            functions.contains(&declaration.function) && declaration.ret != Ty::Unit
-        })
-        .filter(|declaration| {
-            (0..declaration.params.len()).any(|index| {
-                declared_composable_callback(ir, declaration.function, index, composable)
-                    .is_some_and(|callback| callback.ret != Ty::Unit)
-            })
-        })
-        .map(|declaration| declaration.function)
+        .filter(|lambda| lambda.memoization == Memoization::DirectResult)
+        .map(|lambda| (lambda.call, lambda.lambda))
         .collect::<HashSet<_>>();
-    if result_callback_hosts.is_empty() {
-        return;
-    }
     for (expression, node) in ir.exprs.iter().enumerate() {
-        let IrExpr::Call { callee, .. } = node else {
+        let IrExpr::Call { callee, args, .. } = node else {
             continue;
         };
-        if callee
-            .source_function()
-            .is_some_and(|function| result_callback_hosts.contains(&function))
-        {
+        let call = expression as ExprId;
+        if supplied_arguments(callee, args).any(|(parameter, value)| {
+            !materialized.contains(&(call, value))
+                && callback_result(ir, source, callee, parameter, composable)
+                    .is_some_and(|result| result != Ty::Unit)
+        }) {
             rejections.push(PluginRejection {
                 refusal: true,
                 span: source
-                    .call_span(ir, expression as ExprId)
+                    .call_span(ir, call)
                     .unwrap_or(crate::diag::Span::new(0, 0)),
                 message: unsupported("a source argument for a composable callback with a result"),
             });
@@ -151,4 +142,99 @@ fn spelled_mentions(spelled: &crate::ir::Spelled, annotation: TypeName) -> bool 
             .iter()
             .chain(spelled.alias_args.iter().map(|(_, spelled)| spelled))
             .any(|argument| spelled_mentions(argument, annotation))
+}
+
+/// The function type parameter `parameter` of `callee` declares.
+fn declared_function_type(ir: &IrFile, callee: &Callee, parameter: u32) -> Option<Ty> {
+    match callee {
+        Callee::External { params, .. } => params.get(parameter as usize).copied(),
+        _ => callee
+            .source_function()
+            .and_then(|function| {
+                ir.functions[function as usize]
+                    .params
+                    .get(parameter as usize)
+            })
+            .copied(),
+    }
+}
+
+/// Whether the function type parameter `parameter` of `callee` declares has a receiver.
+pub(super) fn has_receiver(ir: &IrFile, callee: &Callee, parameter: u32) -> bool {
+    declared_function_type(ir, callee, parameter)
+        .is_some_and(|ty| matches!(ty.kind(), TyKind::Fun(signature) if signature.has_receiver))
+}
+
+/// `IrSimpleFunction.signatureString()` of the anonymous function a lambda passed to parameter
+/// `parameter` of `callee` lowers to: `[Receiver.]$anonymous$(Param,…)Result`.
+pub(super) fn anonymous_signature(ir: &IrFile, callee: &Callee, parameter: u32) -> String {
+    let declared = declared_function_type(ir, callee, parameter);
+    let (receiver, parameters, result) = match declared.as_ref().map(|ty| ty.kind()) {
+        Some(TyKind::Fun(signature)) => {
+            let (receiver, rest) = match signature.params.split_first() {
+                Some((first, rest)) if signature.has_receiver => (Some(*first), rest),
+                _ => (None, signature.params.as_slice()),
+            };
+            (receiver, rest.to_vec(), signature.ret)
+        }
+        _ => (None, Vec::new(), Ty::Unit),
+    };
+    format!(
+        "{}$anonymous$({}){}",
+        receiver.map_or(String::new(), |receiver| format!(
+            "{}.",
+            simple_type_name(receiver)
+        )),
+        parameters
+            .into_iter()
+            .map(simple_type_name)
+            .collect::<Vec<_>>()
+            .join(","),
+        simple_type_name(result),
+    )
+}
+
+/// Whether this selected parameter receives a materialized composable lambda.
+pub(super) fn composable_lambda_parameter(
+    ir: &IrFile,
+    source: &PluginSourceView<'_>,
+    callee: &Callee,
+    parameter: u32,
+    composable: TypeName,
+) -> bool {
+    callback_result(ir, source, callee, parameter, composable).is_some()
+}
+
+pub(super) fn callback_result(
+    ir: &IrFile,
+    source: &PluginSourceView<'_>,
+    callee: &Callee,
+    parameter: u32,
+    composable: TypeName,
+) -> Option<Ty> {
+    if let Some(function) = callee.source_function() {
+        let callback = declared_composable_callback(ir, function, parameter as usize, composable)?;
+        let traced = ir.functions[function as usize].ret != Ty::Unit
+            && ir
+                .function_annotations
+                .get(&function)
+                .is_some_and(|annotations| {
+                    annotations
+                        .applications()
+                        .any(|annotation| annotation.internal == composable)
+                });
+        return (callback.ret == Ty::Unit || traced).then_some(callback.ret);
+    }
+    let Callee::External { target, params, .. } = callee else {
+        return None;
+    };
+    let shape = source.checked.dependency_shape(*target)?;
+    let TyKind::Fun(signature) = params.get(parameter as usize)?.kind() else {
+        return None;
+    };
+    (shape.composable_parameters.get(parameter as usize) == Some(&true)
+        && signature.params.len() < SLOTS_PER_INT
+        && signature.context_count == 0
+        && !signature.suspend)
+        .then_some(signature.ret)
 }

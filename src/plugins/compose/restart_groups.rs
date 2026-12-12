@@ -112,11 +112,9 @@ impl Slots {
             changed: leading + 1,
             changed_ints: 1,
             default: None,
-            dirty: lambda
-                .parameters
-                .iter()
-                .any(|parameter| parameter.used)
-                .then_some(leading + 2),
+            dirty: (lambda.memoization != Memoization::DirectResult
+                && lambda.parameters.iter().any(|parameter| parameter.used))
+            .then_some(leading + 2),
         }
     }
 
@@ -266,7 +264,11 @@ pub(super) fn transform(ir: &mut IrFile) {
         for site in &lambda.calls {
             pass_composer(ir, slots, &callees, site);
         }
-        lambda_group(ir, &facts.runtime, lambda);
+        if lambda.memoization == Memoization::DirectResult {
+            result_lambda_group(ir, &facts.runtime, lambda, slots);
+        } else {
+            lambda_group(ir, &facts.runtime, lambda);
+        }
         annotate_lambda(ir, lambda);
     }
     super::singleton_lambdas::memoize(
@@ -721,6 +723,81 @@ fn lambda_group(ir: &mut IrFile, runtime: &ComposeRuntime, lambda: &ComposableLa
     ir.mark_positionless(root);
 }
 
+/// A result lambda is an ordinary function value with its own replace group. It computes a
+/// result on every invocation, retaining the value across trace and group exit.
+fn result_lambda_group(
+    ir: &mut IrFile,
+    runtime: &ComposeRuntime,
+    lambda: &ComposableLambda,
+    slots: Slots,
+) {
+    let function = lambda.implementation;
+    let result = ir.functions[function as usize].ret;
+    let body = super::source_facts::result_lambda_body(ir, function)
+        .expect("a result lambda has an owned return");
+    let (&returned, leading) = body
+        .statements
+        .split_last()
+        .expect("a result lambda has a tail");
+    let IrExpr::Return(Some(value)) = ir.exprs[returned as usize] else {
+        unreachable!("a result lambda has an owned return");
+    };
+    let receiver = ir.add_expr(IrExpr::GetValue(slots.composer));
+    let key = ir.add_expr(IrExpr::Const(IrConst::Int(lambda.key)));
+    let start = runtime::call(ir, &runtime.start_replace_group, Some(receiver), vec![key]);
+    let mut statements = vec![start];
+    if let Some(information) = lambda
+        .source_information
+        .as_ref()
+        .filter(|_| !lambda.calls.is_empty())
+    {
+        let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+        let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
+        statements.push(runtime::call(
+            ir,
+            &runtime.source_information,
+            None,
+            vec![composer, text],
+        ));
+    }
+    let slot = next_value_slot(ir, function);
+    let computed = ir.add_expr(IrExpr::Variable {
+        index: slot,
+        ty: result,
+        init: Some(value),
+        named: false,
+    });
+    let mut body_statements = leading.to_vec();
+    body_statements.push(computed);
+    statements = traced_statements(
+        ir,
+        runtime,
+        lambda.key,
+        slots,
+        lambda.trace.as_deref(),
+        statements,
+        &body_statements,
+    );
+    let receiver = ir.add_expr(IrExpr::GetValue(slots.composer));
+    statements.push(runtime::call(
+        ir,
+        &runtime.end_replace_group,
+        Some(receiver),
+        Vec::new(),
+    ));
+    let value = ir.add_expr(IrExpr::GetValue(slot));
+    ir.exprs[returned as usize] = IrExpr::Return(Some(value));
+    statements.push(returned);
+    ir.exprs[body.block as usize] = IrExpr::Block {
+        stmts: statements,
+        value: None,
+    };
+    ir.set_logical_type(
+        lambda.lambda,
+        runtime::composable_callback(&lambda.parameter_types(), result),
+    );
+}
+
 /// `@Composable`, and `@FunctionKeyMeta` when the option asks for it, on the lambda's function.
 fn annotate_lambda(ir: &mut IrFile, lambda: &ComposableLambda) {
     let annotations = ir
@@ -804,9 +881,25 @@ fn traced(
     key: i32,
     slots: Slots,
     trace: Option<&str>,
-    mut executed: Vec<ExprId>,
+    executed: Vec<ExprId>,
     statements: &[ExprId],
 ) -> ExprId {
+    let executed = traced_statements(ir, runtime, key, slots, trace, executed, statements);
+    ir.add_expr(IrExpr::Block {
+        stmts: executed,
+        value: None,
+    })
+}
+
+fn traced_statements(
+    ir: &mut IrFile,
+    runtime: &ComposeRuntime,
+    key: i32,
+    slots: Slots,
+    trace: Option<&str>,
+    mut executed: Vec<ExprId>,
+    statements: &[ExprId],
+) -> Vec<ExprId> {
     if let Some(trace) = trace {
         let key = ir.add_expr(IrExpr::Const(IrConst::Int(key)));
         let changed = ir.add_expr(IrExpr::GetValue(slots.decided(0)));
@@ -830,10 +923,7 @@ fn traced(
         let event = runtime::call(ir, &runtime.trace_event_end, None, Vec::new());
         executed.push(if_trace_in_progress(ir, runtime, event));
     }
-    ir.add_expr(IrExpr::Block {
-        stmts: executed,
-        value: None,
-    })
+    executed
 }
 
 /// kotlinc's intrinsic `remember`: a call of `remember(calculation)` is bracketed by the caller's
