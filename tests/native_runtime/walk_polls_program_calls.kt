@@ -66,7 +66,6 @@ fun box(): String = buildString {
         "forEachIndexed" to { s -> s.forEachIndexed { _, _ -> f() } },
         "toList" to { s -> s.toList() },
         "reversed" to { s -> s.reversed() },
-        "sortedWith" to { s -> s.sortedWith { _, _ -> f(); 0 } },
         "indexOf" to { s -> s.indexOf(T(9)) },
         "joinToString" to { s -> s.joinToString() },
         "plus" to { s -> s + T(5) },

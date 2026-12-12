@@ -485,10 +485,17 @@ pub(super) fn annotation_value_pb(st: &mut StringTable<'_>, value: &crate::ir::A
                 out.field_varint(11, dimensions);
             }
         }
-        AnnoValue::Enum(internal, constant) => {
+        AnnoValue::Enum {
+            classifier,
+            name,
+            metadata_classifier,
+        } => {
             out.field_varint(1, 10);
-            out.field_varint(6, u64::from(st.class_id(*internal)));
-            out.field_varint(7, u64::from(st.local(constant)));
+            out.field_varint(
+                6,
+                u64::from(st.class_id(metadata_classifier.unwrap_or(*classifier))),
+            );
+            out.field_varint(7, u64::from(st.local(name)));
         }
         AnnoValue::Annotation(annotation) => {
             out.field_varint(1, 11);
@@ -1003,6 +1010,7 @@ impl AccessorWords {
         let accessors = &m.accessor_annotations;
         let getter = shared
             | not_default(m.modifiers.declared_getter || m.modifiers.delegated)
+            | (u64::from(m.modifiers.getter_inline) * property_flags::ACCESSOR_IS_INLINE)
             | u64::from(accessors.getter.declares_annotations());
         let narrowed = m.setter_visibility != m.visibility;
         let setter_not_default = m.is_var
@@ -1013,6 +1021,7 @@ impl AccessorWords {
         let setter = m.is_var.then(|| {
             (visibility_bits(m.setter_visibility) << 1)
                 | not_default(setter_not_default)
+                | (u64::from(m.modifiers.setter_inline) * property_flags::ACCESSOR_IS_INLINE)
                 | u64::from(accessors.setter.declares_annotations())
         });
         Self {

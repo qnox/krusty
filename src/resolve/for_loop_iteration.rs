@@ -719,6 +719,7 @@ impl Checker<'_> {
         member.params = params;
         Some(super::ResolvedCall::Member(
             crate::symbol_resolver::ResolvedMember {
+                actualized_expect_member: false,
                 receiver: char_sequence,
                 declaring_receiver: None,
                 physical_params: selected.callable.physical_params.clone(),
@@ -816,7 +817,7 @@ impl Checker<'_> {
         let (namespace, name) = crate::symbol_source::SymbolNamespace::classifier_key(
             crate::libraries::RuntimeExceptionKind::IllegalArgument.classifier(),
         );
-        let record = source.symbols(namespace, name);
+        let record = source.classifier_symbols(namespace, name);
         let (classifier_name, classifier) = (record.classifier_name?, record.classifier.clone()?);
         let selected = crate::symbol_resolver::select_constructor_declaration_from_type(
             self.libraries,

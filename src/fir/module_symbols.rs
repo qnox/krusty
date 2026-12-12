@@ -42,7 +42,7 @@ fn property_read_stability(
         PropertyGetterKind::Default
     };
     PropertyReadStability::from_declaration(
-        flags.has(DeclarationFlags::MUTABLE),
+        flags.has(DeclarationFlags::MUTABLE) || flags.has(DeclarationFlags::LATEINIT),
         getter,
         open,
         contextual,
@@ -1708,6 +1708,11 @@ impl<'a> StreamedModuleSymbols<'a> {
             }
             let mut callable =
                 Self::semantic_callable(name, realized_parameters, result, receiver, context_count);
+            if associated_classifier.is_none() {
+                callable.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                    declaration_package,
+                ));
+            }
             callable.suspend = header.flags.has(DeclarationFlags::SUSPEND);
             callable.is_abstract = header.flags.has(DeclarationFlags::ABSTRACT);
             callable.inline =
@@ -1876,12 +1881,25 @@ impl<'a> StreamedModuleSymbols<'a> {
                 receiver,
                 context_count,
             );
+            if associated_classifier.is_none() {
+                getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                    declaration_package,
+                ));
+            }
             getter.result_alias = signature.result_alias();
             let mut setter = property.mutable.then(|| {
                 let mut parameters = getter_parameters.clone();
                 parameters.push(stored_value_ty(public_ty));
                 let setter_name = crate::names::property_setter_name(name);
-                Self::semantic_callable(&setter_name, parameters, Ty::Unit, receiver, context_count)
+                let mut setter = Self::semantic_callable(
+                    &setter_name,
+                    parameters,
+                    Ty::Unit,
+                    receiver,
+                    context_count,
+                );
+                setter.declaration_owner = getter.declaration_owner;
+                setter
             });
             if !formals.is_empty() {
                 let generic = GenericSig {
@@ -1968,6 +1986,15 @@ impl<'a> StreamedModuleSymbols<'a> {
 }
 
 impl SymbolSource for StreamedModuleSymbols<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        let classifier = self.classifier(internal)?;
+        let annotations = match classifier.stable_declaration {
+            Some(stable) => self.index.declaration_applied_annotations(stable),
+            None => &classifier.annotations,
+        };
+        crate::numeric_class::actualizations_of(annotations)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -1999,8 +2026,8 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
         self.sees_declaration(property.stable_declaration)
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.type_parameter_bounds(name)
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
+        self.index.type_parameter_declared_bounds(name)
     }
 
     fn annotation_conventions(&self) -> &crate::symbol_source::AnnotationConventions {
@@ -2011,7 +2038,7 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
         self.index.source_package_child_exists(parent, name)
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         let ordinary_classifier = namespace.existing_classifier(name).filter(|internal| {
             self.index
                 .classifier_in_source(*internal, self.source_file)
@@ -2078,7 +2105,7 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
                 overloads: properties.overloads,
             },
         );
-        std::rc::Rc::new(ResolvedSymbols {
+        std::sync::Arc::new(ResolvedSymbols {
             builtin_classifier: false,
             classifier_name: stable_classifier_name,
             classifier_declaration: type_alias

@@ -219,7 +219,7 @@ fn reports(
         let Some((visible, owner, declared_name)) = explicit_import_target(import, &source) else {
             continue;
         };
-        let record = source.symbols(owner, &declared_name);
+        let record = source.classifier_symbols(owner, &declared_name);
         let Some(classifier) = record.classifier_name else {
             continue;
         };
@@ -242,7 +242,7 @@ fn reports(
         };
         if !conflicting.contains(&visible)
             || source
-                .symbols(owner, &declared_name)
+                .classifier_symbols(owner, &declared_name)
                 .classifier_name
                 .is_none()
         {

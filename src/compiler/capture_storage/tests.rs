@@ -514,7 +514,7 @@ fn specialized_copy_and_source_snapshots_keep_their_storage() {
 }
 
 #[derive(Default)]
-struct RecordedSource(std::cell::RefCell<Vec<IrFile>>);
+struct RecordedSource(std::sync::Mutex<Vec<IrFile>>);
 
 impl crate::backend::Backend for RecordedSource {
     type State = ();
@@ -530,7 +530,7 @@ impl crate::backend::Backend for RecordedSource {
         _: &mut crate::diag::DiagSink,
     ) -> Vec<crate::backend::Artifact> {
         if matches!(file.kind, crate::backend::CheckedIrUnitKind::Source) {
-            self.0.borrow_mut().push(file.ir);
+            self.0.lock().unwrap().push(file.ir);
         }
         Vec::new()
     }
@@ -545,7 +545,7 @@ fn completed_source(source: &str) -> IrFile {
     if let Some(jdk) = crate::toolchain::jdk_modules() {
         paths.push(jdk);
     }
-    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(paths),
     ))
     .expect("JVM declaration provider");
@@ -562,7 +562,7 @@ fn completed_source(source: &str) -> IrFile {
     let backend = RecordedSource::default();
     crate::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let mut files = backend.0.into_inner();
+    let mut files = backend.0.into_inner().unwrap();
     assert_eq!(files.len(), 1);
     files.remove(0)
 }

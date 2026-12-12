@@ -139,7 +139,7 @@ fn name_slots(
     }
     for left in 0..members.len() {
         for right in left + 1..members.len() {
-            if same_slot(source, &members[left], &members[right]) {
+            if same_slot(source, owner, &members[left], &members[right]) {
                 let (left, right) = (root(&mut slot_of, left), root(&mut slot_of, right));
                 // The earlier member roots the slot, so a declared member leads its slot.
                 slot_of[left.max(right)] = left.min(right);
@@ -167,7 +167,12 @@ fn name_slots(
 /// whose inputs it overrides, or two inherited declarations that override one another or merge
 /// into one fake override in the classifier's applied view. A declaration overrides by its inputs
 /// alone; a result or modifier it gets wrong is the frontend's diagnostic, not another slot.
-fn same_slot(source: &dyn SymbolSource, left: &Member<'_>, right: &Member<'_>) -> bool {
+fn same_slot(
+    source: &dyn SymbolSource,
+    owner: TypeName,
+    left: &Member<'_>,
+    right: &Member<'_>,
+) -> bool {
     match (&left.view, &right.view) {
         (MemberView::Inherited(left), MemberView::Inherited(right)) => {
             crate::symbol_resolver::function_override_input_slots_match(source, left, right)
@@ -175,7 +180,7 @@ fn same_slot(source: &dyn SymbolSource, left: &Member<'_>, right: &Member<'_>) -
         }
         (MemberView::Declared(declared, inputs), MemberView::Inherited(inherited))
         | (MemberView::Inherited(inherited), MemberView::Declared(declared, inputs)) => {
-            declared.overrides_inputs_of(source, inputs, inherited)
+            declared.overrides_inputs_of(source, owner, inputs, inherited)
         }
         (MemberView::Declared(..), MemberView::Declared(..)) => false,
     }

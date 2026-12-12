@@ -3,7 +3,7 @@
 //! and an ordinary dependency member dispatch. Only a call a pass synthesizes for itself names no
 //! selection.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::realization_test_support::realize_calls;
 use krusty::fir::{PropertyId, ResolvedFunctionOverrideTarget};
@@ -116,7 +116,7 @@ fn a_dependency_member_dispatch_keeps_the_selected_declaration() {
     let mut paths = Vec::new();
     paths.extend(krusty::jvm::kotlin_stdlib_jar());
     paths.extend(krusty::jvm::classpath::platform_jdk_modules(None));
-    let classpath = Rc::new(Classpath::new(paths));
+    let classpath = Arc::new(Classpath::new(paths));
     let mut ir = krusty::fir_lower::single_source_lowering::lower_single_source_with_platform(
         "fun grow(builder: StringBuilder): StringBuilder = builder.append(\"x\").append(1)
 ",
