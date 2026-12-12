@@ -443,7 +443,6 @@ compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSy
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax3.kt
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax4.kt
 compiler/testData/diagnostics/tests/callableReference/callableReferenceInWhenExpression.kt
-compiler/testData/diagnostics/tests/callableReference/callableReferencesToCompanionMembers.kt
 compiler/testData/diagnostics/tests/callableReference/classVsPackage.kt
 compiler/testData/diagnostics/tests/callableReference/companionBlockInInnerClass.kt
 compiler/testData/diagnostics/tests/callableReference/compatibilityResolveWithVarargAndOperatorCall.kt

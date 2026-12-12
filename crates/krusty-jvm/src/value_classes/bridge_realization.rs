@@ -95,7 +95,7 @@ pub(super) fn realize(
                         Some(c.fq_name),
                         target.clone(),
                         b.concrete_params.len(),
-                    )),
+                    )) || b.suspends,
                 );
                 if mangled != target {
                     b.target_name = Some(mangled);
