@@ -1524,9 +1524,8 @@ struct LambdaLiteral<'a> {
     site: LambdaSite,
     lambda: ExprId,
     implementation: FunId,
-    signature: &'a str,
+    path: &'a str,
     receiver: bool,
-    parameter: u32,
 }
 
 /// The lambdas `direct`'s calls pass to composable lambda parameters of a function of the file or of
@@ -2203,15 +2202,20 @@ impl BodyScope<'_> {
             }
             return self.placed_lambda(ir, argument, identity, direct_calls, rejections);
         }
+        let path = identity.path.lambda_path(
+            &argument.signature,
+            identity.callee.unwrap_or_default(),
+            identity.sibling,
+            argument.parameter,
+        );
         self.materialized_lambda(
             ir,
             LambdaLiteral {
                 site: LambdaSite::Argument(argument.call),
                 lambda: argument.lambda,
                 implementation: argument.implementation,
-                signature: &argument.signature,
+                path: &path,
                 receiver: argument.receiver,
-                parameter: argument.parameter,
             },
             identity,
             direct_calls,
@@ -2233,9 +2237,6 @@ impl BodyScope<'_> {
             key,
             memoization,
             qualified_caller,
-            path,
-            callee,
-            sibling,
             ..
         } = identity;
         let IrExpr::Lambda { captures, .. } = &ir.exprs[argument.lambda as usize] else {
@@ -2358,12 +2359,6 @@ impl BodyScope<'_> {
             include_lambda_calls(ir, &nested, self.calls, direct_calls);
             return None;
         }
-        let path = identity.path.lambda_path(
-            argument.signature,
-            identity.callee.unwrap_or_default(),
-            identity.sibling,
-            argument.parameter,
-        );
         let inner_owner = match memoization {
             Memoization::Singleton => format!("{}.lambda${key}", self.singletons),
             Memoization::DirectResult
@@ -2376,7 +2371,7 @@ impl BodyScope<'_> {
             signature: "",
             package: "",
             file_name: "",
-            within: Some(&path),
+            within: Some(argument.path),
             class: None,
         };
         self.register_lambdas(

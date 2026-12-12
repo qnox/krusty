@@ -95,6 +95,11 @@ impl KeyPath<'_> {
         java_string_hash(&self.path())
     }
 
+    /// The initializer of a directly declared local is nested in its `val-<name>` scope.
+    pub(super) fn local_lambda_path(&self, lambda: &str, name: &str) -> String {
+        format!("fun-{lambda}/val-{name}/{}", self.path())
+    }
+
     /// The key of a composable lambda passed as argument `argument` of a call of `callee` in this
     /// declaration's body: its path enters the call, then the argument, then the lambda. `sibling`
     /// numbers the calls of `callee` the body made before this one, which `DurableKeyVisitor` keys
@@ -128,6 +133,31 @@ impl KeyPath<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The replace-group keys kotlinc 2.5.0 emits for the shared local callback fixture.
+    #[test]
+    fn local_lambda_keys_match_kotlinc() {
+        let box_body = KeyPath {
+            signature: "box()String",
+            package: "",
+            file_name: "main.kt",
+            within: None,
+            class: None,
+        };
+        let content_path = box_body.lambda_path("$anonymous$()Unit", "setContent", 0, 0);
+        let content_body = KeyPath {
+            within: Some(&content_path),
+            ..box_body
+        };
+        assert_eq!(
+            java_string_hash(&content_body.local_lambda_path("$anonymous$()String", "first")),
+            1884725956
+        );
+        assert_eq!(
+            java_string_hash(&content_body.local_lambda_path("$anonymous$(Int)String", "second")),
+            1778432825
+        );
+    }
 
     /// Keys kotlinc 2.4.21's Compose plugin emitted for these declarations.
     #[test]

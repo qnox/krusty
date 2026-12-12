@@ -13,6 +13,9 @@ private val results = mutableListOf<String>()
 @Composable
 private fun evaluate(callback: @Composable (Int) -> String): String = callback(5)
 
+@Composable
+private fun tail(): String = "tail"
+
 private object NoApplier : AbstractApplier<Unit>(Unit) {
     override fun insertTopDown(index: Int, instance: Unit) {}
     override fun insertBottomUp(index: Int, instance: Unit) {}
@@ -30,8 +33,13 @@ fun box(): String {
         results.add(first())
         results.add(second(7))
         results.add(evaluate(second))
+        results.add(evaluate {
+            val nested: @Composable () -> String = { "nested" }
+            results.add(nested())
+            tail()
+        })
     }
     composition.dispose()
     recomposer.cancel()
-    return if (results == listOf("one", "value:7", "value:5")) "OK" else results.toString()
+    return if (results == listOf("one", "value:7", "value:5", "nested", "tail")) "OK" else results.toString()
 }

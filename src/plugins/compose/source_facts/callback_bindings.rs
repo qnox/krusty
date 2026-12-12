@@ -5,7 +5,7 @@ use crate::ir::{ExprId, FunId, IrExpr, IrFile};
 use crate::plugins::{PluginRejection, PluginSourceView};
 use crate::types::{FnSig, Ty, TyKind, TypeName};
 
-use super::super::durable_keys::KeyPath;
+use super::super::durable_keys::{java_string_hash, KeyPath};
 use super::callback_parameters::{callback_result, declared_function_type};
 use super::{
     argument_state, call_location, matching_value_calls, push_body_children, signature_string,
@@ -263,7 +263,20 @@ impl BodyScope<'_> {
         rejections: &mut Vec<PluginRejection>,
         lambdas: &mut Vec<ComposableLambda>,
     ) {
-        for (ordinal, callback) in (0u32..).zip(callbacks) {
+        for callback in callbacks {
+            let Some(name) = ir.value_names.get(&callback.binding.declaration) else {
+                rejections.push(PluginRejection {
+                    refusal: true,
+                    span: self
+                        .source
+                        .expression_span(ir, callback.binding.declaration)
+                        .unwrap_or(crate::diag::Span::new(0, 0)),
+                    message: unsupported(
+                        "a local composable result callback without a source name",
+                    ),
+                });
+                continue;
+            };
             let (receiver, parameters) = if callback.signature.has_receiver {
                 let (&receiver, rest) = callback
                     .signature
@@ -280,16 +293,16 @@ impl BodyScope<'_> {
                 parameters.iter().map(|&ty| (ty, None)),
                 callback.signature.ret,
             );
-            let key = path.lambda_key(&signature, "", ordinal, 0);
+            let local_path = path.local_lambda_path(&signature, name);
+            let key = java_string_hash(&local_path);
             let plan = self.materialized_lambda(
                 ir,
                 LambdaLiteral {
                     site: LambdaSite::Binding(callback.binding),
                     lambda: callback.lambda,
                     implementation: callback.implementation,
-                    signature: &signature,
+                    path: &local_path,
                     receiver: receiver.is_some(),
-                    parameter: 0,
                 },
                 LambdaIdentity {
                     key,
@@ -298,7 +311,7 @@ impl BodyScope<'_> {
                     caller_parameters: ir.functions[owner as usize].params.len() as u32,
                     path,
                     callee: None,
-                    sibling: ordinal,
+                    sibling: 0,
                 },
                 direct_calls,
                 rejections,
