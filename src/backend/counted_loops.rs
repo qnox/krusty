@@ -30,6 +30,7 @@ mod loop_shape;
 mod membership_calls;
 mod with_index;
 
+use crate::fir::SyntheticOriginKind;
 use crate::ir::{
     Callee, ExprId, IrBindingStability, IrCheckedOperation, IrConst, IrExpr, IrFile,
     IrProgressionSource, IrRuntimeFunction, IrShortCircuitKind, IrTypeOp,
@@ -149,6 +150,8 @@ pub(crate) struct MembershipDependencies {
     /// The size an `indices` range of a `Collection`, a `CharSequence` or an unsigned array ends
     /// before.
     pub(crate) sizes: Vec<crate::fir::ExternalPropertyId>,
+    /// The `toUInt()`/`toULong()` a narrower unsigned operand converts with.
+    pub(crate) conversions: Vec<crate::fir::ExternalCallableId>,
 }
 
 /// The declarations [`MembershipDependencies`] names: the same recognition, taken before
@@ -167,11 +170,18 @@ pub(crate) fn membership_dependencies(
         });
     for call in calls {
         match call.test {
-            membership_calls::MembershipTest::Scalar(membership) => dependencies.orderings.extend(
-                ir.range_runtime
-                    .unsigned_compare(membership.comparison)
-                    .map(|compare| compare.function),
-            ),
+            membership_calls::MembershipTest::Scalar(membership) => {
+                dependencies.orderings.extend(
+                    ir.range_runtime
+                        .unsigned_compare(membership.comparison)
+                        .map(|compare| compare.function),
+                );
+                dependencies.conversions.extend(
+                    contains::unsigned_conversions(ir, &membership)
+                        .into_iter()
+                        .map(|conversion| conversion.function),
+                );
+            }
             membership_calls::MembershipTest::Element(_) => {}
             membership_calls::MembershipTest::Comparable(_) => dependencies.orderings.extend(
                 ir.range_runtime
@@ -266,7 +276,7 @@ fn finish_membership(
     expression: ExprId,
     contains: IrExpr,
     first_generated: usize,
-    inlined_calls: &[ExprId],
+    inlined_calls: &[(ExprId, SyntheticOriginKind)],
     derived_constants: &[DerivedConstant],
 ) {
     ir.exprs[expression as usize] = contains;
@@ -317,7 +327,7 @@ struct Realizer<'a> {
     until_steps: UntilSteps,
     next_slot: u32,
     unsigned_compare: Option<IrRuntimeFunction>,
-    inlined_calls: Vec<ExprId>,
+    inlined_calls: Vec<(ExprId, SyntheticOriginKind)>,
     represented: Vec<ExprId>,
     /// Constants built from a written constant, which keep its source offsets.
     derived_constants: Vec<DerivedConstant>,
@@ -472,7 +482,8 @@ impl Realizer<'_> {
             return value;
         }
         let converted = self.add(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, ty));
-        self.inlined_calls.push(converted);
+        self.inlined_calls
+            .push((converted, SyntheticOriginKind::InlinedCall));
         converted
     }
 
@@ -498,7 +509,8 @@ impl Realizer<'_> {
     /// Mark `call` as one kotlinc inlines, where the target realizes those as such.
     fn inlined_call(&mut self, call: ExprId) {
         if self.inlining == HeaderInlining::Kotlinc {
-            self.inlined_calls.push(call);
+            self.inlined_calls
+                .push((call, SyntheticOriginKind::InlinedCall));
         }
     }
 
@@ -530,6 +542,36 @@ impl Realizer<'_> {
             },
             function.result,
         )
+    }
+
+    /// A call of a member function resolution selected, on `receiver`. The JVM marks it as one
+    /// kotlinc inlines.
+    fn runtime_member_call(&mut self, function: &IrRuntimeFunction, receiver: ExprId) -> ExprId {
+        let call = self.add_checked(
+            IrExpr::Call {
+                callee: Box::new(Callee::External {
+                    target: function.function,
+                    default_provider: None,
+                    params: function.parameters.clone(),
+                    ret: function.result,
+                    substitutions: Vec::new(),
+                    defaults: Vec::new(),
+                    extension_receiver_parameter: None,
+                    operator: None,
+                }),
+                dispatch_receiver: Some(receiver),
+                args: Vec::new(),
+            },
+            function.result,
+        );
+        // The declaration has no parameters of its own: a static realization prepends the receiver.
+        self.ir.call_declared_params.insert(call, Box::new([]));
+        self.ir.call_declared_ret.insert(call, function.result);
+        if self.inlining == HeaderInlining::Kotlinc {
+            self.inlined_calls
+                .push((call, SyntheticOriginKind::InlinedConversion));
+        }
+        call
     }
 
     fn short_circuit(&mut self, kind: IrShortCircuitKind, lhs: ExprId, rhs: ExprId) -> ExprId {
@@ -612,18 +654,17 @@ fn record_generated_origins(
     ir: &mut IrFile,
     source: ExprId,
     first_generated: usize,
-    inlined_calls: &[ExprId],
+    inlined_calls: &[(ExprId, SyntheticOriginKind)],
 ) {
     let Some(origin) = ir.fir_origins.get(&source).copied() else {
         return;
     };
     let cause = origin.fir_origin();
     for raw in first_generated..ir.exprs.len() {
-        let kind = if inlined_calls.contains(&(raw as ExprId)) {
-            crate::fir::SyntheticOriginKind::InlinedCall
-        } else {
-            crate::fir::SyntheticOriginKind::GeneratedControlFlow
-        };
+        let kind = inlined_calls
+            .iter()
+            .find_map(|&(call, kind)| (call == raw as ExprId).then_some(kind))
+            .unwrap_or(SyntheticOriginKind::GeneratedControlFlow);
         ir.fir_origins.insert(
             raw as ExprId,
             crate::ir::IrNodeOrigin::Synthetic { cause, kind },

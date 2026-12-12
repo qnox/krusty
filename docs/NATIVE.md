@@ -305,7 +305,11 @@ unchanged.
   `cinterop -Xccall-mode direct` lays one out: manifest, module header and package fragments, with
   no IR and no bitcode. A dependency KLIB's body that calls one of its C functions links to that
   function's metadata declaration by exact signature, as to one a library serializes, and the call
-  is the same direct call a source call is. The library's declarations are those of the `.def`
+  is the same direct call a source call is. So does a struct member accessor: a class reaching
+  `kotlinx.cinterop.NativePointed` is carried as the address of the C struct it stands for, never
+  laid out, and an accessor the provider authenticated by its `@CStruct.MemberAt(offset)` loads or
+  stores the member's carrier at that address plus the offset (a struct-typed member is the
+  address itself). Array and bit-field members are not realized yet. The library's declarations are those of the `.def`
   file's own headers (all of them, or those its `headerFilter` names) and of its code, plus every
   struct, enum and typedef they reference. The library depends only on the standard library, so a
   referenced type from another header (`size_t`, `__va_list_tag`) is declared in it too, as
@@ -334,7 +338,12 @@ unchanged.
   particular, `-Xccall-mode both` is refused because the library has no indirect-call bridges.
   It writes a packed `.klib` named after `-o` (a directory with `-nopack`), whose package is
   `-pkg`, else the `.def` file's `package`, else the `.def` file's name, as Kotlin/Native chooses
-  it. Headers are read from the build machine's include directories below the sysroot `/`.
+  it. Headers are read below the target's own sysroot, never the build machine's `/`. The sysroot
+  is the glibc archive that Kotlin/Native builds the target against, pinned by URL and SHA-256 in
+  `src/native_sysroots.tsv`, downloaded into krusty's dependency cache on first use
+  (`KRUSTY_NATIVE_SYSROOT_MIRROR` names another base URL for the same file). krusty reads no
+  Kotlin/Native distribution or `~/.konan` to find it. The manifest's `includedHeaders` name
+  sysroot headers relative to it (`usr/include/…`), as Kotlin/Native's do.
 - **Link facts travel with the library.** The `-l`/`-L` options of `linkerOpts` (and of
   `-linker-option`) are resolved when the library is made: each `lib<name>.so` is found in the
   `-L` directories, then the target's multiarch and common library directories, and read into an
@@ -363,6 +372,31 @@ unchanged.
   writes, are refused by name: the facts are authoritative, and the shared object is never read at
   program link time. Its declarations reach the frontend through the ordinary KLIB provider,
   which authenticates each `@CCall.Direct`.
+- **krusty's platform libraries stand in for the stock ones** (`native::PlatformLibraries`). A
+  program that names Kotlin/Native's `platform.posix` reads krusty's direct-mode build of it
+  instead, chosen where the Native KLIB inputs are assembled (`NativeKlibInputs::open_with_platform`):
+  an `interop=true` input whose `unique_name` krusty has a build of is read from that build, in the
+  same role. The two are the same library only if their manifests agree on the module, the
+  release and format versions, the target, `depends`, and every `.def` property that decides
+  which declarations exist and how they link (`package`, `headers`, `headerFilter`,
+  `compilerOpts`, `linkerOpts`, `excludedFunctions`, `excludedMacros`), compared word by word on
+  the manifest of the archive actually opened. Any other difference is refused, naming the field
+  and both values; the producer's own record (`includedHeaders`, forward declarations,
+  `ir_provider`, `short_name`) is not compared. An input krusty has no build of is read as given.
+- **Declarations only the stock library makes are named, never bridged.** krusty's build records
+  in `default/stock_only_signatures` the `IdSignature`s Kotlin/Native's library declares and its
+  own does not, one per line as `klib dump-metadata-signatures` prints them. A library body that
+  calls one is declined as a call of a declaration Kotlin/Native's library declares and krusty's
+  does not, rather than as an unknown callee.
+- **The platform libraries are carried inside krusty** for each release and target, as the runtime
+  is, so a program needs no Kotlin/Native distribution to find them. `just platform-libraries`
+  makes them under `crates/krusty-native/platform/<release>/<target>/` with
+  `scripts/platform-libraries.sh`: a first `krusty cinterop` build from the distribution's `.def`
+  file, the stock-only signatures as `comm -23` of the two libraries' signature dumps, then the
+  packed build that records them. `just platform-libraries-check` checks the carried bytes are what
+  the recipe makes. The compiler writes a carried library to
+  `$XDG_CACHE_HOME/krusty/platform-libraries/` (or `~/.cache/…`) once, under a name made from its
+  bytes, and rewrites it whenever what is there is not those bytes.
 
 ## The compiler command
 

@@ -218,6 +218,9 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &primitive.class_type_parameters,
                 parameter_defaults: &[],
+                // An array factory's one parameter is its vararg.
+                vararg: (primitive.operation == CommonPrimitive::ArrayLiteral || reference_literal)
+                    .then_some(0),
                 declaration: None,
             },
         )?;
@@ -573,9 +576,6 @@ impl BodyLowering<'_> {
             (BuiltinOperator::Identical, _) => {
                 Ok(self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs)))
             }
-            (BuiltinOperator::Equals, EqualityMode::Ieee754) => Err(mismatch(
-                "`EQEQ` compares two operands of one floating-point type",
-            )),
             (
                 BuiltinOperator::Ieee754Equals { .. },
                 EqualityMode::Primitive | EqualityMode::Structural,
@@ -586,6 +586,18 @@ impl BodyLowering<'_> {
                 Err(mismatch(
                     "`ieee754equals` compares operands of another type than its own",
                 ))
+            }
+            // A serialized `EQEQ` over two floating-point operands is kotlinc's total-order
+            // equality (`Double.equals`), which a source `==` on such operands never serializes
+            // as: that is `ieee754equals`. It is the generated value-class `equals`, so it keeps
+            // structural semantics instead of the IEEE mode the operand types would suggest.
+            (BuiltinOperator::Equals, EqualityMode::Ieee754) => {
+                Ok(self.ir.add_expr(IrExpr::Equality {
+                    op,
+                    mode: EqualityMode::Structural,
+                    lhs,
+                    rhs,
+                }))
             }
             (BuiltinOperator::Equals | BuiltinOperator::Ieee754Equals { .. }, mode) => {
                 Ok(self.ir.add_expr(IrExpr::Equality { op, mode, lhs, rhs }))
@@ -969,6 +981,7 @@ impl BodyLowering<'_> {
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 parameter_defaults: &linked.parameter_defaults,
+                vararg: None,
                 declaration: Some((&declared_parameters, &declared_formals)),
             },
         )?;
@@ -1151,6 +1164,7 @@ impl BodyLowering<'_> {
                 context_count: local.context_count,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1219,6 +1233,7 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1293,6 +1308,7 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1345,6 +1361,7 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1494,6 +1511,7 @@ impl BodyLowering<'_> {
                 class_type_parameters: &linked.class_type_parameters,
                 // An accessor declares no default a call may leave to.
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1638,7 +1656,9 @@ impl BodyLowering<'_> {
         {
             match argument {
                 Some(argument) => {
-                    let accepted = argument_expectation(declared, parameter, &bindings);
+                    let accepted = super::super::constructor_calls::argument_expectation(
+                        declared, parameter, &bindings,
+                    );
                     let site = callee.declaration.and_then(|(parameters, formals)| {
                         Some(super::CaptureSite {
                             declared: *parameters.get(index)?,
@@ -1651,6 +1671,16 @@ impl BodyLowering<'_> {
                 // A serialized call leaves out exactly the arguments the callee's defaults supply.
                 None if callee.parameter_defaults.get(index).copied() == Some(true) => {
                     omitted.push(u32::try_from(index).expect("a parameter list fits u32"));
+                }
+                // A vararg left out without a default is an empty pack, as checked FIR lowers a
+                // source call that passes no element.
+                None if callee.vararg == Some(index) => {
+                    args.push(self.ir.add_expr(IrExpr::Vararg {
+                        array_type: parameter,
+                        elements: Vec::new(),
+                        spreads: Vec::new(),
+                        spreads_read_when_filled: Default::default(),
+                    }));
                 }
                 None => {
                     return unsupported("a call that leaves a parameter to its default");
@@ -1670,7 +1700,7 @@ impl BodyLowering<'_> {
     /// The arguments a call through `applied` binds its class's formals to: a star reads as the
     /// star of its declared bound, specialized by the whole application, through the one operation
     /// source calls use.
-    fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
+    pub(super) fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
         let Some(owner) = applied.kotlin_class_internal() else {
             return applied.type_args().to_vec();
         };
@@ -2093,6 +2123,9 @@ struct CalleeShape<'a> {
     class_type_parameters: &'a [String],
     /// Whether each parameter declares a default a call may leave it to.
     parameter_defaults: &'a [bool],
+    /// The callee's vararg parameter, when the shape names it: a call that leaves it out without
+    /// a default passes an empty pack.
+    vararg: Option<usize>,
     /// The callee's parameters and type parameters as declared, before the call binds them.
     declaration: Option<(&'a [Ty], &'a [crate::types::TyParamName])>,
 }
@@ -2138,37 +2171,4 @@ fn binary_operands(access: &KlibIrMemberAccess, ty: Ty) -> Lowered<(KlibIrExprId
             "a built-in operator is called with another shape than its declaration's",
         )),
     }
-}
-
-/// The type an argument for the parameter `declared` is checked against, where `parameter` is
-/// `declared` at the call's receiver, which binds the class's type parameters to `bindings`. A
-/// class type parameter the receiver reads through an `in` or a star projection (`E` on a
-/// `MutableCollection<in T>`, `T` on a `Comparable<*>`) has a captured type. kotlinc approximates
-/// every occurrence of that captured type in the parameter to the type parameter's bound when it
-/// places the argument's implicit casts: at the top (`add(element: E)` takes an `Any?`) and
-/// inside the parameter type (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
-fn argument_expectation(
-    declared: Ty,
-    parameter: Ty,
-    bindings: &crate::fx_hash::HashMap<String, Ty>,
-) -> Ty {
-    let approximations = bindings
-        .iter()
-        .filter(|(_, binding)| {
-            matches!(
-                binding.kind(),
-                crate::types::TyKind::InProjection(_) | crate::types::TyKind::StarProjection(_)
-            )
-        })
-        .filter_map(|(name, _)| {
-            let bound = declared.type_parameter_occurrence_bound(name)?;
-            Some((name.clone(), bound.substitute_erased(bindings)))
-        })
-        .collect::<Vec<_>>();
-    if approximations.is_empty() {
-        return parameter;
-    }
-    let mut approximated = bindings.clone();
-    approximated.extend(approximations);
-    declared.substitute_erased(&approximated)
 }

@@ -256,7 +256,8 @@ pub(super) fn declarations(
             state.pending.extend(
                 emitted
                     .callables
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|callee| (callee, Some(class.clone()))),
             );
             read_values(
@@ -266,7 +267,7 @@ pub(super) fn declarations(
                 &emitted.objects,
                 &mut state,
             )?;
-            hold_local_class_defaults(&mut state, emitted.inherited_defaults);
+            hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             continue;
         }
         // A top-level function private to its file, or a member of a class private to its
@@ -282,9 +283,13 @@ pub(super) fn declarations(
             && !externals.contains_key(&identity)
         {
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
-            state
-                .pending
-                .extend(emitted.callables.into_iter().map(|callee| (callee, None)));
+            state.pending.extend(
+                emitted
+                    .callables
+                    .iter()
+                    .cloned()
+                    .map(|callee| (callee, None)),
+            );
             read_values(
                 platform,
                 bodies,
@@ -292,7 +297,7 @@ pub(super) fn declarations(
                 &emitted.objects,
                 &mut state,
             )?;
-            hold_local_class_defaults(&mut state, emitted.inherited_defaults);
+            hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             continue;
         }
         // Positive common-lowering capability, never a missing-provider fallback. Earlier emitted
@@ -324,9 +329,13 @@ pub(super) fn declarations(
                 Some(declaration) => declaration,
                 None if raw_header_capability && known_target.is_none() && !known_callable => {
                     let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
-                    state
-                        .pending
-                        .extend(emitted.callables.into_iter().map(|callee| (callee, None)));
+                    state.pending.extend(
+                        emitted
+                            .callables
+                            .iter()
+                            .cloned()
+                            .map(|callee| (callee, None)),
+                    );
                     read_values(
                         platform,
                         bodies,
@@ -334,7 +343,7 @@ pub(super) fn declarations(
                         &emitted.objects,
                         &mut state,
                     )?;
-                    hold_local_class_defaults(&mut state, emitted.inherited_defaults);
+                    hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
                     continue;
                 }
                 None => {
@@ -405,8 +414,11 @@ pub(super) fn declarations(
             .authenticates_constructor(&identity, bodies)
             .map_err(|reason| format!("an invalid constructor declaration: {reason:?}"))?;
         if constructor {
-            if let Some(callees) = facts
-                .constructor_initialization_callees(&identity, bodies)
+            let initialization = facts
+                .constructor_initialization(&identity, bodies)
+                .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
+            if let Some(callees) = initialization
+                .callees()
                 .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?
             {
                 // The initialization reads the class's private members as its members do.
@@ -420,8 +432,8 @@ pub(super) fn declarations(
                         .map(|callee| (callee, member_class.clone())),
                 );
                 // And the objects it reads are materialized with the class.
-                let objects = facts
-                    .constructor_initialization_objects(&identity, bodies)
+                let objects = initialization
+                    .objects()
                     .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
                 read_values(platform, bodies, &facts, &objects, &mut state)?;
             } else if let Some(callees) = facts
@@ -434,8 +446,8 @@ pub(super) fn declarations(
                     .pending
                     .extend(callees.into_iter().map(|callee| (callee, None)));
             }
-            let dispatched = facts
-                .constructor_dispatched_members(&identity, bodies)
+            let dispatched = initialization
+                .dispatched_members()
                 .map_err(|reason| format!("an invalid class member: {reason:?}"))?;
             // Each is emitted with the class: a member the class inherits implements interface
             // declarations only dispatch reaches, and no body calls it.
@@ -446,15 +458,15 @@ pub(super) fn declarations(
             state.enqueue_dispatched(dispatched, member_class.as_ref());
             // Its inherited interface defaults wait, as an object's do, for a walked body to call
             // a declaration one implements.
-            for default in facts
-                .constructor_inherited_defaults(&identity, bodies)
+            for default in initialization
+                .inherited_defaults()
                 .map_err(|reason| format!("an invalid class member: {reason:?}"))?
             {
                 hold_inherited_default(&mut state, default, member_class.clone());
             }
             // The declarations the class's initialization names without emitting them.
-            for declaration in facts
-                .constructor_declaration_evidence(&identity, bodies)
+            for declaration in initialization
+                .declaration_evidence()
                 .map_err(|reason| format!("an invalid class declaration: {reason:?}"))?
             {
                 if state.declared.insert(declaration.clone()) {
@@ -623,7 +635,7 @@ pub(super) fn declarations(
                     state.pending.push_back((target.clone(), None));
                 }
             }
-            hold_local_class_defaults(&mut state, emitted.inherited_defaults);
+            hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             let member_class = selected
                 .class_contract()
                 .filter(|class| class.emits_members())
@@ -631,7 +643,8 @@ pub(super) fn declarations(
             state.pending.extend(
                 emitted
                     .callables
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|callee| (callee, member_class.clone())),
             );
         }
@@ -647,7 +660,8 @@ pub(super) fn declarations(
             state.pending.extend(
                 emitted
                     .callables
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|callee| (callee, Some(class.clone()))),
             );
         }
@@ -864,9 +878,9 @@ fn next_pending(
 /// released is held once: a default constructing a class that inherits it reaches itself.
 fn hold_local_class_defaults(
     state: &mut ClosureState<'_, '_>,
-    defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
+    defaults: &[(KlibDependencyCallable, Vec<KlibDependencyCallable>)],
 ) {
-    for (body, implemented) in defaults {
+    for (body, implemented) in defaults.iter().cloned() {
         hold_inherited_default(
             state,
             crate::klib_lowering::InheritedDefault { body, implemented },

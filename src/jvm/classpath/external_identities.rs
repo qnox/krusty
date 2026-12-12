@@ -104,13 +104,15 @@ impl Classpath {
             kind,
             declaration_owner,
         };
-        if let Some(identity) = self
+        // The identity table is released before the realization table is borrowed: allocation
+        // below borrows them in the other order.
+        let interned = self
             .records()
             .external_callable_ids
             .borrow()
             .get(&key)
-            .copied()
-        {
+            .copied();
+        if let Some(identity) = interned {
             // The same physical declaration can reach this boundary first through a partial
             // spelling-indexed view and later through its complete classifier declaration. Keep
             // the stable identity, but merge the later declaration facets before returning it.
@@ -118,7 +120,16 @@ impl Classpath {
             return identity;
         }
         let records = self.records();
+        // The realization table is the allocation lock: another thread may have interned this
+        // declaration since the lookup above, and one declaration has one identity.
         let mut callables = records.external_callables.borrow_mut();
+        // Bound to a local for the same reason: the merge borrows the realization table again.
+        let raced = records.external_callable_ids.borrow().get(&key).copied();
+        if let Some(identity) = raced {
+            drop(callables);
+            self.enrich_external_callable(identity, callable);
+            return identity;
+        }
         let identity = crate::fir::ExternalCallableId::from_raw(
             u32::try_from(callables.len())
                 .expect("too many external callable declarations for packed FIR identity"),
@@ -133,6 +144,7 @@ impl Classpath {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -165,11 +177,15 @@ impl Classpath {
 
     /// Intern the semantic property declaration represented by a provider's accessor pair. The
     /// pair remains JVM-owned; callers outside this module receive only the opaque property id.
+    /// When `declares_accessors` is true, the stored accessor realizations are marked as belonging
+    /// to this property (matching the published accessors), unlike a JavaBean projection that
+    /// reuses ordinary Java methods.
     pub(crate) fn intern_external_property(
         &self,
         name: &str,
         getter: crate::fir::ExternalCallableId,
         setter: Option<crate::fir::ExternalCallableId>,
+        declares_accessors: bool,
         compile_time_constant: Option<crate::libraries::LibraryConst>,
     ) -> crate::fir::ExternalPropertyId {
         let key = ExternalPropertyKey { getter, setter };
@@ -185,6 +201,9 @@ impl Classpath {
         let declares_value_class_storage = self.getter_declares_value_class_storage(getter);
         let records = self.records();
         let mut properties = records.external_properties.borrow_mut();
+        if let Some(identity) = records.external_property_ids.borrow().get(&key).copied() {
+            return identity;
+        }
         let identity = crate::fir::ExternalPropertyId::from_raw(
             u32::try_from(properties.len())
                 .expect("too many external property declarations for packed FIR identity"),
@@ -196,6 +215,15 @@ impl Classpath {
             declares_value_class_storage,
             compile_time_constant,
         });
+        drop(properties);
+        if declares_accessors {
+            let mut callables = records.external_callables.borrow_mut();
+            for accessor in std::iter::once(getter).chain(setter) {
+                if let Some(realization) = callables.get_mut(accessor.raw() as usize) {
+                    realization.callable.external_property_identity = Some(identity);
+                }
+            }
+        }
         self.records()
             .external_property_ids
             .borrow_mut()

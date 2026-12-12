@@ -172,7 +172,10 @@ impl Checker<'_> {
             },
         );
         let vt = match selection.expected_value_ty() {
-            Some(expected) => self.expr_expected(scope, value, expected),
+            Some(expected) => {
+                let nominal = self.expr_expected(scope, value, expected);
+                self.recorded_expression_type_for_expected(scope, value, nominal, expected)
+            }
             None => self.expr(scope, value),
         };
         let span = self.file.stmt_spans[s.0 as usize];

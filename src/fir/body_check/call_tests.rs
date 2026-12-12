@@ -19,11 +19,11 @@ impl crate::symbol_source::SymbolSource for DependencyDefaultSource {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let matches = namespace
             == crate::symbol_source::SymbolNamespace::Package(crate::types::TypeName::ROOT)
             && name == self.name;
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
             callables: if matches {
                 crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
                     overloads: vec![self.callable.clone()],
@@ -1183,7 +1183,7 @@ fn builtin_scalar_compare_to_publishes_its_selected_common_operand() {
         panic!("primitive compareTo must become an intrinsic checked call")
     };
     let FirCallTarget::Intrinsic {
-        operation: FirIntrinsic::PrimitiveCompare { operand },
+        operation: FirIntrinsic::PrimitiveCompare { operand, .. },
         receiver: Some(receiver),
         parameters,
         result,
@@ -1406,7 +1406,7 @@ fn builtin_scalar_relational_operator_compares_the_intrinsic_result_to_zero() {
     assert!(matches!(
         call.target,
         FirCallTarget::Intrinsic {
-            operation: FirIntrinsic::PrimitiveCompare { operand },
+            operation: FirIntrinsic::PrimitiveCompare { operand, .. },
             ..
         } if operand.get() == Ty::Int
     ));
@@ -2619,7 +2619,7 @@ fn java_static_classifier_call_keeps_external_identity_without_a_receiver() {
     let mut classpath = crate::toolchain::classpath_jars_for("");
     classpath.push(jdk);
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),

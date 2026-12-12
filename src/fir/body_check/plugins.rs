@@ -227,6 +227,9 @@ impl BodyFirChecker<'_> {
                     .into_boxed_slice(),
                 semantic_role: selected.member.semantic_role,
                 intrinsic_const: super::calls::is_intrinsic_const(&selected.member.annotations),
+                numeric_unary: crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                    &selected.member,
+                ),
                 overridden_declarations: selected.member.overridden_declarations.clone(),
                 suspend: selected.suspend,
                 inline: selected.member.inline,

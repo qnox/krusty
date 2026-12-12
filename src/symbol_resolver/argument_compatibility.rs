@@ -197,13 +197,30 @@ pub(super) fn untyped_lambda_pertinent(
 }
 
 /// The common source-hierarchy subtype relation used by resolution and checking.
+///
+/// A stable source unit answers a ground pair once; see
+/// [`crate::symbol_source::GroundSubtypeMemo`].
 pub(crate) fn resolution_subtype(source: &dyn SymbolSource, sub: Ty, sup: Ty) -> bool {
-    crate::assignable::is_subtype(
-        &crate::assignable::TyCtx::new(),
-        &SourceOracle(source),
-        sub,
-        sup,
-    )
+    let compute = || {
+        crate::assignable::is_subtype(
+            &crate::assignable::TyCtx::new(),
+            &SourceOracle(source),
+            sub,
+            sup,
+        )
+    };
+    match source
+        .ground_subtype_memo()
+        .filter(|_| crate::symbol_source::GroundSubtypeMemo::admits(sub, sup))
+    {
+        Some(memo) => memo.get_or_compute(
+            sub,
+            sup,
+            source.precise_flexible_lower_constraint(),
+            compute,
+        ),
+        None => compute(),
+    }
 }
 
 impl super::SymbolResolver<'_> {

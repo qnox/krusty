@@ -48,6 +48,7 @@ pub(super) fn type_parameter_identity(
 
 /// A function joined with the identity its library serialized it under and its validated
 /// parameter identities.
+#[derive(Clone)]
 pub(super) struct SignedFunction {
     pub(super) declaration: KotlinFunction,
     pub(super) signature: KlibPublicIdSignature,
@@ -79,6 +80,7 @@ pub(super) struct SignedFunction {
 
 /// A property joined with the identities its library serialized it and its accessors under, and
 /// its validated parameter identities.
+#[derive(Clone)]
 pub(super) struct SignedProperty {
     /// Archive authority retained before an accessor's exact external identity is published.
     pub(super) compiler_builtin_owner: bool,
@@ -93,6 +95,10 @@ pub(super) struct SignedProperty {
     pub(super) internal_friend: bool,
     /// Exact declaring KLIB module identity, when this declaration came from an archive.
     pub(super) module: Option<String>,
+    /// The struct member the getter reads in place, authenticated from an interop archive.
+    pub(super) getter_member: Option<crate::libraries::CStructMember>,
+    /// The struct member the setter writes in place.
+    pub(super) setter_member: Option<crate::libraries::CStructMember>,
 }
 
 /// A declaration the provider cannot publish, because its identity or its parameter identities
@@ -258,8 +264,23 @@ pub(super) fn sign_property(
             declaration.name
         )));
     }
+    let getter_member = super::struct_members::authenticate(
+        container.native_interop_library,
+        &declaration.getter_modifiers,
+    );
+    let setter_member = declaration
+        .is_var
+        .then(|| {
+            super::struct_members::authenticate(
+                container.native_interop_library,
+                &declaration.setter_modifiers,
+            )
+        })
+        .flatten();
     Ok(SignedProperty {
         compiler_builtin_owner: false,
+        getter_member,
+        setter_member,
         declaration,
         signature,
         getter,
