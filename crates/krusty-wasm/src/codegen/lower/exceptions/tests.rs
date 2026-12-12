@@ -1,5 +1,5 @@
 use super::*;
-use krusty::backend::BackendCallableFact;
+use krusty::backend::{BackendCallableFact, BackendCompilerIntrinsic as CompilerIntrinsic};
 use krusty::libraries::{
     ExternalCallableKind, InlineKind, MemberRealization, RuntimeExceptionKind,
 };
