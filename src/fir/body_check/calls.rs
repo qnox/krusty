@@ -2143,7 +2143,7 @@ impl BodyFirChecker<'_> {
         let (target, substitutions) = self.member_call_target(value, selected)?;
         let parameters = self.selected_call_parameters(
             value,
-            selected.member.stable_declaration,
+            self.resolved_member_declaration(selected),
             &selected.member.params,
         )?;
         let mut arguments = selected

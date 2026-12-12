@@ -155,18 +155,25 @@ impl BodyFirChecker<'_> {
                             .unwrap_or(parameter)
                     })
                     .collect::<Vec<_>>();
+                let stable_declaration = member.stable_declaration.or_else(|| {
+                    super::redeclared_members::redeclared_constructor_declaration(
+                        self.index,
+                        self.source.raw(),
+                        owner,
+                        member.constructor_declaration_params(),
+                    )
+                });
                 crate::trace_compiler!(
                     "fir",
                     "plain constructor owner={owner} stable={:?} module_classifier={:?} external={:?}",
-                    member.stable_declaration,
+                    stable_declaration,
                     self.index.classifier_declaration(owner),
                     member.external_identity,
                 );
-                if member.stable_declaration.is_some()
+                if stable_declaration.is_some()
                     || self.index.classifier_declaration(owner).is_some()
                 {
-                    let primary = member
-                        .stable_declaration
+                    let primary = stable_declaration
                         .and_then(|declaration| self.index.declaration_anchor(declaration))
                         .is_none_or(|anchor| anchor.sibling == 0);
                     return self.source_constructor_call(SourceConstructorRequest {
@@ -176,7 +183,7 @@ impl BodyFirChecker<'_> {
                         primary,
                         context_args,
                         parameters: member.params.clone(),
-                        stable_declaration: member.stable_declaration,
+                        stable_declaration,
                         outer,
                         argument_slots,
                         omitted: Vec::new(),
@@ -225,18 +232,25 @@ impl BodyFirChecker<'_> {
                     vararg,
                     &member.call_sig,
                 );
+                let stable_declaration = member.stable_declaration.or_else(|| {
+                    super::redeclared_members::redeclared_constructor_declaration(
+                        self.index,
+                        self.source.raw(),
+                        owner,
+                        member.constructor_declaration_params(),
+                    )
+                });
                 crate::trace_compiler!(
                     "fir",
                     "slotted constructor owner={owner} stable={:?} module_classifier={:?} external={:?}",
-                    member.stable_declaration,
+                    stable_declaration,
                     self.index.classifier_declaration(owner),
                     member.external_identity,
                 );
-                if member.stable_declaration.is_some()
+                if stable_declaration.is_some()
                     || self.index.classifier_declaration(owner).is_some()
                 {
-                    let primary = member
-                        .stable_declaration
+                    let primary = stable_declaration
                         .and_then(|declaration| self.index.declaration_anchor(declaration))
                         .is_none_or(|anchor| anchor.sibling == 0);
                     return self.source_constructor_call(SourceConstructorRequest {
@@ -246,7 +260,7 @@ impl BodyFirChecker<'_> {
                         primary,
                         context_args,
                         parameters: member.params.clone(),
-                        stable_declaration: member.stable_declaration,
+                        stable_declaration,
                         outer,
                         argument_slots,
                         omitted,

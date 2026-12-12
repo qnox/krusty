@@ -3112,6 +3112,7 @@ pub enum StmtLowering {
         /// therefore has no Kotlin property declaration identity.
         setter_declaration: Option<crate::fir::DeclarationId>,
         owner: TypeName,
+        name: String,
         ty: Ty,
         interface: bool,
         context_access: Option<Box<ResolvedPropertyAccess>>,
@@ -14225,103 +14226,20 @@ impl<'a> Checker<'a> {
             )),
         );
         if let Some((owner, interface, property)) = accessor_member_property {
-            let target_span = self.assignment_target_span(s);
-            let deferred_constructor_write = property.setter.is_none()
-                && self.is_deferred_constructor_property_write(scope, receiver, &name, owner);
-            if property.setter.is_none() && !deferred_constructor_write {
-                if !self.try_overloaded_assignment(scope, s, property.ty, value) {
-                    self.report_val_reassignment(target_span);
-                }
-                return;
-            }
-            let context_args = if deferred_constructor_write || property.context_count == 0 {
-                Vec::new()
-            } else {
-                let setter = property
-                    .setter
-                    .as_ref()
-                    .expect("a non-deferred writable property has a setter");
-                let Some(context_types) = setter.params.get(..property.context_count) else {
-                    self.diags.error(
-                        target_span,
-                        format!("No context argument for '{name}' found."),
-                    );
-                    return;
-                };
-                let Some(context_args) = self.select_context_arguments(scope, context_types) else {
-                    self.diags.error(
-                        target_span,
-                        format!("No context argument for '{name}' found."),
-                    );
-                    return;
-                };
-                context_args
-            };
-            if property.setter_visibility != Visibility::Public
-                && !self.receiver_callable_accessible(
-                    property.setter_visibility,
-                    owner,
-                    rt,
-                    property
-                        .setter
-                        .as_ref()
-                        .and_then(|setter| setter.external_identity),
-                )
-            {
-                self.report_inaccessible_property(
-                    property.setter_visibility,
-                    &name,
-                    property.ty,
-                    owner,
-                    property.getter.external_property_identity,
-                    target_span,
-                );
-            } else if !deferred_constructor_write {
-                self.report_companion_protected_subclass_use(
-                    property.setter_visibility,
-                    owner,
-                    property.stable_declaration,
-                    property
-                        .setter
-                        .as_ref()
-                        .and_then(|setter| setter.external_identity),
-                    property.is_const,
-                    target_span,
-                );
-            }
-            let value_ty = self.safe_member_assignment_value(
+            self.assign_accessor_member_property(
                 scope,
-                safe,
-                receiver,
-                receiver_ty,
-                value,
-                Some(property.ty),
-            );
-            let value_ty =
-                self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
-            self.expect_assignable(
-                property.ty,
-                value_ty,
-                self.value_diagnostic_span(value, value_ty),
-                "assignment",
-            );
-            self.stmt_lowers.insert(
-                s,
-                StmtLowering::MemberPropertyWrite {
-                    stable_declaration: property.stable_declaration,
-                    backing_field: deferred_constructor_write,
-                    setter: property.setter.clone(),
-                    setter_declaration: property.setter_declaration.or(property.stable_declaration),
+                explicit_property_write::AccessorMemberWriteSite {
+                    stmt: s,
+                    receiver,
+                    receiver_ty,
+                    dispatch_receiver_ty: rt,
+                    safe,
+                    name,
+                    value,
                     owner,
-                    ty: property.ty,
                     interface,
-                    context_access: (!deferred_constructor_write).then(|| {
-                        Box::new(ResolvedPropertyAccess {
-                            property,
-                            context_args,
-                        })
-                    }),
                 },
+                property,
             );
             return;
         }

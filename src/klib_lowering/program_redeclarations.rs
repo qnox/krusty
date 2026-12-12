@@ -128,10 +128,19 @@ impl ProgramRedeclarations {
         name: &str,
         parameters: &[Ty],
     ) -> Option<&(CallableId, IrModuleCallable)> {
-        self.functions
-            .get(&classifier)?
-            .iter()
-            .find(|(_, record)| &*record.name == name && &*record.parameters == parameters)
+        self.functions.get(&classifier)?.iter().find(|(_, record)| {
+            &*record.name == name
+                && &*record.parameters == parameters
+                && !record.parameter_identities.iter().any(|parameter| {
+                    matches!(
+                        parameter.role,
+                        crate::ir::IrParameterRole::ExtensionReceiver
+                            | crate::ir::IrParameterRole::ContextValue
+                            | crate::ir::IrParameterRole::AnonymousContextParameter { .. }
+                            | crate::ir::IrParameterRole::ContextReceiver { .. }
+                    )
+                })
+        })
     }
 
     /// The module's constructor of `classifier` taking `parameters`, which a library constructor

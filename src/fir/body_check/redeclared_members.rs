@@ -32,16 +32,28 @@ fn redeclaring_classifier(
         .then_some(declaration)
 }
 
-/// The module constructor of `owner` with `declared_parameters` replacing a common fragment's
-/// external selection of a library constructor.
+/// The module constructor declaration of `owner` with `declared_parameters` replacing a common
+/// fragment's external selection of a library constructor.
+pub(super) fn redeclared_constructor_declaration(
+    index: &ResolvedModuleIndex,
+    source_file: u32,
+    owner: TypeName,
+    declared_parameters: &[Ty],
+) -> Option<DeclarationId> {
+    redeclaring_classifier(index, source_file, owner)?;
+    index.unique_constructor_declaration(owner, declared_parameters)
+}
+
+/// The module constructor callable of `owner` with `declared_parameters` replacing a common
+/// fragment's external selection of a library constructor.
 pub(super) fn redeclared_constructor(
     index: &ResolvedModuleIndex,
     source_file: u32,
     owner: TypeName,
     declared_parameters: &[Ty],
 ) -> Option<CallableId> {
-    redeclaring_classifier(index, source_file, owner)?;
-    let declaration = index.unique_constructor_declaration(owner, declared_parameters)?;
+    let declaration =
+        redeclared_constructor_declaration(index, source_file, owner, declared_parameters)?;
     index
         .callable_for_declaration(declaration)
         .map(|callable| callable.id)
@@ -180,11 +192,15 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    struct LibraryClassSource(Arc<LibraryType>);
+    struct LibraryClassSource {
+        boxed: Arc<LibraryType>,
+        companion: Arc<LibraryType>,
+    }
 
     impl LibraryClassSource {
         fn new() -> Self {
             let owner = type_name("Boxed");
+            let companion_owner = type_name("Boxed$Companion");
             let mut ctor = LibraryMember::new(
                 "<init>".to_owned(),
                 Vec::new(),
@@ -194,6 +210,16 @@ mod tests {
             ctor.owner = Some(owner);
             ctor.external_identity = Some(ExternalCallableId::from_raw(9001));
             ctor.declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
+
+            let mut ctor_int = LibraryMember::new(
+                "<init>".to_owned(),
+                vec![Ty::Int],
+                Ty::obj_name(owner),
+                "(I)V".to_owned(),
+            );
+            ctor_int.owner = Some(owner);
+            ctor_int.external_identity = Some(ExternalCallableId::from_raw(9005));
+            ctor_int.declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
 
             let mut origin = LibraryCallable::library(
                 "Boxed",
@@ -228,6 +254,16 @@ mod tests {
             );
             getter.external_property_identity = Some(ExternalPropertyId::from_raw(9004));
             getter.declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
+            let mut setter = LibraryCallable::library(
+                "Boxed",
+                "<set-tag>",
+                vec![Ty::String],
+                Ty::Unit,
+                Ty::Unit,
+                "(Ljava/lang/String;)V",
+            );
+            setter.external_property_identity = Some(ExternalPropertyId::from_raw(9004));
+            setter.declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
             let tag = PropertyInfo {
                 name: "tag".to_owned(),
                 kind: PropKind::Member,
@@ -241,9 +277,9 @@ mod tests {
                 context_param_names: Vec::new(),
                 context_parameter_identities: Vec::new(),
                 getter,
-                setter: None,
+                setter: Some(Box::new(setter)),
                 setter_visibility: Visibility::Public,
-                setter_parameter_name: None,
+                setter_parameter_name: Some("value".to_owned()),
                 is_const: false,
                 implicit_integer_coercion: false,
                 compile_time_constant: None,
@@ -270,7 +306,8 @@ mod tests {
             class.is_kotlin = true;
             class.kind = TypeKind::Class;
             class.methods_as_declarations = true;
-            class.constructors = vec![ctor];
+            class.constructors = vec![ctor, ctor_int];
+            class.companion_object = Some(("Companion".to_owned(), companion_owner));
             let receiver = Some(Ty::obj_name(owner));
             class.insert_declared_callables(
                 "origin".to_owned(),
@@ -290,7 +327,36 @@ mod tests {
                     overloads: vec![tag],
                 }),
             );
-            Self(Arc::new(class))
+
+            let mut create = LibraryCallable::library(
+                companion_owner,
+                "create",
+                Vec::new(),
+                Ty::String,
+                Ty::String,
+                "()Ljava/lang/String;",
+            );
+            create.external_identity = Some(ExternalCallableId::from_raw(9006));
+            create.declaration_owner = Some(SemanticCallableOwner::Classifier(companion_owner));
+            let mut companion = LibraryType::declaration_header();
+            companion.is_kotlin = true;
+            companion.kind = TypeKind::Object;
+            companion.methods_as_declarations = true;
+            companion.insert_declared_callables(
+                "create".to_owned(),
+                Callables::Functions(FunctionSet {
+                    overloads: vec![FunctionInfo::plain(
+                        FnKind::Member,
+                        Some(Ty::obj_name(companion_owner)),
+                        create,
+                    )],
+                }),
+            );
+
+            Self {
+                boxed: Arc::new(class),
+                companion: Arc::new(companion),
+            }
         }
     }
 
@@ -299,7 +365,13 @@ mod tests {
             &self,
             internal: crate::types::TypeName,
         ) -> Option<Arc<LibraryType>> {
-            (internal == type_name("Boxed")).then(|| Arc::clone(&self.0))
+            if internal == type_name("Boxed") {
+                Some(Arc::clone(&self.boxed))
+            } else if internal == type_name("Boxed$Companion") {
+                Some(Arc::clone(&self.companion))
+            } else {
+                None
+            }
         }
 
         fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Arc<ResolvedSymbols> {
@@ -308,7 +380,14 @@ mod tests {
                 let boxed = type_name("Boxed");
                 symbols.classifier_name = Some(boxed);
                 symbols.classifier_declaration = Some(ClassifierDeclaration::Ordinary(boxed));
-                symbols.classifier = Some(Arc::clone(&self.0));
+                symbols.classifier = Some(Arc::clone(&self.boxed));
+            } else if namespace == SymbolNamespace::Classifier(type_name("Boxed"))
+                && name == "Companion"
+            {
+                let companion = type_name("Boxed$Companion");
+                symbols.classifier_name = Some(companion);
+                symbols.classifier_declaration = Some(ClassifierDeclaration::Ordinary(companion));
+                symbols.classifier = Some(Arc::clone(&self.companion));
             }
             Arc::new(symbols)
         }
@@ -323,17 +402,24 @@ mod tests {
         let inputs = [
             SourceInput::kotlin(
                 "fun make(): Boxed = Boxed()\n\
+                 fun makeSecondary(): Boxed = Boxed(1)\n\
                  fun callMember(b: Boxed): String = b.origin()\n\
                  fun readProp(b: Boxed): String = b.tag\n\
+                 fun writeProp(b: Boxed) { b.tag = \"updated\" }\n\
+                 fun callCompanion(): String = Boxed.create()\n\
                  fun inheritedAny(b: Boxed): String = b.toString()\n",
             )
             .with_file_stem("Common")
             .common()
             .with_fragment(common),
             SourceInput::kotlin(
-                "class Boxed {\n\
-                     val tag: String = \"platform\"\n\
+                "class Boxed() {\n\
+                     constructor(x: Int) : this()\n\
+                     var tag: String = \"platform\"\n\
                      fun origin(): String = \"platform\"\n\
+                     companion object {\n\
+                         fun create(): String = \"platform\"\n\
+                     }\n\
                  }\n",
             )
             .with_file_stem("Platform")
@@ -373,11 +459,33 @@ mod tests {
 
         let make = &bodies["make"];
         let root = root_expression(make);
-        assert!(matches!(
-            make.expr(root).expect("expr").kind,
-            FirExprKind::ConstructorCall(ref call)
-                if matches!(call.target, FirConstructorTarget::Module { .. })
-        ));
+        let FirExprKind::ConstructorCall(ref primary_call) = make.expr(root).expect("expr").kind
+        else {
+            panic!("make must lower as a constructor call");
+        };
+        let FirConstructorTarget::Module {
+            declaration: primary_decl,
+            ..
+        } = primary_call.target
+        else {
+            panic!("make must target the platform primary constructor");
+        };
+
+        let make_secondary = &bodies["makeSecondary"];
+        let root = root_expression(make_secondary);
+        let FirExprKind::ConstructorCall(ref secondary_call) =
+            make_secondary.expr(root).expect("expr").kind
+        else {
+            panic!("makeSecondary must lower as a constructor call");
+        };
+        let FirConstructorTarget::Module {
+            declaration: secondary_decl,
+            ..
+        } = secondary_call.target
+        else {
+            panic!("makeSecondary must target the platform secondary constructor");
+        };
+        assert_ne!(secondary_decl, primary_decl);
 
         let call_member = &bodies["callMember"];
         let root = root_expression(call_member);
@@ -394,6 +502,36 @@ mod tests {
                 target: FirPropertyTarget::Module { .. },
                 ..
             }
+        ));
+
+        let write_prop = &bodies["writeProp"];
+        let FirExprKind::Block { statements, .. } = &write_prop
+            .expr(root_expression(write_prop))
+            .expect("block")
+            .kind
+        else {
+            panic!("writeProp body must be a FIR block");
+        };
+        let crate::fir::FirStatementKind::Expression(write_expr) = write_prop
+            .statement(statements[0])
+            .expect("assignment")
+            .kind
+        else {
+            panic!("assignment must be an expression statement");
+        };
+        assert!(matches!(
+            write_prop.expr(write_expr).expect("expr").kind,
+            FirExprKind::PropertyWrite {
+                target: FirPropertyTarget::Module { .. },
+                ..
+            }
+        ));
+
+        let call_companion = &bodies["callCompanion"];
+        let root = root_expression(call_companion);
+        assert!(matches!(
+            call_companion.expr(root).expect("expr").kind,
+            FirExprKind::Call(ref call) if matches!(call.target, FirCallTarget::Module(_))
         ));
 
         let inherited = &bodies["inheritedAny"];

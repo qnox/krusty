@@ -2506,6 +2506,7 @@ impl BodyFirChecker<'_> {
                     setter,
                     setter_declaration,
                     owner,
+                    name,
                     context_access,
                     ..
                 }) => {
@@ -2545,15 +2546,16 @@ impl BodyFirChecker<'_> {
                         }));
                     }
                     if stable_declaration.is_none() {
-                        stable_declaration = context_access.as_deref().and_then(|access| {
-                            super::redeclared_members::redeclared_member_property(
-                                self.index,
-                                self.source.raw(),
-                                owner,
-                                &access.property.name,
-                                access.context_args.len(),
-                            )
-                        });
+                        let context_count = context_access
+                            .as_deref()
+                            .map_or(0, |access| access.context_args.len());
+                        stable_declaration = super::redeclared_members::redeclared_member_property(
+                            self.index,
+                            self.source.raw(),
+                            owner,
+                            &name,
+                            context_count,
+                        );
                     }
                     let external = stable_declaration
                         .is_none()
