@@ -24,7 +24,7 @@ pub(super) mod any_members;
 pub(super) mod array_storage;
 mod arrays;
 mod binary_operations;
-use binary_operations::{opcode, Opcode};
+use binary_operations::{Opcode, opcode};
 mod boxing;
 mod callable_reference_identity;
 mod char_array_text;
@@ -40,6 +40,7 @@ use generated_members::Operand;
 mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
+mod js_externals;
 pub(super) mod library_members;
 mod linear_memory;
 mod local_delegates;
@@ -93,9 +94,9 @@ pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerInt
         )
 }
 
+use krusty::backend::class_tables::AnyMember;
 use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::ModuleSlotPlan;
-use krusty::backend::class_tables::AnyMember;
 use krusty::backend::{CheckedBackendCallables, DependencyExportSignatures};
 use krusty::ir::{Callee, ClassId, FunId, IrBinOp, IrConst, IrExpr, IrFile, IrIntrinsic, IrTypeOp};
 use krusty::types::{EqualityMode, Ty, TyKind, TypeName};
@@ -206,7 +207,10 @@ pub(super) fn lower_file(
             signatures.push(Some(super::classes::method_type(module, ir, id as FunId)?));
             continue;
         }
-        if function.body.is_none() && !ir.host_imports.contains_key(&(id as FunId)) {
+        if function.body.is_none()
+            && !ir.host_imports.contains_key(&(id as FunId))
+            && !ir.js_externals.contains_key(&(id as FunId))
+        {
             return Err(format!("the bodiless function `{}`", function.name));
         }
         let params = function
@@ -327,6 +331,13 @@ pub(super) fn lower_file(
             }
             continue;
         };
+        if let Some(external) = ir.js_externals.get(&(id as FunId)) {
+            if ir.host_imports.contains_key(&(id as FunId)) {
+                return Err("a JavaScript external with a second host declaration".into());
+            }
+            js_externals::define(module, runtime, index, signature, function, external)?;
+            continue;
+        }
         if let Some(import) = ir.host_imports.get(&(id as FunId)) {
             host_imports::host_import(module, ir, id as FunId, index, signature, import)?;
             continue;

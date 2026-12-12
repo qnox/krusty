@@ -132,6 +132,8 @@ pub(super) fn emitted_inherited_default_targets(
 /// The declarations a unit's closure freezes.
 pub(super) struct FrozenClosure {
     pub(super) declarations: Vec<(crate::fir::ExternalCallableId, ExternalCallableRealization)>,
+    pub(super) js_externals:
+        HashMap<KlibDependencyCallable, crate::klib_lowering::js_externals::JsExternalDeclaration>,
     /// Edges that authorize a provider call of a member realized outside the unit. Function edges
     /// are the ones the checker froze. An accessor has no function-hierarchy edge; the closure's
     /// empty edge is the authorization the provider call consumes.
@@ -180,6 +182,7 @@ pub(super) fn declarations(
     // Each callee, with the materialized class whose member's body calls it.
     let root_objects = roots.objects;
     let mut visited = HashSet::default();
+    let mut js_externals = HashMap::default();
     let mut authorized_member_edges = HashMap::default();
     let mut indices_bounds = HashMap::default();
     let mut state = ClosureState {
@@ -358,6 +361,18 @@ pub(super) fn declarations(
         let selected = realization
             .klib_body_callable()
             .ok_or("a dependency provider has no KLIB body contract")?;
+        if capabilities.target_imports_js_externals && !externals.contains_key(&identity) {
+            if let Some(contract) = crate::klib_lowering::js_externals::authenticate(
+                platform, bodies, selected,
+            )
+            .map_err(|reason| {
+                format!("an invalid KLIB JavaScript external declaration {identity:?}: {reason:?}")
+            })? {
+                js_externals.insert(identity, contract);
+                state.declarations.push((declaration_target, realization));
+                continue;
+            }
+        }
         // An enum class's implicit `values`, `valueOf` or `entries` is realized by the common
         // enum realization of its class, which the unit builds from the class's initialization.
         if let Some(class) = implicit_enum_member_class(platform, selected) {
@@ -675,6 +690,7 @@ pub(super) fn declarations(
     }
     Ok(FrozenClosure {
         declarations: state.declarations,
+        js_externals,
         authorized_member_edges,
         indices_bounds,
         read_classes: state.read_classes,

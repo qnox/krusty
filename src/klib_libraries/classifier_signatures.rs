@@ -44,6 +44,7 @@ pub(super) struct SignedClassifier {
     pub(super) module: Option<String>,
     pub(super) modality: KotlinModality,
     pub(super) is_value: bool,
+    pub(super) is_external: bool,
     /// A value class's components: the value parameters its primary constructor declares, read
     /// before a private constructor leaves the published candidates. Empty for any other class.
     pub(super) value_class_components: Box<[String]>,
@@ -322,6 +323,7 @@ pub(super) fn sign_package_classes(
                 module: module.map(str::to_owned),
                 modality: class.modality,
                 is_value: crate::metadata::semantic::class_is_value(class.metadata_flags),
+                is_external: crate::metadata::semantic::class_is_external(class.metadata_flags),
                 value_class_components,
                 primary_constructor,
                 type_parameters,

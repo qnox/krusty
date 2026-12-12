@@ -42,6 +42,7 @@ mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
 mod inherited_defaults;
+mod js_externals;
 #[cfg(test)]
 pub(crate) use fake_overrides::derive_emitted_body;
 pub(crate) use fake_overrides::emitted_body;
@@ -754,6 +755,7 @@ impl DependencyBodyUnit {
             .filter(|(identity, function)| {
                 !self.private_members.contains_key(*identity)
                     && !self.ir.inline_only_fns.contains(*function)
+                    && !self.ir.js_externals.contains_key(*function)
             })
             .map(|(identity, &function)| (identity, function))
     }
@@ -1653,6 +1655,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
         if let Some(linked) = self.program_accessor(ir, &identity)? {
             return Ok(linked);
         }
+        if let Some(linked) = self.js_external(ir, &identity) {
+            return Ok(LinkedAccessorCall::Function(linked));
+        }
         // An accessor the unit emits is called as any function of the unit is: a member of a class
         // it materializes, as the class's other members are, or a top-level accessor.
         if let Some(linked) = self.installed_member(ir, &identity)? {
@@ -1774,6 +1779,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let signature = KlibDeclarationSignature::Public(callee.clone());
         let identity = self.callee_identity(callee)?;
         if let Some(linked) = self.program_member(ir, &identity)? {
+            return Ok(linked);
+        }
+        if let Some(linked) = self.js_external(ir, &identity) {
             return Ok(linked);
         }
         // The active selection decides every call, including one of a function an earlier

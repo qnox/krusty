@@ -5,7 +5,7 @@ use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbolKind
 
 /// The one string argument of the one application of the annotation whose constructor is
 /// `package`/`declaration`.
-pub(super) fn ir_string_annotation<'a>(
+pub(crate) fn ir_string_annotation<'a>(
     arena: &'a KlibIrArena,
     annotations: &'a [crate::metadata::klib_ir::tree::KlibIrAnnotation],
     package: &[&str],
