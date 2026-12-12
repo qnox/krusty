@@ -52,6 +52,14 @@ fn wasm_official_dependency_file_private_interface_dispatches_through_its_instal
 }
 
 #[test]
+fn wasm_official_dependency_star_projected_cast_fits_a_generic_constructor_parameter() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/starProjectedCastConstructorArgument.kt"),
+        "StarProjectedCastConstructorArgument",
+    );
+}
+
+#[test]
 fn wasm_official_dependency_nested_classes_lower_from_their_bodies() {
     run_against_official_producer(
         include_str!("box_regressions/multimodule/dependencyNestedClasses.kt"),

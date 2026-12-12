@@ -2399,6 +2399,40 @@ fn result_abbreviation<S: SignatureSemantics>(
             selected_type_abbreviation(semantics, graph, classifier)
                 .map(|abbreviation| ResolvedTypeAbbreviations::from(abbreviation).below(0))
         }
+        // A written type is the value of an `as` cast: its type carries the alias it was spelled
+        // through.
+        SigExpr::Type { origin, .. } => {
+            let root = semantics.type_result_abbreviation(origin);
+            // A written application's arguments are expressions of their own, and one spelled
+            // through an alias abbreviates its place in the result (`List<Handler>`). An alias use
+            // takes its arguments from the alias's formals, whose places are not the written ones.
+            let nested: Vec<_> = if root.is_some() {
+                Vec::new()
+            } else {
+                graph
+                    .written_type_application_arguments(expression)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(argument, index)| {
+                        let abbreviations = result_abbreviation(semantics, graph, argument, memo)?;
+                        Some(
+                            abbreviations
+                                .below(index)
+                                .iter()
+                                .cloned()
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .flatten()
+                    .collect()
+            };
+            ResolvedTypeAbbreviations::with_parameter_names(
+                root.into_iter().chain(nested),
+                memo.get(&expression).and_then(|ty| {
+                    semantics.type_result_parameter_names(graph, expression, ty.get())
+                }),
+            )
+        }
         SigExpr::Sequence { result, .. } => result_abbreviation(semantics, graph, result, memo),
         SigExpr::MutableLocalFlow { declared, .. } => {
             result_abbreviation(semantics, graph, declared, memo)

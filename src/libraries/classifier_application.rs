@@ -32,30 +32,40 @@ pub(crate) fn application_arguments_with_star_bounds(
     if !has_placeholder_star(arguments) {
         return arguments.to_vec();
     }
-    let raw_bindings = formals
-        .type_params()
+    let names = formals.type_params();
+    let mut bindings = names
         .iter()
         .cloned()
         .zip(arguments.iter().copied())
         .collect::<crate::fx_hash::HashMap<_, _>>();
-    arguments
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(index, argument)| {
-            if !is_placeholder_star(argument) {
-                return argument;
-            }
-            let upper_bound = formals
-                .type_param_bounds()
-                .get(index)
-                .and_then(|bounds| bounds.first())
-                .copied()
-                .map(|bound| crate::types::ty_subst_keep_unbound(bound, &raw_bindings))
-                .unwrap_or_else(metadata_star_bound);
+    // A bound names the formals it depends on at the application's arguments. A star already
+    // reconstructed stands for its readable bound there, so `AbstractCoroutineContextKey<*, *>`
+    // reads its second bound `B` as the first star's bound rather than the placeholder.
+    let mut reconstructed = Vec::with_capacity(arguments.len());
+    for (index, argument) in arguments.iter().copied().enumerate() {
+        if !is_placeholder_star(argument) {
+            reconstructed.push(argument);
+            continue;
+        }
+        let upper_bound = formals
+            .type_param_bounds()
+            .get(index)
+            .and_then(|bounds| bounds.first())
+            .copied()
+            .map(|bound| crate::types::ty_subst_keep_unbound(bound, &bindings))
+            .unwrap_or_else(metadata_star_bound);
+        // A bound that is itself an earlier star is that star: a star of a star adds nothing.
+        let star = if matches!(upper_bound.kind(), TyKind::StarProjection(_)) {
+            upper_bound
+        } else {
             Ty::star_projection(upper_bound)
-        })
-        .collect()
+        };
+        if let Some(name) = names.get(index) {
+            bindings.insert(name.clone(), star);
+        }
+        reconstructed.push(star);
+    }
+    reconstructed
 }
 
 pub(crate) fn classifier_bindings(
@@ -121,4 +131,27 @@ pub(crate) fn classifier_type_parameter_bounds(
             (crate::types::TyParamName::from(formal), bound)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::TypeParameters;
+
+    /// `class Key<B : Number, E : B>` applied as `Key<*, *>`: the second star reads its bound `B`
+    /// at the first star's readable bound, not at the decoder placeholder.
+    #[test]
+    fn a_star_reads_a_bound_that_names_an_earlier_star_at_its_readable_bound() {
+        let number = Ty::obj("kotlin/Number");
+        let first = Ty::ty_param("B", number);
+        let formals = TypeParameters::invariant(
+            vec!["B".to_owned(), "E".to_owned()],
+            vec![vec![number], vec![first]],
+        );
+        let placeholder = Ty::star_projection(metadata_star_bound());
+        assert_eq!(
+            application_arguments_with_star_bounds(&formals, &[placeholder, placeholder]),
+            vec![Ty::star_projection(number), Ty::star_projection(number)]
+        );
+    }
 }

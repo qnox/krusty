@@ -19,6 +19,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 mod quirk_directives;
 mod quirks;
@@ -110,12 +111,7 @@ impl KotlinVersion {
     /// through a flag, the environment or [`Self::supported`], so no compilation selects it by
     /// accident. Only the manifest says which releases these are.
     pub fn modeled() -> Vec<Self> {
-        let manifest = include_str!("../../../kotlin-versions");
-        let mut versions = manifest_versions(manifest);
-        versions.extend(manifest_modeled_versions(manifest));
-        versions.sort();
-        versions.dedup();
-        versions
+        modeled_releases().to_vec()
     }
 
     /// The newest stable reference version the manifest lists: krusty's headline version, and the
@@ -168,6 +164,20 @@ fn parse_pre_release_number(text: &str) -> Option<u16> {
     text.parse().ok()
 }
 
+/// [`KotlinVersion::modeled`], read from the manifest once per process. The manifest is compiled
+/// in, and a record lookup asks for these releases on every query.
+fn modeled_releases() -> &'static [KotlinVersion] {
+    static RELEASES: OnceLock<Vec<KotlinVersion>> = OnceLock::new();
+    RELEASES.get_or_init(|| {
+        let manifest = include_str!("../../../kotlin-versions");
+        let mut versions = manifest_versions(manifest);
+        versions.extend(manifest_modeled_versions(manifest));
+        versions.sort();
+        versions.dedup();
+        versions
+    })
+}
+
 fn manifest_versions(manifest: &str) -> Vec<KotlinVersion> {
     manifest
         .lines()
@@ -212,7 +222,7 @@ impl<T> ReleaseRecords<T> {
     /// The record a supported release reads; `None` for a release the manifest does not list.
     pub fn get(&self, version: KotlinVersion) -> Option<&'static T> {
         let records = self.records;
-        if !KotlinVersion::modeled().contains(&version) {
+        if !modeled_releases().contains(&version) {
             return None;
         }
         records
@@ -447,6 +457,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_modeled_releases_are_read_from_the_manifest_once() {
+        assert!(std::ptr::eq(modeled_releases(), modeled_releases()));
+        assert_eq!(modeled_releases(), KotlinVersion::modeled());
+    }
+
+    #[test]
     fn versions_order_numerically_not_lexically() {
         let v = |text| KotlinVersion::parse(text).unwrap();
         assert!(v("2.4.10") > v("2.4.9"));
@@ -515,12 +531,11 @@ mod tests {
     fn the_manifest_is_the_supported_set() {
         let supported = KotlinVersion::supported();
         assert!(supported.contains(&KotlinVersion::V2_4_21));
-        // The modeled release has tables for isolated tests before it joins the supported set.
-        assert!(!supported.contains(&KotlinVersion::V2_5_0));
-        assert!(KotlinVersion::modeled().contains(&KotlinVersion::V2_5_0));
+        assert!(supported.contains(&KotlinVersion::V2_5_0));
+        assert!(!supported.contains(&KotlinVersion::parse("2.5.0-RC2").unwrap()));
         assert!(!supported.contains(&KotlinVersion::parse("2.5.0-Beta2").unwrap()));
-        assert_eq!(supported.last().copied(), Some(KotlinVersion::V2_4_21));
-        assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_4_21);
+        assert_eq!(supported.last().copied(), Some(KotlinVersion::V2_5_0));
+        assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_5_0);
         assert_eq!(
             manifest_versions("# c\n2.4.0 a\n\n2.4.10 b # note\n"),
             [KotlinVersion::new(2, 4, 0), KotlinVersion::new(2, 4, 10)]
@@ -562,9 +577,10 @@ mod tests {
             target_from(Some("2.4.21".into())),
             Ok(KotlinVersion::V2_4_21)
         );
-        assert_eq!(target_from(None), Ok(KotlinVersion::V2_4_21));
+        assert_eq!(target_from(None), Ok(KotlinVersion::V2_5_0));
         assert_eq!(target_from(None), Ok(KotlinVersion::newest()));
-        assert!(target_from(Some("2.5.0".into())).is_err());
+        assert_eq!(target_from(Some("2.5.0".into())), Ok(KotlinVersion::V2_5_0));
+        assert!(target_from(Some("2.5.0-RC2".into())).is_err());
         assert!(target_from(Some(String::new())).is_err());
         assert!(target_from(Some("2.4.20".into())).is_err());
         assert!(target_from(Some("2.4.99".into())).is_err());

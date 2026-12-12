@@ -39,7 +39,18 @@ pub(super) fn load(path: &Path, fingerprint: u128) -> Option<BTreeMap<String, Ve
     {
         return None;
     }
-    (!entries.is_empty()).then_some(entries)
+    if entries.is_empty() {
+        return None;
+    }
+    mark_used(path);
+    Some(entries)
+}
+
+/// Stamp a cache entry as read now so incremental pruning retains active entries.
+fn mark_used(path: &Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
 }
 
 pub(super) fn store(
@@ -104,4 +115,34 @@ fn safe(name: &str) -> bool {
         && Path::new(name)
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn load_refreshes_entry_mtime_on_hit() {
+        let root =
+            std::env::temp_dir().join(format!("krusty-klib-cache-mtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let entry = root.join("0000000000000000000000000000002a.zip");
+        let mut payload = BTreeMap::new();
+        payload.insert("meta".to_string(), b"ok".to_vec());
+        store(&entry, 42, &payload).unwrap();
+        let stale = SystemTime::now() - Duration::from_secs(600);
+        std::fs::File::options()
+            .write(true)
+            .open(&entry)
+            .and_then(|file| file.set_modified(stale))
+            .unwrap();
+
+        let loaded = load(&entry, 42).expect("cached entry loads");
+        assert_eq!(loaded.get("meta").unwrap(), b"ok");
+        let refreshed = std::fs::metadata(&entry).unwrap().modified().unwrap();
+        assert!(refreshed > stale + Duration::from_secs(60));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

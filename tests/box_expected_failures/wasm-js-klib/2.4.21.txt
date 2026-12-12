@@ -17,7 +17,6 @@ basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
 basics/unchecked_cast11.kt
-basics/unchecked_cast12.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 binaryOp/eqNullableDoublesWithTP.kt
@@ -83,7 +82,6 @@ coroutines/controlFlow_tryCatch5.kt
 coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/deserializedSuspendFunctionProperty.kt
-coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/safeCallOnTwoReceivers.kt
 coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt
@@ -98,7 +96,6 @@ coroutines/inlinedTryCatchFinally.kt
 coroutines/intrinsicSemantics/intercepted.kt
 coroutines/intrinsicSemantics/releaseIntercepted.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
-coroutines/intrinsicSemantics/suspendCoroutineUninterceptedOrReturn.kt
 coroutines/kt21080.kt
 coroutines/kt28844.kt
 coroutines/kt45377.kt
@@ -139,8 +136,6 @@ delegation/kt30102_comparable.kt
 elvis/primitive.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
-evaluate/ubyteOperations.kt
-evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionDifferentReceivers.kt
 extensionFunctions/thisMethodInObjectLiteral.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
@@ -154,7 +149,6 @@ function/eqeq.kt
 functions/bigArity/subclass.kt
 functions/kt1199.kt
 ieee754/equalsNaN_properIeeeComparisons.kt
-ieee754/inline.kt
 inference/builderInferenceLeakingVariable.kt
 inference/overrideDefaultProperty.kt
 inference/pcla/memberScope.kt
@@ -201,8 +195,6 @@ localClass/noPrimaryConstructor.kt
 localClasses/closureWithSelfInstantiation.kt
 localClasses/kt4174.kt
 localClasses/kt45383.kt
-multiplatform/k2/basic/expectActualIntersectionOverride2.kt
-multiplatform/k2/basic/interfaceMethodFromSuperTypeIsImplementedInOtherExpectSuperClass.kt
 multiplatform/k2/hmpp/inheritanceFromLibraryExpectClass.kt
 multiplatform/k2/hmpp/kt83572.kt
 multiplatform/k2/hmpp/mutlipleExpectsForOneActual.kt
@@ -269,7 +261,6 @@ size/helloWorldPromise.kt
 specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
-specialBuiltins/throwableImpl.kt
 stringTrim/stringTrim.kt
 strings/charSequenceGet.kt
 strings/charSequenceSubSequence.kt

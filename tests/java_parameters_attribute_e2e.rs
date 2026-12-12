@@ -104,25 +104,30 @@ fn compile_java_parameters(
     let mut diagnostics = DiagSink::new();
     let stems = vec![source_name.to_string()];
     let inputs = vec![SourceInput::kotlin(source).with_file_stem(source_name)];
-    let classpath = common::cached_classpath(cp_jars, jdk_modules);
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
-            .expect("JVM provider initialization"),
-    );
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        common::with_native_plugins(krusty::compilation_target::CompilationTarget::Jvm, platform),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
-        &mut diagnostics,
-    );
-    let backend = krusty_jvm::JvmBackend::new(classpath)
-        .with_java_parameters(true)
-        .with_lambda_modes(LambdaModes {
-            lambdas: lambda_mode,
-            ..LambdaModes::default()
-        });
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
+    let outputs = common::on_compiler_thread(|| {
+        let classpath = common::cached_classpath(cp_jars, jdk_modules);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
+                .expect("JVM provider initialization"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            common::with_native_plugins(
+                krusty::compilation_target::CompilationTarget::Jvm,
+                platform,
+            ),
+            &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diagnostics,
+        );
+        let backend = krusty_jvm::JvmBackend::new(classpath)
+            .with_java_parameters(true)
+            .with_lambda_modes(LambdaModes {
+                lambdas: lambda_mode,
+                ..LambdaModes::default()
+            });
+        krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics)
+    });
     (!diagnostics.has_errors()).then(|| {
         outputs
             .into_iter()
@@ -869,6 +874,23 @@ fn java_parameters_names_a_companion_property_bridge_parameter() {
 }
 
 #[test]
+fn sam_adapters_mark_the_captured_function_value_synthetic() {
+    assert_parameter_parity(
+        "SamAdapterParameters",
+        r#"
+import java.util.concurrent.Callable
+import java.util.function.IntUnaryOperator
+
+fun call(action: Callable<String>): String = action.call()
+fun apply(action: IntUnaryOperator): Int = action.applyAsInt(4)
+fun supply(block: () -> String): String = call(block)
+fun transform(block: (Int) -> Int): Int = apply(block)
+"#,
+        &["SamAdapterParametersKt"],
+    );
+}
+
+#[test]
 fn java_parameters_skips_a_reified_inline_declaration() {
     assert_byte_parity(
         "ReifiedParameter",
@@ -886,5 +908,30 @@ fn java_parameters_names_a_bound_callable_reference_receiver() {
          \x20   fun reference(): (String) -> String = ::map\n\
          }\n",
         &["Repo$reference$1"],
+    );
+}
+
+#[test]
+fn java_parameters_names_compiler_default_setters() {
+    assert_byte_parity(
+        "DefaultSetterParameters",
+        r#"package demo
+
+var top: String = ""
+
+class Defaults(var text: String) {
+    internal var running = false
+    var count = 0
+}
+
+object Shared {
+    var count = 0
+}
+"#,
+        &[
+            "demo/DefaultSetterParametersKt",
+            "demo/Defaults",
+            "demo/Shared",
+        ],
     );
 }

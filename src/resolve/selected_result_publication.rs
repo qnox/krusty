@@ -135,6 +135,32 @@ struct CompactPublicationArgument {
 }
 
 impl CompactSelectedResultPublication {
+    /// Discharge captures when moving a selected signature out of its operand solver.
+    pub(super) fn remove_solver_local_captures(&mut self) {
+        let publish = |ty: Ty| {
+            let ty = ty.approximate_captures();
+            debug_assert!(!ty.mentions_capture());
+            ty
+        };
+        self.declared = publish(self.declared);
+        self.selected = publish(self.selected);
+        self.receiver = self.receiver.map(publish);
+        for parameter in &mut self.selected_parameters {
+            *parameter = publish(*parameter);
+        }
+        if let Some(signature) = &mut self.signature {
+            signature.receiver = signature.receiver.map(publish);
+            signature.ret = publish(signature.ret);
+            for ty in signature
+                .params
+                .iter_mut()
+                .chain(signature.formal_bounds.iter_mut().flatten())
+            {
+                *ty = publish(*ty);
+            }
+        }
+    }
+
     /// The selected generic signature when the call left a result-only formal open: no explicit
     /// type arguments and a formal only the result names.
     pub(super) fn open_result_signature(&self) -> Option<&GenericSig> {

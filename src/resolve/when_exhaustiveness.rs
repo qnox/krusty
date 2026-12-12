@@ -266,7 +266,9 @@ impl Checker<'_> {
                 result.unwrap_or(Ty::Unit),
                 arm_results.iter().map(|record| (record.body, record.ty)),
             );
-            let missing = if has_else {
+            let needs_else_for_expect =
+                !has_else && subj_ty.is_some_and(|ty| self.is_expect_sealed_subject(ty));
+            let missing = if has_else || needs_else_for_expect {
                 None
             } else {
                 self.when_missing_branches(scope, subject, subj_ty, &arms)
@@ -291,12 +293,21 @@ impl Checker<'_> {
                     self.warn_platform_when_without_null(keyword_span, platform_subject, &arms);
                 }
                 result.unwrap_or(Ty::Unit)
-            } else if value_required {
-                let span = self.span(e);
-                self.diags.error_with_editor_span(
-                    span,
+            } else if needs_else_for_expect {
+                self.diags.error_named(
                     keyword_span,
-                    Self::non_exhaustive_when_message(missing),
+                    crate::diag::names::NO_ELSE_IN_WHEN,
+                    "'when' expression must be exhaustive. Add an 'else' branch ('when' with expect sealed subject cannot be exhaustive without else branch).",
+                );
+                if value_required {
+                    Ty::Error
+                } else {
+                    Ty::Unit
+                }
+            } else if value_required {
+                self.diags.report_error(
+                    keyword_span,
+                    crate::diagnostic_wording::no_else_in_when(missing),
                 );
                 Ty::Error
             } else {
@@ -413,6 +424,22 @@ impl Checker<'_> {
                 format!("'when' subject of type '{subject}' can be null in Java, but null is not handled in any branch. Consider adding a 'null' branch."),
             );
         }
+    }
+
+    /// An actual can add sealed descendants that the common fragment cannot know about.
+    fn is_expect_sealed_subject(&self, ty: Ty) -> bool {
+        use crate::fir::DeclarationFlags;
+        let Some(index) = self.resolved_index else {
+            return false;
+        };
+        ty.non_null()
+            .obj_internal()
+            .and_then(|classifier| index.classifier_in_source(classifier, Some(self.file_index)))
+            .and_then(|declaration| index.declaration_header(declaration))
+            .is_some_and(|header| {
+                header.flags.has(DeclarationFlags::EXPECT)
+                    && header.flags.has(DeclarationFlags::SEALED)
+            })
     }
 
     /// Every sealed descendant of `roots`, transitively (the roots themselves included). A sealed class
@@ -766,25 +793,6 @@ impl Checker<'_> {
             missing.push("null".to_string());
         }
         Some(missing)
-    }
-
-    pub(super) fn non_exhaustive_when_message(missing: Option<Vec<String>>) -> String {
-        let Some(missing) = missing.filter(|branches| !branches.is_empty()) else {
-            return "'when' expression must be exhaustive. Add an 'else' branch.".to_string();
-        };
-        let branches = missing
-            .iter()
-            .map(|branch| format!("'{branch}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let noun = if missing.len() == 1 {
-            "branch"
-        } else {
-            "branches"
-        };
-        format!(
-            "'when' expression must be exhaustive. Add the {branches} {noun} or an 'else' branch."
-        )
     }
 }
 

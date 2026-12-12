@@ -29,7 +29,7 @@ pub(super) use class_initializers::{
     constructor_template_header, initializer_header, local_initializer_header, local_member_header,
 };
 mod declared_type_parameters;
-pub(super) use closure_headers::{closure_header, CaptureParameter};
+pub(super) use closure_headers::{closure_header, local_function_header, CaptureParameter};
 pub(super) use declared_type_parameters::file_private_formals;
 mod reference_headers;
 pub(super) use reference_headers::reference_header;

@@ -77,6 +77,7 @@ mod property_tests;
 mod receiver_provenance;
 #[cfg(test)]
 mod receiver_tests;
+mod redeclared_members;
 #[cfg(test)]
 mod reference_tests;
 mod references;
@@ -1224,7 +1225,7 @@ impl BodyFirChecker<'_> {
                     | ExprLowering::PluginExpression(_)
                     | ExprLowering::ClassStorageRead(_)
                     | ExprLowering::EnumEntryStorageRead { .. }
-                    | ExprLowering::BackingFieldRead
+                    | ExprLowering::BackingFieldRead { .. }
                     | ExprLowering::ImplicitPropertyIncDec(_)
                     | ExprLowering::LateinitInitialized { .. }
                     | ExprLowering::LocalFunction { .. }
@@ -1412,21 +1413,29 @@ impl BodyFirChecker<'_> {
                                     BodyCheckFailureKind::UnknownLocal,
                                 )
                             });
-                    } else if matches!(
-                        self.info.expr_lowers.get(&expression),
-                        Some(ExprLowering::BackingFieldRead)
-                    ) {
+                    } else if let Some(ExprLowering::BackingFieldRead { storage }) =
+                        self.info.expr_lowers.get(&expression)
+                    {
+                        let storage = *storage;
                         let target = self.enclosing_property(expression)?;
                         let cause = self.expression_origin(expression)?;
-                        let dispatch_receiver = self.backing_field_dispatch_receiver(
-                            target,
-                            cause,
-                            self.file.expr_span(expression),
+                        let span = self.file.expr_span(expression);
+                        let dispatch_receiver =
+                            self.backing_field_dispatch_receiver(target, cause, span)?;
+                        let storage_ty = self.resolved_type(
+                            span.ok_or_else(|| {
+                                self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
+                            })?,
+                            storage,
                         )?;
-                        FirExprKind::BackingFieldRead {
-                            target,
-                            dispatch_receiver,
-                        }
+                        return self.checked_storage_read(
+                            expression,
+                            storage_ty,
+                            FirExprKind::BackingFieldRead {
+                                target,
+                                dispatch_receiver,
+                            },
+                        );
                     } else if let Some(binding) = self.active_class_storage_read(expression)? {
                         self.capture_read_kind(expression, binding)?
                     } else if let Some(ExprLowering::SingletonValue(singleton)) =
@@ -1603,10 +1612,15 @@ impl BodyFirChecker<'_> {
                             erased,
                             trusts_smart_cast,
                             same_erased_upper_bound,
+                            parameter_names,
                         }) => FirCastPlan {
                             erased: *erased,
                             trusts_smart_cast: *trusts_smart_cast,
                             same_erased_upper_bound: *same_erased_upper_bound,
+                            parameter_names: parameter_names
+                                .as_deref()
+                                .cloned()
+                                .map(|names| self.body.add_cast_parameter_names(names)),
                         },
                         _ => FirCastPlan::default(),
                     };

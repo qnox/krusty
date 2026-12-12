@@ -21,8 +21,12 @@ pub(crate) enum CallArgKind {
     Spread(Ty),
     /// A lambda literal whose function shape may still contain `Ty::Error` probes.
     LambdaLiteral(Ty),
-    /// A callable reference retains both its nominal reflection type and exact function shape.
-    CallableReference { nominal: Ty, function: Ty },
+    /// A function value that carries a distinct callable view or can discard its result.
+    FunctionValue {
+        nominal: Ty,
+        function: Ty,
+        allows_unit_coercion: bool,
+    },
     /// A generic nested call whose result awaits an enclosing expected parameter type.
     ExpectedTypeCallable {
         provisional: Ty,
@@ -82,9 +86,14 @@ impl CallArgKind {
             Self::Typed(ty) => Self::Typed(map(ty)),
             Self::Spread(ty) => Self::Spread(map(ty)),
             Self::LambdaLiteral(ty) => Self::LambdaLiteral(map(ty)),
-            Self::CallableReference { nominal, function } => Self::CallableReference {
+            Self::FunctionValue {
+                nominal,
+                function,
+                allows_unit_coercion,
+            } => Self::FunctionValue {
                 nominal: map(nominal),
                 function: map(function),
+                allows_unit_coercion,
             },
             Self::ExpectedTypeCallable {
                 provisional,
@@ -142,7 +151,7 @@ impl CallArgKind {
             | Self::Spread(ty)
             | Self::LambdaLiteral(ty)
             | Self::IntegerLiteral { ty, .. } => *ty,
-            Self::CallableReference { nominal, .. } => *nominal,
+            Self::FunctionValue { nominal, .. } => *nominal,
             Self::ExpectedTypeCallable { provisional, .. }
             | Self::CollectionLiteral { provisional, .. } => *provisional,
             // This probe never becomes an expression type. Applicability recognizes the explicit
@@ -153,9 +162,20 @@ impl CallArgKind {
 
     pub(crate) fn function_type(&self) -> Option<Ty> {
         match self {
-            Self::CallableReference { function, .. } => Some(*function),
+            Self::FunctionValue { function, .. } => Some(*function),
             kind => kind.ty().is_fun().then(|| kind.ty()),
         }
+    }
+
+    pub(super) fn allows_sam_unit_coercion(&self) -> bool {
+        matches!(
+            self,
+            Self::LambdaLiteral(_)
+                | Self::FunctionValue {
+                    allows_unit_coercion: true,
+                    ..
+                }
+        )
     }
 
     /// Whether this argument can be passed to a parameter of type `parameter` when overload
@@ -176,9 +196,7 @@ impl CallArgKind {
         if self.is_lambda_literal() && self.ty() == Ty::Error {
             return super::untyped_lambda_pertinent(lib, src, parameter);
         }
-        let function = self.function_type().unwrap_or_else(|| self.ty());
-        let sam = (self.is_lambda_literal() || self.function_type().is_some())
-            && super::sam_arg_matches(lib, src, parameter, function);
+        let sam = super::sam_arg_matches(src, parameter, self);
         sam || super::arg_fits_source(lib, src, &parameter, &self.type_for(parameter))
             || self.binds_result_to(src, parameter)
     }
@@ -627,7 +645,7 @@ mod tests {
         ) else {
             return;
         };
-        let source = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        let source = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
         ))
         .expect("JVM provider initialization");

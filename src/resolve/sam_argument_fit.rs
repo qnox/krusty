@@ -53,6 +53,38 @@ impl Checker<'_> {
         )
     }
 
+    pub(super) fn function_value_fits_selected_sam(
+        &self,
+        argument: ExprId,
+        function: Ty,
+        sam_function: Ty,
+    ) -> bool {
+        let TyKind::Fun(signature) = function.kind() else {
+            return false;
+        };
+        let function = if sam_function.fun_ret().is_some_and(|result| {
+            crate::symbol_resolver::sam_result_is_discarded(
+                result,
+                self.sam_argument_allows_unit_coercion(argument),
+            )
+        }) {
+            signature.with_components(signature.params.clone(), Ty::Unit)
+        } else {
+            function
+        };
+        self.receiver_is_assignable(function, sam_function)
+    }
+
+    /// SAM assignability for a checked type without call-argument conversion context.
+    pub(super) fn checked_type_fits_sam(&self, expected: Ty, actual: Ty) -> bool {
+        actual.is_fun()
+            && crate::symbol_resolver::sam_arg_matches(
+                &self.fed_source(),
+                expected,
+                &crate::symbol_resolver::CallArgKind::Typed(actual),
+            )
+    }
+
     /// Whether one expression can reach a semantic SAM parameter through Kotlin's function-value
     /// conversion. Candidate providers must share this predicate: a source constructor parameter is
     /// not a different kind of applicability boundary from an ordinary callable parameter.
@@ -76,6 +108,7 @@ impl Checker<'_> {
         if self.callable_reference_adapts_to(scope, argument, sam_function) {
             return true;
         }
+        let allows_unit_coercion = self.sam_argument_allows_unit_coercion(argument);
         let function = self
             .expression_function_type_for_sam(
                 scope,
@@ -93,10 +126,10 @@ impl Checker<'_> {
             let checked = self.expr_types[argument.0 as usize];
             let return_matches = match checked.non_null().kind() {
                 TyKind::Fun(checked) => crate::symbol_resolver::sam_return_matches(
-                    self.libraries,
                     &self.fed_source(),
                     sam.ret,
                     checked.ret,
+                    allows_unit_coercion,
                 ),
                 _ => true,
             };
@@ -106,12 +139,44 @@ impl Checker<'_> {
             && matches!(function.kind(), TyKind::Fun(signature)
             if signature.params.len() == sam.params.len()
                 && crate::symbol_resolver::sam_return_matches(
-                    self.libraries,
                     &self.fed_source(),
                     sam.ret,
                     signature.ret,
+                    allows_unit_coercion,
                 )
                 && self.written_lambda_parameters_fit(argument, signature, sam_function))
+    }
+
+    /// Whether `argument` is a callable reference that fits the `Unit`-returning SAM method of
+    /// `expected` only by discarding its own non-`Unit` result. kotlinc ranks a candidate that
+    /// needs this Unit adaptation below one that takes the reference as it is. A `Unit?` result
+    /// is never coerced, so the reference fits it exactly when its own result is `Unit`.
+    pub(super) fn sam_discards_reference_result(
+        &self,
+        scope: &CheckerScope<'_>,
+        expected: Ty,
+        argument: ExprId,
+    ) -> bool {
+        if !matches!(self.file.expr(argument), Expr::CallableRef { .. }) {
+            return false;
+        }
+        let Some(sam) = self.semantic_sam_signature(expected) else {
+            return false;
+        };
+        if sam.ret != Ty::Unit {
+            return false;
+        }
+        let shape = |result| {
+            Ty::fun_with_shape(
+                sam.params.clone(),
+                result,
+                sam.context_count,
+                sam.has_receiver,
+                sam.suspend,
+            )
+        };
+        self.callable_reference_adapts_to(scope, argument, shape(Ty::Unit))
+            && !self.callable_reference_adapts_to(scope, argument, shape(Ty::nullable(Ty::Unit)))
     }
 
     /// A lambda's written parameter types take the SAM method's parameters as a function type's
