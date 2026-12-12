@@ -6,7 +6,10 @@ use crate::fir::SourceFileId;
 use crate::fx_hash::HashMap;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
-use krusty_plugin_api::ir::{CallOrigin, ClassName, Classifier, Span as IrSpan, TypeIdentity};
+use krusty_plugin_api::ir::{
+    CallOrigin, CallableIdentity, CallableKind, ClassName, Classifier, FunctionExpressionIr,
+    Span as IrSpan, TypeIdentity,
+};
 
 struct NoopBackend;
 
@@ -208,6 +211,113 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 },
             }),
             Err("plugin IR assigned immutable local slot 0".into())
+        );
+
+        decoder.values.push(Some(ScopedLocal {
+            ir_slot: 1,
+            ty: Ty::Int,
+            mutable: true,
+            is_parameter: false,
+            name: "counter".into(),
+        }));
+        let fn0_ty = TypeIdentity {
+            classifier: Classifier::Class {
+                class: ClassName {
+                    package: "kotlin".into(),
+                    classes: vec!["Function0".into()],
+                },
+                arguments: vec![krusty_plugin_api::ir::TypeArgument::Invariant(
+                    int_ty.clone(),
+                )],
+            },
+            nullable: false,
+            annotations: Vec::new(),
+        };
+        assert_eq!(
+            decoder.function_expression(&FunctionExpressionIr {
+                function_span: IrSpan::UNDEFINED,
+                ty: fn0_ty,
+                parameters: Vec::new(),
+                return_type: int_ty.clone(),
+                body: BodyIr {
+                    span: IrSpan::UNDEFINED,
+                    statements: vec![StatementIr::Expression(ExpressionIr {
+                        span: IrSpan::UNDEFINED,
+                        kind: ExpressionKind::Return(Box::new(ExpressionIr {
+                            span: IrSpan::UNDEFINED,
+                            kind: ExpressionKind::GetValue(ValueId(1)),
+                        })),
+                    })],
+                },
+            }),
+            Err("plugin IR lambda captured mutable outer local `counter`".into())
+        );
+
+        let bool_ty = TypeIdentity {
+            classifier: Classifier::Class {
+                class: ClassName {
+                    package: "kotlin".into(),
+                    classes: vec!["Boolean".into()],
+                },
+                arguments: Vec::new(),
+            },
+            nullable: false,
+            annotations: Vec::new(),
+        };
+        let boolean_not = CallableIdentity {
+            kind: CallableKind::Function { name: "not".into() },
+            package: "kotlin".into(),
+            classes: vec!["Boolean".into()],
+            type_parameters: 0,
+            context_parameters: Vec::new(),
+            extension_receiver: None,
+            value_parameters: Vec::new(),
+        };
+        assert_eq!(
+            decoder.external_call(
+                &CallIr {
+                    callee: Callee::External(Box::new(boolean_not.clone())),
+                    origin: CallOrigin::None,
+                    ty: bool_ty,
+                    type_arguments: Vec::new(),
+                    arguments: vec![Some(ExpressionIr {
+                        span: IrSpan::UNDEFINED,
+                        kind: ExpressionKind::Constant(Constant::Boolean(true)),
+                    })],
+                },
+                Ty::Boolean,
+                &boolean_not,
+            ),
+            Err("plugin IR called unknown external callable `not` in `kotlin`".into())
+        );
+
+        let byte_to_int = CallableIdentity {
+            kind: CallableKind::Function {
+                name: "toInt".into(),
+            },
+            package: "kotlin".into(),
+            classes: vec!["Byte".into()],
+            type_parameters: 0,
+            context_parameters: Vec::new(),
+            extension_receiver: None,
+            value_parameters: Vec::new(),
+        };
+        assert_eq!(
+            decoder.external_call(
+                &CallIr {
+                    callee: Callee::External(Box::new(byte_to_int.clone())),
+                    origin: CallOrigin::None,
+                    ty: int_ty,
+                    type_arguments: Vec::new(),
+                    arguments: vec![Some(ExpressionIr {
+                        span: IrSpan::UNDEFINED,
+                        kind: ExpressionKind::Constant(Constant::Byte(1)),
+                    })],
+                },
+                Ty::Int,
+                &byte_to_int,
+            ),
+            Err("plugin IR called unknown external callable `toInt` in `kotlin`".into())
         );
     }
 }

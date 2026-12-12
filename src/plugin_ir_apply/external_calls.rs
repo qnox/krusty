@@ -1,8 +1,6 @@
 //! Resolution and lowering of dependency and built-in internal calls in plugin IR.
 
-use krusty_plugin_api::ir::{
-    CallIr, CallableIdentity, CallableKind, ClassName, Classifier, TypeIdentity,
-};
+use krusty_plugin_api::ir::{CallIr, CallableIdentity, CallableKind, ClassName};
 
 use crate::fir::{
     ExternalCallableId, ExternalPropertyId, FirPropertyDispatch, FirTypeParameterRef,
@@ -17,7 +15,9 @@ use crate::ir::{
     Callee, ExprId, IrBinOp, IrCheckedArgument, IrExpr, IrIntrinsic, IrTypeOp, SameModuleInlining,
 };
 use crate::libraries::builtin_member_realization::primitive_compare_operand;
-use crate::libraries::{classifier_bindings, ExternalCallableRealization, SemanticPlatform};
+use crate::libraries::{
+    classifier_bindings, CompilerIntrinsic, ExternalCallableRealization, SemanticPlatform,
+};
 use crate::plugin_ir::{
     classifier_type_name, external_callable_identity, package_type_name, ty_from_identity, Layout,
 };
@@ -28,6 +28,15 @@ use crate::types::{EqualityMode, SemanticCallableOwner, Ty, TyParamName, TypeNam
 
 use super::{format_ty, BodyDecoder};
 
+struct AuthenticatedScalarCall<'a> {
+    realization: &'a ExternalCallableRealization,
+    receiver: Option<(ExprId, Ty)>,
+    declaring_receiver_ty: Option<Ty>,
+    value_operands: &'a [Option<(ExprId, Ty)>],
+    value_param_types: &'a [Ty],
+    substituted_ret: Ty,
+}
+
 impl BodyDecoder<'_, '_> {
     pub(super) fn external_call(
         &mut self,
@@ -37,15 +46,6 @@ impl BodyDecoder<'_, '_> {
     ) -> Result<(ExprId, Ty), String> {
         if identity.package == "kotlin.internal.ir" && identity.classes.is_empty() {
             return self.internal_ir_call(call, call_ty, identity);
-        }
-        if is_boolean_not_identity(identity) {
-            return self.boolean_not_call(call, call_ty);
-        }
-        if let Some((owner_ty, param_ty, operand)) = scalar_compare_to_identity(identity) {
-            return self.scalar_compare_to_call(call, call_ty, owner_ty, param_ty, operand);
-        }
-        if let Some((owner_ty, target_ty)) = scalar_numeric_conversion_identity(identity) {
-            return self.scalar_numeric_conversion_call(call, call_ty, owner_ty, target_ty);
         }
 
         let ResolvedExternalCallable {
@@ -284,6 +284,19 @@ impl BodyDecoder<'_, '_> {
             call_ty,
             &format!("typed call to `{}`", realization.callable.name),
         )?;
+
+        if let Some(lowered) =
+            self.lower_authenticated_scalar_intrinsic(AuthenticatedScalarCall {
+                realization: &realization,
+                receiver,
+                declaring_receiver_ty,
+                value_operands: &value_operands,
+                value_param_types,
+                substituted_ret,
+            })?
+        {
+            return Ok(lowered);
+        }
 
         let param_resolved = value_param_types
             .iter()
@@ -553,23 +566,67 @@ impl BodyDecoder<'_, '_> {
         Ok((expr, Ty::Boolean))
     }
 
-    fn boolean_not_call(&mut self, call: &CallIr, call_ty: Ty) -> Result<(ExprId, Ty), String> {
-        if !call.type_arguments.is_empty() {
-            return Err("plugin IR passed type arguments to `kotlin.Boolean.not`".into());
-        }
-        let [Some(operand_ir)] = call.arguments.as_slice() else {
-            return Err("plugin IR passed unexpected arguments to `kotlin.Boolean.not`".into());
+    fn lower_authenticated_scalar_intrinsic(
+        &mut self,
+        call: AuthenticatedScalarCall<'_>,
+    ) -> Result<Option<(ExprId, Ty)>, String> {
+        let callable_name = &call.realization.callable.name;
+        let intrinsic = call.realization.callable.compiler_intrinsic.or(call
+            .realization
+            .callable
+            .member_realization
+            .compiler_intrinsic());
+        let expr = match intrinsic {
+            Some(CompilerIntrinsic::BooleanNot) => {
+                let (Some((operand_id, _)), []) = (call.receiver, call.value_operands) else {
+                    return Err(format!(
+                        "plugin IR passed unexpected arguments to `{callable_name}`"
+                    ));
+                };
+                self.ir.add_negation(operand_id)
+            }
+            Some(CompilerIntrinsic::PrimitiveCompare) => {
+                let (Some((lhs_id, lhs_ty)), [Some((rhs_id, rhs_ty))], [param_ty]) =
+                    (call.receiver, call.value_operands, call.value_param_types)
+                else {
+                    return Err(format!(
+                        "plugin IR passed unexpected arguments to `{callable_name}`"
+                    ));
+                };
+                let owner_ty = call.declaring_receiver_ty.unwrap_or(lhs_ty);
+                let operand = primitive_compare_operand(owner_ty, *param_ty).ok_or_else(|| {
+                    format!("unsupported scalar `compareTo` operand types for `{callable_name}`")
+                })?;
+                let lhs = self.coerce_to(lhs_id, lhs_ty, operand);
+                let rhs = self.coerce_to(*rhs_id, *rhs_ty, operand);
+                self.ir.add_expr(IrExpr::Call {
+                    callee: Box::new(Callee::Intrinsic {
+                        operation: IrIntrinsic::PrimitiveCompare {
+                            operand,
+                            relational_operator: false,
+                        },
+                        ret: Ty::Int,
+                    }),
+                    dispatch_receiver: Some(lhs),
+                    args: vec![rhs],
+                })
+            }
+            Some(CompilerIntrinsic::NumericConversion) => {
+                let (Some((operand_id, _)), []) = (call.receiver, call.value_operands) else {
+                    return Err(format!(
+                        "plugin IR passed unexpected arguments to `{callable_name}`"
+                    ));
+                };
+                self.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::ImplicitCoercion,
+                    operand_id,
+                    call.substituted_ret,
+                ))
+            }
+            _ => return Ok(None),
         };
-        let (operand_id, operand_ty) = self.expression(operand_ir)?;
-        self.require_assignable(
-            operand_ty,
-            Ty::Boolean,
-            "passed receiver to `kotlin.Boolean.not`",
-        )?;
-        self.require_assignable(Ty::Boolean, call_ty, "typed call to `kotlin.Boolean.not`")?;
-        let expr = self.ir.add_negation(operand_id);
-        self.ir.set_logical_type(expr, Ty::Boolean);
-        Ok((expr, Ty::Boolean))
+        self.ir.set_logical_type(expr, call.substituted_ret);
+        Ok(Some((expr, call.substituted_ret)))
     }
 
     fn coerce_to(&mut self, expr: ExprId, from: Ty, to: Ty) -> ExprId {
@@ -581,67 +638,6 @@ impl BodyDecoder<'_, '_> {
             .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, expr, to));
         self.ir.set_logical_type(coerced, to);
         coerced
-    }
-
-    fn scalar_compare_to_call(
-        &mut self,
-        call: &CallIr,
-        call_ty: Ty,
-        owner_ty: Ty,
-        param_ty: Ty,
-        operand: Ty,
-    ) -> Result<(ExprId, Ty), String> {
-        if !call.type_arguments.is_empty() {
-            return Err("plugin IR passed type arguments to scalar `compareTo`".into());
-        }
-        let [Some(lhs_ir), Some(rhs_ir)] = call.arguments.as_slice() else {
-            return Err("plugin IR passed unexpected arguments to scalar `compareTo`".into());
-        };
-        let (lhs_id, lhs_ty) = self.expression(lhs_ir)?;
-        let (rhs_id, rhs_ty) = self.expression(rhs_ir)?;
-        self.require_assignable(lhs_ty, owner_ty, "passed receiver to scalar `compareTo`")?;
-        self.require_assignable(rhs_ty, param_ty, "passed argument to scalar `compareTo`")?;
-        self.require_assignable(Ty::Int, call_ty, "typed call to scalar `compareTo`")?;
-        let lhs = self.coerce_to(lhs_id, lhs_ty, operand);
-        let rhs = self.coerce_to(rhs_id, rhs_ty, operand);
-        let expr = self.ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Intrinsic {
-                operation: IrIntrinsic::PrimitiveCompare {
-                    operand,
-                    relational_operator: false,
-                },
-                ret: Ty::Int,
-            }),
-            dispatch_receiver: Some(lhs),
-            args: vec![rhs],
-        });
-        self.ir.set_logical_type(expr, Ty::Int);
-        Ok((expr, Ty::Int))
-    }
-
-    fn scalar_numeric_conversion_call(
-        &mut self,
-        call: &CallIr,
-        call_ty: Ty,
-        owner_ty: Ty,
-        target_ty: Ty,
-    ) -> Result<(ExprId, Ty), String> {
-        if !call.type_arguments.is_empty() {
-            return Err("plugin IR passed type arguments to scalar conversion".into());
-        }
-        let [Some(operand_ir)] = call.arguments.as_slice() else {
-            return Err("plugin IR passed unexpected arguments to scalar conversion".into());
-        };
-        let (operand_id, operand_ty) = self.expression(operand_ir)?;
-        self.require_assignable(operand_ty, owner_ty, "passed receiver to scalar conversion")?;
-        self.require_assignable(target_ty, call_ty, "typed call to scalar conversion")?;
-        let expr = self.ir.add_expr(IrExpr::type_op(
-            IrTypeOp::ImplicitCoercion,
-            operand_id,
-            target_ty,
-        ));
-        self.ir.set_logical_type(expr, target_ty);
-        Ok((expr, target_ty))
     }
 
     fn check_member_receiver(
@@ -870,93 +866,4 @@ fn collect_unique_candidates(
         }
     }
     unique
-}
-
-fn is_boolean_not_identity(identity: &CallableIdentity) -> bool {
-    scalar_member_shape(identity).is_some_and(|(owner_ty, name)| {
-        owner_ty == Ty::Boolean && name == "not" && identity.value_parameters.is_empty()
-    })
-}
-
-fn scalar_member_shape(identity: &CallableIdentity) -> Option<(Ty, &str)> {
-    if identity.package != "kotlin"
-        || identity.type_parameters != 0
-        || !identity.context_parameters.is_empty()
-        || identity.extension_receiver.is_some()
-    {
-        return None;
-    }
-    let [owner_name] = identity.classes.as_slice() else {
-        return None;
-    };
-    let owner_ty = scalar_type_by_name(owner_name)?;
-    let CallableKind::Function { name } = &identity.kind else {
-        return None;
-    };
-    Some((owner_ty, name.as_str()))
-}
-
-fn scalar_compare_to_identity(identity: &CallableIdentity) -> Option<(Ty, Ty, Ty)> {
-    let (owner_ty, name) = scalar_member_shape(identity)?;
-    if name != "compareTo" {
-        return None;
-    }
-    let [param] = identity.value_parameters.as_slice() else {
-        return None;
-    };
-    let param_ty = scalar_type_from_identity(param)?;
-    let operand = primitive_compare_operand(owner_ty, param_ty)?;
-    Some((owner_ty, param_ty, operand))
-}
-
-fn scalar_numeric_conversion_identity(identity: &CallableIdentity) -> Option<(Ty, Ty)> {
-    let (owner_ty, name) = scalar_member_shape(identity)?;
-    if owner_ty == Ty::Boolean || !identity.value_parameters.is_empty() {
-        return None;
-    }
-    let target_ty = scalar_conversion_target(name)?;
-    Some((owner_ty, target_ty))
-}
-
-fn scalar_type_by_name(name: &str) -> Option<Ty> {
-    Some(match name {
-        "Boolean" => Ty::Boolean,
-        "Char" => Ty::Char,
-        "Byte" => Ty::Byte,
-        "Short" => Ty::Short,
-        "Int" => Ty::Int,
-        "Long" => Ty::Long,
-        "Float" => Ty::Float,
-        "Double" => Ty::Double,
-        _ => return None,
-    })
-}
-
-fn scalar_type_from_identity(identity: &TypeIdentity) -> Option<Ty> {
-    if identity.nullable || !identity.annotations.is_empty() {
-        return None;
-    }
-    let Classifier::Class { class, arguments } = &identity.classifier else {
-        return None;
-    };
-    if class.package != "kotlin" || !arguments.is_empty() {
-        return None;
-    }
-    let [name] = class.classes.as_slice() else {
-        return None;
-    };
-    scalar_type_by_name(name)
-}
-
-fn scalar_conversion_target(name: &str) -> Option<Ty> {
-    Some(match name {
-        "toByte" => Ty::Byte,
-        "toShort" => Ty::Short,
-        "toInt" => Ty::Int,
-        "toLong" => Ty::Long,
-        "toFloat" => Ty::Float,
-        "toDouble" => Ty::Double,
-        "toChar" => Ty::Char,
-        _ => return None,
-    })
 }
