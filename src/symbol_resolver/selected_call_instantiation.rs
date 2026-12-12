@@ -101,6 +101,30 @@ impl<'a> SymbolResolver<'a> {
         }
     }
 
+    /// The parameter shapes a nested generic call is typed against. A parameter that is still a
+    /// bare type-parameter formal (`destination: C` with `C : MutableCollection<in T>`) shapes it
+    /// through the formal's bound under the solved bindings (`MutableCollection<in String>` once
+    /// the receiver fixed `T`); the formal is then solved to the nested call's result.
+    pub(crate) fn nested_call_expectations(&self, selected: &SelectedReceiverFunction) -> Vec<Ty> {
+        selected
+            .params
+            .iter()
+            .map(|parameter| match parameter.kind() {
+                TyKind::TyParam(_, bound) if bound != Ty::nullable(Ty::obj("kotlin/Any")) => {
+                    instantiate_slot(
+                        &self.src,
+                        None,
+                        bound,
+                        &selected.bindings,
+                        TypePosition::In,
+                        UnboundSpecialization::Preserve,
+                    )
+                }
+                _ => *parameter,
+            })
+            .collect()
+    }
+
     /// Delegate conventions additionally need the receiver application inferred by their ordinary
     /// value arguments. For example, `D("K")` may initially have the raw type `D<>`, while
     /// `getValue(thisRef: R, ...)` fixes the owning `D<R>` to `D<String>`. Keep that application

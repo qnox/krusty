@@ -219,11 +219,11 @@ impl ProductionSignatureSemantics<'_> {
                 callables,
                 crate::symbol_resolver::FamilyArguments::Shared(&kinds),
             );
-            use crate::symbol_resolver::CandidateSelection;
+            use crate::symbol_resolver::ReceiverFunctionSelection;
             let all_typed = arguments
                 .iter()
                 .all(crate::fir::SigCallArgumentProbe::is_typed);
-            let parameters = match resolver.select_receiver_function_with_params_tracking(
+            let parameters = match resolver.select_receiver_function_with_applied_receiver_tracking(
                 receiver,
                 spelling,
                 crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
@@ -231,9 +231,13 @@ impl ProductionSignatureSemantics<'_> {
                 projected.callables(),
                 None,
             ) {
-                CandidateSelection::Selected((_, parameters, _)) => parameters,
+                ReceiverFunctionSelection::Selected(selected) => {
+                    resolver.nested_call_expectations(&selected)
+                }
                 // Typed arguments need no shape: an ambiguous family leaves a nested call open.
-                CandidateSelection::Ambiguous if all_typed => return Some(Default::default()),
+                ReceiverFunctionSelection::Ambiguous(_) if all_typed => {
+                    return Some(Default::default())
+                }
                 _ => self.common_postponed_parameters(
                     resolver,
                     arguments,
