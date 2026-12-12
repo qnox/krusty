@@ -375,6 +375,21 @@ fn check_body_unit_with_parameters_and_defaults(
         });
     }
     let mut checker = BodyFirChecker::new(unit, owner, root_span, origins, session);
+    if let Some(root) = root {
+        let declaration = DeclarationId::from_raw(owner.raw());
+        checker.property_reference_delegate = matches!(file.expr(root), Expr::CallableRef { .. })
+            && !checker
+                .info
+                .context_args
+                .get(&root)
+                .is_some_and(|args| !args.is_empty())
+            && index.declaration_anchor(declaration).is_some_and(|anchor| {
+                anchor.kind == DeclarationKind::Property
+                    && index.declaration_header(declaration).is_some_and(|header| {
+                        header.flags.has(crate::fir::DeclarationFlags::DELEGATED)
+                    })
+            });
+    }
     if let Some(storage) = property_storage_type {
         checker
             .body
@@ -595,6 +610,9 @@ struct BodyFirChecker<'a> {
     /// Constructor delegation and constructor-owned defaults execute before local-class capture
     /// fields are readable from `this`; capture accesses in those regions use prefix parameters.
     constructor_prefix_capture_access: bool,
+    /// Whether this body is a `by receiver::prop` delegate expression, whose receiver is copied
+    /// into generated member accessors and therefore cannot stay constructor-parameter-only.
+    property_reference_delegate: bool,
     /// Whether an anonymous-super argument is being evaluated in its enclosing scope.
     hoist_anonymous_super_argument: bool,
     construction_site_receiver_frames: Vec<crate::ast::DeclId>,
@@ -985,6 +1003,7 @@ impl BodyFirChecker<'_> {
             owned_receiver_count: u32::from(has_dispatch_receiver),
             outer_receiver_frames: Vec::new(),
             constructor_prefix_capture_access: false,
+            property_reference_delegate: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: Vec::new(),
             range_builder_expression: None,
