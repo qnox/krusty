@@ -2013,6 +2013,7 @@ pub(super) fn define_class_functions(
                 ordinal: 0,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, parameters.len() - 1)?;
             body.primary_constructor(id)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
@@ -2038,6 +2039,7 @@ pub(super) fn define_class_functions(
                 ordinal: ordinal as u32 + 1,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, parameters.len() - 1)?;
             body.secondary_constructor(id, ordinal)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
