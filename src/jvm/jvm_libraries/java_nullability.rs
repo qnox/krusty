@@ -394,17 +394,40 @@ pub(super) fn java_platform_nullable_parameters(
 /// (`java.lang.Throwable` for `kotlin.Throwable`) is not a Java declaration in Kotlin's scope:
 /// kotlinc's `JvmMappedScope` shows the builtin declaration it overrides instead, so an override
 /// gives it that declaration's result without marking it enhanced.
-/// Publish the call-signature nullability of one Java method: which parameters still accept
-/// null, the result enhancement, and which parameters a predefined row fixed not-null. A
-/// forwarder reads the last as the flexible parameter the row started from, so a Kotlin
-/// declaration that states the same non-null type still marks it `EnhancedNullability`.
+/// Publish the nullability of a Java call's parameters and result. Keep declared parameter
+/// qualifiers separate from the predefined enhancements used to shape Kotlin forwarders.
 pub(super) fn publish_call(
     member: &mut crate::libraries::LibraryMember,
     platform_nullable_params: Vec<bool>,
     owner: TypeName,
     method: &super::super::classreader::MethodSig,
     scope: JavaNullnessScope,
+    enclosing_prefix: usize,
+    physical_params: &[Ty],
 ) {
+    let annotations = method.parameter_nullability_after(enclosing_prefix);
+    if scope == JavaNullnessScope::Marked || annotations.contains(&Some(JavaNullability::NotNull)) {
+        let declared_params = member
+            .generic_sig
+            .as_ref()
+            .map(|signature| signature.params.as_slice())
+            .filter(|params| params.len() == member.params.len())
+            .unwrap_or(&member.params);
+        member.call_sig.java_declared_nonnull_params = declared_params
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                let is_reference = physical_params
+                    .get(index + enclosing_prefix)
+                    .is_some_and(|physical| physical.is_reference());
+                let enhanced = match annotations.get(index).copied().flatten() {
+                    Some(nullability) => nullability == JavaNullability::NotNull,
+                    None => scope == JavaNullnessScope::Marked && !parameter.is_ty_param(),
+                };
+                is_reference && enhanced
+            })
+            .collect();
+    }
     let enhanced = (0..platform_nullable_params.len())
         .map(|index| {
             crate::jvm::mapped_builtin_declarations::classpath_jdk_parameter_rejects_null(

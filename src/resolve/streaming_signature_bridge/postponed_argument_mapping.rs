@@ -41,6 +41,24 @@ struct MappingFamily {
 }
 
 impl ProductionSignatureSemantics<'_> {
+    /// The name each probed source argument carries, in source order.
+    pub(super) fn probe_argument_names(
+        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+    ) -> Vec<Option<String>> {
+        arguments
+            .iter()
+            .map(|argument| match argument {
+                crate::fir::SigCallArgumentProbe::Typed(argument) => {
+                    argument.name.map(str::to_owned)
+                }
+                crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
+                | crate::fir::SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
+                    name.map(str::to_owned)
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn probe_call_arguments(
         candidates: &[crate::libraries::FunctionInfo],
         arguments: &[crate::fir::SigCallArgumentProbe<'_>],
@@ -58,18 +76,7 @@ impl ProductionSignatureSemantics<'_> {
         }) {
             return None;
         }
-        let names = arguments
-            .iter()
-            .map(|argument| match argument {
-                crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                    argument.name.map(str::to_owned)
-                }
-                crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
-                | crate::fir::SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
-                    name.map(str::to_owned)
-                }
-            })
-            .collect::<Vec<_>>();
+        let names = Self::probe_argument_names(arguments);
         let requires_mapping = trailing_lambda || names.iter().any(Option::is_some);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
@@ -130,7 +137,24 @@ impl ProductionSignatureSemantics<'_> {
                     .collect(),
             )
         });
-        (selections.len() == 1).then(|| selections.pop()).flatten()
+        if selections.len() > 1 {
+            let source = arguments
+                .iter()
+                .map(Self::probe_argument_kind)
+                .collect::<Vec<_>>();
+            let mappings = selections
+                .iter()
+                .map(|s| {
+                    crate::symbol_resolver::MappedDeclaration::new(&s.selected, &s.kinds, &s.slots)
+                })
+                .collect::<Vec<_>>();
+            let chosen =
+                resolver.choose_among_mappings(spelling, &mappings, &source, type_arguments)?;
+            return selections.into_iter().find(|s| {
+                super::super::declaration_rendering::same_function_declaration(&s.selected, &chosen)
+            });
+        }
+        selections.pop()
     }
 
     /// Candidates grouped by the parameter each source argument maps to. A call whose

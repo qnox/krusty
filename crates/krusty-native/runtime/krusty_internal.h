@@ -110,8 +110,8 @@ void kt_end_on_uncaught_current(void);
 /* The thread ended: its workers (`krusty_workers.c`) end with it. */
 void kt_workers_thread_ended(KThread *thread);
 
-/* The environment block the kernel left on the initial stack: NULL-terminated `NAME=value`
-   strings, followed by the auxiliary vector. */
+/* A NULL-terminated vector of `NAME=value` strings. Linux leaves its auxiliary vector after
+   the final NULL. Other platforms expose only the environment vector. */
 char **kt_process_environment(void);
 
 /* Called first on every thread the runtime creates, the program's first among them, and last on

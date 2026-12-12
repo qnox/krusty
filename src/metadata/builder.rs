@@ -490,10 +490,17 @@ pub(super) fn annotation_value_pb(st: &mut StringTable<'_>, value: &crate::ir::A
                 out.field_varint(11, dimensions);
             }
         }
-        AnnoValue::Enum(internal, constant) => {
+        AnnoValue::Enum {
+            classifier,
+            name,
+            metadata_classifier,
+        } => {
             out.field_varint(1, 10);
-            out.field_varint(6, u64::from(st.class_id(*internal)));
-            out.field_varint(7, u64::from(st.local(constant)));
+            out.field_varint(
+                6,
+                u64::from(st.class_id(metadata_classifier.unwrap_or(*classifier))),
+            );
+            out.field_varint(7, u64::from(st.local(name)));
         }
         AnnoValue::Annotation(annotation) => {
             out.field_varint(1, 11);

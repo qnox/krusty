@@ -143,7 +143,10 @@ impl BodyFirChecker<'_> {
         };
         Ok(FirExprKind::Call(FirCall {
             target: FirCallTarget::Intrinsic {
-                operation: FirIntrinsic::PrimitiveCompare { operand },
+                operation: FirIntrinsic::PrimitiveCompare {
+                    operand,
+                    direct_relational: !selected.actualized_expect_member,
+                },
                 receiver: Some(operand),
                 parameters: vec![operand].into_boxed_slice(),
                 result,
@@ -290,10 +293,11 @@ impl BodyFirChecker<'_> {
         else {
             return false;
         };
-        matches!(
-            Self::primitive_compare_operand(selected),
-            Some(Ty::Float | Ty::Double)
-        )
+        !selected.actualized_expect_member
+            && matches!(
+                Self::primitive_compare_operand(selected),
+                Some(Ty::Float | Ty::Double)
+            )
     }
 
     pub(super) fn qualified_call(
@@ -637,6 +641,9 @@ impl BodyFirChecker<'_> {
                     overridden_results: &member.overridden_results,
                     semantic_role: member.semantic_role,
                     intrinsic_const: targets::is_intrinsic_const(&member.annotations),
+                    numeric_unary: crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                        member,
+                    ),
                     overridden_declarations: &member.overridden_declarations,
                     suspend: member.suspend(),
                     inline: member.inline,
@@ -942,6 +949,10 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: targets::is_intrinsic_const(
                             &extension.callable.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                &extension.callable,
+                            ),
                         overridden_declarations: &extension.callable.overridden_declarations,
                         suspend: extension.callable.suspend,
                         inline: extension.callable.inline,
@@ -1148,6 +1159,10 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: selected.member.semantic_role,
                         intrinsic_const: targets::is_intrinsic_const(&selected.member.annotations),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                                &selected.member,
+                            ),
                         overridden_declarations: selected.member.overridden_declarations.clone(),
                         suspend: selected.member.suspend(),
                         inline: selected.member.inline,
@@ -1247,6 +1262,10 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: targets::is_intrinsic_const(
                             &selected.callable.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                &selected.callable,
+                            ),
                         overridden_declarations: selected.callable.overridden_declarations.clone(),
                         suspend: selected.callable.suspend,
                         inline: selected.callable.inline,
@@ -1349,6 +1368,7 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: None,
                         intrinsic_const: false,
+                        numeric_unary: None,
                         overridden_declarations: Box::new([]),
                         suspend: *suspend,
                         inline: *inline,
@@ -1506,6 +1526,9 @@ impl BodyFirChecker<'_> {
                 overridden_results: &callable.overridden_results,
                 semantic_role: callable.semantic_role,
                 intrinsic_const: targets::is_intrinsic_const(&callable.annotations),
+                numeric_unary: crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                    callable,
+                ),
                 overridden_declarations: &callable.overridden_declarations,
                 suspend: callable.suspend,
                 inline: callable.inline,
@@ -1542,6 +1565,7 @@ impl BodyFirChecker<'_> {
             overridden_results,
             semantic_role,
             intrinsic_const,
+            numeric_unary,
             overridden_declarations,
             suspend,
             inline,
@@ -1619,6 +1643,7 @@ impl BodyFirChecker<'_> {
                     .into_boxed_slice(),
                 semantic_role,
                 intrinsic_const,
+                numeric_unary,
                 overridden_declarations: overridden_declarations.into(),
                 suspend,
                 inline,
@@ -2370,6 +2395,9 @@ impl BodyFirChecker<'_> {
                 overridden_results: &selected.member.overridden_results,
                 semantic_role: selected.member.semantic_role,
                 intrinsic_const: targets::is_intrinsic_const(&selected.member.annotations),
+                numeric_unary: crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                    &selected.member,
+                ),
                 overridden_declarations: &selected.member.overridden_declarations,
                 suspend: selected.member.suspend(),
                 inline: selected.member.inline,

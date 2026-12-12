@@ -353,7 +353,7 @@ fn native_calls_a_constructor_with_actualized_unsigned_parameters() {
         .with_entry(Entry::Box)
         .verified();
     let features = krusty::features::LangFeatures::from_source_in_environment(source);
-    let program = box_lane::with_two_source_fragments(source, |inputs| {
+    let program = box_lane::with_source_fragments(source, |inputs| {
         box_lane::compile_source_inputs_with_features(
             inputs,
             source,
@@ -980,6 +980,19 @@ fn an_eager_initialization_property_initializes_its_file_at_start() {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library function passes `select as Sel<*>` to a generic constructor: the official producer
+/// types the call `WithOwner<out Any?>` and the parameter takes the projected value.
+#[test]
+fn native_official_dependency_star_projected_cast_fits_a_generic_constructor_parameter() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/starProjectedCastConstructorArgument.kt"),
+        "starProjectedCastConstructorArgument",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking exercise the import of a
 // library body. The complete portable Kotlin input is the shared multi-module regression.
 //
@@ -1084,6 +1097,20 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library data class's generated `hashCode` hashes a function-typed property. The official
+/// producer serializes the call as a member of `kotlin.Function3`, which no KLIB declares: the
+/// language owns function classifiers, whose `hashCode` is the one `Any` declares.
+#[test]
+fn native_official_dependency_data_class_hashes_its_function_typed_property() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyDataClassFunctionTypeHashCode.kt"),
+        "dependencyDataClassFunctionTypeHashCode",
+    );
+}
+
 /// A library body calls an array factory with no elements: the omitted vararg is an empty pack.
 #[test]
 fn native_official_dependency_array_factory_with_no_elements_is_empty() {
@@ -1092,6 +1119,21 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
             "box_regressions/multimodule/DependencyBodyCallsArrayFactoryWithNoElements.kt"
         ),
         "DependencyBodyCallsArrayFactoryWithNoElements",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// As above for a reflective function type: `KFunction1.hashCode` reaches `Any` through the
+/// classifier's declared supertypes `KFunction` and `Function1`.
+#[test]
+fn native_official_dependency_data_class_hashes_its_reflective_function_typed_property() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/dependencyDataClassReflectiveFunctionTypeHashCode.kt"
+        ),
+        "dependencyDataClassReflectiveFunctionTypeHashCode",
     );
 }
 
@@ -1282,6 +1324,28 @@ fn native_class_properties_export_their_checked_accessors() {
     }
 }
 
+#[test]
+fn native_dependency_interface_properties_dispatch_their_exact_accessor_roles() {
+    for (source, stem) in [
+        (
+            include_str!("box_regressions/delegatedLibraryClassMembers.kt"),
+            "delegatedLibraryClassMembers",
+        ),
+        (
+            include_str!("box_regressions/multimodule/dependencyInterfacePropertyCalls.kt"),
+            "dependencyInterfacePropertyCalls",
+        ),
+    ] {
+        super::box_reference_classes::checked_box(source, stem)
+            .expect("pinned kotlinc must run the whole interface property module graph");
+        assert_eq!(
+            run_native_abi_case(source, stem),
+            Outcome::Pass,
+            "interface getters and setters must use their exact property dispatch identities"
+        );
+    }
+}
+
 /// A required inline dependency function whose body cannot become a template rejects its caller:
 /// it is never compiled as a direct call of the dependency function.
 // PLATFORM-SPECIFIC: Native expands required KLIB inline bodies in common IR; JVM uses bytecode.
@@ -1440,6 +1504,18 @@ fn native_cross_module_superclasses_keep_selected_constructor_and_generic_method
         run_native_abi_case(source, stem),
         Outcome::Pass,
         "Native must preserve selected superclass ABI across module boundaries"
+    );
+}
+
+#[test]
+fn native_common_subclass_uses_the_actualized_library_superclass_layout() {
+    let source = include_str!(
+        "box_regressions/multimodule/commonClassExtendsActualizedDependencyThrowable.kt"
+    );
+    assert_eq!(
+        run_native_abi_case(source, "commonClassExtendsActualizedDependencyThrowable"),
+        Outcome::Pass,
+        "a common subclass must use its actual library superclass's layout"
     );
 }
 
@@ -1858,6 +1934,14 @@ fn native_links_a_library_using_its_type_aliases_from_its_klib() {
 }
 
 #[test]
+fn native_links_a_library_with_annotated_declarations_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotatedDeclarations.kt"),
+        "nativeLibraryAnnotatedDeclarations",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_top_level_properties_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),
@@ -1934,6 +2018,22 @@ fn native_links_a_library_s_interfaces_abstract_classes_and_objects_from_its_kli
     assert_eq!(
         lane.compile_klib_modules_and_run(&std::env::temp_dir(), stem, &units, source),
         Outcome::Pass
+    );
+}
+
+#[test]
+fn native_links_a_library_class_whose_constructor_parameters_are_not_properties_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryClassConstructorParameters.kt"),
+        "nativeLibraryClassConstructorParameters",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_generic_library_calls_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryExternalGenericCalls.kt"),
+        "nativeLibraryExternalGenericCalls",
     );
 }
 
@@ -2051,5 +2151,13 @@ fn shared_strict_equality_library_bound_runs_with_the_pinned_native_stdlib() {
     assert_eq!(
         lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
         Outcome::Pass,
+    );
+}
+
+#[test]
+fn native_links_a_library_s_value_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
+        "nativeLibraryValueClasses",
     );
 }

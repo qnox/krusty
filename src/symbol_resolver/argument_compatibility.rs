@@ -9,8 +9,8 @@ use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 use super::{
-    instantiate_slot, semantic_arg_assignable, semantic_sam_signature, GSigBinds, SourceOracle,
-    TypePosition, UnboundSpecialization,
+    instantiate_slot, semantic_arg_assignable, semantic_sam_signature, CallArgKind, GSigBinds,
+    SourceOracle, TypePosition, UnboundSpecialization,
 };
 
 /// If `sig` is a function type, return its partially substituted semantic input types. Unbound
@@ -84,32 +84,36 @@ fn same_classifier_fits(parameter: &Ty, argument: &Ty) -> bool {
 
 /// Whether a function-shaped argument can adapt to a functional-interface parameter.
 pub(crate) fn sam_arg_matches(
-    platform: &dyn SemanticPlatform,
     source: &dyn SymbolSource,
     parameter: Ty,
-    argument: Ty,
+    argument: &CallArgKind,
 ) -> bool {
+    let function = argument.function_type();
+    let postponed = argument.is_lambda_literal() && argument.ty() == Ty::Error;
+    if function.is_none() && !postponed {
+        return false;
+    }
     let Some(sam) = semantic_sam_signature(source, parameter) else {
         return false;
     };
-    if argument == Ty::Error {
+    let Some(argument_ty) = function else {
         return sam.params.len() <= 1;
-    }
-    let Some(arity) = argument.fun_arity() else {
+    };
+    let Some(arity) = argument_ty.fun_arity() else {
         return false;
     };
     if sam.params.len() != usize::from(arity) {
         return false;
     }
-    if let TyKind::Fun(function) = argument.non_null().kind() {
+    if let TyKind::Fun(function) = argument_ty.non_null().kind() {
         if !sam_parameters_admit(source, &sam.params, &function.params) {
             return false;
         }
     }
-    let Some(result) = argument.fun_ret() else {
+    let Some(result) = argument_ty.fun_ret() else {
         return false;
     };
-    sam_return_matches(platform, source, sam.ret, result)
+    sam_return_matches(source, sam.ret, result, argument.allows_sam_unit_coercion())
 }
 
 /// Whether a function value's parameters take a SAM method's parameters, as a function type's
@@ -126,13 +130,22 @@ pub(crate) fn sam_parameters_admit(source: &dyn SymbolSource, sam: &[Ty], functi
     })
 }
 
+/// Whether a SAM method's `Unit` result discards the function value's own result: the one
+/// Unit-coercion rule, for arguments that are lambdas, callable references, or any expression once
+/// `unit_conversions_on_arbitrary_expressions` is on.
+pub(crate) fn sam_result_is_discarded(expected: Ty, allows_unit_coercion: bool) -> bool {
+    expected == Ty::Unit && allows_unit_coercion
+}
+
 pub(crate) fn sam_return_matches(
-    _platform: &dyn SemanticPlatform,
     source: &dyn SymbolSource,
     expected: Ty,
     actual: Ty,
+    allows_unit_coercion: bool,
 ) -> bool {
-    if expected == Ty::Unit || matches!(actual, Ty::Error | Ty::Nothing) {
+    if sam_result_is_discarded(expected, allows_unit_coercion)
+        || matches!(actual, Ty::Error | Ty::Nothing)
+    {
         return true;
     }
     let expected = match expected.kind() {
@@ -180,17 +193,34 @@ pub(super) fn untyped_lambda_pertinent(
         || (0..=1)
             .filter_map(|arity| platform.function_type(arity))
             .any(|function| semantic_arg_assignable(source, &shape, &function))
-        || sam_arg_matches(platform, source, parameter, Ty::Error)
+        || sam_arg_matches(source, parameter, &CallArgKind::LambdaLiteral(Ty::Error))
 }
 
 /// The common source-hierarchy subtype relation used by resolution and checking.
+///
+/// A stable source unit answers a ground pair once; see
+/// [`crate::symbol_source::GroundSubtypeMemo`].
 pub(crate) fn resolution_subtype(source: &dyn SymbolSource, sub: Ty, sup: Ty) -> bool {
-    crate::assignable::is_subtype(
-        &crate::assignable::TyCtx::new(),
-        &SourceOracle(source),
-        sub,
-        sup,
-    )
+    let compute = || {
+        crate::assignable::is_subtype(
+            &crate::assignable::TyCtx::new(),
+            &SourceOracle(source),
+            sub,
+            sup,
+        )
+    };
+    match source
+        .ground_subtype_memo()
+        .filter(|_| crate::symbol_source::GroundSubtypeMemo::admits(sub, sup))
+    {
+        Some(memo) => memo.get_or_compute(
+            sub,
+            sup,
+            source.precise_flexible_lower_constraint(),
+            compute,
+        ),
+        None => compute(),
+    }
 }
 
 impl super::SymbolResolver<'_> {

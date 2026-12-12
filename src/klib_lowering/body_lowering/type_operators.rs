@@ -208,7 +208,10 @@ impl BodyLowering<'_> {
                 IrTypeOp::ImplicitCoercion
             }
         } else if actual.is_reference() && self.narrows(actual, target) {
-            if target.is_reference() && !target.is_nullable() {
+            // A type parameter is no classifier to check: an inline expansion keeps the
+            // declaration's parameter here while the call's substitution types the result, which a
+            // coercion reads the value at and a checked cast to the parameter would leave erased.
+            if target.is_reference() && !target.is_nullable() && !target.is_ty_param() {
                 IrTypeOp::Cast
             } else {
                 IrTypeOp::ImplicitCoercion
@@ -228,6 +231,37 @@ impl BodyLowering<'_> {
 }
 
 impl BodyLowering<'_> {
+    /// `value`, lowered from `id`, used where `expected` is although its type is not a subtype of
+    /// `expected`. That is a conversion the body must state, except for a value whose KLIB type is
+    /// a type parameter no declaration of this body's arena declares, which reads as its erasure
+    /// ([`super::super::foreign_type_parameters`]): kotlinc-native adapts each use of such a value
+    /// to the type the use expects (Autoboxing's `useAs`), the implicit cast a Kotlin 2.4.21
+    /// producer serializes there itself. A generated atomicfu `update` passes the `Any?` its field
+    /// intrinsic reads to its `(Long) -> Long` action.
+    pub(super) fn erased_use(
+        &mut self,
+        id: KlibIrExprId,
+        value: ExprId,
+        expected: Ty,
+    ) -> Lowered<ExprId> {
+        if !self.reads_foreign_type_parameter(id) {
+            return Err(KlibBodyDeclineReason::ImplicitConversion);
+        }
+        self.implicit_cast_of(value, expected, expected)
+    }
+
+    /// Whether the KLIB type of `id` is another declaration's type parameter, which this body
+    /// binds to its erasure.
+    fn reads_foreign_type_parameter(&self, id: KlibIrExprId) -> bool {
+        let Some(ty) = self.arena.expr(id).ty else {
+            return false;
+        };
+        let KlibIrType::Simple { classifier, .. } = self.arena.ty(ty) else {
+            return false;
+        };
+        self.types.binds_erasure(classifier)
+    }
+
     /// Whether a smart cast of a value of `actual` to `target` narrows it: `target` is a subtype
     /// of `actual`, of `actual`'s classifier at any type arguments (`Collection<*>` after
     /// `this is Collection<*>` on an `Iterable<T>`), or names the same classifier at other type

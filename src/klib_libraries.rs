@@ -25,7 +25,9 @@ mod platform;
 mod runtime_exception_layouts;
 mod serialized_references;
 mod shared_libraries;
+mod shared_signed;
 mod shared_trees;
+mod struct_members;
 mod target_intrinsics;
 #[cfg(test)]
 mod tests;
@@ -82,8 +84,8 @@ pub struct KlibLibraries {
     /// this level. The signed inventory stays shared; each compilation's identities carry the level
     /// its own lookups publish against.
     api_version: LanguageVersion,
-    /// Builtin implementation facts of this compilation's identities.
-    builtin_implementations: crate::symbol_source::BuiltinImplementationMemo,
+    /// Memos of this compilation's declarations; its settings reset them.
+    memos: crate::symbol_source::ProviderMemos,
 }
 
 impl KlibLibraries {
@@ -243,7 +245,7 @@ impl KlibLibraries {
             identities: external_identities::ExternalIdentities::default(),
             lookups: lookup::SymbolLookups::default(),
             api_version: LanguageVersion::default(),
-            builtin_implementations: Default::default(),
+            memos: Default::default(),
         }
     }
 
@@ -262,7 +264,7 @@ impl KlibLibraries {
             },
             lookups: lookup::SymbolLookups::default(),
             api_version: self.api_version,
-            builtin_implementations: Default::default(),
+            memos: Default::default(),
         }
     }
 
@@ -271,7 +273,7 @@ impl KlibLibraries {
         self.api_version = api_version;
         self.identities.set_api_version(api_version);
         self.lookups = lookup::SymbolLookups::default();
-        self.builtin_implementations = Default::default();
+        self.memos = Default::default();
         self
     }
 
@@ -306,7 +308,7 @@ impl KlibLibraries {
             identities: external_identities::ExternalIdentities::default(),
             lookups: lookup::SymbolLookups::default(),
             api_version: LanguageVersion::default(),
-            builtin_implementations: Default::default(),
+            memos: Default::default(),
         };
         libraries.references = std::sync::Arc::new(KlibReferenceBindings::freeze(&libraries));
         libraries
@@ -341,7 +343,15 @@ impl SymbolSource for KlibLibraries {
     fn builtin_implementation_memo(
         &self,
     ) -> Option<&crate::symbol_source::BuiltinImplementationMemo> {
-        Some(&self.builtin_implementations)
+        Some(&self.memos.builtin_implementations)
+    }
+
+    fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
+        Some(&self.memos.hierarchy_members)
+    }
+
+    fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
+        Some(&self.memos.body_graph)
     }
 
     fn classifier_declaration_name(
@@ -377,7 +387,7 @@ impl SymbolSource for KlibLibraries {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         self.lookups.symbols(namespace, name, || {
             lookup::declared_symbols(&self.inventory, &self.identities, namespace, name)
         })

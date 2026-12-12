@@ -1711,3 +1711,37 @@ fn deprecated_classifier_carries_the_jvm_deprecated_attribute() {
         );
     }
 }
+
+/// `@Throws` is SOURCE-retained, yet kotlinc records its classes in the `Exceptions` attribute of
+/// the function, member, constructor, abstract member and accessor it annotates, interning them
+/// right after the method's signature and writing the attribute between `Code` and `Signature`.
+/// A JVM-only leaf: kotlinc rejects `@Throws` on wasm (an optional expectation outside common
+/// sources) and on a Native accessor or an override whose interface member differs.
+#[test]
+fn throws_reaches_the_exceptions_attribute() {
+    let src = "package p\n\n\
+         interface Source {\n\
+         \x20   @Throws(UnsupportedOperationException::class)\n\
+         \x20   fun read(): String\n\
+         }\n\n\
+         class Reader @Throws(IllegalStateException::class) constructor(private val text: String) : Source {\n\
+         \x20   @Throws(UnsupportedOperationException::class)\n\
+         \x20   override fun read(): String = text\n\n\
+         \x20   var count: Int = 0\n\
+         \x20       @Throws(IllegalStateException::class)\n\
+         \x20       get() = field + 1\n\
+         \x20       @Throws(IllegalArgumentException::class)\n\
+         \x20       set(value) {\n\
+         \x20           field = value\n\
+         \x20       }\n\
+         }\n\n\
+         abstract class Base {\n\
+         \x20   @Throws(Exception::class)\n\
+         \x20   abstract fun run(): String\n\
+         }\n\n\
+         @Throws(IllegalStateException::class, IllegalArgumentException::class)\n\
+         fun top(): String = \"top\"\n";
+    for class in ["p/Source", "p/Reader", "p/Base", "p/ThrowsKt"] {
+        require_identical_class("throws_attribute", "Throws.kt", class, src);
+    }
+}

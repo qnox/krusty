@@ -4,6 +4,15 @@
 use super::expression_qualifiers::QualifierBinding;
 use super::*;
 
+/// Which kotlinc message a qualifier with type arguments or `?` on a static reference reports.
+#[derive(Clone, Copy)]
+pub(super) enum StaticReferenceLhs {
+    /// A member of a classifier's static scope (a `companion { … }` member).
+    StaticScope,
+    /// A member read through the classifier's companion object.
+    CompanionObject,
+}
+
 struct AppliedCallableRefSegment<'a> {
     expression: ExprId,
     internal: TypeName,
@@ -417,25 +426,69 @@ impl Checker<'_> {
 
     /// kotlinc's `INVALID_QUALIFIER_IN_LHS_OF_CALLABLE_REFERENCE_TO_STATIC_ERROR`: a reference to a
     /// declaration of a classifier's static scope (`Inner::foo` naming a `companion { … }` member)
-    /// names the classifier, not a type, so no segment of its LHS may carry type arguments.
-    pub(super) fn checked_static_reference_lhs(&mut self, lhs: ExprId, ty: Ty) -> Ty {
+    /// names the classifier, not a type, so no segment of its LHS may carry type arguments or a
+    /// `?` null mark.
+    pub(super) fn checked_static_reference_lhs(
+        &mut self,
+        reference: ExprId,
+        lhs: ExprId,
+        ty: Ty,
+        through: StaticReferenceLhs,
+    ) -> Ty {
         let mut segments = Vec::new();
         if callable_ref_lhs_classifier_segments(self.file, lhs, &mut segments).is_ok()
-            && segments
-                .iter()
-                .any(|(segment, _)| self.has_type_arguments(*segment))
+            && (self
+                .file
+                .nullable_callable_ref_receivers
+                .contains(&reference.0)
+                || segments
+                    .iter()
+                    .any(|(segment, _)| self.has_type_arguments(*segment)))
         {
             if let Some(span) = self.file.expr_span(lhs) {
                 self.diags.error_named(
                     span,
                     crate::diag::names::INVALID_QUALIFIER_IN_LHS_OF_CALLABLE_REFERENCE_TO_STATIC_ERROR,
-                    "qualifiers in left-hand side of callable reference to static cannot have \
-                     type arguments or '?'."
-                        .to_string(),
+                    match through {
+                        StaticReferenceLhs::StaticScope => {
+                            "qualifiers in left-hand side of callable reference to static cannot \
+                             have type arguments or '?'."
+                        }
+                        StaticReferenceLhs::CompanionObject => {
+                            "qualifiers in left-hand side of bound callable reference cannot \
+                             have type arguments or '?'."
+                        }
+                    }
+                    .to_string(),
                 );
             }
         }
         ty
+    }
+
+    pub(super) fn record_companion_receiver(
+        &mut self,
+        reference: ExprId,
+        expression: ExprId,
+        companion: TypeName,
+        ty: Ty,
+    ) {
+        if self.file.language.prohibit_static_reference_lhs_qualifiers {
+            self.checked_static_reference_lhs(
+                reference,
+                expression,
+                ty,
+                StaticReferenceLhs::CompanionObject,
+            );
+        }
+        self.expr_lowers.insert(
+            expression,
+            ExprLowering::SingletonValue(SingletonValue {
+                classifier: companion,
+                companion_owner: None,
+            }),
+        );
+        self.set(expression, ty);
     }
 
     pub(super) fn has_type_arguments(&self, expression: ExprId) -> bool {
@@ -459,4 +512,28 @@ pub(super) fn unbound_ref_receiver_ty(applied: Ty) -> Ty {
             applied
         }
     })
+}
+
+/// A classifier spelling on the left of `::class` / `::member` also admits `::` between inner
+/// classifier segments when `ProperSupportOfInnerClassesInCallableReferenceLHS` is enabled:
+/// `Outer<A>::Inner<B>::class`. Keep this syntax local to callable-reference ownership; ordinary
+/// qualifier probing must continue to reject a callable reference as a dotted name chain.
+pub(super) fn callable_ref_lhs_classifier_segments(
+    file: &File,
+    expression: ExprId,
+    out: &mut Vec<(ExprId, String)>,
+) -> Result<(), QualifierError> {
+    match file.expr(expression) {
+        Expr::Name(name) => out.push((expression, name.clone())),
+        Expr::Member { receiver, name }
+        | Expr::CallableRef {
+            receiver: Some(receiver),
+            name,
+        } => {
+            callable_ref_lhs_classifier_segments(file, *receiver, out)?;
+            out.push((expression, name.clone()));
+        }
+        _ => return Err(QualifierError::NotANameChain { expression }),
+    }
+    Ok(())
 }
