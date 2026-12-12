@@ -166,7 +166,7 @@ thread_local! {
     /// Stable jar/jimage classpaths reused per rayon thread. Module and javac scratch directories are
     /// deliberately excluded: their unique paths would retain one complete `Classpath` per corpus case
     /// after the directory was deleted, eventually reducing signature collection to swap-bound work.
-    static CP_CACHE: std::cell::RefCell<std::collections::HashMap<Vec<std::path::PathBuf>, std::rc::Rc<Classpath>>>
+    static CP_CACHE: std::cell::RefCell<std::collections::HashMap<Vec<std::path::PathBuf>, std::sync::Arc<Classpath>>>
         = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -174,15 +174,15 @@ fn classpath_paths_are_cacheable(paths: &[PathBuf]) -> bool {
     paths.iter().all(|path| path.is_file())
 }
 
-fn harness_classpath(paths: Vec<PathBuf>) -> std::rc::Rc<Classpath> {
+fn harness_classpath(paths: Vec<PathBuf>) -> std::sync::Arc<Classpath> {
     if !classpath_paths_are_cacheable(&paths) {
-        return std::rc::Rc::new(Classpath::new(paths));
+        return std::sync::Arc::new(Classpath::new(paths));
     }
     CP_CACHE.with(|cache| {
         cache
             .borrow_mut()
             .entry(paths.clone())
-            .or_insert_with(|| std::rc::Rc::new(Classpath::new(paths)))
+            .or_insert_with(|| std::sync::Arc::new(Classpath::new(paths)))
             .clone()
     })
 }
@@ -190,11 +190,11 @@ fn harness_classpath(paths: Vec<PathBuf>) -> std::rc::Rc<Classpath> {
 fn harness_classpath_with_friends(
     paths: Vec<PathBuf>,
     friend_paths: Vec<PathBuf>,
-) -> std::rc::Rc<Classpath> {
+) -> std::sync::Arc<Classpath> {
     if friend_paths.is_empty() {
         harness_classpath(paths)
     } else {
-        std::rc::Rc::new(Classpath::new_with_friend_paths(paths, friend_paths))
+        std::sync::Arc::new(Classpath::new_with_friend_paths(paths, friend_paths))
     }
 }
 
@@ -204,10 +204,10 @@ fn harness_classpath_with_friends(
 /// (instead of a scratch directory on the classpath) keeps the classpath entry set all-files, so
 /// the per-thread instance — and its composed package tree — is reused instead of being rebuilt
 /// per case, which profiling showed was ~a third of harness CPU.
-struct OverlayGuard(std::rc::Rc<Classpath>);
+struct OverlayGuard(std::sync::Arc<Classpath>);
 
 impl OverlayGuard {
-    fn set(cp: &std::rc::Rc<Classpath>, classes: &[(String, Vec<u8>)]) -> Option<OverlayGuard> {
+    fn set(cp: &std::sync::Arc<Classpath>, classes: &[(String, Vec<u8>)]) -> Option<OverlayGuard> {
         if classes.is_empty() {
             return None;
         }
@@ -346,7 +346,7 @@ fn plugin_provider(
 
 /// The JVM library provider a unit analyzes against, at the API version its command line selects.
 fn jvm_libraries(
-    cp: &std::rc::Rc<Classpath>,
+    cp: &std::sync::Arc<Classpath>,
     options: &krusty_cli::cli::Options,
 ) -> krusty::jvm::jvm_libraries::JvmLibraries {
     krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
@@ -488,6 +488,7 @@ pub(super) fn compile_multifile(
                     module: box_reference_classes::MAIN_MODULE,
                     kotlin: &blocks,
                     common: 0,
+                    fragments: &[],
                     java: &java_blocks,
                     compiled_java: &[],
                 };
@@ -502,6 +503,7 @@ pub(super) fn compile_multifile(
         module: box_reference_classes::MAIN_MODULE,
         kotlin: &blocks,
         common: 0,
+        fragments: &[],
         java: &[],
         compiled_java: &java_blocks,
     };
@@ -617,6 +619,7 @@ pub(super) fn compile_blocks(
             module: box_reference_classes::MAIN_MODULE,
             kotlin: blocks,
             common: 0,
+            fragments: &[],
             java: &[],
             compiled_java: &[],
         },
@@ -637,6 +640,7 @@ struct UnitSources<'a> {
     module: &'a str,
     kotlin: &'a [(String, String)],
     common: usize,
+    fragments: &'a [krusty::source::SourceFragment],
     java: &'a [(String, String)],
     /// The unit's Java sources javac already compiled: not compiler inputs, but the module's
     /// leading directives may travel with one of them, and they still configure the unit.
@@ -657,6 +661,7 @@ fn compile_blocks_mixed(
         module,
         kotlin: blocks,
         common,
+        fragments,
         java: java_blocks,
         compiled_java,
     } = sources;
@@ -709,7 +714,11 @@ fn compile_blocks_mixed(
         .enumerate()
         .map(|(index, (stem, content))| {
             let input = krusty::source::SourceInput::kotlin(content).with_file_stem(stem);
-            if index < sources.common {
+            let input = match fragments.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
+            if index < common {
                 input.common()
             } else {
                 input
@@ -862,12 +871,13 @@ fn compile_module_units(
             }
         }
         let (files, java_files) = (&m.files, &m.java_files);
-        // The unit's `dependsOn` chain sources come first and are common sources, as in kotlinc's
-        // `-Xcommon-sources` compilation of one platform module.
+        // Both compiler invocations see the folded `dependsOn` chain as an HMPP fragment graph.
+        let fragments = m.source_memberships().map_err(harness)?;
         let kotlin_only = UnitSources {
             module: &m.name,
             kotlin: files,
             common: m.common_file_count,
+            fragments: &fragments,
             java: &[],
             compiled_java: &[],
         };

@@ -198,28 +198,58 @@ fn body_line_at(body: &crate::jvm::classreader::MethodCode, pc: usize) -> Option
         .map(|(_, line)| *line)
 }
 
+/// The element local of a recognized iteration body: its source name, and its type where the
+/// body narrows each element to it.
+pub(super) struct RecognizedElement {
+    pub(super) name: Option<Box<str>>,
+    pub(super) ty: Option<crate::types::Ty>,
+}
+
 /// The debug source of a recognized non-inline-only declaration body, given the instruction index
-/// of its first loop instruction and of the frame-closing return. Both lines resolve under the one
-/// declaration's file identity; the recognized loop templates never span files.
+/// of its first loop instruction, of the frame-closing return, and of its iterator's store when it
+/// prepares one. Every line resolves under the one declaration's file identity; the recognized
+/// loop templates never span files.
 fn recognized_body_source(
     body: &crate::jvm::classreader::MethodCode,
     instructions: &[Insn],
     loop_start: usize,
     close: usize,
-    element: Option<Box<str>>,
+    iterator_store: Option<usize>,
+    element: RecognizedElement,
 ) -> Option<crate::libraries::InlineBodySource> {
     let offsets = inline::insn_offsets_at(instructions, 0);
     let invoke_line = body_line_at(body, *offsets.get(loop_start)?)?;
     let close_line = body_line_at(body, *offsets.get(close)?)?;
     let (file, path, invoke_line) = resolve_body_line(body, invoke_line)?;
     let (_, _, close_line) = resolve_body_line(body, close_line)?;
+    let iterator_store_line = match iterator_store {
+        Some(store) => {
+            let pc = *offsets.get(store)?;
+            match body_line_opened_at(body, pc) {
+                Some(line) => Some(resolve_body_line(body, line)?.2),
+                None => None,
+            }
+        }
+        None => None,
+    };
     Some(crate::libraries::InlineBodySource {
         file,
         path,
         invoke_line,
         close_line,
-        element,
+        element: element.name,
+        element_ty: element.ty,
+        iterator_store_line,
     })
+}
+
+/// The line an entry of the body's own line table opens exactly at byte `pc`.
+fn body_line_opened_at(body: &crate::jvm::classreader::MethodCode, pc: usize) -> Option<u16> {
+    body.lines
+        .iter()
+        .rev()
+        .find(|(start, _)| usize::from(*start) == pc)
+        .map(|(_, line)| *line)
 }
 
 impl JvmLibraries {
@@ -606,9 +636,9 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let symbols = libraries.symbols(SymbolNamespace::Package(type_name("kotlin/io")), "use");
         let [function] = symbols.callables.functions() else {
@@ -725,9 +755,9 @@ mod tests {
     }
 
     fn only_callable(jars: Vec<std::path::PathBuf>, package: &str, name: &str) -> LibraryCallable {
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            jars,
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(jars),
+        ))
         .expect("JVM provider initialization");
         let symbols = libraries.symbols(SymbolNamespace::Package(type_name(package)), name);
         let [function] = symbols.callables.functions() else {
@@ -793,7 +823,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let warm = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        let warm = JvmLibraries::new(std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             vec![stdlib.clone()],
         )))
         .expect("JVM provider initialization");
@@ -803,9 +833,9 @@ mod tests {
         };
         assert!(warm_function.callable.inline_body_plan.is_some());
 
-        let current = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let current = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let symbols = current.symbols(SymbolNamespace::Package(type_name("kotlin/io")), "use");
         let [function] = symbols.callables.functions() else {

@@ -600,7 +600,16 @@ impl Emitter<'_> {
             && !default_value
             && !is_defaulted_parameter(self.ir, declaration);
         if marks_line {
-            self.mark_expression_start(initializer, code);
+            // A chained external inline call's receiver load starts on the call line. The
+            // declaration's initializer mark repeats that line after the inline frame closes.
+            if let Some(line) = named
+                .then(|| self.chained_inline_receiver_result_line(initializer))
+                .flatten()
+            {
+                self.mark_expression_line(initializer, line, code);
+            } else {
+                self.mark_expression_start(initializer, code);
+            }
         }
         self.adapt_physical_operand(source, semantic, Some(semantic_ty), slot_ty, code);
         self.coerce_invoke_parameter(declaration, source, semantic_ty, slot_ty, code);
@@ -716,6 +725,17 @@ impl Emitter<'_> {
             Some(frame) => {
                 let line = self.map_external_frame_line(&frame);
                 code.mark_line(line);
+                // A line the body's table opens again at the store is copied with it, as the
+                // inliner copies every entry of the body it splices.
+                if let Some(store_line) = frame.store_line {
+                    let restated = krusty::ir::IrExternalFrameLine {
+                        line: store_line,
+                        store_line: None,
+                        ..frame
+                    };
+                    let line = self.map_external_frame_line(&restated);
+                    code.inlined_line(u16::try_from(line).unwrap_or(u16::MAX));
+                }
             }
             None => {
                 if let Some(line) = self.ir.source_line(declaration) {

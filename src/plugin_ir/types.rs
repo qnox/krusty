@@ -7,12 +7,19 @@ use krusty_plugin_api::ir::{
 use crate::types::{Ty, TyKind, TypeName};
 
 /// The type parameters a type may name, by their declared names: a dependency callable's own, in
-/// declaration order. A module function's body names none.
+/// declaration order, plus an enclosing class's own type parameters when encoding its member. A
+/// module function's body names none.
 #[derive(Clone, Copy)]
-pub(super) struct TypeParameters<'a>(pub(super) &'a [crate::types::TyParamName]);
+pub(super) struct TypeParameters<'a> {
+    pub(super) callable: &'a [crate::types::TyParamName],
+    pub(super) class: Option<(TypeName, &'a [String])>,
+}
 
 impl TypeParameters<'_> {
-    pub(super) const NONE: TypeParameters<'static> = TypeParameters(&[]);
+    pub(super) const NONE: TypeParameters<'static> = TypeParameters {
+        callable: &[],
+        class: None,
+    };
 }
 
 /// `ty` as a [`TypeIdentity`], or what it is when the plugin IR cannot spell it yet.
@@ -33,13 +40,28 @@ pub(super) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIde
                 .map(|argument| type_argument(*argument, parameters))
                 .collect::<Result<_, _>>()?,
         },
-        TyKind::TyParam(name, _) => match parameters.0.iter().position(|formal| formal == name) {
-            Some(index) => Classifier::TypeParameter {
-                owner: TypeParameterOwner::Callable,
-                index: index as u32,
-            },
-            None => return Err(format!("the type parameter `{name}` of a class")),
-        },
+        TyKind::TyParam(name, _) => {
+            if let Some(index) = parameters.callable.iter().position(|formal| formal == name) {
+                Classifier::TypeParameter {
+                    owner: TypeParameterOwner::Callable,
+                    index: index as u32,
+                }
+            } else if let Some((owner, index)) =
+                parameters.class.and_then(|(owner, class_formals)| {
+                    class_formals
+                        .iter()
+                        .position(|formal| formal.as_str() == name.as_str())
+                        .map(|index| (owner, index))
+                })
+            {
+                Classifier::TypeParameter {
+                    owner: TypeParameterOwner::Class(class_name(owner)),
+                    index: index as u32,
+                }
+            } else {
+                return Err(format!("the type parameter `{name}` of a class"));
+            }
+        }
         TyKind::PlatformNullable(_) | TyKind::MutabilityFlexible(_) => {
             return Err("a platform type".into())
         }

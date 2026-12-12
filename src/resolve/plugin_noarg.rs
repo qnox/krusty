@@ -273,7 +273,6 @@ fn external_target(constructor: &crate::libraries::LibraryMember) -> Option<NoAr
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
     use std::sync::Arc;
 
     use super::*;
@@ -287,16 +286,20 @@ mod tests {
     }
 
     impl SymbolSource for DefaultedConstructorPlatform {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let key = SymbolNamespace::classifier_key(self.identity);
             if namespace == key.0 && name == key.1 {
-                Rc::new(ResolvedSymbols {
+                std::sync::Arc::new(ResolvedSymbols {
                     classifier_name: Some(self.identity),
                     classifier: Some(Arc::clone(&self.classifier)),
                     ..ResolvedSymbols::default()
                 })
             } else {
-                Rc::new(ResolvedSymbols::default())
+                std::sync::Arc::new(ResolvedSymbols::default())
             }
         }
     }

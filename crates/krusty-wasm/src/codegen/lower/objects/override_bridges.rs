@@ -74,7 +74,7 @@ pub(super) fn define_override_bridges(
             }
             BridgedMember::CheckedDependencyMethod {
                 parameters,
-                implemented: _,
+                checks: _,
                 result,
                 target_slot,
                 target,
@@ -150,20 +150,10 @@ pub(super) fn define_override_bridges(
         );
         // A checked bridge rejects an argument of another type than the override takes through
         // the same test a function value's erased entry makes.
-        if let BridgedMember::CheckedDependencyMethod {
-            parameters,
-            implemented,
-            target,
-            ..
-        } = &bridge.member
-        {
-            for (index, (&declared, &implementation)) in
-                parameters.iter().zip(implemented.iter()).enumerate()
-            {
-                if let Some(tested) =
-                    ir.override_bridge_check(context.classifiers, *target, declared, implementation)
-                {
-                    body.check_function_argument(index as u32 + 1, tested)?;
+        if let BridgedMember::CheckedDependencyMethod { checks, .. } = &bridge.member {
+            for (index, tested) in checks.iter().enumerate() {
+                if let Some(tested) = tested {
+                    body.check_function_argument(index as u32 + 1, *tested)?;
                 }
             }
         }

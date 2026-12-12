@@ -155,6 +155,24 @@ fn assert_reference_binding(program: &str, nullable: bool) {
 }
 
 #[test]
+fn bound_member_whole_vararg_references_use_the_receivers_selected_array() {
+    // PLATFORM-SPECIFIC: compare the JVM carriers for the specialized bound array arguments.
+    let source = include_str!("box_regressions/boundMemberVarargReference.kt");
+    for name in [
+        "BoundMemberVarargReferenceKt$box$concrete$1",
+        "BoundMemberVarargReferenceKt$box$broad$1",
+    ] {
+        let classes =
+            common::ModuleClassPair::compile(&[("BoundMemberVarargReference.kt", source)], name);
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(name, &classes.kotlinc, &classes.krusty)
+        );
+    }
+}
+
+#[test]
 fn the_whole_vararg_reference_invokes_with_its_selected_declaration_array() {
     // PLATFORM-SPECIFIC: compare the generated JVM wrapper bytecode for the shared program.
     let source = include_str!("box_regressions/wholeVarargReference.kt");
@@ -168,6 +186,24 @@ fn the_whole_vararg_reference_invokes_with_its_selected_declaration_array() {
             classes.kotlinc == classes.krusty,
             "{}",
             common::exact_class_difference(name, &classes.kotlinc, &classes.krusty)
+        );
+    }
+}
+
+#[test]
+fn nested_whole_vararg_reference_arrays_are_cast_at_the_copy_boundary() {
+    // PLATFORM-SPECIFIC: compare the JVM array-copy checkcast in each generated carrier.
+    let source = include_str!("box_regressions/nestedWholeVarargReference.kt");
+    for class in [
+        "NestedVarargReferenceKt$box$nested$1",
+        "NestedVarargReferenceKt$box$flat$1",
+    ] {
+        let classes =
+            common::ModuleClassPair::compile(&[("NestedVarargReference.kt", source)], class);
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(class, &classes.kotlinc, &classes.krusty)
         );
     }
 }

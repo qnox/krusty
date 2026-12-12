@@ -11,7 +11,7 @@ use crate::types::TypeName;
 /// the source-module provider is dropped. This keeps a reused classpath from leaking declarations
 /// between compilation requests.
 pub(in crate::jvm) struct StubOverlayGuard {
-    classpath: std::rc::Rc<Classpath>,
+    classpath: std::sync::Arc<Classpath>,
     previous: Vec<(TypeName, Option<std::sync::Arc<ClassInfo>>)>,
 }
 
@@ -42,6 +42,7 @@ impl Drop for StubOverlayGuard {
 impl Classpath {
     /// Replace the in-memory class overlay and invalidate dependent lookups.
     pub fn set_stub_overlay(&self, classes: Vec<(String, Vec<u8>)>) {
+        self.detach_records();
         let mut map = HashMap::default();
         for (_, bytes) in classes {
             if let Ok(ci) = parse_class(&bytes) {
@@ -64,9 +65,10 @@ impl Classpath {
     /// Push source-module declaration classes without destroying an existing request-local
     /// overlay. The returned guard restores exactly the shadowed entries on drop.
     pub(in crate::jvm) fn push_stub_overlay(
-        self: &std::rc::Rc<Self>,
+        self: &std::sync::Arc<Self>,
         classes: Vec<(String, Vec<u8>)>,
     ) -> StubOverlayGuard {
+        self.detach_records();
         let mut parsed = HashMap::default();
         for (_, bytes) in classes {
             if let Ok(class) = parse_class(&bytes) {
@@ -98,14 +100,14 @@ impl Classpath {
         }
         self.forget_external_identities(&classifiers.iter().copied().collect());
         {
-            let mut resolved = self.resolved_types.borrow_mut();
+            let records = self.records();
+            let mut resolved = records.resolved_types.borrow_mut();
             for types in resolved.values_mut() {
                 for classifier in &classifiers {
                     types.remove(classifier);
                 }
             }
         }
-        let mut symbols = self.symbols_memo.borrow_mut();
         let mut packages = crate::fx_hash::HashSet::default();
         let mut classifier_namespaces = crate::fx_hash::HashSet::default();
         for classifier in classifiers {
@@ -117,10 +119,14 @@ impl Classpath {
             }
             packages.insert(outermost.namespace());
         }
-        symbols.retain(|(_, namespace), _| match namespace {
+        let unaffected = |namespace: &SymbolNamespace| match namespace {
             SymbolNamespace::Package(package) => !packages.contains(package),
             SymbolNamespace::Classifier(classifier) => !classifier_namespaces.contains(classifier),
-        });
+        };
+        self.records()
+            .symbol_memos
+            .borrow_mut()
+            .forget_namespaces(unaffected);
     }
 
     /// Remove all in-memory classes.

@@ -17,7 +17,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::kt_string::{KtString, KtStringBuf};
-use crate::types::{SemanticCallRole, Ty};
+use crate::types::{ConstUnaryNumeric, SemanticCallRole, Ty};
 
 mod numeric_operations;
 
@@ -75,6 +75,7 @@ pub(super) struct ConstantEvaluation {
     folds_nan_operands: bool,
     folds_string_length: bool,
     folds_inlined_conversions: bool,
+    folds_numeric_steps: bool,
 }
 
 /// Which constants folding renders as text. A constant it does not render stays a value that the
@@ -113,11 +114,12 @@ impl ConstantEvaluation {
             ir.folds_nan_operands(),
             !ir.string_length_at_run_time,
             ir.folds_inlined_conversions(),
+            ir.folds_numeric_steps(),
         )
     }
 
     pub(super) fn for_const_initializer() -> Self {
-        Self::new(true, true, true, true, true)
+        Self::new(true, true, true, true, true, true)
     }
 
     fn new(
@@ -126,6 +128,7 @@ impl ConstantEvaluation {
         folds_nan_operands: bool,
         folds_string_length: bool,
         folds_inlined_conversions: bool,
+        folds_numeric_steps: bool,
     ) -> Self {
         Self {
             values: HashMap::default(),
@@ -138,6 +141,7 @@ impl ConstantEvaluation {
             folds_nan_operands,
             folds_string_length,
             folds_inlined_conversions,
+            folds_numeric_steps,
         }
     }
 
@@ -445,11 +449,25 @@ impl ConstantEvaluation {
                 intrinsic(operation, receiver, &arguments, self.text)
                     .filter(|folded| self.folds(folded))
             }
-            // A declaration marked `@IntrinsicConstEvaluation` that is not a compiler
-            // intrinsic is an override of one of `Any`'s or `Comparable`'s operations on a
-            // builtin (`String.compareTo`, `Boolean.equals`). A role names the operation of
-            // `Any`'s, `String`'s and unsigned comparisons. The exact `Comparable.compareTo`
-            // override also identifies unsigned comparisons when the provider recorded no role.
+            // The newer builtin-table evaluator also knows numeric steps whose declarations
+            // have no intrinsic-const annotation; a conversion is annotated.
+            FirCallTarget::External {
+                numeric_unary: Some(unary),
+                result,
+                ..
+            } if *unary == ConstUnaryNumeric::Conversion || self.folds_numeric_steps => {
+                let (receiver, arguments) = self.call_operands(body, call)?;
+                if !self.folds_numeric_operands(&receiver, &arguments) {
+                    return None;
+                }
+                numeric_operations::evaluate_unary(
+                    *unary,
+                    &receiver,
+                    result.get().canonical_semantic().non_null(),
+                )
+                .filter(|folded| self.folds(folded))
+            }
+            // All other calls keep the annotation gate.
             FirCallTarget::External {
                 semantic_role,
                 intrinsic_const: true,
@@ -922,15 +940,12 @@ fn intrinsic(
         (FirIntrinsic::PrimitiveCompare { .. }, receiver, [other]) => {
             // `compareTo` orders a floating pair totally (`-0.0 < 0.0`, NaN above everything),
             // unlike the relational operators, and `false` below `true`.
-            let order = match (&receiver.value, &other.value) {
-                (FirConstant::Boolean(lhs), FirConstant::Boolean(rhs)) => lhs.cmp(rhs),
-                _ => match (number(&receiver)?, number(other)?) {
-                    (Number::Integral(lhs), Number::Integral(rhs)) => lhs.cmp(&rhs),
-                    (Number::Float(lhs), Number::Float(rhs)) => lhs.total_cmp_kotlin(rhs),
-                    (Number::Double(lhs), Number::Double(rhs)) => lhs.total_cmp_kotlin(rhs),
-                    _ => return None,
-                },
-            };
+            let order = crate::fir::scalar_compare_to(
+                &receiver.value,
+                receiver.ty,
+                &other.value,
+                other.ty,
+            )?;
             Some(EvaluatedConstant {
                 value: FirConstant::Int(order as i64),
                 ty: Ty::Int,
@@ -970,12 +985,7 @@ fn declared_operation(
             else {
                 return None;
             };
-            let difference = match lhs.units().zip(rhs.units()).find(|(lhs, rhs)| lhs != rhs) {
-                Some((lhs, rhs)) => i64::from(lhs) - i64::from(rhs),
-                None => {
-                    i64::try_from(lhs.len_utf16()).ok()? - i64::try_from(rhs.len_utf16()).ok()?
-                }
-            };
+            let difference = crate::fir::string_compare_to(lhs, rhs)?;
             Some(EvaluatedConstant {
                 value: FirConstant::Int(difference),
                 ty: Ty::Int,
@@ -1050,29 +1060,6 @@ fn canonical_f64_bits(value: f64) -> u64 {
         f64::NAN.to_bits()
     } else {
         value.to_bits()
-    }
-}
-
-/// `Float.compareTo`/`Double.compareTo`: Java's `Float.compare`, which orders `-0.0` below `0.0`
-/// and every NaN (as one value) above positive infinity.
-trait KotlinTotalOrder {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering;
-}
-
-impl KotlinTotalOrder for f32 {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering {
-        f64::from(self).total_cmp_kotlin(f64::from(other))
-    }
-}
-
-impl KotlinTotalOrder for f64 {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering {
-        match (self.is_nan(), other.is_nan()) {
-            (true, true) => std::cmp::Ordering::Equal,
-            (true, false) => std::cmp::Ordering::Greater,
-            (false, true) => std::cmp::Ordering::Less,
-            (false, false) => self.total_cmp(&other),
-        }
     }
 }
 
