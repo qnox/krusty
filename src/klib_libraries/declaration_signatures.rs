@@ -332,7 +332,9 @@ pub(super) fn sign_property(
             )
         })
         .flatten();
-    let compiled_accessors = compiled.pair_property(&declaration, &getter, setter.as_ref());
+    let compiled_accessors = compiled
+        .pair_property(&declaration, &getter, setter.as_ref())
+        .map_err(|reason| unsignable(package, path, reason))?;
     Ok(SignedProperty {
         compiler_builtin_owner: false,
         getter_member,

@@ -137,14 +137,20 @@ impl CompiledEntries {
                 }
             })
             .collect();
-        settle(settled, candidates, |entry| &entry.signature).map_err(|(index, count)| {
+        let mut entries = settle(settled, candidates, |entry| &entry.signature).map_err(|(index, count)| {
             PairingError {
                 index,
                 detail: format!(
                     "{count} functions the library's IR declares could each be its compiled entry"
                 ),
             }
-        })
+        })?;
+        for ((entry, source), declaration) in entries.iter_mut().zip(&sources).zip(declarations) {
+            if entry.is_none() {
+                *entry = library.same_signature_result(declaration.borrow(), source);
+            }
+        }
+        Ok(entries)
     }
 
     /// The compiled entry of each of `constructors` of the class `container` ends with: the
@@ -319,6 +325,9 @@ impl Library {
         declaration: &KotlinFunction,
         signature: &KlibPublicIdSignature,
     ) -> Option<CompiledEntry> {
+        if !has_callback_type_annotations(&declaration.ret) {
+            return None;
+        }
         let (arena, function) = self
             .trees
             .function(&KlibIrSignature::Public(signature.clone()))?;
@@ -377,6 +386,10 @@ fn function_roles_agree_for_result(declared: &KotlinFunction, serialized: &KlibI
         && serialized.context_parameters.len() == declared.context_count
         && serialized.regular_parameters.len()
             == declared.params.len().saturating_sub(declared.context_count)
+}
+
+fn has_callback_type_annotations(ty: &KotlinType) -> bool {
+    matches!(ty, KotlinType::Class { shape, .. } if !shape.type_annotations.is_empty())
 }
 
 /// A source function type whose exact compiled shape the producer published. The plugin
