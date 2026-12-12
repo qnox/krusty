@@ -1579,3 +1579,41 @@ fn compound_index_folds_constant_numeric_conversion() {
         Some(Err(error)) => panic!("LongAsIndexKt: {error}"),
     }
 }
+
+#[test]
+fn callable_reference_keeps_target_supertype_parameters() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "ExtSupertypeRef",
+            include_str!("box_regressions/extSupertypeRef.kt"),
+            &[
+                "ExtSupertypeRefKt",
+                "ExtSupertypeRefKt$box$1",
+                "ExtSupertypeRefKt$box$2",
+            ],
+        ),
+        (
+            "AdaptedSecondArgArray",
+            include_str!("box_regressions/adaptedSecondArgArray.kt"),
+            &["AdaptedSecondArgArrayKt", "AdaptedSecondArgArrayKt$box$1"],
+        ),
+        (
+            "DefaultAndNullableSupertypeRef",
+            include_str!("box_regressions/defaultAndNullableSupertypeRef.kt"),
+            &[
+                "DefaultAndNullableSupertypeRefKt",
+                "DefaultAndNullableSupertypeRefKt$box$1",
+                "DefaultAndNullableSupertypeRefKt$box$2",
+            ],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
