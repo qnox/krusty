@@ -1,12 +1,11 @@
-//! Private members of a class whose member body this unit lowers: the value class or enclosing
-//! class a body calls them through, their headers, and their emission with the calling member.
+//! Members absent from provider metadata, authenticated against their serialized class and
+//! emitted with it.
 
 use super::*;
 
 impl<'u, 's> Linker<'u, 's> {
-    /// A call of a private member of the value class whose member is being lowered. No provider
-    /// records a private member, and only its class calls it, so it is emitted as the calling
-    /// member is, reading the value through the same field.
+    /// A call of a member authorized by the emitted closure of its library. Its exact serialized
+    /// class and declaration supply the contract for the body and its dispatch receiver.
     pub(super) fn private_class_member(
         &mut self,
         ir: &mut IrFile,
@@ -23,15 +22,6 @@ impl<'u, 's> Linker<'u, 's> {
         let Some(active) = self.private_member_class(ir, identity)? else {
             return Ok(None);
         };
-        let Some((_, declaration)) = self.sources.bodies.function(identity) else {
-            return Ok(None);
-        };
-        if declaration.dispatch_receiver.is_none()
-            || crate::metadata::semantic::declaration_visibility(declaration.base.flags)
-                != crate::types::Visibility::Private
-        {
-            return Ok(None);
-        }
         let (arena, declaration, header, class_formals) =
             private_class_member_header(active.contract, identity, self.sources.bodies)?;
         self.private_members.entry(identity.clone()).or_default();
@@ -50,11 +40,12 @@ impl<'u, 's> Linker<'u, 's> {
                         value_member: Some(active),
                     },
                 )?;
-                // It is a member of its class like any other, one no subclass overrides. An
-                // inline one is expanded into every call and never dispatched, so the class
-                // carries no method for it.
+                // An inline member is expanded into every call, so the class carries no method
+                // for it. Other callers use the visibility recorded by the producer.
                 if !ir.inline_only_fns.contains(&function) {
-                    ir.set_method_visibility(function, crate::types::Visibility::Private);
+                    let visibility =
+                        crate::metadata::semantic::declaration_visibility(declaration.base.flags);
+                    ir.set_method_visibility(function, visibility);
                     register_class_method(ir, class, function);
                 }
                 function
