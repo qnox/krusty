@@ -1898,29 +1898,17 @@ fn bound_inherited_member_reference_uses_receiver_owner() {
 
 #[test]
 fn immediate_lambda_inlining_flattens_lifted_names_and_ordinals() {
-    let source = r#"
-inline fun myRun(f: () -> String): String = f()
-fun take(f: () -> String): String = f()
+    let source = include_str!("box_regressions/immediateLambdaLiftedOrdinals.kt");
+    match common::byte_diff_against_kotlinc(
+        "ImmediateLambdaLiftedOrdinals",
+        source,
+        "ImmediateLambdaLiftedOrdinalsKt",
+    ) {
+        None => panic!("ImmediateLambdaLiftedOrdinalsKt: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("ImmediateLambdaLiftedOrdinalsKt: {error}"),
+    }
 
-fun box(): String {
-    var x = 0
-    val a = ({
-        fun loc() = "a"
-        loc() + take { "b" }
-    })()
-    val b = take { "c" }
-    val c = myRun { "d" }
-    val d = ({
-        fun loc() = "e"
-        loc()
-    })()
-    val e = ({
-        val g = { "f" }
-        g() + take { "g" }
-    })()
-    return a + b + c + d + e
-}
-"#;
     let Some((dir, jh)) = krusty_compile_stdlib("immediate_lambda_lifted_names", source) else {
         return;
     };
@@ -1954,26 +1942,19 @@ fun box(): String {
 
 #[test]
 fn annotation_impl_tostring_chunks_stringbuilder_at_23_parts() {
-    let source = r#"
-annotation class SmallAnn(val a: Int, val b: String)
+    let source = include_str!("box_regressions/annotationToStringChunking.kt");
+    for class in [
+        "AnnotationToStringChunkingKt",
+        "AnnotationToStringChunkingKt$annotationImpl$SmallAnn$0",
+        "AnnotationToStringChunkingKt$annotationImpl$LargeAnn$0",
+    ] {
+        match common::byte_diff_against_kotlinc("AnnotationToStringChunking", source, class) {
+            None => panic!("AnnotationToStringChunking/{class}: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("AnnotationToStringChunking/{class}: {error}"),
+        }
+    }
 
-annotation class LargeAnn(
-    val m1: Int,
-    val m2: Int,
-    val m3: Int,
-    val m4: Int,
-    val m5: Int,
-    val m6: Int,
-    val m7: Int,
-    val m8: Int,
-    val m9: Int,
-    val m10: Int,
-    val m11: Int,
-)
-
-fun makeSmall() = SmallAnn(1, "x").toString()
-fun makeLarge() = LargeAnn(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11).toString()
-"#;
     let Some((dir, jh)) = krusty_compile_stdlib("annotation_tostring_chunks", source) else {
         return;
     };
