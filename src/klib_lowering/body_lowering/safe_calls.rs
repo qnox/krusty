@@ -195,7 +195,7 @@ impl BodyLowering<'_> {
     }
 
     /// The `null` proof the first of a compiler-generated `when`'s two branches gives its `else`:
-    /// `when { read == null -> …; else -> … }` over a value or one of its fields.
+    /// `when { read == null -> …; else -> … }` over a field read on a value.
     pub(super) fn generated_null_test(&self, condition: KlibIrExprId) -> Option<NullProvenRead> {
         let (read, null) = self.elvis_null_test(condition).ok()?;
         if !matches!(
@@ -204,7 +204,10 @@ impl BodyLowering<'_> {
         ) {
             return None;
         }
-        NullProvenRead::from_read(self.arena, read)
+        match NullProvenRead::from_read(self.arena, read) {
+            proof @ Some(NullProvenRead::Field { .. }) => proof,
+            _ => None,
+        }
     }
 
     /// `read`, already lowered as `lowered` of the nullable `actual`, as a value of the non-null
