@@ -1803,7 +1803,7 @@ impl Ty {
         let hi = hi.range_operand_bound();
         Some(match (lo, hi) {
             (Ty::Char, Ty::Char) => Ty::Char,
-            (Ty::UInt, Ty::UInt) => Ty::UInt,
+            (Ty::UByte, Ty::UByte) | (Ty::UShort, Ty::UShort) | (Ty::UInt, Ty::UInt) => Ty::UInt,
             (Ty::ULong, Ty::ULong) => Ty::ULong,
             (left, right) if left.is_int_range_operand() && right.is_int_range_operand() => Ty::Int,
             (left, right)

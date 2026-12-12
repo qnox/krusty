@@ -82,7 +82,7 @@ impl Realizer<'_> {
         }
         let current = self.add(IrExpr::GetValue(induction));
         if index.element_bound {
-            statements.push(self.loop_variable_declaration(variable, name, ty, current));
+            statements.push(self.loop_variable_declaration(variable, name, ty, current, true));
             statements.extend(index.element_copies);
             (variable, statements)
         } else if can_overflow {

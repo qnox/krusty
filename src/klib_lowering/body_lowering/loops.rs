@@ -353,6 +353,7 @@ impl BodyLowering<'_> {
             .add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
                 variable: local.index,
                 variable_name: Some(name.into()),
+                destructuring_container: false,
                 counter: Ty::Int,
                 source: IrProgressionSource::Literal {
                     operation,
@@ -468,6 +469,7 @@ impl BodyLowering<'_> {
             IrCheckedOperation::RangeLoop {
                 variable: local.index,
                 variable_name: Some(name.into()),
+                destructuring_container: false,
                 counter,
                 source: IrProgressionSource::Literal {
                     operation,
