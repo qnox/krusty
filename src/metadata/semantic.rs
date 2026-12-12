@@ -71,6 +71,7 @@ pub enum KotlinType {
         name: String,
         id: KotlinTypeParameterId,
         nullable: bool,
+        type_annotations: Box<[TypeName]>,
     },
     /// Kotlin/JS's flexible type with bounds `Nothing` and `Any?`.
     Dynamic,
@@ -107,6 +108,31 @@ impl KotlinType {
             Self::Dynamic => true,
             Self::InProjection(_) | Self::OutProjection(_) | Self::Star => false,
         }
+    }
+
+    fn type_use_annotations(&self) -> &[TypeName] {
+        match self {
+            Self::Class { shape, .. } => &shape.type_annotations,
+            Self::Param {
+                type_annotations, ..
+            } => type_annotations,
+            Self::InProjection(inner) | Self::OutProjection(inner) => inner.type_use_annotations(),
+            Self::Star => &[],
+        }
+    }
+
+    /// Kotlin encodes a suspend function result as the type argument of its trailing
+    /// continuation parameter. The final function argument is the physical result.
+    pub(crate) fn suspend_function_parts(args: &[Self]) -> Option<(&[Self], &Self)> {
+        let [parameters @ .., Self::Class { internal, args, .. }, _] = args else {
+            return None;
+        };
+        let [result] = args.as_slice() else {
+            return None;
+        };
+        crate::types::type_name(internal)
+            .matches("kotlin/coroutines/Continuation")
+            .then_some((parameters, result))
     }
 
     /// Diagnostic-only rendering of the decoded Kotlin type.
@@ -741,10 +767,17 @@ fn semantic_ty_with_identity_map(
                 .iter()
                 .map(|argument| semantic_ty_with_identity_map(argument, bounds, identities))
                 .collect();
+            let decoded = kotlin_type(internal, semantic_arguments, shape);
+            let result = if shape.suspend {
+                KotlinType::suspend_function_parts(args).map(|(_, result)| result)
+            } else {
+                args.last()
+            };
             with_written_function_annotations(
-                kotlin_type(internal, semantic_arguments, shape),
+                decoded,
                 &shape.type_annotations,
-                std::iter::empty(),
+                args.iter().map(KotlinType::type_use_annotations),
+                result.map_or(&[], KotlinType::type_use_annotations),
             )
         }
         KotlinType::Param { name, id, .. } => {
@@ -974,6 +1007,7 @@ mod tests {
             name: "T".to_owned(),
             id,
             nullable: false,
+            type_annotations: Box::default(),
         };
 
         assert_eq!(
@@ -1006,6 +1040,7 @@ mod tests {
                     name: "A".to_owned(),
                     id: first,
                     nullable: false,
+                    type_annotations: Box::default(),
                 }],
                 variance: crate::types::TypeVariance::Invariant,
                 only_input: false,
