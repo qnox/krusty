@@ -292,7 +292,9 @@ impl Emitter<'_> {
             );
             return InlineCallOutcome::NotApplicable;
         }
-        if !allow_owner_bridge && owner != methodref_owner(&body, name, descriptor).unwrap_or(owner)
+        let body_owner = body.defining_class.as_str();
+        if !allow_owner_bridge
+            && body_owner != methodref_owner(&body, name, descriptor).unwrap_or(body_owner)
         {
             krusty::trace_compiler!(
                 "splice",
