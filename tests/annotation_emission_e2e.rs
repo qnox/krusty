@@ -937,6 +937,16 @@ fun marker(): Int = 0
 }
 
 #[test]
+fn annotation_array_class_literals_match_kotlinc_metadata() {
+    require_identical_class(
+        "annotation_array_class_literal_metadata",
+        "Tokens.kt",
+        "Marked",
+        include_str!("box_regressions/AnnotationArrayClassLiterals.kt"),
+    );
+}
+
+#[test]
 fn argument_bearing_function_annotation_round_trips_through_krusty_metadata() {
     const LIB: &str = "package lib\n\
         import kotlin.jvm.JvmName\n\

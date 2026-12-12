@@ -1280,8 +1280,6 @@ pub struct TypeInfo {
     /// Declaration-scoped semantic identities for generic formals, keyed by declaration start and
     /// parallel to the source declaration's type-parameter list.
     resolved_declaration_type_parameters: HashMap<u32, Vec<String>>,
-    /// Classifier identity represented by an unbound `X::class` expression.
-    class_literal_targets: HashMap<ExprId, TypeName>,
     /// Fully checked annotation applications keyed by their classifier-reference occurrence.
     /// Lowering consumes these values directly and never reopens source scope or providers.
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
@@ -2231,7 +2229,10 @@ impl TypeInfo {
     }
 
     pub fn class_literal_target(&self, expression: ExprId) -> Option<TypeName> {
-        self.class_literal_targets.get(&expression).copied()
+        self.expr_lowers
+            .get(&expression)
+            .and_then(ExprLowering::class_literal_constant)
+            .map(|(classifier, _)| classifier)
     }
 
     /// Whether a checked call selected a class/object member rather than a top-level, extension, or
@@ -2964,6 +2965,7 @@ pub enum ExprLowering {
     /// models the result as `java/lang/Class` (its identity makes `==` agree with kotlinc's `KClass`).
     ClassLiteral {
         unbound: Option<Ty>,
+        bare_array: bool,
     },
     /// Invocation of a receiver-function value selected after ordinary member resolution.
     ReceiverFnInvoke {
@@ -15875,7 +15877,7 @@ fun rejected(owner: Owner) { owner.hidden() }
         };
         let Some(TyKind::TyParam(actual, _)) =
             info.expr_lowers.get(&literal).and_then(|lowering| {
-                let ExprLowering::ClassLiteral { unbound } = lowering else {
+                let ExprLowering::ClassLiteral { unbound, .. } = lowering else {
                     return None;
                 };
                 unbound.map(|ty| ty.kind())
@@ -22980,7 +22982,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_unsafe_variance_occurrences: HashSet::default(),
         resolved_declaration_type_parameters: HashMap::default(),
         lexical_type_parameter_bounds: Default::default(),
-        class_literal_targets: HashMap::default(),
         applied_annotations: Default::default(),
         bound_annotation_identities: HashMap::default(),
         ret_ty: Ty::Unit,
@@ -24011,7 +24012,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         active_declaration_spelling_facts: _,
         resolved_declaration_spellings,
         resolved_declaration_type_parameters,
-        class_literal_targets,
         applied_annotations,
         expr_lowers,
         resolved_sam_conversions,
@@ -24344,7 +24344,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_declaration_types,
         resolved_declaration_spellings,
         resolved_declaration_type_parameters,
-        class_literal_targets,
         applied_annotations,
         anonymous_object_captures_by_class,
         anonymous_object_captures_by_construction,
@@ -24928,7 +24927,6 @@ struct Checker<'a> {
     /// Local functions have no stable module header, but assignability still needs the same bound
     /// inventory while their bodies are checked.
     lexical_type_parameter_bounds: type_parameter_bounds::LexicalBoundsIndex,
-    class_literal_targets: HashMap<ExprId, TypeName>,
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
     /// Exact Pass-1 binding for each annotation occurrence owned by a bounded metadata fragment.
     /// The fragment consumes this handoff directly instead of reopening the temporary module
@@ -42192,7 +42190,9 @@ impl<'a> Checker<'a> {
                 let Some(recv) = receiver else {
                     return unsupported(self);
                 };
-                let unbound = self.class_literal_unbound_receiver(scope, e, recv);
+                let (unbound, bare_array) = self
+                    .class_literal_unbound_receiver(scope, e, recv)
+                    .map_or((None, false), |(ty, bare_array)| (Some(ty), bare_array));
                 if unbound == Some(Ty::Error) {
                     return self.set(e, Ty::Error);
                 }
@@ -42215,14 +42215,13 @@ impl<'a> Checker<'a> {
                 }) else {
                     return unsupported(self);
                 };
-                if let Some(represented) = unbound
-                    .map(crate::types::stored_value_ty)
-                    .and_then(Ty::kotlin_class_internal)
-                {
-                    self.class_literal_targets.insert(e, represented);
-                }
-                self.expr_lowers
-                    .insert(e, ExprLowering::ClassLiteral { unbound });
+                self.expr_lowers.insert(
+                    e,
+                    ExprLowering::ClassLiteral {
+                        unbound,
+                        bare_array,
+                    },
+                );
                 return self.set(e, ty);
             }
             // A top-level reference without an expected type requires a unique overload.
