@@ -23,7 +23,7 @@ use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrBody, KlibIrExprKind, KlibIrFunction, KlibIrMember, KlibIrNullability,
     KlibIrParameter, KlibIrStatement, KlibIrType, KlibIrTypeParameter,
 };
-use crate::metadata::klib_ir::{KlibIrDeclarationTree, KlibIrSymbolKind};
+use crate::metadata::klib_ir::{KlibIrDeclarationTree, KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{KotlinType, KotlinTypeParameter, KotlinTypeParameterId};
 use crate::types::{Ty, TyKind};
 
