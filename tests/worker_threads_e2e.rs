@@ -115,7 +115,13 @@ enum Files {
 struct Untouched;
 
 impl krusty::compiler::CheckedModuleTransform for Untouched {
-    fn transform(&mut self, _: &mut [krusty::compiler::ModuleFile<'_>], _: &mut DiagSink) {}
+    fn transform(
+        &mut self,
+        _: &mut [krusty::compiler::ModuleFile<'_>],
+        _: &krusty::compiler::ModuleTransformContext<'_>,
+        _: &mut DiagSink,
+    ) {
+    }
 }
 
 fn compile(sources: &[(&str, &str)], files: Files) -> Compiled {

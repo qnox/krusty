@@ -59,6 +59,7 @@ pub mod metadata;
 pub mod module_symbols;
 pub mod plugin_callee_binding;
 pub mod plugin_ir;
+pub mod plugin_ir_apply;
 pub use krusty_core::name_tree;
 pub mod names;
 pub mod native_target;

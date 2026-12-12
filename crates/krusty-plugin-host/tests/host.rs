@@ -11,24 +11,10 @@ use krusty_plugin_host::{
 };
 use sha2::{Digest, Sha256};
 
+#[path = "support/power_assert.rs"]
+mod power_assert_support;
 mod support;
 use support::{kotlinc, runtime, runtime_running_java, start};
-
-/// The power-assert jar pinned for each Kotlin release the host tests run under: release, SHA-256
-/// and size. A pin names the exact bytes of one release's jar, so it is the one place a release is
-/// spelled; the tests pick the row of the harness's release.
-const POWER_ASSERT: &[(&str, &str, u64)] = &[
-    (
-        "2.4.21",
-        "9dcb128f1129d10efcfd5f951f253894f01c1cfd543b390eec56d5d5f2d57b28",
-        420_767,
-    ),
-    (
-        "2.5.0",
-        "34cd68b4704b7801d38cc21cade3e9933d49e43ee244848c9a5d523bc72bc644",
-        421_452,
-    ),
-];
 
 fn pinned_plugin(artifact: &str, pins: &[(&str, &str, u64)]) -> ArtifactPin {
     let release = support::kotlin_version();
@@ -45,31 +31,10 @@ fn pinned_plugin(artifact: &str, pins: &[(&str, &str, u64)]) -> ArtifactPin {
     }
 }
 
-fn power_assert_pin() -> ArtifactPin {
-    pinned_plugin(
-        "kotlin-power-assert-compiler-plugin-embeddable",
-        POWER_ASSERT,
-    )
-}
-
-/// The power-assert jar, provisioned like any pinned jar (verified, cached and published by an
-/// atomic rename) and at most once per test process.
+/// The power-assert jar, provisioned like any pinned jar and at most once per test process.
 fn power_assert() -> String {
-    static JAR: OnceLock<String> = OnceLock::new();
-    JAR.get_or_init(|| {
-        let (_, env) = runtime();
-        let pin = power_assert_pin();
-        let jar = provision_artifact(
-            &pin,
-            "the plugin host test",
-            &env,
-            &Curl,
-            &mut std::io::stderr(),
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
-        jar.to_string_lossy().into_owned()
-    })
-    .clone()
+    let (_, env) = runtime();
+    power_assert_support::power_assert(&env)
 }
 
 fn digest(path: &Path) -> String {
@@ -335,7 +300,10 @@ fn parallel_tests_share_one_fetch_of_the_plugin_jar() {
             .collect()
     });
     assert!(jars.iter().all(|jar| *jar == jars[0]), "{jars:?}");
-    assert_eq!(digest(Path::new(&jars[0])), power_assert_pin().sha256);
+    assert_eq!(
+        digest(Path::new(&jars[0])),
+        power_assert_support::power_assert_pin().sha256
+    );
     let leftovers: Vec<_> = std::fs::read_dir(Path::new(&jars[0]).parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -459,6 +427,35 @@ fn registrars_share_one_storage_and_each_reports_what_it_added() {
             fixture_plugin("fixture.First", "fixture.first", 1),
             fixture_plugin("fixture.Second", "fixture.second", 2),
         ]
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn load_registrars_filters_to_requested_registrars_and_refuses_missing_names() {
+    let (runtime, env) = runtime();
+    let jar = fixture_jar("filtered", &["fixture.First", "fixture.Second"]);
+    let (_marker, option) = marker("filtered");
+    let mut host = start(&runtime, &env);
+    assert_eq!(
+        host.load_registrars(
+            std::slice::from_ref(&jar),
+            &["fixture.Second".into()],
+            std::slice::from_ref(&option),
+        )
+        .unwrap(),
+        [fixture_plugin("fixture.Second", "fixture.second", 1)]
+    );
+    let err = host
+        .load_registrars(&[jar], &["fixture.Missing".into()], &[option])
+        .unwrap_err();
+    assert_eq!(
+        err,
+        HostError::Plugin {
+            message:
+                "the plugin classpath does not declare the requested registrar(s): fixture.Missing"
+                    .into()
+        }
     );
 }
 

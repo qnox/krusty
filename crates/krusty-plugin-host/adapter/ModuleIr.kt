@@ -1,125 +1,373 @@
 package krusty.pluginhost
 
+import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.DescriptorVisibility
+import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.fir.pipeline.Fir2IrActualizedResult
+import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
+import org.jetbrains.kotlin.ir.builders.declarations.buildClass
+import org.jetbrains.kotlin.ir.builders.declarations.buildConstructor
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
+import org.jetbrains.kotlin.ir.builders.declarations.buildReceiverParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildVariable
+import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFile
+import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
-import org.jetbrains.kotlin.ir.expressions.IrBody
+import org.jetbrains.kotlin.ir.declarations.IrVariable
+import org.jetbrains.kotlin.ir.expressions.IrBlockBody
+import org.jetbrains.kotlin.ir.expressions.IrBranch
+import org.jetbrains.kotlin.ir.expressions.IrCatch
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
+import org.jetbrains.kotlin.ir.expressions.impl.IrBlockImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrBranchImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrCatchImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrDelegatingConstructorCallImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionExpressionImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrGetObjectValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetValueImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrInstanceInitializerCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrReturnImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrSetValueImpl
-import org.jetbrains.kotlin.ir.IrStatement
+import org.jetbrains.kotlin.ir.expressions.impl.IrStringConcatenationImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrThrowImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrTryImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrWhenImpl
+import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.IrTypeArgument
 import org.jetbrains.kotlin.ir.types.createType
+import org.jetbrains.kotlin.ir.types.defaultType
 import org.jetbrains.kotlin.ir.types.impl.IrStarProjectionImpl
 import org.jetbrains.kotlin.ir.types.impl.makeTypeProjection
 import org.jetbrains.kotlin.ir.util.NaiveSourceBasedFileEntryImpl
+import org.jetbrains.kotlin.ir.util.constructors
+import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import java.io.DataInputStream
+import java.io.File
+import org.jetbrains.kotlin.KtInMemoryTextSourceFile
+import org.jetbrains.kotlin.fir.backend.FirMetadataSource
+import org.jetbrains.kotlin.fir.builder.buildPackageDirective
+import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
+import org.jetbrains.kotlin.fir.declarations.builder.buildFile
+import org.jetbrains.kotlin.fir.moduleData
 
 /**
  * Builds a module's IR, read from krusty's framing (`crates/krusty-plugin-host/src/protocol/module_ir.rs`),
  * in [ir]'s session, the way kotlinc's fir2ir builds a module's sources: every declaration first, so
- * a body can call any function of the module, then every body.
+ * a body can call any function or name any class of the module, then every body.
  */
 internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     private val builtIns = ir.irBuiltIns
     private val factory = ir.pluginContext.irFactory
 
-    /** The module's functions, by file and then by position in it, as krusty numbers them. */
+    /** The module's top-level functions, by file and then by position in it, as krusty numbers them. */
     private val functions = mutableListOf<List<IrSimpleFunction>>()
+
+    /** The module's member functions, by file, class, and position in that class. */
+    private val memberFunctions = mutableListOf<List<List<IrSimpleFunction>>>()
+
+    /** Top-level classes declared in this module, keyed by [ClassId] before types/bodies are built. */
+    private val classesById = HashMap<ClassId, IrClassSymbol>()
 
     /**
      * Reads the module's files and builds them, unattached to the session's module: each file, in
      * krusty's order, with the text krusty sent for it.
      */
     fun read(input: DataInputStream): Map<IrFile, String> {
-        val files = input.readList { readFile() }
-        for ((file, bodies) in files) {
-            for ((function, body) in file.declarations.filterIsInstance<IrSimpleFunction>().zip(bodies)) {
-                function.body = body.build(function)
+        val pendingFiles = input.readList { readPendingFile() }
+        val builtBodies = mutableListOf<Pair<IrSimpleFunction, BodyReader>>()
+        for (pending in pendingFiles) {
+            val fileFunctions = pending.functions.map { fn ->
+                val function = buildFunctionShell(fn, pending.file, null)
+                builtBodies += function to fn.body
+                function
+            }
+            functions += fileFunctions
+            val fileMemberFunctions = mutableListOf<List<IrSimpleFunction>>()
+            val fileClasses = pending.classes.map { pendingClass ->
+                val irClass = pendingClass.irClass
+                irClass.superTypes = pendingClass.superTypes.map { it(null) }
+                if (irClass.kind == ClassKind.CLASS || irClass.kind == ClassKind.OBJECT) {
+                    val constructor = factory.buildConstructor {
+                        startOffset = irClass.startOffset
+                        endOffset = irClass.endOffset
+                        origin = IrDeclarationOrigin.DEFINED
+                        visibility = if (irClass.kind == ClassKind.OBJECT) {
+                            DescriptorVisibilities.PRIVATE
+                        } else {
+                            DescriptorVisibilities.PUBLIC
+                        }
+                        returnType = irClass.symbol.defaultType
+                        isPrimary = true
+                    }
+                    constructor.parent = irClass
+                    val anyConstructor = builtIns.anyClass.owner.constructors.single().symbol
+                    constructor.body = factory.createBlockBody(
+                        irClass.startOffset,
+                        irClass.endOffset,
+                    ).also { block ->
+                        block.statements += IrDelegatingConstructorCallImpl(
+                            irClass.startOffset,
+                            irClass.endOffset,
+                            builtIns.unitType,
+                            anyConstructor,
+                            0,
+                            null,
+                        )
+                        block.statements += IrInstanceInitializerCallImpl(
+                            irClass.startOffset,
+                            irClass.endOffset,
+                            irClass.symbol,
+                            builtIns.unitType,
+                        )
+                    }
+                    irClass.declarations += constructor
+                }
+                val classFunctions = pendingClass.functions.map { fn ->
+                    val function = buildFunctionShell(fn, irClass, irClass)
+                    builtBodies += function to fn.body
+                    irClass.declarations += function
+                    function
+                }
+                addAnyFakeOverrides(irClass)
+                fileMemberFunctions += classFunctions
+                irClass
+            }
+            memberFunctions += fileMemberFunctions
+            pending.file.declarations += (fileFunctions + fileClasses).sortedBy { it.startOffset }
+        }
+        for ((function, body) in builtBodies) {
+            function.body = body.build(function)
+        }
+        return pendingFiles.associate { pending -> pending.file to texts.getValue(pending.file) }
+    }
+
+    private fun buildFunctionShell(
+        pending: PendingFunction,
+        parent: org.jetbrains.kotlin.ir.declarations.IrDeclarationParent,
+        ownerClass: IrClass?,
+    ): IrSimpleFunction {
+        val function = factory.buildFun {
+            startOffset = pending.start
+            endOffset = pending.end
+            name = Name.identifier(pending.name)
+            visibility = pending.visibility
+            origin = IrDeclarationOrigin.DEFINED
+            if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) {
+                modality = Modality.OPEN
             }
         }
-        return files.associate { (file, _) -> file to texts.getValue(file) }
+        function.parent = parent
+        if (ownerClass != null) {
+            function.parameters += function.buildReceiverParameter {
+                startOffset = pending.start
+                endOffset = pending.end
+                type = ownerClass.symbol.defaultType
+                origin = IrDeclarationOrigin.DEFINED
+            }
+        }
+        for (parameter in pending.parameters) {
+            function.addValueParameter {
+                startOffset = parameter.start
+                endOffset = parameter.end
+                name = Name.identifier(parameter.name)
+                type = parameter.type(function)
+            }
+        }
+        function.returnType = pending.returnType(function)
+        return function
     }
+
+    private class PendingFile(
+        val file: IrFile,
+        val functions: List<PendingFunction>,
+        val classes: List<PendingClass>,
+    )
+
+    private class PendingClass(
+        val irClass: IrClass,
+        val superTypes: List<(IrSimpleFunction?) -> IrType>,
+        val functions: List<PendingFunction>,
+    )
+
+    private class PendingFunction(
+        val start: Int,
+        val end: Int,
+        val name: String,
+        val visibility: DescriptorVisibility,
+        val parameters: List<Parameter>,
+        val returnType: (IrSimpleFunction?) -> IrType,
+        val body: BodyReader,
+    )
 
     private val texts = HashMap<IrFile, String>()
 
-    /** A file with its functions declared, and each function's body still to build. */
-    private fun DataInputStream.readFile(): Pair<IrFile, List<BodyReader>> {
+    /** A file with its top-level functions and class shells created before resolving types or bodies. */
+    private fun DataInputStream.readPendingFile(): PendingFile {
         val path = readString()
         val packageName = readString()
         val text = readString()
         val lineStarts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
         val entry = NaiveSourceBasedFileEntryImpl(path, lineStarts.toIntArray(), text.length)
         val file = newIrFile(entry, FqName(packageName), ir.irModuleFragment)
+        val fileName = File(path).name.ifEmpty { path }
+        file.metadata = FirMetadataSource.File(
+            buildFile {
+                moduleData = ir.components.session.moduleData
+                origin = FirDeclarationOrigin.Synthetic.PluginFile
+                packageDirective = buildPackageDirective { packageFqName = FqName(packageName) }
+                name = fileName
+                sourceFile = KtInMemoryTextSourceFile(fileName, path, text)
+            },
+        )
         texts[file] = text
-        val bodies = mutableListOf<BodyReader>()
-        val declared = readList {
-            val (function, body) = readFunction(file)
-            bodies += body
-            function
-        }
-        functions += declared
-        file.declarations += declared
-        return file to bodies
+        val pendingFunctions = readList { readPendingFunction() }
+        val pendingClasses = readList { readPendingClass(file, packageName) }
+        return PendingFile(file, pendingFunctions, pendingClasses)
     }
 
-    private fun DataInputStream.readFunction(file: IrFile): Pair<IrSimpleFunction, BodyReader> {
+    private fun DataInputStream.readPendingClass(file: IrFile, packageName: String): PendingClass {
+        val start = readInt()
+        val end = readInt()
+        val name = readString()
+        val kind = readClassKind()
+        val visibility = readVisibility()
+        val modality = readModality()
+        val superTypes = readList { readTypeNode() }
+        val pendingFunctions = readList { readPendingFunction() }
+        val irClass = factory.buildClass {
+            startOffset = start
+            endOffset = end
+            this.name = Name.identifier(name)
+            this.kind = kind
+            this.visibility = visibility
+            this.modality = modality
+            origin = IrDeclarationOrigin.DEFINED
+        }
+        irClass.parent = file
+        irClass.createThisReceiverParameter()
+        classesById[ClassId(FqName(packageName), Name.identifier(name))] = irClass.symbol
+        return PendingClass(irClass, superTypes, pendingFunctions)
+    }
+
+    private fun DataInputStream.readPendingFunction(): PendingFunction {
         val start = readInt()
         val end = readInt()
         val name = readString()
         val visibility = readVisibility()
-        val function = factory.buildFun {
-            startOffset = start
-            endOffset = end
-            this.name = Name.identifier(name)
-            this.visibility = visibility
-            origin = IrDeclarationOrigin.DEFINED
-        }
-        function.parent = file
-        val parameters = readList { Parameter(readInt(), readInt(), readString(), readType(function)) }
-        for (parameter in parameters) {
-            function.addValueParameter {
-                startOffset = parameter.start
-                endOffset = parameter.end
-                this.name = Name.identifier(parameter.name)
-                type = parameter.type
-            }
-        }
-        function.returnType = readType(function)
-        return function to BodyReader(readBody())
+        val parameters = readParameters()
+        val returnType = readTypeNode()
+        val body = BodyReader(readBody())
+        return PendingFunction(start, end, name, visibility, parameters, returnType, body)
     }
 
-    private class Parameter(val start: Int, val end: Int, val name: String, val type: IrType)
+    private fun DataInputStream.readParameters(): List<Parameter> =
+        readList { Parameter(readInt(), readInt(), readString(), readTypeNode()) }
+
+    private class Parameter(val start: Int, val end: Int, val name: String, val type: (IrSimpleFunction?) -> IrType)
 
     private fun DataInputStream.readVisibility(): DescriptorVisibility = when (val tag = readByte().toInt()) {
         0 -> DescriptorVisibilities.PUBLIC
         1 -> DescriptorVisibilities.INTERNAL
         2 -> DescriptorVisibilities.PRIVATE
+        3 -> DescriptorVisibilities.PROTECTED
         else -> throw Refused("unknown visibility $tag")
+    }
+
+    private fun DataInputStream.readClassKind(): ClassKind = when (val tag = readByte().toInt()) {
+        0 -> ClassKind.CLASS
+        1 -> ClassKind.INTERFACE
+        2 -> ClassKind.OBJECT
+        else -> throw Refused("unknown class kind $tag")
+    }
+
+    private fun DataInputStream.readModality(): Modality = when (val tag = readByte().toInt()) {
+        0 -> Modality.FINAL
+        1 -> Modality.OPEN
+        2 -> Modality.ABSTRACT
+        else -> throw Refused("unknown modality $tag")
+    }
+
+    private fun addAnyFakeOverrides(irClass: IrClass) {
+        val anyFunctions = builtIns.anyClass.owner.declarations
+            .filterIsInstance<IrSimpleFunction>()
+            .associateBy { it.name.asString() }
+        for (methodName in listOf("equals", "hashCode", "toString")) {
+            val base = anyFunctions.getValue(methodName)
+            val fake = factory.buildFun {
+                startOffset = SYNTHETIC_OFFSET
+                endOffset = SYNTHETIC_OFFSET
+                name = base.name
+                visibility = base.visibility
+                modality = base.modality
+                origin = IrDeclarationOrigin.FAKE_OVERRIDE
+                isFakeOverride = true
+                isOperator = base.isOperator
+                returnType = base.returnType
+            }
+            fake.parent = irClass
+            fake.overriddenSymbols = listOf(base.symbol)
+            val dispatch = base.parameters.first { it.kind == IrParameterKind.DispatchReceiver }
+            fake.parameters = listOf(
+                fake.buildReceiverParameter {
+                    startOffset = SYNTHETIC_OFFSET
+                    endOffset = SYNTHETIC_OFFSET
+                    origin = IrDeclarationOrigin.DEFINED
+                    name = dispatch.name
+                    type = dispatch.type
+                },
+            )
+            for (param in base.parameters) {
+                if (param.kind == IrParameterKind.Regular) {
+                    fake.addValueParameter {
+                        startOffset = SYNTHETIC_OFFSET
+                        endOffset = SYNTHETIC_OFFSET
+                        origin = IrDeclarationOrigin.DEFINED
+                        name = param.name
+                        type = param.type
+                    }
+                }
+            }
+            irClass.declarations += fake
+        }
+    }
+
+    companion object {
+        private const val UNDEFINED_OFFSET = -1
+        private const val SYNTHETIC_OFFSET = -2
     }
 
     /** A body as read, built once every function of the module is declared. */
     private inner class BodyReader(private val body: Body) {
-        fun build(function: IrSimpleFunction): IrBody {
+        fun build(function: IrSimpleFunction): IrBlockBody {
             val values = function.parameters.toMutableList<IrValueDeclaration>()
-            return factory.createBlockBody(body.start, body.end).also { block ->
+            return buildInScope(function, values)
+        }
+
+        fun buildInScope(function: IrSimpleFunction, values: MutableList<IrValueDeclaration>): IrBlockBody =
+            factory.createBlockBody(body.start, body.end).also { block ->
                 block.statements += body.statements.map { it.build(function, values) }
             }
+    }
+
+    private inline fun <T> withScope(values: MutableList<IrValueDeclaration>, block: () -> T): T {
+        val mark = values.size
+        return try {
+            block()
+        } finally {
+            while (values.size > mark) values.removeAt(values.lastIndex)
         }
     }
 
@@ -141,21 +389,26 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         build(function, values) as IrExpression
 
     private fun DataInputStream.readStatement(): Node = when (val tag = readByte().toInt()) {
-        0 -> readVariable()
+        0 -> {
+            val variable = readVariable()
+            Node { function, values -> variable(function, values) }
+        }
         1 -> readExpression()
         else -> throw Refused("unknown statement kind $tag")
     }
 
-    private fun DataInputStream.readVariable(): Node {
+    private fun DataInputStream.readVariable(
+        origin: IrDeclarationOrigin = IrDeclarationOrigin.DEFINED,
+    ): (IrSimpleFunction, MutableList<IrValueDeclaration>) -> IrVariable {
         val start = readInt()
         val end = readInt()
         val name = readString()
         val type = readTypeNode()
         val mutable = readBoolean()
         val initializer = readOptionalExpression()
-        return Node { function, values ->
+        return { function, values ->
             val variable = buildVariable(
-                function, start, end, IrDeclarationOrigin.DEFINED, Name.identifier(name), type(function), mutable,
+                function, start, end, origin, Name.identifier(name), type(function), mutable,
             )
             variable.initializer = initializer?.expression(function, values)
             values += variable
@@ -191,9 +444,146 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 }
             }
             4 -> readCall(start, end)
+            5 -> readBlock(start, end)
+            6 -> readStringConcatenation(start, end)
+            7 -> readFunctionExpression(start, end)
+            8 -> readWhen(start, end)
+            9 -> readThrow(start, end)
+            10 -> readTry(start, end)
+            11 -> {
+                val className = readClassName()
+                Node { _, _ ->
+                    val symbol = resolveClassSymbol(className)
+                    IrGetObjectValueImpl(start, end, symbol.createType(false, emptyList()), symbol)
+                }
+            }
+            12 -> {
+                val id = readInt()
+                Node { _, values -> IrGetValueImpl(start, end, value(values, id).symbol, IrStatementOrigin.IMPLICIT_ARGUMENT) }
+            }
             else -> throw Refused("unknown expression kind $tag")
         }
     }
+
+    private fun DataInputStream.readBlock(start: Int, end: Int): Node {
+        val type = readTypeNode()
+        val statements = readList { readStatement() }
+        return Node { function, values ->
+            withScope(values) {
+                IrBlockImpl(start, end, type(function), null, statements.map { it.build(function, values) })
+            }
+        }
+    }
+
+    private fun DataInputStream.readStringConcatenation(start: Int, end: Int): Node {
+        val arguments = readList { readExpression() }
+        return Node { function, values ->
+            IrStringConcatenationImpl(start, end, builtIns.stringType, arguments.map { it.expression(function, values) })
+        }
+    }
+
+    private fun DataInputStream.readFunctionExpression(start: Int, end: Int): Node {
+        val exprType = readTypeNode()
+        val functionStart = readInt()
+        val functionEnd = readInt()
+        val parameters = readParameters()
+        val returnType = readTypeNode()
+        val body = BodyReader(readBody())
+        return Node { enclosing, values ->
+            val lambda = factory.buildFun {
+                startOffset = functionStart
+                endOffset = functionEnd
+                name = Name.special("<anonymous>")
+                visibility = DescriptorVisibilities.LOCAL
+                origin = IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA
+            }
+            lambda.parent = enclosing
+            for (parameter in parameters) {
+                lambda.addValueParameter {
+                    startOffset = parameter.start
+                    endOffset = parameter.end
+                    name = Name.identifier(parameter.name)
+                    type = parameter.type(lambda)
+                }
+            }
+            lambda.returnType = returnType(lambda)
+            lambda.body = withScope(values) {
+                values += lambda.parameters
+                body.buildInScope(lambda, values)
+            }
+            IrFunctionExpressionImpl(start, end, exprType(enclosing), lambda, IrStatementOrigin.LAMBDA)
+        }
+    }
+
+    private fun DataInputStream.readWhen(start: Int, end: Int): Node {
+        val type = readTypeNode()
+        val origin = readWhenOrigin()
+        val branches = readList {
+            Branch(readInt(), readInt(), readExpression(), readExpression())
+        }
+        return Node { function, values ->
+            val builtBranches: List<IrBranch> = branches.map { branch ->
+                IrBranchImpl(
+                    branch.start,
+                    branch.end,
+                    branch.condition.expression(function, values),
+                    branch.result.expression(function, values),
+                )
+            }
+            IrWhenImpl(start, end, type(function), origin, builtBranches)
+        }
+    }
+
+    private class Branch(val start: Int, val end: Int, val condition: Node, val result: Node)
+
+    private fun DataInputStream.readWhenOrigin(): IrStatementOrigin? = when (val tag = readByte().toInt()) {
+        0 -> null
+        1 -> IrStatementOrigin.IF
+        2 -> IrStatementOrigin.WHEN
+        3 -> IrStatementOrigin.ANDAND
+        4 -> IrStatementOrigin.OROR
+        else -> throw Refused("unknown when origin $tag")
+    }
+
+    private fun DataInputStream.readThrow(start: Int, end: Int): Node {
+        val value = readExpression()
+        return Node { function, values ->
+            IrThrowImpl(start, end, builtIns.nothingType, value.expression(function, values))
+        }
+    }
+
+    private fun DataInputStream.readTry(start: Int, end: Int): Node {
+        val type = readTypeNode()
+        val tryResult = readExpression()
+        val catches = readList {
+            Catch(readInt(), readInt(), readVariable(IrDeclarationOrigin.CATCH_PARAMETER), readExpression())
+        }
+        val finallyExpression = readOptionalExpression()
+        return Node { function, values ->
+            val builtCatches: List<IrCatch> = catches.map { catch ->
+                withScope(values) {
+                    val parameter = catch.parameter(function, values)
+                    val result = catch.result.expression(function, values)
+                    IrCatchImpl(catch.start, catch.end, parameter, result, null)
+                }
+            }
+            IrTryImpl(
+                start,
+                end,
+                type(function),
+                tryResult.expression(function, values),
+                builtCatches,
+                finallyExpression?.expression(function, values),
+            )
+        }
+    }
+
+    private class Catch(
+        val start: Int,
+        val end: Int,
+        val parameter: (IrSimpleFunction, MutableList<IrValueDeclaration>) -> IrVariable,
+        val result: Node,
+    )
 
     private fun value(values: List<IrValueDeclaration>, id: Int): IrValueDeclaration =
         values.getOrNull(id) ?: throw Refused("value $id is not in scope")
@@ -219,6 +609,26 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             val type = readTypeNode()
             Node { function, _ -> IrConstImpl.constNull(start, end, type(function)) }
         }
+        5 -> {
+            val value = readByte()
+            Node { _, _ -> IrConstImpl.byte(start, end, builtIns.byteType, value) }
+        }
+        6 -> {
+            val value = readShort()
+            Node { _, _ -> IrConstImpl.short(start, end, builtIns.shortType, value) }
+        }
+        7 -> {
+            val value = readUnsignedShort().toChar()
+            Node { _, _ -> IrConstImpl.char(start, end, builtIns.charType, value) }
+        }
+        8 -> {
+            val value = Float.fromBits(readInt())
+            Node { _, _ -> IrConstImpl.float(start, end, builtIns.floatType, value) }
+        }
+        9 -> {
+            val value = Double.fromBits(readLong())
+            Node { _, _ -> IrConstImpl.double(start, end, builtIns.doubleType, value) }
+        }
         else -> throw Refused("unknown constant kind $tag")
     }
 
@@ -237,8 +647,18 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 if (identity.kind == CallableKind.CONSTRUCTOR) throw Refused("$identity is a constructor, not a function or an accessor")
                 ({ resolveFunction(ir, identity).symbol })
             }
+            2 -> {
+                val file = readInt()
+                val classIdx = readInt()
+                val index = readInt()
+                ({
+                    memberFunctions.getOrNull(file)?.getOrNull(classIdx)?.getOrNull(index)?.symbol
+                        ?: throw Refused("the module has no member function $index in class $classIdx in file $file")
+                })
+            }
             else -> throw Refused("unknown callee kind $tag")
         }
+        val explicitOrigin = readCallOrigin()
         val type = readTypeNode()
         val typeArguments = readList { readTypeNode() }
         val arguments = readList { readOptionalExpression() }
@@ -251,7 +671,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             // kotlinc's IR marks a property access, which the plugin IR spells as the call of its
             // getter or setter and cannot be written any other way: a read, or an assignment.
             val property = symbol.owner.correspondingPropertySymbol?.owner
-            val origin = when {
+            val origin = explicitOrigin ?: when {
                 property == null -> null
                 symbol.owner == property.getter -> IrStatementOrigin.GET_PROPERTY
                 symbol.owner == property.setter -> IrStatementOrigin.EQ
@@ -264,22 +684,43 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         }
     }
 
+    private fun DataInputStream.readCallOrigin(): IrStatementOrigin? = when (val tag = readByte().toInt()) {
+        0 -> null
+        1 -> IrStatementOrigin.EQEQ
+        2 -> IrStatementOrigin.EXCLEQ
+        3 -> IrStatementOrigin.EQEQEQ
+        4 -> IrStatementOrigin.EXCLEQEQ
+        5 -> IrStatementOrigin.LT
+        6 -> IrStatementOrigin.LTEQ
+        7 -> IrStatementOrigin.GT
+        8 -> IrStatementOrigin.GTEQ
+        9 -> IrStatementOrigin.GET_PROPERTY
+        10 -> IrStatementOrigin.PLUS
+        11 -> IrStatementOrigin.MINUS
+        12 -> IrStatementOrigin.MUL
+        13 -> IrStatementOrigin.DIV
+        14 -> IrStatementOrigin.PERC
+        else -> throw Refused("unknown call origin $tag")
+    }
+
     /** A type read before the function whose type parameters it may name is known. */
-    private fun DataInputStream.readTypeNode(): (IrSimpleFunction) -> IrType {
+    private fun DataInputStream.readTypeNode(): (IrSimpleFunction?) -> IrType {
         val identity = readType()
         return { function -> irType(identity, function) }
     }
 
-    private fun DataInputStream.readType(function: IrSimpleFunction): IrType = irType(readType(), function)
+    private fun resolveClassSymbol(className: ClassName): IrClassSymbol =
+        classesById[className.classId]
+            ?: ir.pluginContext.referenceClass(className.classId)
+            ?: throw Refused("$className names no class on the session's classpath")
 
-    private fun irType(identity: TypeIdentity, function: IrSimpleFunction): IrType {
+    private fun irType(identity: TypeIdentity, function: IrSimpleFunction?): IrType {
         if (identity.annotations.isNotEmpty()) {
             throw Refused("the plugin host cannot build annotated types yet: ${identity.annotations.joinToString()}")
         }
         return when (identity) {
             is ClassType -> {
-                val symbol = ir.pluginContext.referenceClass(identity.classifier.classId)
-                    ?: throw Refused("${identity.classifier} names no class on the session's classpath")
+                val symbol = resolveClassSymbol(identity.classifier)
                 symbol.createType(identity.nullable, identity.arguments.map { irArgument(it, function) })
             }
             is TypeParameterType -> throw Refused(
@@ -288,7 +729,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         }
     }
 
-    private fun irArgument(identity: ArgumentIdentity, function: IrSimpleFunction): IrTypeArgument = when (identity) {
+    private fun irArgument(identity: ArgumentIdentity, function: IrSimpleFunction?): IrTypeArgument = when (identity) {
         Star -> IrStarProjectionImpl
         is Projection -> makeTypeProjection(irType(identity.type, function), identity.variance)
     }

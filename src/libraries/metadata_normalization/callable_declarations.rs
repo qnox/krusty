@@ -262,6 +262,7 @@ pub(crate) fn declared_property(
     let accessor =
         |name: &str,
          params: Vec<Ty>,
+         declared_params: Vec<Ty>,
          ret: Ty,
          assigned_values: usize,
          modifiers: &crate::metadata::semantic::KotlinAccessorModifiers| {
@@ -273,6 +274,7 @@ pub(crate) fn declared_property(
                 ret,
                 String::new(),
             );
+            callable.declared_params = Some(declared_params.into_boxed_slice());
             callable.declaration_owner = Some(declaration_owner);
             callable.owner_is_interface = placement.owner_is_interface();
             callable.is_abstract = modifiers.modality == KotlinModality::Abstract;
@@ -302,6 +304,7 @@ pub(crate) fn declared_property(
     let mut getter = accessor(
         accessors.getter,
         getter_params.clone(),
+        getter_params.clone(),
         ty,
         0,
         &property.getter_modifiers,
@@ -317,7 +320,15 @@ pub(crate) fn declared_property(
             .copied()
             .chain([stored_value_ty(ty)])
             .collect();
-        accessor(name, params, Ty::Unit, 1, &property.setter_modifiers)
+        let declared_params = getter_params.iter().copied().chain([ty]).collect();
+        accessor(
+            name,
+            params,
+            declared_params,
+            Ty::Unit,
+            1,
+            &property.setter_modifiers,
+        )
     });
     if !generic_sig.formals.is_empty() {
         if let Some(setter) = &mut setter {

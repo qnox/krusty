@@ -114,7 +114,8 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
                 checked_bodies: None,
                 artifacts: &mut |_, artifact| outputs.push(artifact),
             },
-        );
+        )
+        .map(|(module, _)| module);
         if diags.has_errors() {
             self.failed = true;
             return None;

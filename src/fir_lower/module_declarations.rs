@@ -74,14 +74,10 @@ fn overridden_declarations(
     declarations.into_boxed_slice()
 }
 
-fn publish_callable(
+pub(crate) fn module_callable_record(
     index: &ResolvedModuleIndex,
-    ir: &mut IrFile,
     target: CallableId,
-) -> Result<(), FirFileLoweringFailure> {
-    if ir.referenced_module_callables.contains_key(&target) {
-        return Ok(());
-    }
+) -> Result<(IrModuleCallable, bool), FirFileLoweringFailure> {
     let callable = index
         .callable(target)
         .ok_or(FirFileLoweringFailure::MissingCallable(
@@ -158,67 +154,75 @@ fn publish_callable(
         parameters.insert(position, receiver.get());
         defaulted.insert(position, false);
     }
-    ir.referenced_module_callables.insert(
-        target,
-        IrModuleCallable {
-            source: declaration_source,
-            name: index
-                .callable_name(target)
-                .ok_or(FirFileLoweringFailure::MissingCallable(
-                    callable.declaration,
-                ))?
-                .into(),
-            owner,
-            owner_kind,
-            visibility: declaration_header.visibility,
-            flags,
-            parameter_identities: module_parameter_identities(
-                index,
-                target,
-                parameters.len(),
-                companion_associated,
-            )
+    let publish_singleton_owner = owner_kind == Some(IrClassifierKind::Object);
+    let record = IrModuleCallable {
+        source: declaration_source,
+        name: index
+            .callable_name(target)
             .ok_or(FirFileLoweringFailure::MissingCallable(
                 callable.declaration,
-            ))?,
-            parameters: parameters.into_boxed_slice(),
-            default_parameters: defaulted
-                .iter()
-                .enumerate()
-                .filter_map(|(position, &default)| default.then_some(position))
-                .collect(),
-            type_parameters: callable_type_parameters(
-                super::generics::declaration_type_parameters(index, callable.declaration),
-            ),
-            owner_type_parameters,
-            result: signature.result.get(),
-            annotations: index
-                .declaration_annotations(callable.declaration)
-                .iter()
-                .enumerate()
-                .map(|(ordinal, identity)| IrHeaderAnnotation {
-                    identity: *identity,
-                    string_arguments: index
-                        .declaration_annotation_string_arguments(
-                            callable.declaration,
-                            ordinal as u32,
-                        )
-                        .to_vec()
-                        .into_boxed_slice(),
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-            placement,
-            overridden_results,
-            overridden_declarations: overridden_declarations(index, target),
-        },
-    );
+            ))?
+            .into(),
+        owner,
+        owner_kind,
+        visibility: declaration_header.visibility,
+        flags,
+        parameter_identities: module_parameter_identities(
+            index,
+            target,
+            parameters.len(),
+            companion_associated,
+        )
+        .ok_or(FirFileLoweringFailure::MissingCallable(
+            callable.declaration,
+        ))?,
+        parameters: parameters.into_boxed_slice(),
+        default_parameters: defaulted
+            .iter()
+            .enumerate()
+            .filter_map(|(position, &default)| default.then_some(position))
+            .collect(),
+        type_parameters: callable_type_parameters(super::generics::declaration_type_parameters(
+            index,
+            callable.declaration,
+        )),
+        owner_type_parameters,
+        result: signature.result.get(),
+        annotations: index
+            .declaration_annotations(callable.declaration)
+            .iter()
+            .enumerate()
+            .map(|(ordinal, identity)| IrHeaderAnnotation {
+                identity: *identity,
+                string_arguments: index
+                    .declaration_annotation_string_arguments(callable.declaration, ordinal as u32)
+                    .to_vec()
+                    .into_boxed_slice(),
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+        placement,
+        overridden_results,
+        overridden_declarations: overridden_declarations(index, target),
+    };
+    Ok((record, publish_singleton_owner))
+}
+
+pub(super) fn publish_callable(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    target: CallableId,
+) -> Result<(), FirFileLoweringFailure> {
+    if ir.referenced_module_callables.contains_key(&target) {
+        return Ok(());
+    }
+    let (record, publish_singleton_owner) = module_callable_record(index, target)?;
+    let owner = record.owner;
+    ir.referenced_module_callables.insert(target, record);
     // A member of a singleton is realized from its owner's shape (a named object or a
     // companion), which the declaring classifier publishes with the member.
     match owner {
-        Some(owner) if owner_kind == Some(IrClassifierKind::Object) => {
-            publish_classifier(index, ir, owner)
-        }
+        Some(owner) if publish_singleton_owner => publish_classifier(index, ir, owner),
         _ => Ok(()),
     }
 }
@@ -451,6 +455,14 @@ fn publish_property(
         },
     );
     Ok(())
+}
+
+pub(crate) fn publish_module_classifier(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    classifier: TypeName,
+) -> Result<(), FirFileLoweringFailure> {
+    publish_classifier(index, ir, classifier)
 }
 
 fn publish_classifier(

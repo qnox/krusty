@@ -19,7 +19,7 @@ use crate::session::SessionRequest;
 mod fir;
 mod module_ir;
 
-pub(crate) const PROTOCOL: u32 = 8;
+pub(crate) const PROTOCOL: u32 = 11;
 
 const HELLO: u8 = 0;
 const LOAD: u8 = 1;
@@ -54,9 +54,11 @@ pub(crate) struct Hello {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Request<'a> {
-    /// Load a plugin classpath with its `-P` option values, replacing what was loaded.
+    /// Load a plugin classpath with optional registrar allowlist and `-P` option values,
+    /// replacing what was loaded.
     Load {
         entries: &'a [String],
+        registrars: &'a [String],
         options: &'a [String],
     },
     /// End the loaded plugins' lifetime: dispose their resources and close their class loader.
@@ -115,10 +117,17 @@ pub struct LoadedPlugin {
 pub(crate) fn write_request(out: &mut impl Write, request: &Request) -> io::Result<()> {
     let mut payload = Vec::new();
     match request {
-        Request::Load { entries, options } => {
+        Request::Load {
+            entries,
+            registrars,
+            options,
+        } => {
             payload.push(LOAD);
             put_list(&mut payload, entries, |payload, entry| {
                 put_str(payload, entry)
+            });
+            put_list(&mut payload, registrars, |payload, registrar| {
+                put_str(payload, registrar)
             });
             put_list(&mut payload, options, |payload, option| {
                 put_str(payload, option)
@@ -442,6 +451,16 @@ impl Payload<'_> {
         Ok(self.take(1)?[0])
     }
 
+    pub(crate) fn u16(&mut self) -> io::Result<u16> {
+        let bytes = self.take(2)?;
+        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    pub(crate) fn i16(&mut self) -> io::Result<i16> {
+        let bytes = self.take(2)?;
+        Ok(i16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
     pub(crate) fn u32(&mut self) -> io::Result<u32> {
         let bytes = self.take(4)?;
         Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
@@ -450,6 +469,13 @@ impl Payload<'_> {
     pub(crate) fn i32(&mut self) -> io::Result<i32> {
         let bytes = self.take(4)?;
         Ok(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    pub(crate) fn u64(&mut self) -> io::Result<u64> {
+        let bytes = self.take(8)?;
+        let mut value = [0u8; 8];
+        value.copy_from_slice(bytes);
+        Ok(u64::from_be_bytes(value))
     }
 
     pub(crate) fn i64(&mut self) -> io::Result<i64> {
@@ -491,12 +517,14 @@ mod tests {
             &mut bytes,
             &Request::Load {
                 entries: &entries,
+                registrars: &[],
                 options: &options,
             },
         )
         .unwrap();
-        let mut expected = vec![0, 0, 0, 34, LOAD, 0, 0, 0, 1, 0, 0, 0, 5];
+        let mut expected = vec![0, 0, 0, 38, LOAD, 0, 0, 0, 1, 0, 0, 0, 5];
         expected.extend_from_slice(b"a.jar");
+        expected.extend_from_slice(&[0, 0, 0, 0]);
         expected.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 12]);
         expected.extend_from_slice(b"plugin:p:k=v");
         assert_eq!(bytes, expected);
@@ -672,6 +700,33 @@ mod tests {
                 functions: vec![Some(Modality::Open), None],
             }])
         );
+    }
+
+    #[test]
+    fn a_load_request_frames_entries_registrars_and_options_in_order() {
+        let entries = vec!["/a/plugin.jar".to_string()];
+        let registrars = vec!["org.example.Registrar".to_string()];
+        let options = vec!["plugin:org.example:k=v".to_string()];
+        let mut frame = Vec::new();
+        write_request(
+            &mut frame,
+            &Request::Load {
+                entries: &entries,
+                registrars: &registrars,
+                options: &options,
+            },
+        )
+        .unwrap();
+        let mut expected_payload = vec![LOAD];
+        expected_payload.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected_payload, "/a/plugin.jar");
+        expected_payload.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected_payload, "org.example.Registrar");
+        expected_payload.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected_payload, "plugin:org.example:k=v");
+        let mut expected = (expected_payload.len() as u32).to_be_bytes().to_vec();
+        expected.extend(expected_payload);
+        assert_eq!(frame, expected);
     }
 
     #[test]
