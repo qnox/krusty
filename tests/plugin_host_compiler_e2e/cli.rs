@@ -236,11 +236,22 @@ class FixtureRegistrar : CompilerPluginRegistrar() {
         ])
         .output()
         .expect("run krusty CLI with FIR plugin");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(3), "stderr:\n{stderr}");
-    assert!(
-        stderr.contains("FirDeclarationGenerationExtension"),
-        "expected FirDeclarationGenerationExtension refusal, got:\n{stderr}"
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr,
+        format!(
+            concat!(
+                "info: krusty: '{}' declares a compiler plugin krusty does not implement; ",
+                "the module-IR host runs it unmodified.\n",
+                "error: krusty's CLI plugin host cannot run FIR extension ",
+                "`org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension` ",
+                "from `fixture.fir` yet; only IR generation plugins are supported\n",
+            ),
+            plugin_jar.display(),
+        )
     );
     assert!(collect_classes(&out_dir).is_empty());
 }
@@ -275,11 +286,24 @@ fn krusty_cli_refuses_unsupported_ir_body_under_power_assert_with_exit_code_3_an
         ])
         .output()
         .expect("run krusty CLI with unsupported IR");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(3), "stderr:\n{stderr}");
-    assert!(
-        stderr.contains("compiler plugins cannot run on this code yet"),
-        "expected module IR refusal, got:\n{stderr}"
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr,
+        format!(
+            concat!(
+                "info: krusty: '{plugin}' declares a compiler plugin krusty does not implement; ",
+                "the module-IR host runs it unmodified.\n",
+                "{path}:2:1: error: compiler plugins cannot run on this code yet: ",
+                "krusty's plugin IR does not cover the type parameters of `id`\n",
+                "fun <T> id(x: T): T = x\n",
+                "^^^^^^^^^^^^^^^^^^^^^^^\n",
+            ),
+            plugin = power_assert_jar,
+            path = user_src.display()
+        )
     );
     assert!(collect_classes(&out_dir).is_empty());
 }
