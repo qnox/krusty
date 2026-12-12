@@ -29,6 +29,17 @@ pub struct IrRangeRuntime {
     /// The member `size: Int` of each unsigned array class, a value class whose size is its own
     /// member rather than an array's intrinsic one.
     pub unsigned_array_sizes: Vec<(crate::types::TypeName, IrRuntimeProperty)>,
+    /// The member `toUInt()`/`toULong()` of each unsigned class that widens to a wider one, which
+    /// kotlinc's `RangeContainsLowering` converts a narrower operand with.
+    pub unsigned_widenings: Vec<UnsignedWidening>,
+}
+
+/// An unsigned class's member conversion to a wider unsigned type, as resolution selected it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnsignedWidening {
+    pub from: Ty,
+    pub to: Ty,
+    pub function: IrRuntimeFunction,
 }
 
 /// A member property range realization reads on its own, as resolution selected it.
@@ -47,6 +58,14 @@ impl IrRangeRuntime {
             Ty::ULong => self.ulong_compare.as_ref(),
             _ => None,
         }
+    }
+
+    /// The selected member that converts the unsigned `from` to the wider unsigned `to`.
+    pub fn unsigned_widening(&self, from: Ty, to: Ty) -> Option<&IrRuntimeFunction> {
+        self.unsigned_widenings
+            .iter()
+            .find(|widening| widening.from == from && widening.to == to)
+            .map(|widening| &widening.function)
     }
 
     /// The selected `size` of the unsigned array class `class`.

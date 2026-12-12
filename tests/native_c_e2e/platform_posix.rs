@@ -109,7 +109,28 @@ fn stock(work: &Path, include: &Path) -> PathBuf {
 /// The signatures only `stock` declares, written where `krusty cinterop` reads them: every one
 /// Kotlin/Native lists for it, less the ones krusty's replacement declares.
 fn stock_only_signatures(work: &Path, stock: &Path) -> PathBuf {
-    let listed = common::klib_tool_output("dump-metadata-signatures", stock);
+    // Before 2.5 the tool lists a C-interop library's signatures as `dump-metadata-signatures`.
+    // From 2.5 `dump-signatures` does, under a `// Declared signatures: N` header and before a
+    // second list of the signatures the library consumes.
+    let listed = if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        let output = common::klib_tool_output("dump-signatures", stock);
+        let mut declared = output.lines();
+        assert!(
+            declared
+                .next()
+                .is_some_and(|header| header.starts_with("// Declared signatures: ")),
+            "the declared list comes first:\n{output}"
+        );
+        declared
+            .take_while(|line| !line.starts_with("//"))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        common::klib_tool_output("dump-metadata-signatures", stock)
+    };
     assert_eq!(
         listed.lines().collect::<Vec<_>>(),
         [

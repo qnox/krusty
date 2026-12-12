@@ -68,9 +68,10 @@ pub(super) fn lower_pending_body<'a>(
         symbol: body.symbol,
         function: body.function,
     };
+    let name = ir.functions[body.function as usize].name.clone();
     let declined = |reason| match reason {
         KlibBodyDeclineReason::CalleeDeclined(decline) => *decline,
-        reason => KlibBodyDecline::new(body.identity.declaration.clone(), reason),
+        reason => KlibBodyDecline::new(body.identity.declaration.clone(), reason).named(&name),
     };
     if linker
         .lower_enum_entry_arguments(ir, builtins, &body)
@@ -96,7 +97,8 @@ pub(super) fn lower_pending_body<'a>(
         )
         .map_err(declined);
     }
-    let lowering = BodyLowering::new(body.arena, function, &body.header, builtins, ir, linker);
+    let lowering = BodyLowering::new(body.arena, function, &body.header, builtins, ir, linker)
+        .map_err(declined)?;
     let lowered = if let Some((field, initializer)) = body.static_initialization {
         lowering.initialize_static(field, initializer)
     } else if let Some(this) = body.constructor_instance {

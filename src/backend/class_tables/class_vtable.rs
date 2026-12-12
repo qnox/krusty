@@ -14,8 +14,8 @@ use super::members::{
 use super::module_interfaces::ModuleInterfaces;
 use super::module_slots::PlanKey;
 use super::{
-    any_vtable, ClassTable, FunctionInvoke, LaidOutSuperclass, Representation, Slot, SlotKey,
-    TabledClass, Unsupported,
+    any_vtable, throwable_vtable, ClassTable, FunctionInvoke, LaidOutSuperclass, Representation,
+    Slot, SlotKey, TabledClass, ThrowableMember, Unsupported,
 };
 
 /// Build the table of `tabled`, whose superclass in this file (already tabled) is its `parent`.
@@ -50,6 +50,9 @@ pub(super) fn class_table(
     let (mut vtable, mut slots) = match (parent, laid_out) {
         (Some(parent), _) => (parent.vtable.clone(), parent.slots.clone()),
         (None, Some((_, superclass))) => inherited_vtable(superclass),
+        (None, None) if representation.runtime_exception_base(class.superclass) => {
+            throwable_vtable()
+        }
         (None, None) => any_vtable(),
     };
     // The function types this class implements, with the slot each one's bridge stands in:
@@ -144,6 +147,20 @@ pub(super) fn class_table(
         .collect();
     let overridden_functions = overridden_functions(ir, class, numbered, laid_out.is_some())?;
     let overridden_properties = overridden_properties(ir, id, class)?;
+    // A runtime exception's `message` and `cause` are numbered by role, not by a class's header,
+    // so an override edge to one finds its slot by the declaration's authenticated identity.
+    for overridden in overridden_properties.values().flatten() {
+        if let ResolvedPropertyOverrideTarget::External(getter) = overridden.target {
+            if let Some(member) = representation
+                .dependency_callable(getter)
+                .and_then(ThrowableMember::of_declaration)
+            {
+                if (member.slot() as usize) < vtable.len() {
+                    slots.insert(SlotKey::Getter(overridden.target), member.slot());
+                }
+            }
+        }
+    }
 
     for &fid in &class.methods {
         let function = &ir.functions[fid as usize];

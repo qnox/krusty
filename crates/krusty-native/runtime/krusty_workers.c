@@ -142,11 +142,7 @@ static void kt_job_release(KWorkerJob *job) {
     kt_job_free = job;
 }
 
-static int64_t kt_now_micros(void) {
-    long now[2] = {0, 0};
-    kt_syscall(KT_SYS_CLOCK_GETTIME, 1 /* CLOCK_MONOTONIC */, (long)now, 0, 0, 0, 0);
-    return (int64_t)now[0] * 1000000 + now[1] / 1000;
-}
+static int64_t kt_now_micros(void) { return kt_os_monotonic_ns() / 1000; }
 
 /* The worker of the calling thread, made on first use. */
 static KWorker *kt_current_worker(void) {

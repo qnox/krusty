@@ -182,7 +182,7 @@ impl T {
     }
 
     /// The variance the type argument is applied with.
-    fn variance(self) -> KlibIrVariance {
+    pub(super) fn variance(self) -> KlibIrVariance {
         match self {
             T::ArrayOutString | T::ArrayOutNullableAny | T::ArrayOutInt => KlibIrVariance::Out,
             _ => KlibIrVariance::Invariant,
@@ -302,7 +302,7 @@ impl T {
     }
 
     /// The KLIB type of the class applied to `arguments`.
-    fn klib_applied(self, arguments: Vec<KlibIrTypeArgument>) -> KlibIrType {
+    pub(super) fn klib_applied(self, arguments: Vec<KlibIrTypeArgument>) -> KlibIrType {
         let package = self
             .package()
             .split('/')
