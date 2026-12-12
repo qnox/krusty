@@ -792,10 +792,11 @@ fn result_lambda_group(
         stmts: statements,
         value: None,
     };
-    ir.set_logical_type(
-        lambda.lambda,
-        runtime::composable_callback(&lambda.parameter_types(), result),
-    );
+    let physical = runtime::composable_callback(&lambda.parameter_types(), result);
+    ir.set_logical_type(lambda.lambda, physical);
+    if let super::source_facts::LambdaSite::Binding(binding) = &lambda.site {
+        binding.apply_type(ir, physical);
+    }
 }
 
 /// `@Composable`, and `@FunctionKeyMeta` when the option asks for it, on the lambda's function.
@@ -863,7 +864,7 @@ fn pass_wrapped(ir: &mut IrFile, lambda: &ComposableLambda, key: ExprId, wrapper
             ir.set_source_line(expression, lambda.opening_line);
         }
     }
-    let IrExpr::Call { args, .. } = &mut ir.exprs[lambda.call as usize] else {
+    let IrExpr::Call { args, .. } = &mut ir.exprs[lambda.argument_call() as usize] else {
         unreachable!("a composable lambda is a call's argument");
     };
     let argument = args

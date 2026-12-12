@@ -1029,6 +1029,54 @@ fn compose_result_callbacks_preserve_ordinary_operand_order() {
     );
 }
 
+#[test]
+fn compose_result_callbacks_bind_invoke_and_forward_local_values() {
+    assert_compose_callback_runtime(
+        "localComposableResultCallbacks",
+        include_str!("box_regressions/localComposableResultCallbacks.kt"),
+    );
+}
+
+#[test]
+fn compose_result_callbacks_reject_unplanned_local_reads() {
+    let source = r#"// WITH_STDLIB
+// WITH_COMPOSE
+import androidx.compose.runtime.Composable
+
+private fun observe(value: Any) {}
+
+@Composable
+private fun content() {
+    val callback: @Composable () -> String = { "value" }
+    observe(callback)
+}
+
+fun box(): String = "OK"
+"#;
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+    box_reference_classes::checked_prepared_box(&source, "localResultCallbackEscape")
+        .expect("the reference compiler supports escaping a local composable callback");
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
+        &source,
+        "localResultCallbackEscape",
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    ) else {
+        panic!("the Compose transform rejects a callback escaping outside its checked uses");
+    };
+    assert_eq!(
+        errors,
+        [
+            "krusty's Compose compiler plugin does not support a local composable result callback \
+          that escapes its planned calls yet; compile this module with kotlinc"
+        ]
+    );
+}
+
 fn assert_compose_callback_runtime(stem: &str, source: &str) {
     let source =
         krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);

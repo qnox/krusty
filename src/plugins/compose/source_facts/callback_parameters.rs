@@ -67,18 +67,36 @@ pub(super) fn reject_result_callback_arguments(
     let materialized = materialized
         .iter()
         .filter(|lambda| lambda.memoization == Memoization::DirectResult)
-        .map(|lambda| (lambda.call, lambda.lambda))
+        .flat_map(|lambda| match &lambda.site {
+            super::LambdaSite::Argument(call) => vec![(*call, lambda.lambda)],
+            super::LambdaSite::Binding(binding) => binding.forwarded.clone(),
+        })
+        .collect::<HashSet<_>>();
+    // Inline templates have their own expression identities. The actual callable body is checked
+    // against its exact proven use edges. Defaults can also be emitted later by either backend.
+    let mut roots = crate::ir::emitted_body_roots(ir);
+    for (function, _) in ir.functions.iter().enumerate() {
+        if let Some(defaults) = ir.param_defaults(function as FunId) {
+            roots.extend(defaults.iter().flatten().copied());
+        }
+    }
+    roots.extend(ir.class_ctor_default_roots());
+    let live = roots
+        .into_iter()
+        .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
         .collect::<HashSet<_>>();
     for (expression, node) in ir.exprs.iter().enumerate() {
         let IrExpr::Call { callee, args, .. } = node else {
             continue;
         };
         let call = expression as ExprId;
-        if supplied_arguments(callee, args).any(|(parameter, value)| {
-            !materialized.contains(&(call, value))
-                && callback_result(ir, source, callee, parameter, composable)
-                    .is_some_and(|result| result != Ty::Unit)
-        }) {
+        if live.contains(&call)
+            && supplied_arguments(callee, args).any(|(parameter, value)| {
+                !materialized.contains(&(call, value))
+                    && callback_result(ir, source, callee, parameter, composable)
+                        .is_some_and(|result| result != Ty::Unit)
+            })
+        {
             rejections.push(PluginRejection {
                 refusal: true,
                 span: source
@@ -145,7 +163,7 @@ fn spelled_mentions(spelled: &crate::ir::Spelled, annotation: TypeName) -> bool 
 }
 
 /// The function type parameter `parameter` of `callee` declares.
-fn declared_function_type(ir: &IrFile, callee: &Callee, parameter: u32) -> Option<Ty> {
+pub(super) fn declared_function_type(ir: &IrFile, callee: &Callee, parameter: u32) -> Option<Ty> {
     match callee {
         Callee::External { params, .. } => params.get(parameter as usize).copied(),
         _ => callee
