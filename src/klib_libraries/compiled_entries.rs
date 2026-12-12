@@ -11,9 +11,10 @@
 //! followed by the parameters the IR function takes after them) and the result must be the
 //! candidate's own signature. Candidates the library declares under a metadata declaration's own
 //! signature are never another's compiled entry, and a candidate that two declarations could both
-//! be is given to the one it is the only candidate of. A declaration left with several equally good
-//! candidates is a provider error; one with none is declared by metadata alone.
+//! be is given to the one it is the only candidate of. A concrete declaration that cannot
+//! authenticate any of the unclaimed functions at its declaration path is a provider error.
 
+use std::borrow::Borrow;
 use std::sync::{Arc, OnceLock};
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -89,7 +90,7 @@ impl CompiledEntries {
     pub(super) fn pair(
         &self,
         container: MetadataContainer<'_>,
-        declarations: &[KotlinFunction],
+        declarations: &[impl Borrow<KotlinFunction>],
     ) -> Result<Vec<Option<CompiledEntry>>, PairingError> {
         let Some(library) = &self.library else {
             return Ok(declarations.iter().map(|_| None).collect());
@@ -98,7 +99,7 @@ impl CompiledEntries {
             .iter()
             .enumerate()
             .map(|(index, declaration)| {
-                package_function_signature(container, declaration)
+                package_function_signature(container, declaration.borrow())
                     .map_err(|error| PairingError::new(index, error))
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -112,10 +113,11 @@ impl CompiledEntries {
             })
             .collect();
         // What the IR declares under a metadata declaration's own signature is that declaration's.
-        let taken: HashSet<&KlibPublicIdSignature> = sources
+        let mut taken: HashSet<KlibPublicIdSignature> = sources
             .iter()
             .zip(&settled)
-            .filter_map(|(source, declared)| declared.then_some(source))
+            .filter(|(_, declared)| **declared)
+            .map(|(source, _)| source.clone())
             .collect();
         let mut candidates: Vec<Vec<CompiledEntry>> = declarations
             .iter()
@@ -125,7 +127,7 @@ impl CompiledEntries {
                 if *declared {
                     Vec::new()
                 } else {
-                    library.candidates(container, declaration, source, &taken)
+                    library.candidates(container, declaration.borrow(), source, &taken)
                 }
             })
             .collect();
@@ -145,23 +147,39 @@ impl CompiledEntries {
                 }
             }
             settled[index] = true;
+            taken.insert(entry.signature.clone());
             entries[index] = Some(entry);
         }
-        // A declaration with no candidate can be metadata-only. A declaration with a
-        // candidate that was taken while settling the group has conflicting evidence.
-        match (0..settled.len()).find(|&index| !settled[index] && had_candidate[index]) {
-            None => Ok(entries),
-            Some(index) => Err(PairingError {
-                index,
-                detail: match candidates[index].len() {
+        for (index, declaration) in declarations.iter().enumerate() {
+            if settled[index] {
+                continue;
+            }
+            if had_candidate[index] {
+                let detail = match candidates[index].len() {
                     0 => "every matching compiled entry also matches another metadata declaration"
                         .to_owned(),
                     count => format!(
                         "{count} functions the library's IR declares could each be its compiled entry"
                     ),
-                },
-            }),
+                };
+                return Err(PairingError::new(index, detail));
+            }
+            let declaration = declaration.borrow();
+            if !declaration.is_expect
+                && !declaration.is_external
+                && !declaration.modality.is_abstract()
+                && library
+                    .functions_at(&sources[index])
+                    .iter()
+                    .any(|candidate| !taken.contains(candidate))
+            {
+                return Err(PairingError::new(
+                    index,
+                    "no unclaimed IR function at its declaration path matches its compiled signature",
+                ));
+            }
         }
+        Ok(entries)
     }
 }
 
@@ -184,6 +202,14 @@ impl Library {
         })
     }
 
+    fn functions_at(&self, source: &KlibPublicIdSignature) -> &[KlibPublicIdSignature] {
+        let key = (
+            source.package().segments().into(),
+            source.declaration().segments().into(),
+        );
+        self.by_path().get(&key).map_or(&[], Vec::as_slice)
+    }
+
     /// The IR functions of `declaration`'s package and name that no metadata declaration owns and
     /// that are its compiled entry.
     fn candidates(
@@ -191,16 +217,10 @@ impl Library {
         container: MetadataContainer<'_>,
         declaration: &KotlinFunction,
         source: &KlibPublicIdSignature,
-        taken: &HashSet<&KlibPublicIdSignature>,
+        taken: &HashSet<KlibPublicIdSignature>,
     ) -> Vec<CompiledEntry> {
-        let key = (
-            source.package().segments().into(),
-            source.declaration().segments().into(),
-        );
-        self.by_path()
-            .get(&key)
-            .into_iter()
-            .flatten()
+        self.functions_at(source)
+            .iter()
             .filter(|candidate| !taken.contains(candidate))
             .filter_map(|candidate| self.entry(container, declaration, candidate))
             .collect()

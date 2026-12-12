@@ -7,7 +7,9 @@ use super::*;
 use crate::klib::KlibArchive;
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::MetadataContainer;
+use crate::metadata::klib_ir::tree::KlibIrType;
 use crate::metadata::klib_ir::{read_declaration_trees, KlibIrSignature};
+use crate::metadata::semantic::{parse_package_fragment_checked, KotlinPackage};
 use crate::types::Ty;
 
 fn fixture() -> std::path::PathBuf {
@@ -44,6 +46,156 @@ fn published(name: &str) -> (KlibDeclarationSignature, Box<[Ty]>) {
 
 fn composer() -> Ty {
     Ty::nullable(Ty::obj("androidx/compose/runtime/Composer"))
+}
+
+fn fragments(
+    partition: impl FnOnce(Vec<KotlinFunction>) -> Vec<Vec<KotlinFunction>>,
+) -> Vec<super::super::inventory::ArchivePackageInput> {
+    let archive = KlibArchive::open(&fixture()).expect("open the kotlinc fixture");
+    let trees = read_declaration_trees(&archive).expect("decode the fixture's IR");
+    let compiled = super::super::compiled_entries::CompiledEntries::of(std::sync::Arc::new(trees));
+    let functions = archive
+        .package_fragments()
+        .into_iter()
+        .filter(|fragment| fragment.package_fqname == "fixture.compose")
+        .flat_map(|fragment| {
+            let bytes = archive.read(&fragment.entry).expect("read the fragment");
+            parse_package_fragment_checked(&bytes)
+                .expect("decode its metadata")
+                .functions
+        })
+        .collect();
+    partition(functions)
+        .into_iter()
+        .map(|functions| super::super::inventory::ArchivePackageInput {
+            segments: vec!["fixture".to_owned(), "compose".to_owned()],
+            package: KotlinPackage {
+                functions,
+                ..KotlinPackage::default()
+            },
+            compiler_builtin_owner: false,
+            internal_friend: false,
+            module: Some("composable".to_owned()),
+            intrinsic_platform: None,
+            native_interop_library: false,
+            compiled: compiled.clone(),
+        })
+        .collect()
+}
+
+#[test]
+fn mismatched_compiled_entry_is_a_provider_error() {
+    let fragments = fragments(|functions| {
+        let mut plain = functions
+            .into_iter()
+            .find(|function| function.name == "Plain")
+            .expect("compiled Plain declaration");
+        // Change only the source declaration. The compiled function still takes Int.
+        plain.params[0] = KotlinType::class("kotlin/String");
+        vec![vec![plain]]
+    });
+    let error = super::super::inventory::sign_packages(fragments, &mut Default::default())
+        .err()
+        .expect("the only serialized Plain cannot authenticate the metadata declaration");
+    assert_eq!(
+        error.to_string(),
+        "cannot sign KLIB declaration Plain in package `fixture.compose`: no unclaimed IR function at its declaration path matches its compiled signature"
+    );
+}
+
+#[test]
+fn an_external_declaration_can_share_a_path_with_unclaimed_ir() {
+    let fragments = fragments(|functions| {
+        let mut external = functions
+            .into_iter()
+            .find(|function| function.name == "Plain")
+            .expect("compiled Plain declaration");
+        external.params[0] = KotlinType::class("kotlin/String");
+        external.is_external = true;
+        vec![vec![external]]
+    });
+    let signed = super::super::inventory::sign_packages(fragments, &mut Default::default())
+        .expect("the metadata explicitly declares a target-supplied implementation");
+    assert_eq!(signed.len(), 1);
+}
+
+#[test]
+fn same_path_entries_are_claimed_across_package_fragments() {
+    let fragments = fragments(|functions| {
+        let compiled = functions
+            .into_iter()
+            .find(|function| function.name == "Plain")
+            .expect("compiled Plain declaration");
+        let mut metadata_only = compiled.clone();
+        metadata_only.params[0] = KotlinType::class("kotlin/String");
+        vec![vec![metadata_only], vec![compiled]]
+    });
+    let signed = super::super::inventory::sign_packages(fragments, &mut Default::default())
+        .expect("the other fragment owns the only compiled Plain");
+    assert_eq!(signed.len(), 2);
+}
+
+#[test]
+fn split_kotlin_fragments_authenticate_each_compiled_overload() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_compose_split_entries/split.klib");
+    let archive = KlibArchive::open(&fixture).expect("open the kotlinc fixture");
+    let declarations = archive
+        .package_fragments()
+        .into_iter()
+        .filter(|fragment| fragment.package_fqname == "fixture.splitcompiled")
+        .map(|fragment| {
+            let bytes = archive
+                .read(&fragment.entry)
+                .expect("read a package fragment");
+            parse_package_fragment_checked(&bytes)
+                .expect("read the source declarations")
+                .functions
+                .len()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(declarations, [1, 1]);
+    let trees = read_declaration_trees(&archive).expect("decode the fixture's IR");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(fixture)])
+        .expect("all overloads in the package share their compiled candidates");
+    let symbols = libraries.symbols(
+        SymbolNamespace::Package(type_name("fixture/splitcompiled")),
+        "pick",
+    );
+    let [first, second] = symbols.callables.functions() else {
+        panic!("both source overloads are published");
+    };
+    for (overload, source_arity) in [(first, 0), (second, 1)] {
+        let parameters = overload.semantic_params();
+        let [callback] = parameters.as_ref() else {
+            panic!("each source overload takes a callback");
+        };
+        let TyKind::Fun(callback) = callback.kind() else {
+            panic!("the source parameter is a function type");
+        };
+        assert_eq!(callback.params.len(), source_arity);
+        let realization = libraries
+            .external_callable(
+                overload
+                    .callable
+                    .external_identity
+                    .expect("published identity"),
+            )
+            .expect("the provider answers for the published identity");
+        assert_eq!(&*realization.synthetic_parameters, &[composer(), Ty::Int]);
+        let Some(KlibDeclarationSignature::Public(signature)) = realization.declaration_signature
+        else {
+            panic!("the compiled entry has a public identity");
+        };
+        let (arena, compiled) = trees
+            .function(&KlibIrSignature::Public(signature))
+            .expect("kotlinc serialized this entry");
+        let KlibIrType::Simple { arguments, .. } = arena.ty(compiled.regular_parameters[0].ty)
+        else {
+            panic!("the compiled callback has a classifier");
+        };
+        assert_eq!(arguments.len(), source_arity + 3);
+    }
 }
 
 #[test]

@@ -1,5 +1,7 @@
 //! Exact public `IdSignature`s of the declarations a KLIB provider publishes.
 
+use std::borrow::Borrow;
+
 use super::compiled_entries::{CompiledEntries, CompiledEntry};
 use crate::fx_hash::HashMap;
 use crate::libraries::{
@@ -148,13 +150,13 @@ impl std::error::Error for KlibLibraryError {}
 /// one its library declares under the identity its metadata mangles to.
 pub(super) fn pair_functions(
     container: MetadataContainer<'_>,
-    declarations: &[KotlinFunction],
+    declarations: &[impl Borrow<KotlinFunction>],
     compiled: &CompiledEntries,
 ) -> Result<Vec<Option<CompiledEntry>>, KlibLibraryError> {
     compiled.pair(container, declarations).map_err(|error| {
         unsignable(
             container.package,
-            &declarations[error.index].name,
+            &declarations[error.index].borrow().name,
             error.detail,
         )
     })
@@ -164,7 +166,7 @@ pub(super) fn pair_functions(
 pub(super) fn pair_package_functions(
     package: &[String],
     native_interop_library: bool,
-    declarations: &[KotlinFunction],
+    declarations: &[impl Borrow<KotlinFunction>],
     compiled: &CompiledEntries,
 ) -> Result<Vec<Option<CompiledEntry>>, KlibLibraryError> {
     pair_functions(
