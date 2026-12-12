@@ -17,6 +17,7 @@
 use std::sync::{Arc, OnceLock};
 
 use crate::fx_hash::{HashMap, HashSet};
+use crate::libraries::function_classifiers;
 use crate::metadata::id_signature::{
     compiled_function_signature, package_function_signature, CompiledSignatureTypes,
     KlibPublicIdSignature, MetadataContainer, SignatureTree, SignatureType, TypeView,
@@ -27,7 +28,7 @@ use crate::metadata::klib_ir::tree::{
 };
 use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{KotlinFunction, KotlinType, KotlinTypeParameterId};
-use crate::types::Ty;
+use crate::types::{type_name, Ty};
 
 type Tree = SignatureTree<KotlinTypeParameterId>;
 
@@ -128,6 +129,10 @@ impl CompiledEntries {
                 }
             })
             .collect();
+        let had_candidate = candidates
+            .iter()
+            .map(|entries| !entries.is_empty())
+            .collect::<Vec<_>>();
         let mut entries: Vec<Option<CompiledEntry>> = declarations.iter().map(|_| None).collect();
         // A candidate only one declaration can be is that declaration's; the others give it up.
         while let Some(index) =
@@ -142,18 +147,19 @@ impl CompiledEntries {
             settled[index] = true;
             entries[index] = Some(entry);
         }
-        // A function none of whose same-named IR functions is its compiled entry is declared by
-        // metadata alone, as it was published before a plugin was involved: a library's own
-        // metadata and IR disagree about such a function for reasons that are not a plugin's. Only
-        // a function with several equally good compiled entries has no pairing.
-        match (0..settled.len()).find(|&index| !settled[index] && candidates[index].len() > 1) {
+        // A declaration with no candidate can be metadata-only. A declaration with a
+        // candidate that was taken while settling the group has conflicting evidence.
+        match (0..settled.len()).find(|&index| !settled[index] && had_candidate[index]) {
             None => Ok(entries),
             Some(index) => Err(PairingError {
                 index,
-                detail: format!(
-                    "{} functions the library's IR declares could each be its compiled entry",
-                    candidates[index].len()
-                ),
+                detail: match candidates[index].len() {
+                    0 => "every matching compiled entry also matches another metadata declaration"
+                        .to_owned(),
+                    count => format!(
+                        "{count} functions the library's IR declares could each be its compiled entry"
+                    ),
+                },
             }),
         }
     }
@@ -315,24 +321,40 @@ fn expected(
         ) => agrees(declared).then_some(Tree::Parameter { id, nullable }),
         (
             TypeView::Class {
-                fq_name,
                 arguments: declared,
                 nullable: declared_nullable,
+                ..
             },
             KlibIrSymbolKind::Class,
         ) => {
             if !agrees(declared_nullable) {
                 return None;
             }
-            let serialized_name = class_name(&classifier.signature)?;
-            let arguments = match (function_kind(&fq_name), function_kind(&serialized_name)) {
+            let KotlinType::Class {
+                internal, shape, ..
+            } = meta
+            else {
+                return None;
+            };
+            let declared_name = type_name(internal);
+            let KlibIrSignature::Public(serialized_class) = &classifier.signature else {
+                return None;
+            };
+            let serialized_name =
+                crate::metadata::klib_ir::semantic_types::classifier_name(serialized_class).ok()?;
+            let arguments = match (
+                function_classifiers::classifier(declared_name),
+                function_classifiers::classifier(serialized_name),
+            ) {
                 (Some(declared_kind), Some(serialized_kind))
-                    if declared_kind == serialized_kind =>
+                    if (shape.suspend || declared_kind.is_suspend())
+                        == serialized_kind.is_suspend()
+                        && declared_kind.is_reflective() == serialized_kind.is_reflective() =>
                 {
                     function_arguments(&declared, arena, arguments)?
                 }
                 (None, None)
-                    if *fq_name == *serialized_name && declared.len() == arguments.len() =>
+                    if declared_name == serialized_name && declared.len() == arguments.len() =>
                 {
                     declared
                         .iter()
@@ -343,7 +365,7 @@ fn expected(
                 _ => return None,
             };
             Some(Tree::Class {
-                fq_name: serialized_name,
+                fq_name: class_name(&classifier.signature)?,
                 arguments,
                 nullable,
             })
@@ -462,23 +484,28 @@ fn class_name(signature: &KlibIrSignature) -> Option<String> {
     Some(name)
 }
 
-/// Which kind of function type a class is: ordinary, or suspend.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum FunctionKind {
-    Ordinary,
-    Suspend,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::klib_ir::KlibIrSymbol;
 
-fn function_kind(name: &str) -> Option<FunctionKind> {
-    let arity = |prefix: &str| {
-        name.strip_prefix(prefix)
-            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
-    };
-    if arity("kotlin.Function") {
-        Some(FunctionKind::Ordinary)
-    } else if arity("kotlin.coroutines.SuspendFunction") {
-        Some(FunctionKind::Suspend)
-    } else {
-        None
+    #[test]
+    fn equal_mangled_class_spellings_do_not_identify_the_same_classifier() {
+        let mut arena = KlibIrArena::default();
+        let package_class = type_name("fixture/Outer/Inner");
+        let nested_class = KotlinType::class("fixture/Outer.Inner");
+        let serialized = arena.push_type(KlibIrType::Simple {
+            classifier: KlibIrSymbol {
+                kind: KlibIrSymbolKind::Class,
+                signature: KlibIrSignature::Public(KlibPublicIdSignature::classifier(
+                    package_class,
+                )),
+            },
+            nullability: KlibIrNullability::NotSpecified,
+            arguments: Vec::new(),
+            annotations: Vec::new(),
+            abbreviation: None,
+        });
+        assert!(expected(&nested_class, false, &arena, serialized).is_none());
     }
 }

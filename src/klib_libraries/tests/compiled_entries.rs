@@ -152,7 +152,7 @@ fn a_function_the_library_does_not_declare_keeps_its_own_signature() {
 }
 
 #[test]
-fn a_function_with_several_equally_good_compiled_entries_has_no_pairing() {
+fn two_declarations_cannot_claim_one_compiled_identity() {
     let archive = KlibArchive::open(&fixture()).expect("open");
     let trees = read_declaration_trees(&archive).expect("the fixture's IR decodes");
     let compiled = super::super::compiled_entries::CompiledEntries::of(std::sync::Arc::new(trees));
@@ -164,11 +164,15 @@ fn a_function_with_several_equally_good_compiled_entries_has_no_pairing() {
     };
     // Two declarations that are the same function claim the one compiled entry between them.
     let int = || function("Plain", None, vec![KotlinType::class("kotlin/Int")]);
-    let entries = compiled
+    let error = compiled
         .pair(container, &[int(), int()])
-        .ok()
-        .expect("each is the other's only candidate");
-    assert_eq!(entries.iter().flatten().count(), 1);
+        .err()
+        .expect("one compiled identity cannot be assigned to two declarations");
+    assert_eq!(error.index, 1);
+    assert_eq!(
+        error.detail,
+        "every matching compiled entry also matches another metadata declaration"
+    );
 }
 
 #[test]
