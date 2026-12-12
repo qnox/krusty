@@ -23,18 +23,6 @@ fn an_ordinary_class_freezes_its_inherited_interface_default_on_dispatch() {
         KlibLibraryInput::dependency(fixture),
     ])
     .expect("open the Kotlin/Wasm fixture");
-    let body = |name| {
-        let symbols = libraries.symbols(
-            SymbolNamespace::Package(type_name("fixture/inheriteddefaults")),
-            name,
-        );
-        let [function] = symbols.callables.functions() else {
-            panic!("the fixture declares one {name} function");
-        };
-        libraries
-            .external_callable(function.callable.external_identity.unwrap())
-            .unwrap()
-    };
     let default = libraries
         .classifier(type_name("fixture/inheriteddefaults/Defaults"))
         .unwrap();
@@ -48,22 +36,37 @@ fn an_ordinary_class_freezes_its_inherited_interface_default_on_dispatch() {
         .unwrap();
     let default = default.klib_body_callable().unwrap().identity();
 
-    let read = body("read");
-    let construct = body("construct");
-    let use_default = body("useDefault");
-    let check = |root: &crate::libraries::ExternalCallableRealization| {
+    let reaches_default = |compilation: &KlibLibraries, root: &str| {
+        let symbols = compilation.symbols(
+            SymbolNamespace::Package(type_name("fixture/inheriteddefaults")),
+            root,
+        );
+        let [function] = symbols.callables.functions() else {
+            panic!("the fixture declares one {root} function");
+        };
+        let realization = compilation
+            .external_callable(function.callable.external_identity.unwrap())
+            .unwrap();
         crate::resolve::for_checked_klib_bodies(
-            &libraries,
-            libraries.declaration_bodies(),
-            [root.klib_body_callable().unwrap()],
+            compilation,
+            compilation.declaration_bodies(),
+            [realization.klib_body_callable().unwrap()],
             &[],
         )
         .unwrap()
+        .member_edges()
+        .contains_key(default)
     };
-    // Both construction and dispatch are necessary to reach the class's inherited default.
-    assert!(!check(&read).member_edges().contains_key(default));
-    assert!(!check(&construct).member_edges().contains_key(default));
-    assert!(check(&use_default).member_edges().contains_key(default));
+    // Both roots are necessary, and either may be checked first in the same compilation.
+    for (first, second) in [("read", "construct"), ("construct", "read")] {
+        let compilation = libraries.for_compilation();
+        assert!(!reaches_default(&compilation, first), "{first} alone");
+        assert!(
+            reaches_default(&compilation, second),
+            "{first} then {second}"
+        );
+    }
+    assert!(reaches_default(&libraries.for_compilation(), "useDefault"));
 }
 
 /// `IntRange`'s initialization emits the members dispatch reaches. One of those bodies calls
