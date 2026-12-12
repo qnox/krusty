@@ -1880,8 +1880,8 @@ impl BodyFirChecker<'_> {
                 ));
             }
             let cause = self.expression_origin(expression)?;
-            let target =
-                ResolvedTy::new(selected.ret.canonical_semantic().non_null()).map_err(|error| {
+            let target = ResolvedTy::new(selected.receiver.canonical_semantic().non_null())
+                .map_err(|error| {
                     self.failure(
                         self.file.expr_span(expression),
                         BodyCheckFailureKind::UnpublishableType(error),

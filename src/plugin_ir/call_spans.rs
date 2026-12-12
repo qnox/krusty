@@ -3,47 +3,75 @@
 //! the span of its syntax. So does a property read through a receiver (`a.p`), the call of its getter, and a write to
 //! one (`a.p = v`), the call of its setter.
 
-use crate::ast::{Expr, File, Stmt};
+use crate::ast::{Expr, ExprId, File, Stmt};
 use crate::diag::Span;
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 
 pub(super) struct CallSpans {
     /// The IR span of each call by the span of its syntax, `None` where two calls share that span.
     spans: HashMap<Span, Option<Span>>,
+    /// Expression spans extended with outer parentheses written around their direct operands, keyed
+    /// by raw AST syntax span (`None` where two expressions share that raw span with differing
+    /// extensions).
+    expanded: HashMap<Span, Option<Span>>,
+    /// Per-`ExprId` outermost span including the expression's own surrounding parentheses.
+    outer_spans: Vec<Option<Span>>,
+    /// The `catch` keyword span for each `catch` clause indexed by its parameter span.
+    catch_keywords: HashMap<Span, Option<Span>>,
+    /// Source spans of explicit `this` references (`Expr::Name("this")`).
+    explicit_this: HashSet<Span>,
 }
 
 impl CallSpans {
     pub(super) fn new(file: &File) -> Self {
         let mut spans = HashMap::default();
+        let mut expanded = HashMap::default();
+        let (effective_spans, outer_spans) = compute_expression_spans(file);
+        let mut catch_keywords = HashMap::default();
+        let mut explicit_this = HashSet::default();
         for (id, expr) in file.expr_arena.iter().enumerate() {
-            let Some(span) = file.expr_span(crate::ast::ExprId(id as u32)) else {
+            let expr_id = ExprId(id as u32);
+            if let Expr::Try { catches, .. } = expr {
+                for clause in catches {
+                    catch_keywords
+                        .entry(clause.param_span)
+                        .and_modify(|known: &mut Option<Span>| {
+                            if *known != Some(clause.keyword_span) {
+                                *known = None;
+                            }
+                        })
+                        .or_insert(Some(clause.keyword_span));
+                }
+            }
+            let Some(span) = file.expr_span(expr_id) else {
                 continue;
             };
+            let effective = effective_spans[id].unwrap_or(span);
+            if effective != span {
+                record_span(&mut expanded, span, effective);
+            }
+            if matches!(expr, Expr::Name(name) if name == "this") {
+                explicit_this.insert(span);
+            }
             let ir = match expr {
-                Expr::Call { callee, .. } => match file.expr(*callee) {
-                    Expr::Member { name, .. } => {
-                        Span::new(file.member_name_span(*callee, name).lo, span.hi)
+                Expr::Call { callee, .. } => {
+                    if file.infix_calls.contains(&expr_id.0) {
+                        effective
+                    } else if let Expr::Member { name, .. } = file.expr(*callee) {
+                        Span::new(file.member_name_span(*callee, name).lo, effective.hi)
+                    } else {
+                        effective
                     }
-                    _ => span,
-                },
+                }
                 // A property read through a receiver is the call of its getter at the property's name.
-                Expr::Member { name, .. } => Span::new(
-                    file.member_name_span(crate::ast::ExprId(id as u32), name)
-                        .lo,
-                    span.hi,
-                ),
+                Expr::Member { name, .. } => {
+                    Span::new(file.member_name_span(expr_id, name).lo, effective.hi)
+                }
                 // An unqualified property read is the call of its getter over the name itself.
-                Expr::Name(_) => span,
+                Expr::Name(_) => effective,
                 _ => continue,
             };
-            spans
-                .entry(span)
-                .and_modify(|known: &mut Option<Span>| {
-                    if *known != Some(ir) {
-                        *known = None;
-                    }
-                })
-                .or_insert(Some(ir));
+            record_span(&mut spans, span, ir);
         }
         for (id, stmt) in file.stmt_arena.iter().enumerate() {
             let Stmt::AssignMember { .. } = stmt else {
@@ -56,20 +84,130 @@ impl CallSpans {
                 continue;
             };
             let ir = Span::new(name.lo, span.hi);
-            spans
-                .entry(span)
-                .and_modify(|known: &mut Option<Span>| {
-                    if *known != Some(ir) {
-                        *known = None;
-                    }
-                })
-                .or_insert(Some(ir));
+            record_span(&mut spans, span, ir);
         }
-        Self { spans }
+        Self {
+            spans,
+            expanded,
+            outer_spans,
+            catch_keywords,
+            explicit_this,
+        }
     }
 
     /// The IR span of the call written at `span`, or `None` when no single call is written there.
     pub(super) fn get(&self, span: Span) -> Option<Span> {
         self.spans.get(&span).copied().flatten()
     }
+
+    /// `raw` extended with outer parentheses written around its edge operands, when unambiguous.
+    pub(super) fn expanded_span(&self, raw: Span) -> Span {
+        self.expanded.get(&raw).copied().flatten().unwrap_or(raw)
+    }
+
+    /// Outermost source span of AST expression `id`, including parentheses written directly around it.
+    pub(super) fn outer_expr_span(&self, id: ExprId) -> Option<Span> {
+        self.outer_spans.get(id.0 as usize).copied().flatten()
+    }
+
+    /// The `catch` keyword span for a `catch` clause with `param_span`, if unambiguous.
+    pub(super) fn catch_keyword(&self, param_span: Span) -> Option<Span> {
+        self.catch_keywords.get(&param_span).copied().flatten()
+    }
+
+    /// Whether `span` wrote an explicit `this` expression in source.
+    pub(super) fn is_explicit_this(&self, span: Span) -> bool {
+        self.explicit_this.contains(&span)
+    }
+}
+
+fn record_span(map: &mut HashMap<Span, Option<Span>>, raw: Span, mapped: Span) {
+    map.entry(raw)
+        .and_modify(|known: &mut Option<Span>| {
+            if *known != Some(mapped) {
+                *known = None;
+            }
+        })
+        .or_insert(Some(mapped));
+}
+
+fn edge_children(file: &File, id: ExprId) -> (Option<ExprId>, Option<ExprId>) {
+    match file.expr(id) {
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::Elvis { lhs, rhs }
+        | Expr::RangeTo {
+            lo: lhs, hi: rhs, ..
+        } => (Some(*lhs), Some(*rhs)),
+        Expr::Call { callee, args } if file.infix_calls.contains(&id.0) => {
+            let left = match file.expr(*callee) {
+                Expr::Member { receiver, .. } => Some(*receiver),
+                _ => None,
+            };
+            (left, args.last().copied())
+        }
+        Expr::Unary { operand, .. } => (None, Some(*operand)),
+        Expr::NotNull { operand } | Expr::Is { operand, .. } | Expr::As { operand, .. } => {
+            (Some(*operand), None)
+        }
+        _ => (None, None),
+    }
+}
+
+fn compute_expression_spans(file: &File) -> (Vec<Option<Span>>, Vec<Option<Span>>) {
+    let count = file.expr_arena.len();
+    let mut effective: Vec<Option<Span>> = vec![None; count];
+    let mut outer: Vec<Option<Span>> = vec![None; count];
+    let mut state = vec![0u8; count];
+    let mut stack = Vec::new();
+    for root in 0..count {
+        if state[root] != 0 {
+            continue;
+        }
+        stack.push((root, false));
+        while let Some((id, ready)) = stack.pop() {
+            if ready {
+                if state[id] == 2 {
+                    continue;
+                }
+                let expr_id = ExprId(id as u32);
+                if let Some(mut eff) = file.expr_span(expr_id) {
+                    let (left, right) = edge_children(file, expr_id);
+                    if let Some(left) =
+                        left.and_then(|child| outer.get(child.0 as usize).copied().flatten())
+                    {
+                        eff.lo = eff.lo.min(left.lo);
+                    }
+                    if let Some(right) =
+                        right.and_then(|child| outer.get(child.0 as usize).copied().flatten())
+                    {
+                        eff.hi = eff.hi.max(right.hi);
+                    }
+                    effective[id] = Some(eff);
+                    outer[id] = Some(
+                        file.parenthesized_expression_spans
+                            .get(&(id as u32))
+                            .copied()
+                            .map_or(eff, |parens| {
+                                Span::new(parens.lo.min(eff.lo), parens.hi.max(eff.hi))
+                            }),
+                    );
+                }
+                state[id] = 2;
+                continue;
+            }
+            if state[id] != 0 {
+                continue;
+            }
+            state[id] = 1;
+            stack.push((id, true));
+            let (left, right) = edge_children(file, ExprId(id as u32));
+            for child in [left, right].into_iter().flatten() {
+                let idx = child.0 as usize;
+                if idx < count && state[idx] == 0 {
+                    stack.push((idx, false));
+                }
+            }
+        }
+    }
+    (effective, outer)
 }
