@@ -5,9 +5,7 @@ use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::{
     ExternalCallableKind, KlibAccessorRole, KlibBodyCallable, KlibBodyClassContract,
 };
-use crate::metadata::klib_ir::tree::{
-    KlibIrAnnotation, KlibIrArena, KlibIrFunction, KlibIrType, KlibIrTypeId,
-};
+use crate::metadata::klib_ir::tree::{KlibIrAnnotation, KlibIrArena, KlibIrType, KlibIrTypeId};
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};

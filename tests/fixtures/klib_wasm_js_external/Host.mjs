@@ -5,3 +5,11 @@ globalThis.browserBeacon = {
         return this.value;
     },
 };
+
+globalThis.exports = {
+    value: 8,
+    record(message) {
+        if (message !== "second") throw new Error("unexpected message");
+        return this.value;
+    },
+};

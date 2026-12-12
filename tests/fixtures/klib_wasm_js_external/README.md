@@ -1,6 +1,6 @@
 # Kotlin/Wasm external JavaScript declarations
 
-`host.klib` contains Kotlin/Wasm 2.5.0 output with source paths relative to this directory. The caller in the archive reads a top-level external property and invokes a method on its external interface. `Host.mjs` supplies the host binding before the generated loader runs.
+`host.klib` contains Kotlin/Wasm 2.5.0 output with source paths relative to this directory. The callers read two top-level external properties and invoke a method on their external interface. The second property shares a name with the loader’s instance exports. `Host.mjs` supplies the host binding before the generated loader runs.
 
 From this directory, set `stdlib` to the Kotlin/Wasm JS standard library and run the reference compiler.
 
