@@ -51,6 +51,12 @@ impl FileLowering<'_> {
             .ok_or_else(|| {
                 declined!("reflecting a type parameter without its declaration: {identity:?}")
             })?;
+        let container = self
+            .ir
+            .type_parameter_container(identity)
+            .map_err(|error| {
+                declined!("reflecting a type parameter's declaring container: {error}")
+            })?;
         let name = self.string_data(declaration.name.as_bytes())?;
         let mut bounds: Vec<_> = declaration.bounds.iter().map(|(bound, _)| *bound).collect();
         if bounds.is_empty() {
@@ -74,9 +80,6 @@ impl FileLowering<'_> {
             .into_iter()
             .map(|bound| self.type_of_bound_object(bound, recursive_bound_of))
             .collect::<Result<Vec<_>, _>>()?;
-        // An owner whose text this compiler cannot yet compute (a companion block member, a member
-        // of an inner class of a generic class) leaves the parameter equal to itself alone.
-        let container = self.ir.type_parameter_container(identity).ok().flatten();
         let container = container
             .as_deref()
             .map(|text| {

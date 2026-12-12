@@ -35,6 +35,12 @@ impl ReflectedTypeParameters {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnreflectableTypeParameters(pub String);
 
+impl std::fmt::Display for UnreflectableTypeParameters {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
 impl From<ManglingError> for UnreflectableTypeParameters {
     fn from(error: ManglingError) -> Self {
         Self(error.to_string())
@@ -44,9 +50,12 @@ impl From<ManglingError> for UnreflectableTypeParameters {
 /// The type parameters of a referenced current-module function.
 pub fn module_callable_type_parameters(
     callable: &IrModuleCallable,
-) -> Result<ReflectedTypeParameters, UnreflectableTypeParameters> {
+) -> Result<Option<ReflectedTypeParameters>, UnreflectableTypeParameters> {
+    if !has_reflected_container(callable.placement, &callable.owner_type_parameters) {
+        return Ok(None);
+    }
     if callable.type_parameters.is_empty() && callable.owner_type_parameters.is_empty() {
-        return Ok(ReflectedTypeParameters::default());
+        return Ok(Some(ReflectedTypeParameters::default()));
     }
     let Parts {
         contexts,
@@ -59,24 +68,32 @@ pub fn module_callable_type_parameters(
             .iter()
             .map(|identity| identity.role),
     )?;
+    // The mangler counts value parameters after the contexts and receiver.
+    let preceding = contexts.len() + usize::from(receiver.is_some());
+    let vararg = callable
+        .vararg_parameter
+        .map(|vararg| {
+            vararg.checked_sub(preceding).ok_or_else(|| {
+                UnreflectableTypeParameters(format!(
+                    "vararg parameter {vararg} precedes the value parameters"
+                ))
+            })
+        })
+        .transpose()?;
     let owner = Owner::of(
         callable.source.package,
         callable.owner,
         &callable.owner_type_parameters,
-    )?;
+    );
     let shape = CallableShape {
         name: &callable.name,
         contexts: contexts.iter().collect(),
         receiver: receiver.as_ref(),
         params: values.iter().collect(),
-        vararg: callable.vararg_parameter.and_then(|vararg| {
-            // The index among the value parameters, which the contexts and receiver precede.
-            let preceding = contexts.len() + usize::from(receiver.is_some());
-            vararg.checked_sub(preceding)
-        }),
+        vararg,
         type_parameters: type_parameter_shapes(&callable.type_parameters),
         expect: false,
-        placement: placement(callable.placement)?,
+        placement: Placement::Ordinary,
     };
     let classes = owner.class_scopes();
     let container = DeclarationContainer {
@@ -85,33 +102,36 @@ pub fn module_callable_type_parameters(
         native_interop_library: false,
     };
     let container = callable_full_name(container, &shape, &callable.result)?;
-    Ok(reflected(
+    Ok(Some(reflected(
         &callable.type_parameters,
         &container,
         &callable.owner_type_parameters,
         &owner.name,
-    ))
+    )))
 }
 
 /// The type parameters of a referenced current-module property: its own are owned by its getter.
 pub fn module_property_type_parameters(
     property: &IrModuleProperty,
-) -> Result<ReflectedTypeParameters, UnreflectableTypeParameters> {
+) -> Result<Option<ReflectedTypeParameters>, UnreflectableTypeParameters> {
+    if !has_reflected_container(property.placement, &property.owner_type_parameters) {
+        return Ok(None);
+    }
     if property.type_parameters.is_empty() && property.owner_type_parameters.is_empty() {
-        return Ok(ReflectedTypeParameters::default());
+        return Ok(Some(ReflectedTypeParameters::default()));
     }
     let owner = Owner::of(
         property.source.package,
         property.owner,
         &property.owner_type_parameters,
-    )?;
+    );
     let shape = PropertyShape {
         name: &property.name,
         contexts: property.context_parameters.iter().collect(),
         receiver: property.extension_receiver.as_ref(),
         type_parameters: type_parameter_shapes(&property.type_parameters),
         expect: false,
-        placement: placement(property.placement)?,
+        placement: Placement::Ordinary,
     };
     let classes = owner.class_scopes();
     let container = DeclarationContainer {
@@ -120,12 +140,12 @@ pub fn module_property_type_parameters(
         native_interop_library: false,
     };
     let container = getter_full_name(container, &shape, &property.ty)?;
-    Ok(reflected(
+    Ok(Some(reflected(
         &property.type_parameters,
         &container,
         &property.owner_type_parameters,
         &owner.name,
-    ))
+    )))
 }
 
 /// The declaration's mangler inputs, split by the role each parameter plays.
@@ -136,27 +156,33 @@ struct Parts {
 }
 
 fn split_parameters(
-    types: impl Iterator<Item = Ty>,
-    roles: impl Iterator<Item = crate::ir::IrParameterRole>,
+    types: impl ExactSizeIterator<Item = Ty>,
+    roles: impl ExactSizeIterator<Item = crate::ir::IrParameterRole>,
 ) -> Result<Parts, UnreflectableTypeParameters> {
     use crate::ir::IrParameterRole as Role;
+    if types.len() != roles.len() {
+        return Err(UnreflectableTypeParameters(format!(
+            "a declaration's parameter type count ({}) differs from its role count ({})",
+            types.len(),
+            roles.len()
+        )));
+    }
     let mut parts = Parts {
         contexts: Vec::new(),
         receiver: None,
         values: Vec::new(),
     };
-    let mut roles = roles;
-    for ty in types {
-        let role = roles.next().ok_or_else(|| {
-            UnreflectableTypeParameters(
-                "a declaration with fewer parameter roles than types".into(),
-            )
-        })?;
+    for (ty, role) in types.zip(roles) {
         match role {
             Role::ContextValue
             | Role::AnonymousContextParameter { .. }
             | Role::ContextReceiver { .. } => parts.contexts.push(ty),
-            Role::ExtensionReceiver => parts.receiver = Some(ty),
+            Role::ExtensionReceiver if parts.receiver.is_none() => parts.receiver = Some(ty),
+            Role::ExtensionReceiver => {
+                return Err(UnreflectableTypeParameters(
+                    "a declaration has more than one extension receiver".into(),
+                ))
+            }
             Role::Value => parts.values.push(ty),
             other => {
                 return Err(UnreflectableTypeParameters(format!(
@@ -168,15 +194,15 @@ fn split_parameters(
     Ok(parts)
 }
 
-fn placement(
+/// Companion block placement and captured outer type parameters still have no owner text.
+fn has_reflected_container(
     placement: crate::ir::IrStaticPlacement,
-) -> Result<Placement<'static>, UnreflectableTypeParameters> {
-    match placement {
-        crate::ir::IrStaticPlacement::Package => Ok(Placement::Ordinary),
-        crate::ir::IrStaticPlacement::CompanionBlock { .. } => Err(UnreflectableTypeParameters(
-            "a companion block member, whose owner text Kotlin/Native writes differently".into(),
-        )),
-    }
+    owner_parameters: &[IrCallableTypeParameter],
+) -> bool {
+    matches!(placement, crate::ir::IrStaticPlacement::Package)
+        && !owner_parameters
+            .iter()
+            .any(|parameter| parameter.captured_from_enclosing)
 }
 
 fn type_parameter_shapes(
@@ -206,17 +232,7 @@ impl<'a> Owner<'a> {
         package: TypeName,
         owner: Option<TypeName>,
         owner_parameters: &'a [IrCallableTypeParameter],
-    ) -> Result<Self, UnreflectableTypeParameters> {
-        if owner_parameters
-            .iter()
-            .any(|parameter| parameter.captured_from_enclosing)
-        {
-            return Err(UnreflectableTypeParameters(
-                "a member of an inner class of a generic class, whose enclosing parameters have \
-                 their own owner"
-                    .into(),
-            ));
-        }
+    ) -> Self {
         let (classes, name) = match owner {
             None => (Vec::new(), String::new()),
             Some(owner) => (kotlin_class_path(owner), kotlin_qualified_name(owner)),
@@ -226,12 +242,12 @@ impl<'a> Owner<'a> {
             .map(|segment| segment.segment_ref().to_owned())
             .collect::<Vec<_>>();
         package.reverse();
-        Ok(Self {
+        Self {
             package,
             classes,
             name,
             class_parameters: owner_parameters,
-        })
+        }
     }
 
     /// The classes around the declaration for the mangler: the innermost declares the parameters.
@@ -270,5 +286,57 @@ fn reflected(
             .into_iter()
             .chain(containers(owner, owner_container))
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::IrParameterRole;
+
+    #[test]
+    fn reflected_callable_requires_one_role_per_parameter() {
+        for (types, roles, message) in [
+            (
+                vec![Ty::Int],
+                vec![],
+                "a declaration's parameter type count (1) differs from its role count (0)",
+            ),
+            (
+                vec![],
+                vec![IrParameterRole::Value],
+                "a declaration's parameter type count (0) differs from its role count (1)",
+            ),
+        ] {
+            assert_eq!(
+                split_parameters(types.into_iter(), roles.into_iter()).err(),
+                Some(UnreflectableTypeParameters(message.to_owned()))
+            );
+        }
+    }
+
+    #[test]
+    fn reflected_callable_distinguishes_unavailable_containers() {
+        use crate::ir::IrStaticPlacement;
+
+        let captured = IrCallableTypeParameter {
+            name: "T".into(),
+            semantic_name: "fixture/Outer#T".into(),
+            bounds: Box::default(),
+            variance: crate::types::TypeVariance::Invariant,
+            reified: false,
+            captured_from_enclosing: true,
+        };
+        assert!(has_reflected_container(IrStaticPlacement::Package, &[]));
+        assert!(!has_reflected_container(
+            IrStaticPlacement::Package,
+            &[captured]
+        ));
+        assert!(!has_reflected_container(
+            IrStaticPlacement::CompanionBlock {
+                declaring_class: crate::types::type_name("fixture/Owner"),
+            },
+            &[]
+        ));
     }
 }

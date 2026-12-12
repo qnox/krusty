@@ -58,13 +58,17 @@ impl IrFile {
         for callable in self.referenced_module_callables.values() {
             if declares(&callable.type_parameters, &callable.owner_type_parameters) {
                 let scope = module_callable_type_parameters(callable)?;
-                return Ok(scope.container(identity.as_str()).map(str::to_owned));
+                return Ok(
+                    scope.and_then(|scope| scope.container(identity.as_str()).map(str::to_owned))
+                );
             }
         }
         for property in self.referenced_module_properties.values() {
             if declares(&property.type_parameters, &property.owner_type_parameters) {
                 let scope = module_property_type_parameters(property)?;
-                return Ok(scope.container(identity.as_str()).map(str::to_owned));
+                return Ok(
+                    scope.and_then(|scope| scope.container(identity.as_str()).map(str::to_owned))
+                );
             }
         }
         Ok(None)
