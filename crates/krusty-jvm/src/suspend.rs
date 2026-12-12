@@ -214,6 +214,12 @@ pub(crate) fn lower_suspend(
         "lower_suspend facade={facade} suspend_funs={fids:?}"
     );
     for fid in fids {
+        // A foreign inline template belongs to another file in this module: common lowering
+        // retained its IR only to expand inline calls in this file, and its declaring file owns
+        // its JVM method, state machine, and continuation class.
+        if ir.foreign_inline_templates.contains(&fid) {
+            continue;
+        }
         let body = ir.functions[fid as usize].body;
         // A pure TAIL-CALL forward (`suspend fun f(…) = g(…)` where `g` is the sole suspension) needs NO
         // state machine — kotlinc forwards `$completion` to the callee and returns its result. Detect it on

@@ -1632,6 +1632,7 @@ regressions/localObjectExtensionReceiver.kt
 regressions/loneCarriageReturnLineBreaks.kt
 regressions/memberExtensionContextPropertyAcrossModules.kt
 regressions/memberLocalFunctions.kt
+regressions/multifileSuspendInlineSameNameDefault.kt
 regressions/multimodule/dependencyArrayView.kt
 regressions/multimodule/dependencyContextLambdaArguments.kt
 regressions/multimodule/dependencyInheritedAbstractMembers.kt

@@ -2536,6 +2536,107 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lower_suspend_skips_foreign_inline_templates_and_keeps_local_continuation() {
+        let mut ir = krusty::ir::IrFile::default();
+        fn add_top_level(ir: &mut krusty::ir::IrFile, name: &str, body: Option<u32>) -> u32 {
+            let fid = ir.functions.len() as u32;
+            ir.functions.push(krusty::ir::IrFunction {
+                name: name.into(),
+                params: Vec::new(),
+                ret: Ty::Int,
+                body,
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: Vec::new(),
+            });
+            fid
+        }
+        fn add_suspend_call(ir: &mut krusty::ir::IrFile) -> u32 {
+            let call = ir.add_expr(krusty::ir::IrExpr::Call {
+                callee: Box::new(krusty::ir::Callee::Static {
+                    owner: krusty::types::type_name("demo/DepKt"),
+                    name: "step".into(),
+                    descriptor: "(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;".into(),
+                    inline: krusty::libraries::InlineKind::None,
+                }),
+                dispatch_receiver: None,
+                args: Vec::new(),
+            });
+            ir.suspend_calls.insert(call, Ty::Int);
+            call
+        }
+
+        let foreign_c1 = add_suspend_call(&mut ir);
+        let foreign_c2 = add_suspend_call(&mut ir);
+        let foreign_ret = ir.add_expr(krusty::ir::IrExpr::Return(Some(foreign_c2)));
+        let foreign_body = ir.add_expr(krusty::ir::IrExpr::Block {
+            stmts: vec![foreign_c1, foreign_ret],
+            value: None,
+        });
+        let foreign = add_top_level(&mut ir, "prepareGet", Some(foreign_body));
+        ir.facts_mut(foreign).source_name = Some("prepareGet".into());
+        ir.function_position_mut(foreign).decl_line = Some(5);
+        ir.inline_fns.insert(foreign);
+        ir.inline_only_fns.insert(foreign);
+        ir.foreign_inline_templates.insert(foreign);
+        ir.suspend_funs.push(foreign);
+
+        let local_c1 = add_suspend_call(&mut ir);
+        let local_c2 = add_suspend_call(&mut ir);
+        let local_ret = ir.add_expr(krusty::ir::IrExpr::Return(Some(local_c2)));
+        let local_body = ir.add_expr(krusty::ir::IrExpr::Block {
+            stmts: vec![local_c1, local_ret],
+            value: None,
+        });
+        let local = add_top_level(&mut ir, "prepareGet", Some(local_body));
+        ir.facts_mut(local).source_name = Some("prepareGet".into());
+        ir.facts_mut(local).source_order = Some(0);
+        ir.facts_mut(local).continuation_ordinal = Some(1);
+        ir.function_position_mut(local).decl_line = Some(10);
+        ir.inline_fns.insert(local);
+        ir.suspend_funs.push(local);
+
+        let mut continuation_metadata = crate::suspend::ContinuationMetadataMap::default();
+        let mut default_call_operands =
+            crate::default_call_operands::DefaultCallOperands::default();
+        let mut emit_time_machines = crate::suspend::EmitTimeMachines::default();
+        let mut suspended_result_returns = crate::suspend::SuspendedResultReturns::default();
+        let mut intrinsic_probe_continuations =
+            crate::suspend::IntrinsicProbeContinuations::default();
+        let mut specialized_lambda_classes = crate::suspend::SpecializedLambdaClasses::default();
+
+        assert!(crate::suspend::lower_suspend(
+            &mut ir,
+            "demo/ConsumerKt",
+            crate::suspend::SuspendLoweringFacts {
+                continuation_metadata: &mut continuation_metadata,
+                default_call_operands: &mut default_call_operands,
+                emit_time_machines: &mut emit_time_machines,
+                suspended_result_returns: &mut suspended_result_returns,
+                intrinsic_probe_continuations: &mut intrinsic_probe_continuations,
+                specialized_lambda_classes: &mut specialized_lambda_classes,
+            },
+            true,
+        ));
+
+        let class_names: Vec<String> = ir.classes.iter().map(|c| c.fq_name().to_owned()).collect();
+        assert_eq!(class_names, vec!["demo/ConsumerKt$prepareGet$1"]);
+        assert!(
+            !ir.suspend_declared_sigs.contains_key(&foreign),
+            "foreign template should not adopt a CPS signature"
+        );
+        assert!(
+            ir.functions[foreign as usize].params.is_empty(),
+            "foreign template parameters must stay untouched"
+        );
+        assert!(
+            !ir.declaration_paths
+                .contains_key(&krusty::types::type_name("demo/ConsumerKt$prepareGet$2")),
+            "foreign template must not publish a duplicate continuation declaration path"
+        );
+    }
+
     /// The repository checkout: these audits read the frontend's sources as well as this crate's.
     fn workspace_root() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
