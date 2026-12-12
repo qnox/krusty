@@ -1,7 +1,6 @@
 //! Memoized `(namespace, name)` lookups over the signed inventory.
 
 use crate::fx_hash::HashMap;
-use std::cell::RefCell;
 
 use super::builtin_realizations;
 use super::classifier_records::{associated_callables, classifier_record};
@@ -17,6 +16,7 @@ use crate::libraries::{
 };
 use crate::symbol_source::SymbolNamespace;
 use crate::types::TypeName;
+use crate::worker_cells::SharedCell;
 
 /// The records of one namespace, by declaration name.
 type NamespaceRecords = HashMap<Box<str>, std::sync::Arc<ResolvedSymbols>>;
@@ -25,8 +25,8 @@ type NamespaceRecords = HashMap<Box<str>, std::sync::Arc<ResolvedSymbols>>;
 /// returns the same candidates carrying the same identities.
 #[derive(Default)]
 pub(super) struct SymbolLookups {
-    records: RefCell<HashMap<SymbolNamespace, NamespaceRecords>>,
-    dependency_callables: RefCell<HashMap<KlibDependencyCallable, DependencyCallable>>,
+    records: SharedCell<HashMap<SymbolNamespace, NamespaceRecords>>,
+    dependency_callables: SharedCell<HashMap<KlibDependencyCallable, DependencyCallable>>,
 }
 
 /// The identity and realization a linked dependency declaration resolves to, if it resolves.

@@ -10,12 +10,12 @@ use std::any::{Any, TypeId};
 
 #[derive(Default)]
 pub struct PluginFileFacts {
-    by_type: HashMap<TypeId, Box<dyn Any>>,
+    by_type: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
 }
 
 impl PluginFileFacts {
     /// Record `facts`, replacing any earlier value of the same type.
-    pub fn record<T: Any>(&mut self, facts: T) {
+    pub fn record<T: Any + Send + Sync>(&mut self, facts: T) {
         self.by_type.insert(TypeId::of::<T>(), Box::new(facts));
     }
 
@@ -36,6 +36,13 @@ impl PluginFileFacts {
             .map(|facts| *facts)
     }
 }
+
+// A lowered file is handed from the thread that checked it to the one that emits it, with
+// whatever its plugins recorded here.
+const _: fn() = || {
+    fn shared_between_threads<T: Send + Sync>() {}
+    shared_between_threads::<super::IrFile>();
+};
 
 #[cfg(test)]
 mod tests {

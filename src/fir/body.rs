@@ -103,6 +103,8 @@ pub struct FirSamConversion {
     pub source_suspend: bool,
     /// The selected declaration requires the object-method dispatch path, not an ordinary slot.
     pub requires_object_dispatch: bool,
+    /// The converted type applies an intersection type as an argument.
+    pub intersection_argument: bool,
     /// The distinct own results of the declarations the selected method overrides, unspecialized.
     pub overridden_results: Box<[ResolvedTy]>,
     pub dispatch_methods: Box<[FirSamMethodFrame]>,
@@ -271,6 +273,8 @@ pub enum FirIntrinsic {
     },
     PrimitiveCompare {
         operand: ResolvedTy,
+        /// A comparison of operands whose source types select the direct primitive operator.
+        direct_relational: bool,
     },
     CoroutineContext,
     /// The selected stdlib coroutine primitive. Its function block is checked as an ordinary
@@ -790,7 +794,12 @@ pub enum FirCallableReferenceBinding {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FirCallableReferenceTarget {
-    Module(CallableId),
+    Module {
+        callable: CallableId,
+        /// The selected vararg array when its element is specialized by a bound receiver's
+        /// classifier's applied type arguments.
+        bound_member_vararg: Option<ResolvedTy>,
+    },
     /// Reference to an exact compiler-supplied Kotlin array-factory declaration. The provider tag
     /// proves the declaration identity; these checked semantic types are the complete construction
     /// plan, so common lowering never reopens lookup or asks a backend for a nonexistent method.
@@ -857,14 +866,17 @@ pub enum FirCallableReferenceTarget {
 
 impl From<CallableId> for FirCallableReferenceTarget {
     fn from(target: CallableId) -> Self {
-        Self::Module(target)
+        Self::Module {
+            callable: target,
+            bound_member_vararg: None,
+        }
     }
 }
 
 impl FirCallableReferenceTarget {
     pub const fn module(&self) -> Option<CallableId> {
         match self {
-            Self::Module(target) => Some(*target),
+            Self::Module { callable, .. } => Some(*callable),
             Self::ArrayFactory { .. }
             | Self::Constructor { .. }
             | Self::External { .. }
@@ -874,7 +886,7 @@ impl FirCallableReferenceTarget {
 
     fn storage_payload_bytes(&self) -> usize {
         match self {
-            Self::Module(_) => 0,
+            Self::Module { .. } => 0,
             Self::ArrayFactory { parameters, .. } => {
                 (2 + parameters.len()) * std::mem::size_of::<ResolvedTy>()
             }
@@ -1572,6 +1584,7 @@ pub enum FirStatementKind {
         declaration: BodyLocalCallableDeclarationId,
         callable: LocalCallableId,
         suspend: bool,
+        operator: bool,
         /// The source declared this local function `tailrec`. Carried like `suspend` because it is
         /// a fact about the DECLARATION that lowering needs and cannot recover from the body: a
         /// self-call in a tail position looks the same whether or not the author asked for the

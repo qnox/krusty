@@ -196,6 +196,20 @@ impl ProductionSignatureSemantics<'_> {
             type_arguments,
             trailing_lambda,
         } = call;
+        // Argument mapping is candidate-owned: a sibling whose own parameters cannot consume the
+        // written arguments (a required parameter the call omits) must not join the family, or an
+        // omitted slot makes it look as applicable as the overload that defaults it.
+        let callables = {
+            let names = Self::probe_argument_names(arguments);
+            let (mut functions, properties) = callables.into_parts();
+            functions.overloads = Self::structurally_applicable_call_candidates(
+                std::mem::take(&mut functions.overloads),
+                &names,
+                arguments.len(),
+                trailing_lambda,
+            );
+            crate::libraries::Callables::from_parts(functions, properties)
+        };
         let (parameters, slots) = if let Some((kinds, slots)) =
             Self::probe_call_arguments(callables.functions(), arguments, trailing_lambda)
         {
@@ -275,18 +289,7 @@ impl ProductionSignatureSemantics<'_> {
         }) {
             return None;
         }
-        let names = arguments
-            .iter()
-            .map(|argument| match argument {
-                crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                    argument.name.map(str::to_owned)
-                }
-                crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
-                | crate::fir::SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
-                    name.map(str::to_owned)
-                }
-            })
-            .collect::<Vec<_>>();
+        let names = Self::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };

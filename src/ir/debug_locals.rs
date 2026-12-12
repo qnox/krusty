@@ -181,6 +181,12 @@ pub enum IrInlineLocalRole {
     /// The receiver the inline callable extends, when the call omitted an argument and so runs
     /// the callable's default-argument body rather than its own.
     DefaultBodyExtensionReceiver,
+    /// The containing class's `this`, when the call omitted an argument and so runs the default-
+    /// argument body of a member, which takes it as a value parameter of its own.
+    DefaultBodyDispatchReceiver,
+    /// The receiver a member inline callable extends, when the call omitted an argument: the
+    /// member's default-argument body takes it as a plain value parameter.
+    DefaultBodyMemberExtensionReceiver,
 }
 
 /// Stable source identity and lexical naming context for one lowered lambda implementation. A

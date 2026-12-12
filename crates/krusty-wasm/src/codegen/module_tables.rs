@@ -22,6 +22,7 @@
 use krusty::fx_hash::HashMap;
 
 use krusty::backend::class_tables::module_slots::{ModuleSlotPlan, PlannedSignature};
+use krusty::backend::class_tables::ANY_SLOTS;
 use krusty::types::TypeName;
 
 use super::super::encode::{FieldType, Module, SubType};
@@ -224,6 +225,9 @@ impl ModuleTables {
             {
                 PlannedSignature::Untyped => continue,
                 PlannedSignature::Any(member) => objects.any_slot_types[member.slot() as usize],
+                PlannedSignature::ThrowableMember(member) => {
+                    objects.throwable_slot_types[(member.slot() - ANY_SLOTS) as usize]
+                }
                 PlannedSignature::Member { parameters, result } => {
                     let mut params = vec![REFERENCE];
                     for &parameter in parameters {
@@ -265,6 +269,9 @@ impl ModuleTables {
                 PlannedSignature::Any(member) => {
                     Some(objects.any_slot_types[member.slot() as usize])
                 }
+                PlannedSignature::ThrowableMember(member) => {
+                    Some(objects.throwable_slot_types[(member.slot() - ANY_SLOTS) as usize])
+                }
                 PlannedSignature::Untyped => None,
                 PlannedSignature::Member { parameters, result } => {
                     let mut params = vec![REFERENCE];
@@ -295,11 +302,16 @@ impl ModuleTables {
                     objects.itable,
                     objects.type_infos.ty,
                 ),
-                supertype: Some(
-                    parent
-                        .as_ref()
-                        .map_or(objects.any_table, |parent| parent.table_type),
-                ),
+                supertype: Some(parent.as_ref().map_or_else(
+                    || {
+                        if planned.extends_runtime_exception() {
+                            objects.exception_table
+                        } else {
+                            objects.any_table
+                        }
+                    },
+                    |parent| parent.table_type,
+                )),
                 open: true,
             })
         };

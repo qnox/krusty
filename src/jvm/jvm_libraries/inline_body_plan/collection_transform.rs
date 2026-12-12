@@ -369,6 +369,7 @@ fn recognize<'a>(
         prepare,
         has_next: traversal_has_next,
         next: traversal_next,
+        ..
     } = &traversal
     else {
         return None;

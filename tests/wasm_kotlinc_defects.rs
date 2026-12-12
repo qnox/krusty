@@ -129,12 +129,6 @@ const DEFECTS: &[WasmDefect] = &[
         targets: BOTH,
     },
     WasmDefect {
-        stem: "wasmFunInterfaceContextConversionEquality",
-        source: include_str!("kotlinc_defects/funInterfaceContextConversionEquality.kt"),
-        observed: Observed::Answer("equal=true different=true"),
-        targets: BOTH,
-    },
-    WasmDefect {
         stem: "wasmAtomicArraySize",
         source: include_str!("kotlinc_defects/wasmAtomicArraySize.kt"),
         observed: Observed::Answer("3 4 2 6 4"),
@@ -178,6 +172,34 @@ fn suspend_conversion_of_a_null_type_parameter_function_follows_the_release() {
     let defect = WasmDefect {
         stem: "wasmNullReceiverThroughAdapter",
         source: include_str!("kotlinc_defects/nullReceiverThroughAdapter.kt"),
+        observed,
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
+/// A callable reference converted in place to a fun interface compares its bound contexts from Kotlin 2.5.
+#[test]
+fn fused_fun_interface_conversion_equality_follows_the_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (
+            KotlinVersion::V2_4_21,
+            Observed::Answer("equal=true different=true"),
+        ),
+        (
+            KotlinVersion::V2_5_0,
+            Observed::Answer("equal=true different=false"),
+        ),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded Wasm fun-interface equality outcome");
+    let defect = WasmDefect {
+        stem: "wasmFunInterfaceContextConversionEquality",
+        source: include_str!("kotlinc_defects/funInterfaceContextConversionEquality.kt"),
         observed,
         targets: BOTH,
     };

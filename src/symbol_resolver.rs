@@ -56,7 +56,9 @@ pub use property_references::ResolvedPropertyRef;
 use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
 };
+mod argument_parameter_mapping;
 mod qualified_classifiers;
+pub(crate) use argument_parameter_mapping::{argument_constraints, value_parameter_of_argument};
 mod raw_member_view;
 pub(crate) use qualified_classifiers::{ClassifierMiss, CompletedClassifierPath};
 mod receiver_mro;
@@ -74,7 +76,7 @@ pub(crate) use selected_call_instantiation::{
 };
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;
-pub(crate) use separately_mapped_selection::{CandidateCall, FamilyArguments};
+pub(crate) use separately_mapped_selection::{CandidateCall, FamilyArguments, MappedDeclaration};
 pub(crate) use top_level_selection::TopLevelSelection;
 mod source_view;
 mod statically_known_subtype;
@@ -84,7 +86,7 @@ use argument_compatibility::arg_fits;
 use argument_compatibility::{arg_fits_platform, arg_fits_source, untyped_lambda_pertinent};
 pub(crate) use argument_compatibility::{
     function_input_types, lambda_input_types, resolution_subtype, sam_arg_matches,
-    sam_parameters_admit, sam_return_matches,
+    sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
@@ -105,10 +107,10 @@ pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
     applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
     classifier_companion_instance, classifier_value_receiver, direct_supertypes,
-    inherited_classifier_shape, member_scope_receiver, supports_member_lookup,
-    ClassifierCompanionInstance, SupertypeProjectionCache,
+    inherited_classifier_shape, member_scope_receiver, projected_supertypes,
+    supports_member_lookup, ClassifierCompanionInstance,
 };
-use hierarchy_projection::{projected_supertypes, receiver_hierarchy, supertype_with_classifier};
+use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
 pub(crate) use member_hierarchy::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
@@ -117,9 +119,9 @@ pub(crate) use member_hierarchy::{
     extension_overrides_receiver_parameter, function_declaration_identity,
     function_input_shapes_match, function_override_input_slots_match, function_result_refines,
     imported_object_member_symbols, inherited_nested_classifier_name, inherited_override_inputs,
-    inherits_nested_classifiers_through, lexical_enclosing_classifier_names,
-    member_declarations_in_hierarchy, member_is_inheritable, members_in_hierarchy,
-    nested_classifier_supertypes, normalize_inherited_member_functions,
+    inherited_override_result, inherits_nested_classifiers_through,
+    lexical_enclosing_classifier_names, member_declarations_in_hierarchy, member_is_inheritable,
+    members_in_hierarchy, nested_classifier_supertypes, normalize_inherited_member_functions,
     override_input_shapes_match, override_parameter_types_match, property_declaration_identity,
     specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
     InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
@@ -534,7 +536,7 @@ fn best_callable_member_overload<'a>(
             if param.non_null().fun_arity().is_some() {
                 arg_fits_source(lib, src, param, &arg.ty())
             } else {
-                sam_arg_matches(lib, src, *param, arg.ty())
+                sam_arg_matches(src, *param, arg)
             }
         } else {
             arg_fits_source(lib, src, param, &arg.ty())
@@ -2743,7 +2745,7 @@ mod tests {
     };
     use crate::symbol_source::SymbolSource;
     use crate::types::type_name;
-
+    mod ground_subtype_memo;
     mod sam_signatures;
 
     struct EmptySource;
@@ -3055,12 +3057,18 @@ mod tests {
         let expected = Ty::obj_args("kotlin/collections/List", &[formal]);
 
         assert_eq!(
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")])
-                .bindings
-                .get("T"),
+            infer_generic_symbolic_return_constraints(
+                &crate::libraries::EmptySymbolSource,
+                declared,
+                expected,
+                &[TyParamName::new("T")],
+            )
+            .bindings
+            .get("T"),
             Some(&formal)
         );
         assert!(infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
             Ty::obj_args("kotlin/collections/Set", &[formal]),
             expected,
             &[TyParamName::new("T")],
@@ -3076,9 +3084,14 @@ mod tests {
         let expected = Ty::obj_args("kotlin/collections/List", &[Ty::nullable(formal)]);
 
         assert_eq!(
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")])
-                .bindings
-                .get("T"),
+            infer_generic_symbolic_return_constraints(
+                &crate::libraries::EmptySymbolSource,
+                declared,
+                expected,
+                &[TyParamName::new("T")],
+            )
+            .bindings
+            .get("T"),
             Some(&Ty::nullable(formal))
         );
     }
@@ -3090,8 +3103,12 @@ mod tests {
         let declared = Ty::obj_args("fixtures/Duo", &[callee, callee, callee]);
         let expected = Ty::obj_args("fixtures/Duo", &[caller, Ty::nullable(caller), caller]);
 
-        let constraints =
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")]);
+        let constraints = infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
+            declared,
+            expected,
+            &[TyParamName::new("T")],
+        );
         assert!(constraints.bindings.is_empty());
         assert!(constraints.constrained_formals.contains("T"));
         assert!(constraints.conflicting_formals.contains("T"));
@@ -3119,8 +3136,12 @@ mod tests {
             ],
         );
 
-        let constraints =
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")]);
+        let constraints = infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
+            declared,
+            expected,
+            &[TyParamName::new("T")],
+        );
 
         assert!(constraints.conflicting_formals.is_empty());
         assert!(constraints.bindings.is_empty());
@@ -3132,6 +3153,7 @@ mod tests {
         let callee = Ty::ty_param("T", Ty::obj("kotlin/Any"));
         let caller = Ty::ty_param("U", Ty::obj("kotlin/Any"));
         let constraints = infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
             Ty::obj_args("fixtures/Duo", &[callee, callee]),
             Ty::obj_args("fixtures/Duo", &[caller, Ty::String]),
             &[TyParamName::new("T")],
@@ -3718,7 +3740,7 @@ mod tests {
     pub(super) struct CountingSource {
         pub(super) inner: FakeSource,
         pub(super) counted_name: &'static str,
-        pub(super) queries: std::cell::Cell<usize>,
+        pub(super) queries: std::sync::Mutex<usize>,
     }
 
     impl SymbolSource for CountingSource {
@@ -3733,7 +3755,7 @@ mod tests {
                 || (namespace == SymbolNamespace::Package(TypeName::ROOT)
                     && name == self.counted_name);
             if matches {
-                self.queries.set(self.queries.get() + 1);
+                *self.queries.lock().unwrap() += 1;
             }
             self.inner.symbols(namespace, name)
         }
@@ -3758,7 +3780,7 @@ mod tests {
                 info: extension_nullable_string_info(),
             },
             counted_name: "maybeSuffix",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
         let scope = [crate::types::type_name("")];
 
@@ -3767,7 +3789,7 @@ mod tests {
             .and_then(Symbol::extension_call);
 
         assert!(call.is_some());
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
 
     #[test]
@@ -3779,7 +3801,7 @@ mod tests {
                 info: member_nullable_string_info(),
             },
             counted_name: "demo/Box",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
 
         let functions = members_in_hierarchy(&source, Ty::obj("demo/Box"), "maybe")
@@ -3787,7 +3809,7 @@ mod tests {
             .0;
 
         assert_eq!(functions.overloads.len(), 1);
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
     #[test]
     fn mapped_mutable_list_inherits_the_mutable_iterator_declaration() {
@@ -3822,7 +3844,7 @@ mod tests {
                 info: member_nullable_string_info(),
             },
             counted_name: "demo/Box",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
 
         let call = SymbolResolver::new(&source)
@@ -3830,7 +3852,7 @@ mod tests {
             .and_then(Symbol::call);
 
         assert!(call.is_some());
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
 
     #[test]

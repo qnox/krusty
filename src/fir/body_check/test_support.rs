@@ -161,7 +161,7 @@ pub(super) fn prepare_fir_source(
             current = owner;
         }
     }
-    let mut pass_two_symbols = std::mem::take(&mut analysis.symbols)
+    let pass_two_symbols = std::mem::take(&mut analysis.symbols)
         .into_pass_two_symbols(crate::compilation_target::CompilationTarget::Jvm);
     let cache = crate::fir::StreamedModuleProjectionCache::default();
     let info = crate::resolve::check_selected_declarations_in_pass_two(
@@ -175,7 +175,7 @@ pub(super) fn prepare_fir_source(
             stable_bodies: &selected_stable_bodies,
         },
         &active,
-        &mut pass_two_symbols,
+        &pass_two_symbols,
         &index,
         &cache,
         &mut diagnostics,
@@ -323,7 +323,7 @@ pub(super) fn try_checked_function_body_rewriting(
     )
 }
 
-fn try_checked_source_set_function_body_rewriting(
+pub(super) fn try_checked_source_set_function_body_rewriting(
     inputs: &[SourceInput<'_>],
     source_index: usize,
     function_name: &str,
