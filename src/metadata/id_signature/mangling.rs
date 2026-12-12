@@ -74,6 +74,7 @@ pub enum TypeView<'a, T: SignatureType> {
         id: T::ParameterId,
         nullable: bool,
     },
+    Dynamic,
     In(&'a T),
     Out(&'a T),
     Star,
@@ -500,6 +501,7 @@ fn ty<T: SignatureType>(
                 out.push('?');
             }
         }
+        TypeView::Dynamic => out.push_str("<dynamic>"),
         TypeView::In(inner) => {
             out.push_str("in|");
             ty(inner, scopes, out)?;
