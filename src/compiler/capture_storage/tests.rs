@@ -684,3 +684,120 @@ fn whole_later_member_and_inner_class_reads_keep_their_storage() {
     assert_eq!(inners[0].fields.len(), 1);
     assert_eq!(inners[0].ctor_args[0].field_index, Some(0));
 }
+
+#[test]
+fn anonymous_object_and_local_subclass_retire_unread_capture_storage_while_inner_keeps_this0() {
+    let anon = completed_source(
+        "interface T { fun result(): String }\n\
+         class A(val x: String) {\n\
+             fun getx() = x\n\
+             fun foo() = object : T {\n\
+                 val bar = getx()\n\
+                 override fun result() = bar\n\
+             }\n\
+         }\n",
+    );
+    let obj = anon
+        .classes
+        .iter()
+        .find(|c| c.is_anonymous_object)
+        .expect("anonymous object");
+    assert_eq!(
+        obj.fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["bar"]
+    );
+    assert_eq!(obj.constructor_prefix_count, 1);
+    assert!(!obj.ctor_args[0].is_field);
+    assert_eq!(obj.ctor_args[0].field_index, None);
+
+    let local_val_and_var = completed_source(
+        "open class Base(val s: String)\n\
+         class Outer {\n\
+             inner class Inner\n\
+             fun foo(): String {\n\
+                 val z = \"O\"\n\
+                 var w = \"K\"\n\
+                 class SubVal : Base(z)\n\
+                 class SubVar : Base(w)\n\
+                 val inner = Inner()\n\
+                 return SubVal().s + SubVar().s + inner.toString()\n\
+             }\n\
+         }\n",
+    );
+    fn local_named<'a>(ir: &'a IrFile, name: &str) -> &'a crate::ir::IrClass {
+        ir.classes
+            .iter()
+            .enumerate()
+            .find(|(id, _)| {
+                ir.local_class_name_provenance
+                    .get(&(*id as ClassId))
+                    .and_then(|p| p.segments.last())
+                    .map(String::as_str)
+                    == Some(name)
+            })
+            .map(|(_, c)| c)
+            .unwrap_or_else(|| panic!("missing local class {name}"))
+    }
+    let sub_val = local_named(&local_val_and_var, "SubVal");
+    assert!(sub_val.fields.is_empty());
+    assert_eq!(sub_val.ctor_param_count, 0);
+    assert_eq!(sub_val.constructor_prefix_count, 1);
+    assert!(!sub_val.ctor_args[0].is_field);
+    let sub_var = local_named(&local_val_and_var, "SubVar");
+    assert_eq!(sub_var.fields.len(), 1);
+    assert_eq!(sub_var.ctor_args[0].field_index, Some(0));
+    let inner = local_val_and_var
+        .classes
+        .iter()
+        .find(|c| c.is_inner_class)
+        .expect("Inner");
+    assert_eq!(inner.fields.len(), 1);
+    assert_eq!(inner.ctor_args[0].field_index, Some(0));
+
+    let nested_anon = completed_source(
+        "interface T { fun result(): String }\n\
+         class A(val x: String) {\n\
+             fun getx() = x\n\
+             fun foo() = object : T {\n\
+                 val bar = object : T {\n\
+                     val y = getx()\n\
+                     override fun result() = y\n\
+                 }\n\
+                 override fun result() = bar.result()\n\
+             }\n\
+         }\n",
+    );
+    let nested_objs = nested_anon
+        .classes
+        .iter()
+        .filter(|c| c.is_anonymous_object)
+        .collect::<Vec<_>>();
+    assert_eq!(nested_objs.len(), 2);
+    for obj in nested_objs {
+        assert!(
+            !obj.fields.iter().any(|f| f.name == "this$0"),
+            "{} unexpectedly kept this$0: {:?}",
+            obj.fq_name(),
+            obj.fields.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
+    }
+
+    let write_in_init = completed_source(
+        "class Outer {\n\
+             fun foo(): String {\n\
+                 var w = \"NO\"\n\
+                 class WriteInit {\n\
+                     init { w = \"OK\" }\n\
+                 }\n\
+                 WriteInit()\n\
+                 return w\n\
+             }\n\
+         }\n",
+    );
+    let write_init_cls = local_named(&write_in_init, "WriteInit");
+    assert_eq!(write_init_cls.fields.len(), 1);
+    assert_eq!(write_init_cls.ctor_args[0].field_index, Some(0));
+}
