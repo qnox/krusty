@@ -144,9 +144,15 @@ impl JsFunctions {
     pub(super) fn loader_globals(&self, table: &str) -> String {
         let mut declarations = String::new();
         for (index, function) in self.functions.iter().enumerate() {
-            if let Some(binding) = function.source.global_name() {
-                declarations.push_str(&format!("  '{index}': () => {binding},\n"));
-            }
+            let operation = match &function.source {
+                JsSource::Inline(_) => continue,
+                JsSource::GlobalBinding(binding) => format!("() => {binding}"),
+                JsSource::GlobalCall(binding) => {
+                    let arguments = if binding == "args" { "$args" } else { "args" };
+                    format!("(...{arguments}) => {binding}(...{arguments})")
+                }
+            };
+            declarations.push_str(&format!("  '{index}': {operation},\n"));
         }
         if declarations.is_empty() {
             return declarations;
@@ -241,9 +247,7 @@ impl JsFunctions {
             let call = match &function.source {
                 JsSource::Inline(code) => format!("({code})({})", arguments.join(", ")),
                 JsSource::GlobalBinding(_) => format!("{table}['{name}']()"),
-                JsSource::GlobalCall(_) => {
-                    format!("({table}['{name}']())({})", arguments.join(", "))
-                }
+                JsSource::GlobalCall(_) => format!("{table}['{name}']({})", arguments.join(", ")),
             };
             let result = match function.result {
                 JsResult::Direct => call,
@@ -405,17 +409,24 @@ mod tests {
     #[test]
     fn a_global_call_reuses_the_wrapped_callback_and_converts_other_arguments() {
         let functions = JsFunctions {
-            functions: vec![JsFunction {
-                source: JsSource::GlobalCall("exports".into()),
-                crossings: vec![Crossing::UnitCallback, Crossing::Boolean],
-                result: JsResult::Direct,
-            }],
+            functions: vec![
+                JsFunction {
+                    source: JsSource::GlobalCall("exports".into()),
+                    crossings: vec![Crossing::UnitCallback, Crossing::Boolean],
+                    result: JsResult::Direct,
+                },
+                JsFunction {
+                    source: JsSource::GlobalCall("args".into()),
+                    crossings: vec![],
+                    result: JsResult::Direct,
+                },
+            ],
             ..JsFunctions::default()
         };
         assert_eq!(functions.module_binding("exports"), "exports$");
         assert_eq!(
             functions.loader_globals("globals"),
-            "const globals = {\n  '0': () => exports,\n};\n"
+            "const globals = {\n  '0': (...args) => exports(...args),\n  '1': (...$args) => args(...$args),\n};\n"
         );
         assert_eq!(
             functions.loader_imports("exports", "globals"),
@@ -427,7 +438,8 @@ mod tests {
              kotlinCallbacks.set(value, callback);\n  }\n  \
              return callback;\n};\n\
              const js_code = {\n  \
-             '0': (p0, p1) => (globals['0']())(kotlinCallback(p0), Boolean(p1)),\n};\n"
+             '0': (p0, p1) => globals['0'](kotlinCallback(p0), Boolean(p1)),\n  \
+             '1': () => globals['1'](),\n};\n"
         );
     }
 }
