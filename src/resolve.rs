@@ -301,6 +301,7 @@ mod intersection_inference;
 mod intersection_receiver_selection;
 mod invoke_selection;
 mod lexical_value_invoke;
+mod numeric_class;
 mod rejected_candidate_report;
 mod unnarrowed_member_receiver;
 use lexical_value_invoke::{DeferredInvokePeers, DeferredLexicalInvoke, LexicalInvokeSite};
@@ -1393,6 +1394,10 @@ pub struct TypeInfo {
     /// argument target. The expression itself may still be an `Int` operator tree; checked FIR
     /// carries this boundary explicitly so lowering never repeats constant-expression inference.
     pub(crate) selected_numeric_conversions: HashMap<ExprId, Ty>,
+    /// Context-selected conversion between a `@kotlin.NumericClass` class and a builtin integer
+    /// type, with the expected type the expression converts to. Unlike a folded constant's
+    /// conversion it is a runtime operation, never evaluated at compile time.
+    pub(crate) selected_numeric_class_conversions: HashMap<ExprId, Ty>,
     /// Exact regular callable constituent selected for a function-value conversion (suspend and/or
     /// `Unit` result), with its target and whether a `null` value stays `null`. The nominal value
     /// may implement several callable supertypes, so checked FIR consumes this selection.
@@ -13743,7 +13748,10 @@ impl<'a> Checker<'a> {
                 .or_else(|| property.storage().map(|(ty, _)| ty))
         };
         let vt = match assignment_expected {
-            Some(expected) => self.expr_declared(scope, value, expected),
+            Some(expected) => {
+                let value_ty = self.expr_declared(scope, value, expected);
+                self.recorded_expression_type_for_expected(scope, value, value_ty, expected)
+            }
             None => self.expr(scope, value),
         };
         // One narrowing record for every assignment target below (local, backing field, member or
@@ -14044,6 +14052,8 @@ impl<'a> Checker<'a> {
                 self.report_shadowed_assignment(target.shadowing_kotlin_property, &name, s);
                 let expected = target.params.last().copied().unwrap_or(Ty::Error);
                 let actual = self.expr_expected(scope, value, expected);
+                let actual =
+                    self.recorded_expression_type_for_expected(scope, value, actual, expected);
                 self.expect_assignable(
                     expected,
                     actual,
@@ -14087,6 +14097,8 @@ impl<'a> Checker<'a> {
                     return;
                 };
                 let value_ty = self.expr_expected(scope, value, property.ty);
+                let value_ty =
+                    self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
                 self.expect_assignable(
                     property.ty,
                     value_ty,
@@ -14283,6 +14295,8 @@ impl<'a> Checker<'a> {
                 value,
                 Some(property.ty),
             );
+            let value_ty =
+                self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
             self.expect_assignable(
                 property.ty,
                 value_ty,
@@ -23134,6 +23148,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls: Default::default(),
         equality_operand_types: Default::default(),
         selected_numeric_conversions: HashMap::default(),
+        selected_numeric_class_conversions: HashMap::default(),
         deferred_constructor_failures: HashMap::default(),
         selected_function_value_conversions: HashMap::default(),
         narrowed_this_member: HashMap::default(),
@@ -24110,6 +24125,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
+        selected_numeric_class_conversions,
         selected_function_value_conversions,
         narrowed_this_member,
         resolved_calls,
@@ -24441,6 +24457,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
+        selected_numeric_class_conversions,
         selected_function_value_conversions,
         generated_class_names,
         narrowed_this_member,
@@ -25210,6 +25227,7 @@ struct Checker<'a> {
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
+    selected_numeric_class_conversions: HashMap<ExprId, Ty>,
     /// A qualified call's inapplicable nested-constructor rung, kept while its later rungs select.
     deferred_constructor_failures:
         HashMap<ExprId, constructor_rung_failure::DeferredConstructorFailure>,
@@ -37229,58 +37247,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The expression type used by assignability and overload checks. Callable references keep a
-    /// nominal reflection type (`KFunction`/`KProperty`) and an exact callable signature; only a
-    /// functional expectation consumes the latter. Every checking seam uses this one policy.
-    fn expression_type_for_expected(
-        &self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        nominal: Ty,
-        expected: Ty,
-    ) -> Ty {
-        let expected = self.declared_function_semantic_type(expected);
-        if let Expr::IntLit(value) = self.file.expr(expression) {
-            self.contextual_signed_integer_literal_type(*value, Some(expected))
-        } else if let Expr::UIntLit(value) = self.file.expr(expression) {
-            self.contextual_unsigned_integer_literal_type(*value, Some(expected))
-        } else if let Some(value) = self.integer_constant_provenance(expression) {
-            match value {
-                IntegerConstant::Signed(value) => {
-                    self.contextual_signed_integer_literal_type(i64::from(value), Some(expected))
-                }
-                IntegerConstant::Unsigned(value) => i64::try_from(value)
-                    .map_or(Ty::ULong, |value| {
-                        self.contextual_unsigned_integer_literal_type(value, Some(expected))
-                    }),
-                IntegerConstant::DivisionByZero | IntegerConstant::ExplicitCall => self
-                    .contextual_integer_literal_type(
-                        Some(expected),
-                        IntegerConstant::division_by_zero_type,
-                    ),
-            }
-        } else if expected.non_null().is_fun() {
-            self.expression_function_types(scope, expression, nominal)
-                .into_iter()
-                .find(|function| self.receiver_is_assignable(*function, expected))
-                .unwrap_or(nominal)
-        } else if !self.receiver_is_assignable(nominal, expected) {
-            if self.conditional_branches_admit_expected(expression, expected) {
-                expected
-            } else {
-                self.expr_access_path(expression)
-                    .map(|path| self.lookup_intersection_narrowing(scope, &path))
-                    .into_iter()
-                    .flatten()
-                    .find(|&constituent| self.receiver_is_assignable(constituent, expected))
-                    .unwrap_or(nominal)
-            }
-        } else {
-            self.intersection_constituent_for_expected(nominal, expected)
-                .unwrap_or(nominal)
-        }
-    }
-
     /// The constituent of a denotable intersection that is exactly the expected type. Delegation
     /// and other value boundaries record that constituent rather than the whole intersection.
     fn intersection_constituent_for_expected(&self, nominal: Ty, expected: Ty) -> Option<Ty> {
@@ -43455,6 +43421,9 @@ impl<'a> Checker<'a> {
                     false,
                     None,
                 );
+            } else if self.numeric_class_receiver_converts(rt, selected_receiver) {
+                self.selected_numeric_class_conversions
+                    .insert(receiver_expression, selected_receiver);
             } else {
                 self.expect_assignable(
                     selected_receiver,
