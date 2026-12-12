@@ -1833,3 +1833,20 @@ fn private_vararg_access_bridge_keeps_varargs_flag() {
         }
     }
 }
+
+#[test]
+fn private_interface_property_metadata_is_final() {
+    let source = "package test\n\n\
+         interface B {\n\
+             private val c: String\n\
+                 get() = \"FAIL\"\n\
+         }\n\n\
+         fun box(): String = \"OK\"\n";
+    for class in ["test/B", "test/PrivateInterfacePropertyKt"] {
+        match common::byte_diff_against_kotlinc("PrivateInterfaceProperty", source, class) {
+            None => panic!("PrivateInterfaceProperty/{class}: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("PrivateInterfaceProperty/{class}: {error}"),
+        }
+    }
+}
