@@ -448,15 +448,22 @@ fn a_chained_suspend_extension_reuses_its_unnamed_receiver_slot() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
-/// The same program with a reified result, the shape HTTP clients declare their `body<T>()` in.
-/// The portable box program keeps the result concrete: a reified suspend inline extension that a
-/// KLIB provides does not lower for wasm yet.
+/// The same program shape with a reified result and `String` return types, the shape HTTP
+/// clients declare their `body<T>()` in (`Client` compared whole-class against `kotlinc`).
 #[test]
 fn a_chained_reified_suspend_extension_reuses_its_unnamed_receiver_slot() {
-    let concrete = "suspend inline fun Reply.body(): Any? = unwrap()";
-    let reified = "suspend inline fun <reified T> Reply.body(): T = unwrap() as T";
-    assert!(CHAINED_RECEIVER_PROGRAM.contains(concrete));
-    let differences =
-        chained_receiver_differences(&CHAINED_RECEIVER_PROGRAM.replace(concrete, reified));
+    let reified_program = CHAINED_RECEIVER_PROGRAM
+        .replace(
+            "suspend inline fun Reply.body(): Any? = unwrap()",
+            "suspend inline fun <reified T> Reply.body(): T = unwrap() as T",
+        )
+        .replace("suspend fun chained(): Any?", "suspend fun chained(): String")
+        .replace("suspend fun named(): Any?", "suspend fun named(): String")
+        .replace(
+            "suspend fun input(response: Reply): Any?",
+            "suspend fun input(response: Reply): String",
+        );
+    assert_ne!(reified_program, CHAINED_RECEIVER_PROGRAM);
+    let differences = chained_receiver_differences(&reified_program);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
