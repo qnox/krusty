@@ -435,8 +435,10 @@ fn a_call_of_a_suspend_inline_function_without_a_prepared_copy_expands_its_seria
     assert_eq!(callers(ir, suspends), Vec::<FunId>::new());
 }
 
+/// kotlinc's `inline fun g(a: Int, b: Int = a): Int = b` and `fun caller(x: Int): Int = g(x)`: the
+/// call expands, and the omitted `b` is a local its default initializes from the supplied `a`.
 #[test]
-fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_declines() {
+fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_is_expanded() {
     let demo = demo_inlining(
         &[
             ("g", &[T::Int, T::Int], T::Int),
@@ -458,17 +460,29 @@ fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_declines() {
         },
     );
     let mut unit = DependencyBodyUnit::default();
-    let decline = demo
+    let caller = demo
         .lower(&mut unit, "caller", &["caller", "g"])
-        .expect_err("the defaulted call would escape expansion");
-    assert_eq!(
-        decline.reason(),
-        &crate::klib_lowering::KlibBodyDeclineReason::UnsupportedOperation(
-            "a call of an inline function that leaves arguments to its defaults"
+        .expect("the defaulted call expands");
+    let ir = unit.ir();
+    validated(ir);
+    let g = function_named(ir, "g");
+    assert!(ir.inline_only_fns.contains(&g));
+    let calls_g = reached(ir, caller).into_iter().any(|expression| {
+        matches!(
+            expression,
+            IrExpr::Call { callee, .. }
+                if matches!(**callee, Callee::Local(f) | Callee::LocalWithDefaults { function: f, .. } if f == g)
         )
+    });
+    assert!(!calls_g, "no call of the inline function remains");
+    let declarations = reached(ir, caller)
+        .into_iter()
+        .filter(|expression| matches!(expression, IrExpr::Variable { .. }))
+        .count();
+    assert_eq!(
+        declarations, 2,
+        "the supplied argument and the omitted parameter"
     );
-    assert!(unit.ir().inline_fns.is_empty());
-    assert!(unit.ir().inline_only_fns.is_empty());
 }
 
 #[test]
