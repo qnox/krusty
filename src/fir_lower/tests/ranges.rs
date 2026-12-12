@@ -282,3 +282,41 @@ fn ubyte_and_ushort_ranges_lower_to_uint_counted_loops() {
     assert!(uint_consts.contains(&5));
     assert!(uint_consts.contains(&10));
 }
+
+#[test]
+fn narrow_extreme_constant_bounds_keep_inclusive_loops() {
+    let source = "const val MB = Byte.MIN_VALUE\n\
+        const val MB_MAX = Byte.MAX_VALUE\n\
+        fun byteUp(): Int { var s = 0; for (i in MB..MB_MAX) { s += i }; return s }\n\
+        fun byteDown(): Int { var s = 0; for (i in (MB + 1) downTo MB) { s += i }; return s }\n";
+    let realized =
+        crate::fir_lower::single_source_lowering::lower_and_realize_counted_loops_with_jvm_stdlib(
+            source,
+            "NarrowExtremeBounds",
+            crate::backend::counted_loops::CountedLoopPolicy {
+                style: crate::backend::counted_loops::CounterLoopStyle::JavaLike,
+                inlining: crate::backend::counted_loops::HeaderInlining::Kotlinc,
+                until_steps: crate::backend::counted_loops::UntilSteps::Built,
+            },
+        );
+    let has_const = |name: &str, expected: i32| {
+        let root = realized
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .and_then(|f| f.body)
+            .expect("function body");
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if matches!(realized.expr(id), IrExpr::Const(IrConst::Int(v)) if *v == expected) {
+                return true;
+            }
+            crate::ir::for_each_child(&realized.exprs, id, &mut |child| stack.push(child));
+        }
+        false
+    };
+    assert!(has_const("byteUp", 127));
+    assert!(!has_const("byteUp", 128));
+    assert!(has_const("byteDown", -128));
+    assert!(!has_const("byteDown", -129));
+}

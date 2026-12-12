@@ -346,7 +346,7 @@ impl Realizer<'_> {
             FirRangeOperation::Through | FirRangeOperation::DownTo
         );
         let exclusive = (inclusive && self.style == CounterLoopStyle::JavaLike && !is_unsigned(ty))
-            .then(|| self.exclusive_bound(last.value, direction, ty))
+            .then(|| self.exclusive_bound(end, direction, ty))
             .flatten();
         let step_ty = step_type(ty);
         let unit = if direction == Direction::Decreasing {
