@@ -50,25 +50,25 @@ fn a_reference_with_a_context_argument_is_one_class() {
     );
 }
 
-/// kotlinc calls and reflects an unsigned value class's `hashCode()` as its static `hashCode-impl`
-/// over the carrier, for a direct call and a bound reference alike.
+/// kotlinc calls and reflects a library value class's `hashCode()` as its static `hashCode-impl`
+/// over the carrier, for a direct call and a bound reference alike (`UInt`, `ULong`, `Result`).
 #[test]
-fn an_unsigned_hash_code_is_the_value_class_static() {
+fn a_value_class_hash_code_is_its_static() {
     common::assert_classes_identical_to_kotlinc(
-        "UnsignedHashCodeImpl",
-        include_str!("box_regressions/unsignedHashCodeImpl.kt"),
+        "ValueClassHashCodeImpl",
+        include_str!("box_regressions/valueClassHashCodeImpl.kt"),
         &[
-            "UnsignedHashCodeImplKt",
-            "UnsignedHashCodeImplKt$box$f$1",
-            "UnsignedHashCodeImplKt$box$g$1",
+            "ValueClassHashCodeImplKt",
+            "ValueClassHashCodeImplKt$box$f$1",
+            "ValueClassHashCodeImplKt$box$g$1",
+            "ValueClassHashCodeImplKt$box$i$1",
         ],
     );
 }
 
-/// PLATFORM-SPECIFIC: the `hashCode-impl` static is the JVM's realization of a library value class's
-/// `hashCode()`, one rule for every value class a class file declares so, not only the unsigned
-/// ones. Kotlin/Native declines a boxed `kotlin.time.Duration` here, so the program is not a shared
-/// box regression.
+/// PLATFORM-SPECIFIC: compares the generated JVM bytecode for `kotlin.time.Duration::hashCode`
+/// against kotlinc's static `hashCode-impl` lowering; shared runtime checks for non-unsigned
+/// library value classes live in `tests/box_regressions/valueClassHashCodeImpl.kt`.
 #[test]
 fn a_library_value_class_hash_code_is_its_static() {
     common::assert_classes_identical_to_kotlinc(

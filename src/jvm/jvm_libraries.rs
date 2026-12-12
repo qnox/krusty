@@ -1504,27 +1504,7 @@ impl JvmLibraries {
                         annotations: &member.annotations,
                     },
                 );
-                // A value class's generated `hashCode()` is realized as the static `hashCode-impl` its
-                // class file declares over the carrier, which is what a call and a reflected
-                // reference name.
-                let hash_code_impl = (member.name == "hashCode"
-                    && member.params.is_empty()
-                    && !m.is_static()
-                    && ci.meta.is_value
-                    && ci.meta.inline.is_some())
-                .then(|| {
-                    ci.methods.iter().find(|candidate| {
-                        candidate.name == "hashCode-impl" && candidate.is_static()
-                    })
-                })
-                .flatten();
-                if let Some(realized) = hash_code_impl {
-                    value_class_members::realize_hash_code(
-                        internal_name,
-                        &realized.descriptor,
-                        &mut member,
-                    );
-                }
+                value_class_members::realize_hash_code_impl(&ci, m, internal_name, &mut member);
                 if ci.meta.is_data
                     && declaration.is_some_and(|declaration| {
                         declaration.is_synthesized() && declaration.kotlin_name == "copy"
