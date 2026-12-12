@@ -4092,7 +4092,7 @@ mod tests {
         let sam = crate::symbol_resolver::semantic_sam_signature(&libraries, parameter)
             .expect("Supplier SAM declaration");
         assert!(
-            crate::symbol_resolver::sam_return_matches(&libraries, &libraries, sam.ret, Ty::Null,),
+            crate::symbol_resolver::sam_return_matches(&libraries, sam.ret, Ty::Null, false),
             "withInitial parameter={parameter:?}, SAM return={:?}",
             sam.ret,
         );

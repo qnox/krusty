@@ -11256,9 +11256,10 @@ impl<'a> Checker<'a> {
                                     if let Some(declared_parameter) =
                                         generic.params.get(pi).copied().map(packed_element)
                                     {
-                                        let argument = CallArgKind::CallableReference {
+                                        let argument = CallArgKind::FunctionValue {
                                             nominal: checked,
                                             function: semantic_checked,
+                                            allows_unit_coercion: true,
                                         };
                                         let inference_actual = argument
                                             .inference_type(&self.fed_source(), declared_parameter);
@@ -35629,14 +35630,6 @@ impl<'a> Checker<'a> {
                     sam.suspend,
                 )
                 .unwrap_or(actual.non_null());
-            let conversion_matches = (!actual.is_nullable() || expected.admits_null())
-                && matches!(function.kind(), TyKind::Fun(signature)
-                if signature.params.len() == sam.params.len()
-                    && (sam.ret == Ty::Unit
-                        || self.receiver_is_assignable(
-                            function,
-                            Ty::fun_with_shape(sam.params.clone(), sam.ret, sam.context_count, sam.has_receiver, sam.suspend),
-                        )));
             if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
                 if self.report_written_lambda_parameter_mismatch(argument, sam_function) {
                     return;
@@ -35674,10 +35667,10 @@ impl<'a> Checker<'a> {
                 }
                 let return_matches = function.fun_ret().is_some_and(|actual_return| {
                     crate::symbol_resolver::sam_return_matches(
-                        self.libraries,
                         &self.fed_source(),
                         sam.ret,
                         actual_return,
+                        true,
                     )
                 });
                 if return_matches {
@@ -35691,7 +35684,8 @@ impl<'a> Checker<'a> {
                 if self.report_open_sam_lambda_result_mismatch(scope, argument, function, &sam) {
                     return;
                 }
-            } else if conversion_matches
+            } else if (!actual.is_nullable() || expected.admits_null())
+                && self.function_value_fits_selected_sam(argument, function, sam_function)
                 && !self.sam_argument_already_implements(argument, actual, expected)
             {
                 if let Some(conversion) = self.sam_conversion_record(scope, argument, actual, sam) {
@@ -36774,14 +36768,8 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // SAM conversion is assignable only when the checked function value fits the target's
-        // authoritative abstract-method shape. Merely proving that `expected` is a SAM would hide
-        // lambda arity/result mismatches after overload applicability had correctly rejected them.
-        if actual.is_fun() {
-            let source = self.fed_source();
-            if crate::symbol_resolver::sam_arg_matches(self.libraries, &source, expected, actual) {
-                return;
-            }
+        if self.checked_type_fits_sam(expected, actual) {
+            return;
         }
         if expected.array_elem().is_some()
             && actual.array_elem().is_some()
@@ -37336,13 +37324,11 @@ impl<'a> Checker<'a> {
         if let Some(literal) = self.unpostponed_collection_literal_kind(argument, ty) {
             return literal;
         }
-        if let Some(function) = self.expression_function_type(scope, argument, ty) {
-            if function != ty {
-                return CallArgKind::CallableReference {
-                    nominal: ty,
-                    function,
-                };
-            }
+        if let Some(kind) = self
+            .expression_function_type(scope, argument, ty)
+            .and_then(|function| self.function_argument_kind(argument, ty, function))
+        {
+            return kind;
         }
         if self
             .file

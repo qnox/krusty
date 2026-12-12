@@ -86,7 +86,7 @@ use argument_compatibility::arg_fits;
 use argument_compatibility::{arg_fits_platform, arg_fits_source, untyped_lambda_pertinent};
 pub(crate) use argument_compatibility::{
     function_input_types, lambda_input_types, resolution_subtype, sam_arg_matches,
-    sam_parameters_admit, sam_return_matches,
+    sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
@@ -536,7 +536,7 @@ fn best_callable_member_overload<'a>(
             if param.non_null().fun_arity().is_some() {
                 arg_fits_source(lib, src, param, &arg.ty())
             } else {
-                sam_arg_matches(lib, src, *param, arg.ty())
+                sam_arg_matches(src, *param, arg)
             }
         } else {
             arg_fits_source(lib, src, param, &arg.ty())
