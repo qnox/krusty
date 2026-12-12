@@ -141,6 +141,33 @@ fn unattributed_signature_failure_reports_one_deterministic_internal_error() {
 }
 
 #[test]
+fn recorded_pass_one_failure_names_its_declaration_instead_of_the_generic_error() {
+    let mut diagnostics = DiagSink::new();
+    diagnostics.record_unexplained_failure(
+        0,
+        Span::new(4, 5),
+        "the signature of this function could not be determined and no finding explains it",
+    );
+
+    let outputs = emit_analyzed(
+        empty_signature_recovery_analysis(),
+        &[],
+        &RecoveryMustNotLowerBackend,
+        &mut diagnostics,
+    );
+
+    assert_eq!(outputs, []);
+    assert_eq!(diagnostics.diags.len(), 1);
+    assert_eq!(
+        diagnostics.render_all(
+            &[("Recovery.kt", "fun f() = g()\n")],
+            crate::diag::DiagnosticNames::Hidden
+        ),
+        "Recovery.kt:1:5: error: internal error: the signature of this function could not be determined and no finding explains it\nfun f() = g()\n    ^\n"
+    );
+}
+
+#[test]
 fn attributed_signature_failure_is_not_duplicated_by_recovery() {
     let mut diagnostics = DiagSink::new();
     diagnostics.set_file(7);

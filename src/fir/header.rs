@@ -2567,6 +2567,20 @@ impl StreamedHeaderModule {
             .map(|position| &self.stubs[position])
     }
 
+    /// Source file, range, and kind of a declaration, falling back to its retained anchor when an
+    /// excluded declaration has no stub.
+    pub(crate) fn declaration_location(
+        &self,
+        declaration: DeclarationId,
+    ) -> Option<(SourceFileId, crate::fir::TextRange, DeclarationKind)> {
+        if let Some(stub) = self.stub(declaration) {
+            return Some((stub.source, stub.range, stub.kind));
+        }
+        self.declarations
+            .anchor(declaration)
+            .map(|anchor| (anchor.source, anchor.range, anchor.kind))
+    }
+
     /// The qualified identity of a top-level `typealias` declaration.
     pub(crate) fn type_alias_identity(
         &self,
