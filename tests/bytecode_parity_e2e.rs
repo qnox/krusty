@@ -2003,18 +2003,7 @@ fn inherited_default_forwarder_coerces_specialized_reference_argument() {
     let cases: [(&str, &str, &[&str]); 2] = [
         (
             "InCustomObjectRange",
-            "class A(val z: Int) : Comparable<A> {\n\
-                 override fun compareTo(other: A): Int = z.compareTo(other.z)\n\
-             }\n\n\
-             operator fun A.rangeTo(that: A): ClosedRange<A> = object : ClosedRange<A> {\n\
-                 override val endInclusive: A get() = that\n\
-                 override val start: A get() = this@rangeTo\n\
-             }\n\n\
-             fun box(): String {\n\
-                 if (!(A(2) in A(1)..A(12))) return \"Fail 1\"\n\
-                 if (A(2) !in A(1)..A(12)) return \"Fail 2\"\n\
-                 return \"OK\"\n\
-             }\n",
+            include_str!("box_regressions/inCustomObjectRangeDefaultForwarder.kt"),
             &[
                 "A",
                 "InCustomObjectRangeKt",
@@ -2023,9 +2012,7 @@ fn inherited_default_forwarder_coerces_specialized_reference_argument() {
         ),
         (
             "ArrayDefaultForwarder",
-            "interface ArrI<T> { fun take(x: T): Int = 1 }\n\
-             class ArrC : ArrI<Array<String>>\n\n\
-             fun box(): String = if (ArrC().take(arrayOf(\"a\")) == 1) \"OK\" else \"F\"\n",
+            include_str!("box_regressions/arrayDefaultForwarder.kt"),
             &["ArrI", "ArrC", "ArrayDefaultForwarderKt"],
         ),
     ];
@@ -2042,42 +2029,8 @@ fn inherited_default_forwarder_coerces_specialized_reference_argument() {
 
 #[test]
 fn nullable_unboxed_value_class_string_template() {
-    let src = "\
-@JvmInline value class X(val x: Any)
-@JvmInline value class S(val s: String)
-@JvmInline value class Y(val y: Any?)
-@JvmInline value class P(val p: Int)
-
-fun getX(): X? = null
-fun singleX(x: X?): String = \"$x\"
-fun multiX(a: X?, b: X): String = \"$a-$b\"
-fun callSingle(): String = \"${getX()}\"
-fun callMulti(): String = \"${getX()}-ok\"
-fun whenXNull(flag: Boolean): String = \"${if (flag) X(\"a\") else null}\"
-fun whenXNonNull(flag: Boolean): String = \"${if (flag) X(\"a\") else X(\"b\")}\"
-fun singleS(s: S?): String = \"$s\"
-fun multiS(a: S?, b: S): String = \"$a-$b\"
-fun singleY(y: Y?): String = \"$y\"
-fun multiY(a: Y?, b: Y): String = \"$a-$b\"
-fun whenY(flag: Boolean): String = \"${if (flag) Y(null) else Y(\"a\")}\"
-fun whenYMulti(flag: Boolean): String = \"v=${if (flag) Y(null) else Y(\"a\")}\"
-fun whenP(flag: Boolean): String = \"${if (flag) P(1) else P(2)}\"
-
-fun box(): String {
-    if (singleX(null) != \"null\") return \"F1\"
-    if (singleX(X(\"ok\")) != \"X(x=ok)\") return \"F2\"
-    if (multiX(null, X(1)) != \"null-X(x=1)\") return \"F3\"
-    if (callSingle() != \"null\" || callMulti() != \"null-ok\") return \"F4\"
-    if (whenXNull(true) != \"X(x=a)\" || whenXNull(false) != \"null\") return \"F5\"
-    if (whenXNonNull(true) != \"X(x=a)\" || whenXNonNull(false) != \"X(x=b)\") return \"F6\"
-    if (singleS(null) != \"null\" || multiS(S(\"a\"), S(\"b\")) != \"S(s=a)-S(s=b)\") return \"F7\"
-    if (singleY(null) != \"null\" || singleY(Y(null)) != \"Y(y=null)\") return \"F8\"
-    if (multiY(null, Y(1)) != \"null-Y(y=1)\") return \"F9\"
-    if (whenY(true) != \"Y(y=null)\" || whenYMulti(false) != \"v=Y(y=a)\") return \"F10\"
-    if (whenP(true) != \"P(p=1)\" || whenP(false) != \"P(p=2)\") return \"F11\"
-    return \"OK\"
-}
-";
+    let src = include_str!("box_regressions/nullableUnboxedValueClassStringTemplate.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
     let stem = "NullableUnboxedValueClassStringTemplate";
     for class in [
         "X",
@@ -2086,7 +2039,7 @@ fun box(): String {
         "P",
         "NullableUnboxedValueClassStringTemplateKt",
     ] {
-        match common::byte_diff_against_kotlinc(stem, src, class) {
+        match common::byte_diff_against_kotlinc(stem, &src, class) {
             None => panic!("{stem}/{class}: reference toolchain unavailable"),
             Some(Ok(())) => {}
             Some(Err(error)) => panic!("{stem}/{class}: {error}"),
