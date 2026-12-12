@@ -9,10 +9,7 @@ pub(in super::super) fn realize_array_constructor(
     shape: &LibraryType,
     member: &mut LibraryMember,
 ) {
-    if !compiler_builtin_owner {
-        return;
-    }
-    if !is_size_constructor(member, owner) {
+    if !compiler_builtin_owner || !is_size_constructor(member, owner) {
         return;
     }
     if owner == crate::types::wk::array() {
