@@ -62,7 +62,6 @@ arrays/primitiveArrays.kt
 arrays/stdlib.kt
 assert/alwaysEnable.kt
 basics/k42000_1.kt
-basics/k42000_2.kt
 basics/k42000_crossmodule.kt
 basics/spread_operator_0.kt
 basics/unchecked_cast6.kt
@@ -776,8 +775,6 @@ evaluate/uintOperations.kt
 evaluate/ulongOperations.kt
 evaluate/useCorrectToString.kt
 evaluate/ushortOperations.kt
-exceptions/rethrow.kt
-exceptions/throw_from_catch.kt
 exclExcl/kt48440.kt
 extensionFunctions/defaultMethodInterfaceCallExtensionSuper.kt
 extensionFunctions/executionOrder.kt
@@ -994,8 +991,6 @@ inlineClasses/callableReferences/equalsHashCodeToString.kt
 inlineClasses/callableReferences/equalsHashCodeToStringGeneric.kt
 inlineClasses/callableReferences/inlineClassInternalPrimaryVal.kt
 inlineClasses/callableReferences/inlineClassInternalPrimaryValGeneric.kt
-inlineClasses/callableReferences/inlineClassPrimaryConstructor.kt
-inlineClasses/callableReferences/inlineClassPrimaryConstructorGeneric.kt
 inlineClasses/callableReferences/inlineClassTypeTopLevelVar.kt
 inlineClasses/callableReferences/inlineClassTypeTopLevelVarGeneric.kt
 inlineClasses/callableReferences/let/any.kt
