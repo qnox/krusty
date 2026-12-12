@@ -398,6 +398,7 @@ mod tests {
             name: "T".to_owned(),
             id,
             nullable: false,
+            type_annotations: Box::default(),
         }];
         assert_eq!(
             authenticate(&["fixture".to_owned()], true, placement(), &generic)

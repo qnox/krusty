@@ -447,6 +447,143 @@ fn companion_extension_receiver_conflicts_are_exact_errors() {
     );
 }
 
+#[test]
+fn function_type_annotations_reach_the_published_dependency() {
+    use crate::klib_libraries::KlibLibraries;
+    use crate::symbol_source::{SymbolNamespace, SymbolSource};
+    use crate::types::{type_name, TyKind};
+
+    let (mut strings, mut qnames) = kotlin_types(&["Unit", "Function0"]);
+    let mut name = |short: &'static str, parent, kind| {
+        let id = qnames.len() as u64;
+        qnames.push(qname(strings.len() as u64, parent, kind));
+        strings.push(short);
+        id
+    };
+    let androidx = name("androidx", None, 1);
+    let compose = name("compose", Some(androidx), 1);
+    let runtime = name("runtime", Some(compose), 1);
+    let composable = name("Composable", Some(runtime), 0);
+    let fixture = name("fixture", None, 1);
+    let lookalike = name("Composable", Some(fixture), 0);
+    let marker = name("Marker", Some(fixture), 0);
+    let unit = class_type(1);
+
+    let function_type = |annotations: &[u64]| {
+        let mut ty = class_type(2);
+        let mut argument = Vec::new();
+        bytes_field(&mut argument, 2, &unit);
+        bytes_field(&mut ty, 2, &argument);
+        for &id in annotations {
+            let mut annotation = Vec::new();
+            int_field(&mut annotation, 1, id);
+            bytes_field(&mut ty, 170, &annotation);
+        }
+        ty
+    };
+    let mut function = function_with_return(Some(&unit), None);
+    for annotations in [&[lookalike][..], &[marker, composable], &[]] {
+        bytes_field(
+            &mut function,
+            6,
+            &value_parameter(1, &function_type(annotations), 0),
+        );
+    }
+    let bytes = fragment(&strings, &qnames, &package_with_function(&function, None));
+    let package = parse_package_fragment_checked(&bytes).expect("annotated type metadata");
+    let libraries = KlibLibraries::from_packages(vec![(vec!["fixture".to_owned()], package)])
+        .expect("publish metadata declarations");
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), "f");
+    let [function] = symbols.callables.functions() else {
+        panic!("one declared function");
+    };
+    let annotations = function
+        .semantic_params()
+        .iter()
+        .map(|parameter| match parameter.kind() {
+            TyKind::Fun(signature) => signature.type_annotations().collect::<Vec<_>>(),
+            _ => panic!("a Kotlin function type normalizes to a callable signature"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        annotations,
+        [
+            vec![type_name("fixture/Composable")],
+            vec![
+                type_name("fixture/Marker"),
+                type_name("androidx/compose/runtime/Composable"),
+            ],
+            vec![],
+        ]
+    );
+    let declaration = libraries
+        .external_callable(
+            function
+                .callable
+                .external_identity
+                .expect("dependency identity"),
+        )
+        .expect("the selected dependency realization");
+    assert_eq!(declaration.composable_parameters, [false, true, false]);
+}
+
+#[test]
+fn published_function_types_keep_parameter_and_result_annotation_sites() {
+    use crate::klib::KlibArchive;
+    use crate::klib_libraries::KlibLibraries;
+    use crate::symbol_source::{SymbolNamespace, SymbolSource};
+    use crate::types::{type_name, FnAnnotation, FnAnnotationSite, TyKind};
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_function_type_annotations/annotations.klib");
+    let archive = KlibArchive::open(&path).expect("open the kotlinc-js fixture");
+    let package_name = "fixture.annotatedfunctions";
+    let fragment = archive
+        .package_fragments()
+        .into_iter()
+        .find(|fragment| fragment.package_fqname == package_name)
+        .expect("the fixture publishes its package");
+    let bytes = archive.read(&fragment.entry).expect("read the package");
+    let package = parse_package_fragment_checked(&bytes).expect("decode the package");
+    let libraries = KlibLibraries::from_packages(vec![(
+        package_name.split('.').map(str::to_owned).collect(),
+        package,
+    )])
+    .expect("publish metadata declarations");
+    let symbols = libraries.symbols(
+        SymbolNamespace::Package(type_name("fixture/annotatedfunctions")),
+        "functionTypes",
+    );
+    let [function] = symbols.callables.functions() else {
+        panic!("one declared function");
+    };
+    let expected = [
+        FnAnnotation {
+            site: FnAnnotationSite::Type,
+            annotation: type_name("fixture/annotatedfunctions/Whole"),
+        },
+        FnAnnotation {
+            site: FnAnnotationSite::Parameter(0),
+            annotation: type_name("fixture/annotatedfunctions/Input"),
+        },
+        FnAnnotation {
+            site: FnAnnotationSite::Result,
+            annotation: type_name("fixture/annotatedfunctions/Output"),
+        },
+    ];
+    let parameters = function.semantic_params();
+    let [plain, suspended] = parameters.as_ref() else {
+        panic!("one ordinary and one suspend function type");
+    };
+    for (parameter, suspend) in [(plain, false), (suspended, true)] {
+        let TyKind::Fun(signature) = parameter.kind() else {
+            panic!("a Kotlin function type normalizes to a callable signature");
+        };
+        assert_eq!(signature.suspend, suspend);
+        assert_eq!(signature.annotations, expected);
+    }
+}
+
 /// `.kotlin_builtins` writes a function's annotations to `BuiltInsProtoBuf` field 150, a KLIB
 /// to field 170; both decode to the annotation's qualified identity.
 #[test]

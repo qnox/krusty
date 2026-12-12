@@ -321,6 +321,7 @@ fn property_reference_get_value() -> KotlinFunction {
         name: "V".to_owned(),
         id: parameter,
         nullable: false,
+        type_annotations: Box::default(),
     };
     let mut get_value = function(
         "getValue",
@@ -1314,6 +1315,7 @@ fn same_spelled_function_and_property_type_parameters_keep_distinct_identities()
         name: "T".to_owned(),
         id: KotlinTypeParameterId(id),
         nullable: false,
+        type_annotations: Box::default(),
     };
     let mut identity = function("identity", None, vec![parameter_ty(11)]);
     identity.ret = parameter_ty(11);

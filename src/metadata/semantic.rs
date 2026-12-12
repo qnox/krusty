@@ -12,11 +12,14 @@ use crate::metadata::decode::{
     decode_module_optional_annotations, decode_package_fragment, strip_builtins_header,
     ClassAnnotationProtocol,
 };
-use crate::types::{Ty, TyKind, Visibility};
+use crate::types::{Ty, TyKind, TypeName, Visibility};
 
 pub use crate::metadata::decode::PackageFragmentDecodeError;
 
+mod function_type_annotations;
 mod klib;
+
+pub(crate) use function_type_annotations::with_written_function_annotations;
 
 /// Decode one dependency-owned KLIB fragment atomically into common Kotlin declarations.
 pub fn parse_package_fragment_checked(
@@ -45,11 +48,13 @@ pub fn parse_module_optional_annotations(
 }
 
 /// A type decoded from Kotlin metadata before any target representation is chosen.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct KotlinFunctionTypeShape {
     pub receiver: bool,
     pub context_count: usize,
     pub suspend: bool,
+    /// Written type-use annotation classifiers, in metadata order.
+    pub type_annotations: Box<[TypeName]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +71,7 @@ pub enum KotlinType {
         name: String,
         id: KotlinTypeParameterId,
         nullable: bool,
+        type_annotations: Box<[TypeName]>,
     },
     /// Kotlin/JS's flexible type with bounds `Nothing` and `Any?`.
     Dynamic,
@@ -102,6 +108,30 @@ impl KotlinType {
             Self::Dynamic => true,
             Self::InProjection(_) | Self::OutProjection(_) | Self::Star => false,
         }
+    }
+
+    fn type_use_annotations(&self) -> &[TypeName] {
+        match self {
+            Self::Class { shape, .. } => &shape.type_annotations,
+            Self::Param {
+                type_annotations, ..
+            } => type_annotations,
+            Self::InProjection(inner) | Self::OutProjection(inner) => inner.type_use_annotations(),
+            Self::Dynamic | Self::Star => &[],
+        }
+    }
+
+    /// Kotlin encodes a suspend function result as the type argument of its trailing
+    /// continuation parameter. The final function argument is the physical result.
+    pub(crate) fn suspend_function_parts(args: &[Self]) -> Option<(&[Self], &Self)> {
+        let [parameters @ .., Self::Class { internal, args, .. }, _] = args else {
+            return None;
+        };
+        let [result] = args.as_slice() else {
+            return None;
+        };
+        (crate::types::type_name(internal) == crate::types::wk::continuation())
+            .then_some((parameters, result))
     }
 
     /// Diagnostic-only rendering of the decoded Kotlin type.
@@ -637,7 +667,11 @@ pub(crate) fn is_kotlin_function_classifier(internal: &str) -> bool {
 }
 
 /// A decoded Kotlin classifier and arguments as the compiler's target-neutral semantic type.
-pub(crate) fn kotlin_type(internal: &str, mut args: Vec<Ty>, shape: KotlinFunctionTypeShape) -> Ty {
+pub(crate) fn kotlin_type(
+    internal: &str,
+    mut args: Vec<Ty>,
+    shape: &KotlinFunctionTypeShape,
+) -> Ty {
     if is_kotlin_function_classifier(internal) && !args.is_empty() {
         let ret = args.pop().expect("checked non-empty function arguments");
         let has_receiver = shape.receiver && !args.is_empty();
@@ -723,11 +757,22 @@ fn semantic_ty_with_identity_map(
             shape,
             ..
         } => {
-            let args = args
+            let semantic_arguments = args
                 .iter()
                 .map(|argument| semantic_ty_with_identity_map(argument, bounds, identities))
                 .collect();
-            kotlin_type(internal, args, *shape)
+            let decoded = kotlin_type(internal, semantic_arguments, shape);
+            let result = if shape.suspend {
+                KotlinType::suspend_function_parts(args).map(|(_, result)| result)
+            } else {
+                args.last()
+            };
+            with_written_function_annotations(
+                decoded,
+                &shape.type_annotations,
+                args.iter().map(KotlinType::type_use_annotations),
+                result.map_or(&[], KotlinType::type_use_annotations),
+            )
         }
         KotlinType::Param { name, id, .. } => {
             let bound = bounds
@@ -902,6 +947,7 @@ mod tests {
                 receiver: true,
                 context_count: 0,
                 suspend: false,
+                ..Default::default()
             },
         };
         let TyKind::Fun(signature) = semantic_ty(&extension, &HashMap::default()).kind() else {
@@ -955,6 +1001,7 @@ mod tests {
             name: "T".to_owned(),
             id,
             nullable: false,
+            type_annotations: Box::default(),
         };
 
         assert_eq!(
@@ -987,6 +1034,7 @@ mod tests {
                     name: "A".to_owned(),
                     id: first,
                     nullable: false,
+                    type_annotations: Box::default(),
                 }],
                 variance: crate::types::TypeVariance::Invariant,
                 only_input: false,
