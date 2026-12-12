@@ -517,14 +517,14 @@ fn adopt_captured_type_parameters(
         else {
             continue;
         };
-        if crate::types::declares_formal(&declared, &name) {
+        if crate::types::declares_formal(&declared, name) {
             continue;
         }
         declared.push(name.to_string());
         crate::types::undeclared_type_parameters(bound, &declared, &mut captured);
         let bounds = vec![(bound, false)];
         type_parameters.push(IrTypeParameter {
-            name: crate::types::type_parameter_source_name(&name).to_string(),
+            name: crate::types::type_parameter_source_name(name).to_string(),
             semantic_name: name.to_string(),
             erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
             bounds,
