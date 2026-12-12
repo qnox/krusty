@@ -31,6 +31,7 @@ mod instance_storage;
 pub(super) use instance_storage::EnclosingStorage;
 mod local_functions;
 mod loops;
+mod null_proofs;
 mod object_literals;
 mod property_references;
 mod safe_calls;
@@ -1321,13 +1322,10 @@ impl<'a> BodyLowering<'a> {
         if let Some(widened) = self.nullable_widening(lowered, actual, expected) {
             return Ok(widened);
         }
-        if let Some(narrowed) = self.null_proven_field(id, lowered, actual, expected) {
+        if let Some(narrowed) = self.null_proven_read(id, lowered, actual, expected)? {
             return Ok(narrowed);
         }
         if let Some(narrowed) = self.type_parameter_smart_cast(lowered, actual, expected) {
-            return Ok(narrowed);
-        }
-        if let Some(narrowed) = self.nullable_smart_cast(lowered, actual, expected) {
             return Ok(narrowed);
         }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
