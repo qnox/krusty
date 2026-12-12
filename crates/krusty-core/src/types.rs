@@ -51,7 +51,8 @@ pub use substitute::{
     declares_formal, ty_canonicalize_params, ty_map_symbols, ty_rename_params,
     ty_replace_formals_along, ty_subst_alias_expansion, ty_subst_formals, ty_subst_keep_unbound,
     ty_subst_keep_unbound_closed, ty_subst_supertype_template, ty_with_param_bounds,
-    ty_with_transitive_param_bounds, ty_without_type_use_annotations, TyParamBindings,
+    ty_with_transitive_param_bounds, ty_without_type_use_annotations, undeclared_type_parameters,
+    TyParamBindings,
 };
 pub use substitute::{ty_subst, ty_subst_all, ty_subst_applied_arguments, TyParamKey};
 
@@ -2083,25 +2084,6 @@ pub fn ty_mentions_undeclared_param<F: TyParamKey>(ty: Ty, names: &[F]) -> bool 
     ty.mentions_marker(
         &|occurrence| matches!(occurrence.kind(), TyKind::TyParam(name, _) | TyKind::Var(name, _) if !declares_formal(names, &name)),
     )
-}
-
-/// The type parameters `ty` names outside the supplied declaration scope, each as the type that
-/// names it (its bound included), in first-occurrence order and without repeats.
-pub fn undeclared_type_parameters<F: TyParamKey>(ty: Ty, names: &[F], out: &mut Vec<Ty>) {
-    let found = std::cell::RefCell::new(Vec::new());
-    ty.mentions_marker(&|occurrence| {
-        if let TyKind::TyParam(name, _) = occurrence.kind() {
-            if !declares_formal(names, &name) {
-                found.borrow_mut().push(occurrence.non_null());
-            }
-        }
-        false
-    });
-    for parameter in found.into_inner() {
-        if !out.contains(&parameter) {
-            out.push(parameter);
-        }
-    }
 }
 
 /// Kotlin's `ReturnValueStatus` of a callable: whether a caller must use its result. It is a
