@@ -237,6 +237,29 @@ impl Filler<'_> {
         Ok((table, members))
     }
 
+    /// The slot of the superclass another file laid out that holds the member `edge` implements an
+    /// interface member with, when that member carries what the interface's number expects.
+    /// Nothing here can bridge a member whose body is in another file, so a member that carries
+    /// values differently has no slot to offer.
+    fn laid_out_function_slot(
+        &self,
+        superclass: &LaidOutSuperclass,
+        edge: &crate::ir::IrFunctionOverride,
+        key: PlanKey,
+    ) -> Option<u32> {
+        let slot = *superclass
+            .members
+            .get(&PlanKey::function(edge.implementation))?;
+        let (parameters, result) = self.numbers.function_carriers(key)?;
+        let same = parameters.len() == edge.implementation_parameters.len()
+            && parameters
+                .iter()
+                .zip(&edge.implementation_parameters)
+                .all(|(a, b)| self.representation.same(*a, *b))
+            && self.representation.same(result, edge.implementation_result);
+        same.then_some(slot)
+    }
+
     /// How class `id` implements each numbered spelling: through its own override edges and
     /// those of its superclasses in this file, nearest last so an override replaces what a base
     /// recorded. Beside them, the spellings an edge implements with a member of the superclass
@@ -299,9 +322,26 @@ impl Filler<'_> {
                             let key = function_key(ir, owner, implementation);
                             table.slots.get(&key).map(|&slot| (implementation, slot))
                         });
-                    if implementation_owner.is_none() && table.laid_out_superclass.is_some() {
-                        elsewhere.insert(key);
-                        continue;
+                    if implementation_owner.is_none() {
+                        if let Some(superclass) = table.laid_out_superclass {
+                            match self.laid_out_function_slot(
+                                &self.laid_out[&superclass],
+                                edge,
+                                key,
+                            ) {
+                                Some(slot) => {
+                                    if own {
+                                        found.insert(key, Implementation::Slot(slot));
+                                    } else {
+                                        found.entry(key).or_insert(Implementation::Slot(slot));
+                                    }
+                                }
+                                None => {
+                                    elsewhere.insert(key);
+                                }
+                            }
+                            continue;
+                        }
                     }
                     let Some((implementation, slot)) = slot else {
                         return Err(format!(
@@ -393,8 +433,28 @@ impl Filler<'_> {
                         if self.numbers.number(to).is_none() {
                             continue;
                         }
-                        let Some(&slot) = table.slots.get(&from) else {
-                            continue;
+                        let slot = match table.slots.get(&from) {
+                            Some(&slot) => slot,
+                            None => {
+                                // A member of the superclass another file laid out: its table
+                                // already holds it, at the slot that file recorded.
+                                let Some(slot) = table
+                                    .laid_out_superclass
+                                    .filter(|_| {
+                                        ir.class_id_by_name(edge.implementation_owner).is_none()
+                                    })
+                                    .filter(|_| !bridged)
+                                    .and_then(|superclass| {
+                                        self.laid_out[&superclass]
+                                            .members
+                                            .get(&PlanKey::accessor(edge.implementation, setter))
+                                            .copied()
+                                    })
+                                else {
+                                    continue;
+                                };
+                                slot
+                            }
                         };
                         let entry = if bridged {
                             Implementation::Bridged(Slot::AccessorBridge {
