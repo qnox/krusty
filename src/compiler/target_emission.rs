@@ -214,6 +214,7 @@ pub(super) fn emit_program<B: Backend>(
                 dependency_exports: retained.dependency_exports,
                 native_plugins: state.symbols.native_plugins(),
                 module_name: &state.module_name,
+                program_module_name: &state.module_name,
                 stems: &state.stems,
                 origins: state.file_origins(retained.raw_source),
             };
@@ -258,6 +259,7 @@ pub(super) fn emit_program<B: Backend>(
             backend.enable_library_floating_point_text(target.state);
             dependency_body_emission::DependencyAnchor {
                 module_name: &state.module_name,
+                program_module_name: source.program_module_name,
                 source: source.source,
                 stems: &state.stems,
                 origins: source.origins,
