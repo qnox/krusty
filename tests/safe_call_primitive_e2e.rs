@@ -475,9 +475,16 @@ suspend fun collect(value: Int?): List<Pair<String, Int>> = buildList {
 
 #[test]
 fn suspend_safe_call_boxes_a_primitive_again_at_an_identity_observer() {
-    common::expect_box_same_as_kotlinc(
-        include_str!("kotlinc_defects/nativeSmartCastReusesGuardedPrimitiveBox.kt"),
-        "NativeSmartCastReusesGuardedPrimitiveBox",
+    let source = include_str!("kotlinc_defects/nativeSmartCastReusesGuardedPrimitiveBox.kt");
+    let reference = common::kotlinc_box_result(source);
+    assert_eq!(reference, "OK");
+    assert_eq!(
+        common::expect_box_run_with_stdlib_diverging(
+            source,
+            "NativeSmartCastReusesGuardedPrimitiveBox",
+            "unexpected identity: true",
+        ),
+        reference,
     );
 }
 

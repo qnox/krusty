@@ -77,6 +77,14 @@ impl BodyLowering<'_, '_, '_> {
         if self.carrier(target) != Carrier::Ref {
             return None;
         }
+        self.smart_cast_ref_operand_with(arg, |operand| self.physical_type(operand))
+    }
+
+    fn smart_cast_ref_operand_with(
+        &self,
+        arg: u32,
+        resolve_physical: impl Fn(u32) -> Option<Ty>,
+    ) -> Option<u32> {
         // Stacked smart casts to one primitive are one narrowing of the same reference.
         let mut primitive = None;
         let mut operand = arg;
@@ -99,17 +107,15 @@ impl BodyLowering<'_, '_, '_> {
             operand = *inner;
         }
         let primitive = primitive?;
-        if !self
-            .physical_type(operand)
-            .is_some_and(|ty| self.carrier(ty) == Carrier::Ref)
-        {
+        let operand_physical = resolve_physical(operand)?;
+        if self.carrier(operand_physical) != Carrier::Ref {
             return None;
         }
         let narrowed = self
             .file
             .ir
             .checked_type(operand)
-            .or_else(|| self.physical_type(operand))?;
+            .unwrap_or(operand_physical);
         let same_primitive = narrowed.non_null() == primitive;
         let plain_reference = narrowed.non_null().boxed_ref().is_none()
             && self.file.values.unboxed(narrowed).is_none()
@@ -117,32 +123,92 @@ impl BodyLowering<'_, '_, '_> {
         (same_primitive || plain_reference).then_some(operand)
     }
 
-    /// Preserve a guarded reference carrier on a scalar inline-lambda parameter binding when
-    /// Native's safe-call box-reuse behavior applies, so subsequent reference uses keep the box.
-    pub(super) fn inline_lambda_boxed_primitive_type(
-        &self,
-        id: u32,
-        ty: Ty,
-        init: Option<u32>,
-    ) -> Option<Ty> {
+    fn pre_inventory_is_smart_cast_ref_operand(&self, arg: u32) -> bool {
+        self.smart_cast_ref_operand_with(arg, |operand| match self.file.ir.expr(operand) {
+            IrExpr::GetValue(slot) => self
+                .values
+                .get(slot)
+                .map(|&(_, ty)| ty)
+                .or_else(|| self.erased_value_types.get(slot).copied())
+                .or_else(|| self.declared_value_types.get(slot).copied())
+                .or_else(|| self.physical_type(operand)),
+            _ => self.physical_type(operand),
+        })
+        .is_some()
+    }
+
+    /// Inventory scalar inline call-operand bindings initialized directly or transitively from a
+    /// guarded reference smart cast so Native keeps the guarded box under
+    /// `Quirk::NativeSmartCastReusesGuardedPrimitiveBox` before any downstream consumer queries
+    /// `physical_type`.
+    pub(super) fn record_guarded_inline_primitive_slots(&mut self, root: u32) {
         if !self
             .file
             .ir
             .reference
             .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
-            || !self.file.ir.call_operand_bindings.contains(&id)
-            || self.file.ir.deferred_local_types.contains_key(&id)
-            || self.file.inert_singleton_bindings.contains(&id)
-            || ty.is_nullable()
-            || !matches!(self.carrier(ty), Carrier::Scalar(..))
-            || self.file.values.unboxed(ty).is_some()
         {
-            return None;
+            return;
         }
-        let init = init?;
-        let operand = self.smart_cast_operand(init, any()).unwrap_or(init);
-        let source = self.physical_type(operand)?;
-        (self.carrier(source) == Carrier::Ref).then(|| Ty::nullable(ty))
+        let exprs = krusty::ir::value_namespace_expressions(&self.file.ir, root);
+        let reassigned: krusty::fx_hash::HashSet<u32> = exprs
+            .iter()
+            .filter_map(|&expr| match self.file.ir.expr(expr) {
+                IrExpr::SetValue { var, .. } => Some(*var),
+                _ => None,
+            })
+            .collect();
+        let mut guarded_box_slots: krusty::fx_hash::HashSet<u32> = self
+            .guarded_inline_primitive_boxes
+            .keys()
+            .copied()
+            .collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &decl in &exprs {
+                let IrExpr::Variable {
+                    index,
+                    ty,
+                    init: Some(init),
+                    ..
+                } = *self.file.ir.expr(decl)
+                else {
+                    continue;
+                };
+                if reassigned.contains(&index)
+                    || self.file.ir.deferred_local_types.contains_key(&decl)
+                    || self.file.inert_singleton_bindings.contains(&decl)
+                {
+                    continue;
+                }
+                let carries_guarded_box = self.pre_inventory_is_smart_cast_ref_operand(init)
+                    || matches!(
+                        self.file.ir.expr(init),
+                        IrExpr::GetValue(src) if guarded_box_slots.contains(src)
+                    );
+                if !carries_guarded_box {
+                    continue;
+                }
+                if self.file.ir.call_operand_bindings.contains(&decl)
+                    && !self.erased_value_types.contains_key(&index)
+                    && !ty.is_nullable()
+                    && matches!(self.carrier(ty), Carrier::Scalar(..))
+                    && self.file.values.unboxed(ty).is_none()
+                {
+                    let boxed = Ty::nullable(ty);
+                    self.erased_value_types.insert(index, boxed);
+                    self.guarded_inline_primitive_boxes.insert(index, boxed);
+                    guarded_box_slots.insert(index);
+                    changed = true;
+                } else {
+                    let stored_ty = self.erased_value_types.get(&index).copied().unwrap_or(ty);
+                    if self.carrier(stored_ty) == Carrier::Ref && guarded_box_slots.insert(index) {
+                        changed = true;
+                    }
+                }
+            }
+        }
     }
 
     /// An expression in a position that requires a reference, boxing a scalar if necessary.
@@ -579,6 +645,56 @@ fun main() { checkObserve(null) }
         assert!(
             !emits_int_box(observe, QuirkFixes::all(QuirkKind::PlatformBehavior)),
             "erased type-parameter target must keep the guarded box even with platform quirks disabled"
+        );
+    }
+
+    #[test]
+    fn guarded_inline_primitive_slots_stay_verified_across_arithmetic_and_generic_iterators() {
+        let add_guarded_unit = r#"
+fun addGuarded(value: Int?): Int {
+    var acc = 0
+    value?.let { acc = it + 1 }
+    return acc
+}
+fun main() { addGuarded(null) }
+"#;
+        assert!(
+            !emits_int_box(add_guarded_unit, QuirkFixes::NONE),
+            "arithmetic on guarded inline parameter must unbox without re-boxing"
+        );
+
+        let add_guarded_return = r#"
+fun addGuardedReturn(value: Int?): Int = value?.let { it + 1 } ?: 0
+fun main() { addGuardedReturn(null) }
+"#;
+        // `let`'s return type parameter `R` is erased so returning `it + 1` boxes at the
+        // inline-call result boundary; verify Cranelift lowering and IR verification succeed.
+        let _ = emits_int_box(add_guarded_return, QuirkFixes::NONE);
+
+        let sum_generic = r#"
+fun sumGeneric(xs: List<Int>): Int = xs.sumOf { it }
+fun main() { sumGeneric(emptyList()) }
+"#;
+        assert!(
+            !emits_int_box(sum_generic, QuirkFixes::NONE),
+            "generic iterator element lowered through sumOf must stay unboxed"
+        );
+
+        let non_call_operand = r#"
+fun nonCallOperandUnboxesBeforeInline(value: Int?): Boolean {
+    val original: Any? = value
+    if (value == null) return false
+    val local: Int = value
+    return local.let {
+        val boxed: Any = it
+        boxed === original
+    }
+}
+fun main() { nonCallOperandUnboxesBeforeInline(null) }
+"#;
+        assert!(
+            emits_int_box(non_call_operand, QuirkFixes::NONE),
+            "ordinary local variable unboxes before entering inline lambda so subsequent boxing allocates"
         );
     }
 }
