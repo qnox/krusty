@@ -1,19 +1,20 @@
 //! The signed declarations of one archive's package fragments.
 //!
-//! Signing a fragment (the declaration identities, the parameter identities, the target intrinsic
-//! and direct C authority) reads only that fragment and the authority its archive was given, never
-//! another archive. The result is therefore a function of the archive's generation and role, so the
-//! inputs of every compilation that includes the archive share one signing, and the inventory of
-//! an input set is the cheap merge of its archives' signed fragments.
+//! Signing reads the fragments and authority of one archive. A package's compiled function entries
+//! are paired across its fragments, then each fragment publishes its declaration and parameter
+//! identities, target intrinsic facts and direct C authority in archive order. Every compilation
+//! that includes the archive shares that signing.
 
-use crate::fx_hash::HashSet;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::libraries::{declared_type_alias, AliasExpansion};
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::types::{type_name_child, TypeName, Visibility};
 
-use super::super::classifier_signatures::{sign_package_classes, SignedClassifier};
+use super::super::classifier_signatures::{sign_package_classes, ClassOrigin, SignedClassifier};
+use super::super::compiled_entries::CompiledEntry;
 use super::super::declaration_signatures::{
-    sign_package_function, sign_package_property, KlibLibraryError, SignedFunction, SignedProperty,
+    pair_package_functions, sign_package_function, sign_package_property, KlibLibraryError,
+    SignedFunction, SignedProperty,
 };
 use super::super::target_intrinsics::TargetIntrinsicPlatform;
 use super::ArchivePackageInput;
@@ -57,14 +58,61 @@ pub(in super::super) fn sign_packages(
     packages: Vec<ArchivePackageInput>,
     declared: &mut DeclaredSignatures,
 ) -> Result<Vec<SignedPackage>, KlibLibraryError> {
+    let compiled_entries = pair_top_level_functions(&packages)?;
     packages
         .into_iter()
-        .map(|package| sign_package(package, declared))
+        .zip(compiled_entries)
+        .map(|(package, entries)| sign_package(package, entries, declared))
         .collect()
+}
+
+/// One archive can split the declarations of a package over several metadata fragments.
+/// Those fragments share ownership of the package's serialized IR entries.
+fn pair_top_level_functions(
+    fragments: &[ArchivePackageInput],
+) -> Result<Vec<Vec<Option<CompiledEntry>>>, KlibLibraryError> {
+    let mut group_by_package = HashMap::default();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (index, fragment) in fragments.iter().enumerate() {
+        let group = *group_by_package
+            .entry((fragment.module.as_deref(), fragment.segments.as_slice()))
+            .or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+        groups[group].push(index);
+    }
+
+    let mut by_fragment = fragments.iter().map(|_| Vec::new()).collect::<Vec<_>>();
+    for indexes in groups {
+        let first = &fragments[indexes[0]];
+        let (owners, functions): (Vec<_>, Vec<_>) = indexes
+            .into_iter()
+            .flat_map(|index| {
+                fragments[index]
+                    .package
+                    .functions
+                    .iter()
+                    .filter(|function| function.visibility != Visibility::Private)
+                    .map(move |function| (index, function))
+            })
+            .unzip();
+        let compiled = pair_package_functions(
+            &first.segments,
+            first.native_interop_library,
+            &functions,
+            &first.compiled,
+        )?;
+        for (index, entry) in owners.into_iter().zip(compiled) {
+            by_fragment[index].push(entry);
+        }
+    }
+    Ok(by_fragment)
 }
 
 fn sign_package(
     input: ArchivePackageInput,
+    entries: Vec<Option<CompiledEntry>>,
     declared: &mut DeclaredSignatures,
 ) -> Result<SignedPackage, KlibLibraryError> {
     let ArchivePackageInput {
@@ -75,6 +123,7 @@ fn sign_package(
         module,
         intrinsic_platform,
         native_interop_library,
+        compiled,
     } = input;
     let identity = package_identity(&segments);
     let mut type_aliases = Vec::new();
@@ -104,6 +153,7 @@ fn sign_package(
         let signed = authenticated_function(
             &segments,
             function,
+            None,
             crate::libraries::CallablePlacement::Package(identity),
             &AuthorityOf {
                 internal_friend,
@@ -127,10 +177,11 @@ fn sign_package(
         native_interop_library,
     };
     let mut signed_functions = Vec::new();
-    for function in functions {
+    for (function, entry) in functions.into_iter().zip(entries) {
         let function = authenticated_function(
             &segments,
             function,
+            entry,
             crate::libraries::CallablePlacement::Package(identity),
             &authority,
         )?;
@@ -165,8 +216,11 @@ fn sign_package(
         declared,
         internal_friend,
         compiler_builtin_owner,
-        module.as_deref(),
-        native_interop_library,
+        ClassOrigin {
+            module: module.as_deref(),
+            native_interop_library,
+            compiled: &compiled,
+        },
     )?;
     for (classifier, signed) in &mut classes {
         let member = crate::libraries::CallablePlacement::Member {
@@ -209,6 +263,7 @@ struct AuthorityOf<'a> {
 fn authenticated_function(
     segments: &[String],
     function: crate::metadata::semantic::KotlinFunction,
+    compiled: Option<CompiledEntry>,
     placement: crate::libraries::CallablePlacement,
     authority: &AuthorityOf<'_>,
 ) -> Result<SignedFunction, KlibLibraryError> {
@@ -218,6 +273,7 @@ fn authenticated_function(
         authority.internal_friend,
         authority.module,
         authority.native_interop_library,
+        compiled,
     )?;
     signed.compiler_builtin_owner = authority.compiler_builtin_owner;
     authenticate_in_place(segments, &mut signed, placement, authority)?;
