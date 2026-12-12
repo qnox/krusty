@@ -1009,7 +1009,9 @@ fn pass_composer_to_member(
 
 fn physical_type(parameter: &TrackedParameter) -> Ty {
     match (parameter.lambda, parameter.ty.kind()) {
-        (Some(_), TyKind::Fun(signature)) => runtime::composable_function(&signature.params),
+        (Some(_), TyKind::Fun(signature)) => {
+            runtime::composable_callback(&signature.params, signature.ret)
+        }
         _ => parameter.ty,
     }
 }
@@ -1247,12 +1249,12 @@ fn changed_argument(
             ArgumentState::Static => constant |= bits_for_slot(STATIC, slot),
             ArgumentState::Uncertain | ArgumentState::Omitted => {}
             ArgumentState::Forwarded(parent) => {
-                let dirty = caller
-                    .dirty_int(parent / SLOTS_PER_INT as u32)
-                    .expect("a caller that passes on a parameter reads it");
+                // A traced result function forwards the mask it received, with no group that
+                // computes its own `$dirty`.
+                let changed = caller.decided(parent / SLOTS_PER_INT as u32);
                 let parent = parent % SLOTS_PER_INT as u32;
                 let mask = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(SLOT_MASK, slot))));
-                let bits = ir.add_expr(IrExpr::GetValue(dirty));
+                let bits = ir.add_expr(IrExpr::GetValue(changed));
                 let shifted = match slot.cmp(&parent) {
                     std::cmp::Ordering::Equal => bits,
                     order => {

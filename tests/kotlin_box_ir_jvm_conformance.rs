@@ -1006,6 +1006,79 @@ fn compose_result_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_result_callbacks_preserve_the_compiled_abi_and_trace_order() {
+    let stem = "resultCallbackParameters";
+    let source = krusty::conformance::prepare_test_source(
+        include_str!("fixtures/compose/resultCallbackParameters.kt"),
+        krusty::conformance::TestTarget::Jvm,
+    );
+    box_reference_classes::checked_prepared_box(&source, stem)
+        .expect("the reference compiler compiles the ABI fixture and its box() returns OK");
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .expect("krusty compiles the ABI fixture");
+    let box_class = find_box_class(&compiled.flat).expect("the fixture emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath).as_deref(),
+        Some("OK"),
+    );
+}
+
+#[test]
+fn compose_result_callbacks_reject_value_escapes_and_unplanned_invocations() {
+    let source = r#"// WITH_STDLIB
+// WITH_COMPOSE
+import androidx.compose.runtime.Composable
+
+@Composable
+fun returnValue(callback: @Composable () -> String): Any = callback
+
+@Composable
+fun alias(callback: @Composable () -> String): String {
+    val local = callback
+    return local()
+}
+
+private fun ordinary(value: Any): Any = value
+
+@Composable
+fun passValue(callback: @Composable () -> String): Any = ordinary(callback)
+
+@Composable
+fun branch(flag: Boolean, callback: @Composable () -> String): String =
+    if (flag) callback() else "skipped"
+"#;
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
+        &source,
+        "resultCallbackUses",
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    ) else {
+        panic!("the Compose transform rejects unsupported uses of a result callback");
+    };
+    let value_escape = "krusty's Compose compiler plugin does not support a composable lambda \
+        parameter used other than by calling it or passing it to a composable lambda parameter yet; \
+        compile this module with kotlinc";
+    let unplanned_invocation = "krusty's Compose compiler plugin does not support a composable \
+        callback invocation outside a supported expression yet; compile this module with kotlinc";
+    assert_eq!(
+        errors,
+        [
+            value_escape,
+            value_escape,
+            value_escape,
+            unplanned_invocation
+        ]
+    );
+}
+
+#[test]
 fn compose_default_arguments_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("defaultArguments");
 }
