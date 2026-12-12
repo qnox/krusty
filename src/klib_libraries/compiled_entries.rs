@@ -137,14 +137,15 @@ impl CompiledEntries {
                 }
             })
             .collect();
-        let mut entries = settle(settled, candidates, |entry| &entry.signature).map_err(|(index, count)| {
-            PairingError {
-                index,
-                detail: format!(
+        let mut entries =
+            settle(settled, candidates, |entry| &entry.signature).map_err(|(index, count)| {
+                PairingError {
+                    index,
+                    detail: format!(
                     "{count} functions the library's IR declares could each be its compiled entry"
                 ),
-            }
-        })?;
+                }
+            })?;
         for ((entry, source), declaration) in entries.iter_mut().zip(&sources).zip(declarations) {
             if entry.is_none() {
                 *entry = library.same_signature_result(declaration.borrow(), source);
