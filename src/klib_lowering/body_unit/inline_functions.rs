@@ -18,7 +18,7 @@ use crate::types::{stored_value_ty, InlineExpansionMode, Ty, TyKind, TypeName};
 
 use super::super::decline::KlibBodyDeclineReason;
 use super::super::function_lowering::{function_header, prepared_inline_header, FunctionHeader};
-use super::super::inline_templates::{expansion_modes, modifiers_with_receiver};
+use super::super::inline_templates::compiled_expansion_modes;
 
 /// Whether the serialized `function` is inline: every call of it is expanded, never made.
 fn declares_inline(function: &KlibIrFunction) -> bool {
@@ -51,6 +51,7 @@ impl<'s> super::Linker<'_, 's> {
                                 selected,
                                 selected.type_parameters(),
                                 self.sources.declarations,
+                                self.sources.bodies,
                                 arena,
                                 copy,
                             )?;
@@ -70,6 +71,7 @@ impl<'s> super::Linker<'_, 's> {
                     selected,
                     selected.type_parameters(),
                     self.sources.declarations,
+                    self.sources.bodies,
                     arena,
                     copy,
                 )?;
@@ -181,7 +183,6 @@ pub(super) fn declare(
     selected: Option<KlibBodyCallable<'_>>,
     is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
 ) -> Result<(), KlibBodyDeclineReason> {
-    let receiver = header.extension_receiver_index();
     let modifiers = match selected {
         Some(selected) => selected.inline_modifiers().to_vec(),
         // A declaration no provider records, a private one, writes its modifiers in its own
@@ -193,13 +194,13 @@ pub(super) fn declare(
             .map(|parameter| parameter.inline_modifier())
             .collect(),
     };
-    let modes = expansion_modes(header.params(), receiver, &modifiers)?;
+    let (modifiers, modes) = compiled_expansion_modes(header, &modifiers, selected)?;
     let info = ir
         .facts_mut(function)
         .params
         .as_mut()
         .expect("a declared function publishes its parameters");
-    info.inline_modifiers = modifiers_with_receiver(&modifiers, receiver);
+    info.inline_modifiers = modifiers;
     info.expansion_modes = modes;
     if !declaration.type_parameters.is_empty() {
         sign_type_parameters(ir, function, declaration, header, selected, is_interface)?;

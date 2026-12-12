@@ -17,6 +17,7 @@ use super::decline::KlibBodyDeclineReason;
 use super::klib_types::{classifier_name, semantic_type, semantic_type_in, KlibTypeParameters};
 use crate::fir::ResolvedParameterIdentity;
 use crate::ir::{FnParamInfo, FunId, IrFile, IrFunction, IrParameterIdentity};
+use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::KlibBodyCallable;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrExprId, KlibIrFunction, KlibIrParameter, KlibIrTypeId,
@@ -241,6 +242,7 @@ pub(super) fn prepared_inline_header(
     selected: KlibBodyCallable<'_>,
     formals: &[Ty],
     classifiers: &dyn crate::symbol_source::SymbolSource,
+    main_bodies: &KlibDeclarationBodies,
     arena: &KlibIrArena,
     function: &KlibIrFunction,
 ) -> Result<FunctionHeader, KlibBodyDeclineReason> {
@@ -260,6 +262,14 @@ pub(super) fn prepared_inline_header(
             "a companion extension",
         ));
     }
+    let compiled = compiled_function_header(selected, main_bodies)?;
+    let declared = compiled
+        .as_ref()
+        .map_or_else(|| selected.params(), FunctionHeader::params);
+    let mut identities = selected.parameter_identities().to_vec();
+    if let Some(compiled) = selected.compiled_parameters() {
+        identities.extend(compiled.appended_identities());
+    }
     // Kotlin's prepared copy of a member declares the dispatch receiver as its leading value
     // parameter, ahead of the selected declaration's parameters; a copy may instead keep it in
     // its own slot.
@@ -267,7 +277,7 @@ pub(super) fn prepared_inline_header(
         && function.dispatch_receiver.is_none()
         && function.context_parameters.is_empty()
         && function.extension_receiver.is_none()
-        && function.regular_parameters.len() == selected.params().len() + 1;
+        && function.regular_parameters.len() == declared.len() + 1;
     let dispatch_receiver = if flattened_dispatch {
         function.regular_parameters.first()
     } else {
@@ -388,8 +398,6 @@ pub(super) fn prepared_inline_header(
         .chain(&function.extension_receiver)
         .chain(regular)
         .collect::<Vec<_>>();
-    let declared = selected.params();
-    let identities = selected.parameter_identities();
     if serialized.len() != declared.len() || identities.len() != declared.len() {
         return Err(mismatch(format!(
             "{} serialized parameters, {} selected parameters with {} identities",
@@ -470,8 +478,17 @@ pub(super) fn prepared_inline_header(
     let mut extension_receiver = false;
     let mut varargs = vararg_parameters::VarargParameters::default();
     for (index, ((parameter, &ty), identity)) in
-        serialized.iter().zip(declared).zip(identities).enumerate()
+        serialized.iter().zip(declared).zip(&identities).enumerate()
     {
+        if let ResolvedParameterIdentity::ProducerValue(name) = identity {
+            if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
+                || parameter.name != name.as_ref()
+            {
+                return Err(mismatch(
+                    "a prepared copy changes an appended parameter's identity".to_owned(),
+                ));
+            }
+        }
         if let Some(element) = parameter.vararg_element_type {
             varargs.record(
                 index,
@@ -531,6 +548,34 @@ pub(super) fn prepared_inline_header(
         erasures,
         erased_result,
     })
+}
+
+/// Authenticate the main serialized declaration before comparing a prepared copy with its ABI.
+/// A prepared copy is indexed by the exact public producer identity, but its own symbol and types
+/// can be private and erased. The main entry is where the provider's raw ABI proof applies.
+pub(super) fn compiled_function_header(
+    selected: KlibBodyCallable<'_>,
+    bodies: &KlibDeclarationBodies,
+) -> Result<Option<FunctionHeader>, KlibBodyDeclineReason> {
+    if selected.compiled_parameters().is_none() {
+        return Ok(None);
+    }
+    if selected.is_member() {
+        let class = super::class_headers::authenticate(selected, bodies)?;
+        super::class_headers::authenticate_receiver(class.contract, class.arena, class.function)?;
+        return raw_function_header_with_class(
+            Some(selected),
+            HeaderPurpose::External,
+            class.arena,
+            class.function,
+            class.types,
+        )
+        .map(Some);
+    }
+    let (arena, function) = bodies.function(selected.identity()).ok_or_else(|| {
+        mismatch("the compiled function has no main serialized declaration".to_owned())
+    })?;
+    raw_function_header(Some(selected), HeaderPurpose::External, arena, function).map(Some)
 }
 
 /// The erasure kotlinc's prepared copy gives a type parameter with the declared `bounds`, each
