@@ -52,6 +52,14 @@ const POWER_ASSERT_CLASS_SOURCE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertClass.kt"
 );
+const ARITHMETIC_SOURCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/module_ir/Arithmetic.kt"
+);
+const POWER_ASSERT_ARITHMETIC_SOURCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertArithmetic.kt"
+);
 
 fn stdlib(runtime: &HostRuntime) -> PathBuf {
     runtime
@@ -1044,6 +1052,43 @@ fn the_real_power_assert_plugin_rewrites_class_and_object_members_on_jvm_and_was
             "\nrequire(this.helper(a) == b)\n",
         ],
         normalize_suite_identity,
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_arithmetic_and_unary_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let expected = kotlinc_dump(&runtime, ARITHMETIC_SOURCE);
+    let (module, diags) = krusty_ir_at(
+        &runtime,
+        ARITHMETIC_SOURCE,
+        &[ARITHMETIC_SOURCE.to_string()],
+        &[],
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let module = module.expect("encoded Arithmetic module IR");
+    let out = temporary("arithmetic-host-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    host.generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn the_real_power_assert_plugin_rewrites_arithmetic_and_unary_on_jvm_and_wasm() {
+    verify_real_power_assert_on_jvm_and_wasm(
+        POWER_ASSERT_ARITHMETIC_SOURCE,
+        "PowerAssertArithmetic",
+        "powerassert.PowerAssertArithmeticKt",
+        &[
+            "\nrequire(a + b == c)\n",
+            "\nrequire(-x * 2 > y)\n",
+            "\nmyAssert(b + s == n && c + n == expected)\n",
+            "\nrequire(prefix + mask == \"ok\" && (mask and 3) shl 1 == 4)\n",
+        ],
+        str::to_string,
     );
 }
 
