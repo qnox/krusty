@@ -1,7 +1,7 @@
 //! The authenticated compiled declaration shape an override's dispatch entry carries.
 
 use super::decline::KlibBodyDeclineReason;
-use super::function_lowering::{raw_function_header_with_class, HeaderPurpose};
+use super::function_lowering::compiled_function_header;
 use crate::fir::ResolvedParameterIdentity;
 use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::KlibBodyCallable;
@@ -22,15 +22,8 @@ impl MemberSignature {
         let Some(compiled) = selected.compiled_parameters() else {
             return Ok(None);
         };
-        let class = super::class_headers::authenticate(selected, bodies)?;
-        super::class_headers::authenticate_receiver(class.contract, class.arena, class.function)?;
-        let header = raw_function_header_with_class(
-            Some(selected),
-            HeaderPurpose::External,
-            class.arena,
-            class.function,
-            class.types,
-        )?;
+        let header = compiled_function_header(selected, bodies)?
+            .expect("a compiled member has an authenticated header");
         let mut identities = selected.parameter_identities().to_vec();
         identities.extend(compiled.appended_identities());
         if identities.len() != header.params().len() {

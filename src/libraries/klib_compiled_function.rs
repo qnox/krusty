@@ -60,6 +60,10 @@ impl KlibCompiledFunctionParameters {
         self.types.len() - self.appended_names.len()
     }
 
+    pub(crate) fn appended_count(&self) -> usize {
+        self.appended_names.len()
+    }
+
     pub(crate) fn appended_identities(
         &self,
     ) -> impl Iterator<Item = ResolvedParameterIdentity> + '_ {
