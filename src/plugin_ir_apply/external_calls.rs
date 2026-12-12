@@ -12,11 +12,15 @@ use crate::fir_lower::{
 };
 use crate::fx_hash::HashMap;
 use crate::ir::{
-    Callee, ExprId, IrBinOp, IrCheckedArgument, IrExpr, IrIntrinsic, IrTypeOp, SameModuleInlining,
+    Callee, ExprId, IrBinOp, IrCheckedArgument, IrConcatForm, IrConst, IrExpr, IrIntrinsic,
+    IrTypeOp, SameModuleInlining,
 };
-use crate::libraries::builtin_member_realization::primitive_compare_operand;
+use crate::libraries::builtin_member_realization::{
+    primitive_binary_operands, primitive_compare_operand,
+};
 use crate::libraries::{
-    classifier_bindings, CompilerIntrinsic, ExternalCallableRealization, SemanticPlatform,
+    classifier_bindings, CompilerIntrinsic, ExternalCallableRealization, PrimitiveBinaryIntrinsic,
+    PrimitiveUnaryIntrinsic, SemanticPlatform,
 };
 use crate::plugin_ir::{
     classifier_type_name, external_callable_identity, package_type_name, ty_from_identity, Layout,
@@ -621,6 +625,105 @@ impl BodyDecoder<'_, '_> {
                     IrTypeOp::ImplicitCoercion,
                     operand_id,
                     call.substituted_ret,
+                ))
+            }
+            Some(
+                intrinsic @ (CompilerIntrinsic::PrimitiveBinary(..)
+                | CompilerIntrinsic::PrimitiveBitAnd
+                | CompilerIntrinsic::PrimitiveBitOr
+                | CompilerIntrinsic::PrimitiveBitXor
+                | CompilerIntrinsic::PrimitiveShiftLeft
+                | CompilerIntrinsic::PrimitiveShiftRight
+                | CompilerIntrinsic::PrimitiveUnsignedShiftRight),
+            ) => {
+                let (Some((lhs_id, lhs_ty)), [Some((rhs_id, rhs_ty))], [param_ty]) =
+                    (call.receiver, call.value_operands, call.value_param_types)
+                else {
+                    return Err(format!(
+                        "plugin IR passed unexpected arguments to `{callable_name}`"
+                    ));
+                };
+                let (op, zero_divisor) = match intrinsic {
+                    CompilerIntrinsic::PrimitiveBinary(op, zero_divisor) => {
+                        let op = match op {
+                            PrimitiveBinaryIntrinsic::Add => IrBinOp::Add,
+                            PrimitiveBinaryIntrinsic::Subtract => IrBinOp::Sub,
+                            PrimitiveBinaryIntrinsic::Multiply => IrBinOp::Mul,
+                            PrimitiveBinaryIntrinsic::Divide => IrBinOp::Div,
+                            PrimitiveBinaryIntrinsic::Remainder => IrBinOp::Rem,
+                        };
+                        (op, zero_divisor)
+                    }
+                    CompilerIntrinsic::PrimitiveBitAnd => (IrBinOp::BitAnd, None),
+                    CompilerIntrinsic::PrimitiveBitOr => (IrBinOp::BitOr, None),
+                    CompilerIntrinsic::PrimitiveBitXor => (IrBinOp::BitXor, None),
+                    CompilerIntrinsic::PrimitiveShiftLeft => (IrBinOp::Shl, None),
+                    CompilerIntrinsic::PrimitiveShiftRight => (IrBinOp::Shr, None),
+                    CompilerIntrinsic::PrimitiveUnsignedShiftRight => (IrBinOp::Ushr, None),
+                    _ => unreachable!(),
+                };
+                let (lhs_target, rhs_target) =
+                    primitive_binary_operands(intrinsic, *param_ty, call.substituted_ret)
+                        .ok_or_else(|| {
+                            format!("unsupported binary operand types for `{callable_name}`")
+                        })?;
+                let lhs = if lhs_target == Ty::Char {
+                    lhs_id
+                } else {
+                    self.coerce_to(lhs_id, lhs_ty, lhs_target)
+                };
+                let rhs = if rhs_target == Ty::Char {
+                    *rhs_id
+                } else {
+                    self.coerce_to(*rhs_id, *rhs_ty, rhs_target)
+                };
+                self.ir
+                    .add_checked_arithmetic(op, lhs, rhs, call.substituted_ret, zero_divisor)
+            }
+            Some(CompilerIntrinsic::PrimitiveUnary(operation)) => {
+                let (Some((operand_id, operand_ty)), []) = (call.receiver, call.value_operands)
+                else {
+                    return Err(format!(
+                        "plugin IR passed unexpected arguments to `{callable_name}`"
+                    ));
+                };
+                let operand = self.coerce_to(operand_id, operand_ty, call.substituted_ret);
+                match operation {
+                    PrimitiveUnaryIntrinsic::Negate => self.ir.add_expr(IrExpr::PrimitiveNeg {
+                        operand,
+                        ty: call.substituted_ret,
+                    }),
+                    PrimitiveUnaryIntrinsic::Identity => operand,
+                }
+            }
+            Some(CompilerIntrinsic::PrimitiveBitNot) => {
+                let (Some((operand_id, _)), []) = (call.receiver, call.value_operands) else {
+                    return Err(format!(
+                        "plugin IR passed unexpected arguments to `{callable_name}`"
+                    ));
+                };
+                let carrier = call.substituted_ret.canonical_semantic().non_null();
+                let all_bits =
+                    self.ir
+                        .add_expr(IrExpr::Const(if matches!(carrier, Ty::Long | Ty::ULong) {
+                            IrConst::Long(-1)
+                        } else {
+                            IrConst::Int(-1)
+                        }));
+                self.ir.set_logical_type(all_bits, call.substituted_ret);
+                self.ir
+                    .add_arithmetic(IrBinOp::BitXor, operand_id, all_bits, call.substituted_ret)
+            }
+            Some(CompilerIntrinsic::StringPlus) => {
+                let (Some((lhs_id, _)), [Some((rhs_id, _))]) = (call.receiver, call.value_operands)
+                else {
+                    return Err(format!(
+                        "plugin IR passed unexpected arguments to `{callable_name}`"
+                    ));
+                };
+                self.ir.add_expr(IrExpr::StringConcat(
+                    vec![lhs_id, *rhs_id],
+                    IrConcatForm::Template,
                 ))
             }
             _ => return Ok(None),

@@ -2421,3 +2421,169 @@ fun box(): String = "initial"
         .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
     assert_eq!(wasm_actual, expected);
 }
+
+#[test]
+fn plugin_rewrites_arithmetic_unary_bitwise_and_string_plus_on_jvm_and_wasm() {
+    let sources = [(
+        "Main",
+        r#"package test
+fun eval(
+    a: Int,
+    b: Int,
+    by: Byte,
+    sh: Short,
+    l: Long,
+    f: Float,
+    d: Double,
+    c: Char,
+    s: String,
+    sOpt: String?,
+    flag: Boolean,
+): String {
+    val arith = (a + b) * 2 - (a / 3) + (a % 3) + (-a) + (+b) + a.inv()
+    val bits = ((a and b) or (a xor b)) + ((a shl 1) shr 1) + (a ushr 2)
+    val longBits = ((l and 0xffL) or 1L).inv() + ((l shl 1) ushr 1)
+    val mixed = (by + sh) + (-by) + (+sh)
+    val widened = (a + l).toInt() + (f + d).toInt()
+    val ch = ((c + 2) - 1) - c
+    val boolBits = (!flag and (flag or true)) xor false
+    return "${s + arith}|${sOpt + bits}|$longBits|$mixed|$widened|$ch|$boolBits"
+}
+
+fun box(): String = eval(11, 5, 3, 4, 9L, 1.5f, 2.5, 'a', "R:", null, false)
+"#,
+    )];
+    let paths = vec!["Main.kt".to_string()];
+
+    // Verify identity plugin pass-through and rewritten call through plugin IR.
+    let int_plus = CallableIdentity {
+        kind: CallableKind::Function {
+            name: "plus".into(),
+        },
+        package: "kotlin".into(),
+        classes: vec!["Int".into()],
+        type_parameters: 0,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        value_parameters: vec![kotlin_type("Int", false)],
+    };
+    let build_rewritten = |input: &ModuleIr| -> ModuleIr {
+        let mut out = input.clone();
+        let original_call = out.files[0].functions[1].body.statements.pop().unwrap();
+        let StatementIr::Expression(ExpressionIr {
+            kind: ExpressionKind::Return(inner),
+            ..
+        }) = original_call
+        else {
+            panic!("expected return in box()");
+        };
+        let ExpressionKind::Call(mut box_call) = inner.kind else {
+            panic!("expected eval call in box()");
+        };
+        // Rewrite `a` argument from `11` to `11 + 1` in plugin IR.
+        let arg0 = box_call.arguments[0].take().unwrap();
+        box_call.arguments[0] = Some(expr(ExpressionKind::Call(Box::new(CallIr {
+            callee: Callee::External(Box::new(int_plus.clone())),
+            origin: CallOrigin::Plus,
+            ty: kotlin_type("Int", false),
+            type_arguments: Vec::new(),
+            arguments: vec![
+                Some(arg0),
+                Some(expr(ExpressionKind::Constant(Constant::Int(1)))),
+            ],
+        }))));
+        out.files[0].functions[1]
+            .body
+            .statements
+            .push(StatementIr::Expression(expr(ExpressionKind::Return(
+                Box::new(expr(ExpressionKind::Call(box_call))),
+            ))));
+        out
+    };
+
+    // a=12, b=5, by=3, sh=4, l=9L, f=1.5f, d=2.5, c='a', s="R:", sOpt=null, flag=false
+    // arith = (12 + 5)*2 - 4 + 0 - 12 + 5 + (-13) = 34 - 4 + 0 - 12 + 5 - 13 = 10
+    // bits = (4 or 9) + (24 shr 1) + (12 ushr 2) = 13 + 12 + 3 = 28
+    // longBits = (~9L) + 9L = -10 + 9 = -1
+    // mixed = 7 + (-3) + 4 = 8
+    // widened = 21 + 4 = 25
+    // ch = 1
+    // boolBits = true
+    let expected = "R:10|null28|-1|8|25|1|true";
+
+    let mut jvm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    let jvm_report = compile_with_plugin(&sources, &paths, &mut jvm_plugin);
+    assert!(
+        jvm_report.diagnostics.is_empty(),
+        "{:#?}",
+        jvm_report.diagnostics
+    );
+    assert_eq!(
+        run_box(&jvm_report.classes, "test.MainKt", &[stdlib_jar()]).as_deref(),
+        Some(expected)
+    );
+
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let stems = vec!["Main".to_string()];
+    let inputs = sources
+        .iter()
+        .map(|(stem, text)| SourceInput::kotlin(text).with_file_stem(stem))
+        .collect::<Vec<_>>();
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    let mut artifacts = Vec::new();
+    let mut wasm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut wasm_plugin,
+        &mut diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("plugin-arithmetic");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, expected);
+}
