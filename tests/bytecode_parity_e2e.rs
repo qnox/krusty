@@ -1850,3 +1850,79 @@ fn private_interface_property_metadata_is_final() {
         }
     }
 }
+
+#[test]
+fn bound_inherited_member_reference_uses_receiver_owner() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "BoundVarargFromBase",
+            "var result = \"\"\n\n\
+             abstract class Base {\n\
+                 fun base1(vararg s: String) {\n\
+                     result += s[0]\n\
+                 }\n\
+                 fun base2(s: String) {\n\
+                     result += s\n\
+                 }\n\
+             }\n\n\
+             fun id(f: (String) -> Unit): (String) -> Unit = f\n\n\
+             class Derived : Base() {\n\
+                 init {\n\
+                     id(::base1).invoke(\"1\")\n\
+                     id(::base2).invoke(\"2\")\n\
+                 }\n\
+             }\n\n\
+             fun box(): String {\n\
+                 val d = Derived()\n\
+                 id(d::base2).invoke(\"3\")\n\
+                 return if (result == \"123\") \"OK\" else result\n\
+             }\n",
+            &[
+                "Derived",
+                "Derived$1",
+                "Derived$2",
+                "BoundVarargFromBaseKt",
+                "BoundVarargFromBaseKt$box$1",
+            ],
+        ),
+        (
+            "BoundFromInterface",
+            "var out = \"\"\n\
+             interface IBase { fun g() { out += \"O\" } }\n\
+             class Derived : IBase {\n\
+                 fun f(): () -> Unit = ::g\n\
+             }\n\n\
+             fun box(): String {\n\
+                 Derived().f().invoke()\n\
+                 out += \"K\"\n\
+                 return out\n\
+             }\n",
+            &["Derived", "Derived$f$1", "BoundFromInterfaceKt"],
+        ),
+        (
+            "SingletonInheritedRef",
+            "var out = \"\"\n\
+             open class OpenBase { fun f() { out = \"OK\" } }\n\
+             object O : OpenBase()\n\n\
+             fun box(): String {\n\
+                 val r = O::f\n\
+                 r()\n\
+                 return out\n\
+             }\n",
+            &[
+                "O",
+                "SingletonInheritedRefKt",
+                "SingletonInheritedRefKt$box$r$1",
+            ],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
