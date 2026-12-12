@@ -827,7 +827,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         // A qualified read's member selections record their alias at this origin; nothing from an
         // earlier visit may stand in for them.
-        self.selected_aliases.record(origin, None);
+        self.selected_aliases.begin_value_read(origin);
         let selected = self.select_value_candidate(scope, spelling, origin, expected, demand)?;
         self.selected_aliases.record(origin, selected.result_alias);
         Ok(selected.result)
@@ -3993,6 +3993,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
     ) -> bool {
         self.selected_calls
             .proves_argument_non_null(origin, argument, condition)
+    }
+
+    fn value_read_is_stable(&self, origin: crate::fir::OriginId) -> bool {
+        self.selected_aliases.is_stable_read(origin)
     }
 
     fn type_result_abbreviation(

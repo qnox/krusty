@@ -256,7 +256,18 @@ impl SignatureConstraintExtractor {
             } if truth != *negated => match file.expr(*operand) {
                 Expr::Name(name) => {
                     let Some(binding) = self.binding_for_reference(*operand, name) else {
-                        return Ok(Vec::new());
+                        let Some((binding, read)) =
+                            self.member_read_binding(file, *operand, name, scope, origin)?
+                        else {
+                            return Ok(Vec::new());
+                        };
+                        let target = self.smartcast_type(file, *operand, ty, scope, origin)?;
+                        let value = self.stable_narrowed(read, target);
+                        return Ok(vec![CompactSmartcastFact {
+                            binding,
+                            value,
+                            completion_clauses: Vec::new(),
+                        }]);
                     };
                     Ok(vec![CompactSmartcastFact {
                         binding,
@@ -351,26 +362,16 @@ impl SignatureConstraintExtractor {
                 let Expr::Name(name) = file.expr(receiver) else {
                     return Ok(Vec::new());
                 };
-                Ok(proves
-                    .then(|| {
-                        let binding = self.binding_for_reference(receiver, name)?;
-                        let value = self.compact_value_for_binding(&binding)?;
-                        let non_null = self.graph.add_expr(SigExpr::NonNullable(value));
-                        Some(CompactSmartcastFact {
-                            binding,
-                            value: non_null,
-                            completion_clauses: Vec::new(),
-                        })
-                    })
-                    .flatten()
-                    .into_iter()
-                    .collect())
+                if !proves {
+                    return Ok(Vec::new());
+                }
+                self.non_null_fact(file, receiver, name, scope, origin)
             }
             Expr::Binary { op, lhs, rhs, .. }
                 if matches!(op, BinOp::Eq | BinOp::RefEq | BinOp::Ne | BinOp::RefNe)
                     && (matches!(op, BinOp::Ne | BinOp::RefNe) == truth) =>
             {
-                self.non_null_equality_fact(file, *lhs, *rhs)
+                self.non_null_equality_fact(file, *lhs, *rhs, scope, origin)
             }
             _ => Ok(Vec::new()),
         }
@@ -381,25 +382,79 @@ impl SignatureConstraintExtractor {
         file: &File,
         lhs: ExprId,
         rhs: ExprId,
+        scope: SignatureScopeId,
+        origin: &mut impl FnMut(crate::diag::Span) -> OriginId,
     ) -> Result<Vec<CompactSmartcastFact>, ExpressionForm> {
-        let reference = match (file.expr(lhs), file.expr(rhs)) {
-            (Expr::Name(name), Expr::NullLit) => Some((lhs, name)),
-            (Expr::NullLit, Expr::Name(name)) => Some((rhs, name)),
-            _ => None,
+        match (file.expr(lhs), file.expr(rhs)) {
+            (Expr::Name(name), Expr::NullLit) => self.non_null_fact(file, lhs, name, scope, origin),
+            (Expr::NullLit, Expr::Name(name)) => self.non_null_fact(file, rhs, name, scope, origin),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// The fact that the value `name` reads at `reference` is non-null: its lexical binding's
+    /// value, or a stable member property read no lexical value holds.
+    fn non_null_fact(
+        &mut self,
+        file: &File,
+        reference: ExprId,
+        name: &str,
+        scope: SignatureScopeId,
+        origin: &mut impl FnMut(crate::diag::Span) -> OriginId,
+    ) -> Result<Vec<CompactSmartcastFact>, ExpressionForm> {
+        if let Some(binding) = self.binding_for_reference(reference, name) {
+            let Some(value) = self.compact_value_for_binding(&binding) else {
+                return Ok(Vec::new());
+            };
+            let non_null = self.graph.add_expr(SigExpr::NonNullable(value));
+            return Ok(vec![CompactSmartcastFact {
+                binding,
+                value: non_null,
+                completion_clauses: Vec::new(),
+            }]);
+        }
+        let Some((binding, read)) =
+            self.member_read_binding(file, reference, name, scope, origin)?
+        else {
+            return Ok(Vec::new());
         };
-        Ok(reference
-            .and_then(|(reference, name)| {
-                let binding = self.binding_for_reference(reference, name)?;
-                let value = self.compact_value_for_binding(&binding)?;
-                let non_null = self.graph.add_expr(SigExpr::NonNullable(value));
-                Some(CompactSmartcastFact {
-                    binding,
-                    value: non_null,
-                    completion_clauses: Vec::new(),
-                })
-            })
-            .into_iter()
-            .collect())
+        let non_null = self.graph.add_expr(SigExpr::NonNullable(read));
+        let value = self.stable_narrowed(read, non_null);
+        Ok(vec![CompactSmartcastFact {
+            binding,
+            value,
+            completion_clauses: Vec::new(),
+        }])
+    }
+
+    /// A plain name no lexical value holds reads a member (or top-level) property. A condition on
+    /// it narrows later reads of the same name in the guarded region only if the selected
+    /// property turns out stable, so the narrowing is recorded under the innermost lexical scope
+    /// and decided when the graph evaluates.
+    fn member_read_binding(
+        &mut self,
+        file: &File,
+        reference: ExprId,
+        name: &str,
+        scope: SignatureScopeId,
+        origin: &mut impl FnMut(crate::diag::Span) -> OriginId,
+    ) -> Result<Option<(CompactBindingIdentity, SigExprId)>, ExpressionForm> {
+        let Some(innermost) = self.lexical_values.len().checked_sub(1) else {
+            return Ok(None);
+        };
+        let read = self.expression(file, reference, scope, origin)?;
+        Ok(Some((
+            CompactBindingIdentity {
+                scope: innermost,
+                name: name.into(),
+            },
+            read,
+        )))
+    }
+
+    fn stable_narrowed(&mut self, value: SigExprId, narrowed: SigExprId) -> SigExprId {
+        self.graph
+            .add_expr(SigExpr::StableNarrowed { value, narrowed })
     }
 
     /// The facts held by the local `val` that `name` currently reads.
