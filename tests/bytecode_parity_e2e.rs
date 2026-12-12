@@ -1715,3 +1715,22 @@ suspend fun regularSuspend() {
         "expected optimized regularSuspend to remove redundant fallthrough nop:\n{regular_method}"
     );
 }
+
+#[test]
+fn discarded_cast_to_nothing_pops_operand() {
+    let source = "fun box(): String {\n\
+         try {\n\
+             null as Nothing\n\
+         } catch (x: ClassCastException) {\n\
+             return \"OK\"\n\
+         } catch (x: NullPointerException) {\n\
+             return \"OK\"\n\
+         }\n\
+         return \"Fail\"\n\
+     }\n";
+    match common::byte_diff_against_kotlinc("AsToNothing", source, "AsToNothingKt") {
+        None => panic!("AsToNothingKt: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("AsToNothingKt: {error}"),
+    }
+}
