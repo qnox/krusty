@@ -1068,6 +1068,41 @@ fn a_platform_body_snapshot_changes_when_the_archive_is_rebuilt_in_place() {
 }
 
 #[test]
+fn memory_inputs_publish_their_frozen_generation_without_a_file() {
+    use std::io::{Cursor, Write};
+
+    let input = |generation: &str| {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("default/manifest", zip::write::SimpleFileOptions::default())
+            .expect("open manifest entry");
+        write!(zip, "unique_name=memory-fixture\ngeneration={generation}\n")
+            .expect("write fixture manifest");
+        let bytes = zip
+            .finish()
+            .expect("finish the memory fixture")
+            .into_inner();
+        KlibLibraryInput::dependency("embedded/memory-fixture.klib".into())
+            .with_archive_bytes(bytes.into())
+    };
+
+    let first_input = input("first");
+    let second_input = input("second");
+    assert_eq!(
+        first_input
+            .manifest()
+            .expect("first manifest")
+            .get("generation"),
+        Some("first")
+    );
+    let first = KlibLibraries::open(&[first_input]).expect("first memory KLIB opens");
+    let second = KlibLibraries::open(&[second_input]).expect("second memory KLIB opens");
+    assert_ne!(
+        first.dependency_body_snapshot(),
+        second.dependency_body_snapshot()
+    );
+}
+
+#[test]
 fn publication_rejects_a_generation_replaced_after_its_bytes_were_frozen() {
     let directory = write_empty_klib("changed-during-open", "stdlib");
     let opened =
