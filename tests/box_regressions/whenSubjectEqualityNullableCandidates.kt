@@ -37,6 +37,19 @@ private fun stableVar(value: String?): String {
     }
 }
 
+private fun writeOtherVar(value: String?, flag: Boolean): String {
+    var other = 0
+    return when (value) {
+        if (flag) {
+            other = 1
+            "a"
+        } else {
+            "b"
+        } -> accept(value) + other
+        else -> "-" + other
+    }
+}
+
 private fun afterCandidateWrite(value: String?): String {
     var current = value
     fun clear(): String {
@@ -59,5 +72,8 @@ fun box(): String {
         return "safe boolean candidate"
     }
     if (stableVar("a") != "a" || stableVar("b") != "-" || stableVar(null) != "-") return "stable var"
+    if (writeOtherVar("a", true) != "a1" || writeOtherVar("b", false) != "b0" || writeOtherVar(null, false) != "-0") {
+        return "write other var"
+    }
     return "OK"
 }

@@ -449,12 +449,47 @@ impl super::Checker<'_> {
         uses
     }
 
+    /// Collect all local binding flow identities written directly by `expression` (including
+    /// inline-spliced lambdas such as `run { ... }`), stopping at non-inline lambdas and local
+    /// functions whose writes remain governed by capturing-closure stability rules.
+    pub(super) fn collect_direct_written_bindings(
+        &self,
+        expression: ExprId,
+        out: &mut HashSet<u32>,
+    ) {
+        self.visit_expression_writes(expression, false, &mut |usage| {
+            if let StorageUse::Binding(written) = usage {
+                out.insert(*written);
+            }
+            false
+        });
+    }
+
     /// Whether a statement anywhere in `expression` (a nested lambda's or local function's body
     /// too) assigns the local binding whose flow identity is `identity`.
     pub(super) fn expression_writes_binding(&self, expression: ExprId, identity: u32) -> bool {
+        self.visit_expression_writes(
+            expression,
+            true,
+            &mut |usage| matches!(usage, StorageUse::Binding(written) if *written == identity),
+        )
+    }
+
+    fn visit_expression_writes(
+        &self,
+        expression: ExprId,
+        descend_closures: bool,
+        on_write: &mut impl FnMut(&StorageUse) -> bool,
+    ) -> bool {
         let file = self.file;
         let mut pending = vec![expression];
         while let Some(expression) = pending.pop() {
+            if !descend_closures
+                && matches!(file.expr(expression), Expr::Lambda { .. })
+                && !self.lambda_is_inline_spliced(expression)
+            {
+                continue;
+            }
             let mut statements = Vec::new();
             file.any_child_expr(
                 expression,
@@ -468,11 +503,13 @@ impl super::Checker<'_> {
                 },
             );
             while let Some(statement) = statements.pop() {
-                if matches!(
-                    self.class_capture_uses.writes.get(&statement),
-                    Some(StorageUse::Binding(written)) if *written == identity
-                ) {
-                    return true;
+                if !descend_closures && matches!(file.stmt(statement), Stmt::LocalFun(_)) {
+                    continue;
+                }
+                if let Some(usage) = self.class_capture_uses.writes.get(&statement) {
+                    if on_write(usage) {
+                        return true;
+                    }
                 }
                 file.any_child_stmt(statement, &mut |child| {
                     pending.push(child);
