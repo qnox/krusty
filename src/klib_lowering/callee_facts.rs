@@ -606,7 +606,7 @@ impl<'a> KlibCalleeFacts<'a> {
         identity: &KlibDependencyCallable,
         bodies: &'b crate::klib_libraries::KlibDeclarationBodies,
     ) -> Result<
-        super::class_initialization::ConstructorInitialization<'a, 'b, 's, 'a>,
+        super::class_initialization::ConstructorInitialization<'a, 'b, 's>,
         super::decline::KlibBodyDeclineReason,
     > {
         Ok(super::class_initialization::ConstructorInitialization::new(

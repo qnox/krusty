@@ -14,8 +14,8 @@ use crate::libraries::{
 };
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
-    KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrField, KlibIrFunction,
-    KlibIrMember, KlibIrMemberAccess, KlibIrStatement,
+    KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrField,
+    KlibIrFunction, KlibIrMember, KlibIrMemberAccess, KlibIrStatement,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{class_kind, KotlinModality};
@@ -124,51 +124,75 @@ pub(super) fn plan<'a, 'b>(
 /// The initialization graph, the objects it reads, the members dispatch reaches, the inherited
 /// interface defaults and the declaration evidence all read the same admitted plan, so the plan is
 /// built when the handle is and each fact reads it.
-pub(crate) struct ConstructorInitialization<'a, 'b, 'c, 'f> {
-    selected: KlibBodyCallable<'a>,
+pub(crate) struct ConstructorInitialization<'a, 'b, 'c> {
     bodies: &'b KlibDeclarationBodies,
-    callees: &'c super::KlibCalleeFacts<'f>,
-    plan: Result<Option<ClassInitialization<'a, 'b>>, KlibBodyDeclineReason>,
+    callees: &'c super::KlibCalleeFacts<'a>,
+    plan: Result<ConstructorPlan<'a, 'b>, KlibBodyDeclineReason>,
 }
 
-impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
+enum ConstructorPlan<'a, 'b> {
+    Class(Box<ClassInitialization<'a, 'b>>),
+    Secondary(SecondaryInitialization<'a, 'b>),
+    Target,
+}
+
+impl<'a, 'b, 'c> ConstructorInitialization<'a, 'b, 'c> {
     pub(super) fn new(
         selected: KlibBodyCallable<'a>,
         bodies: &'b KlibDeclarationBodies,
-        callees: &'c super::KlibCalleeFacts<'f>,
+        callees: &'c super::KlibCalleeFacts<'a>,
     ) -> Self {
+        let plan = plan(selected, bodies, callees).and_then(|initialization| {
+            if let Some(initialization) = initialization {
+                return Ok(ConstructorPlan::Class(Box::new(initialization)));
+            }
+            Ok(match own_delegation(selected, bodies, callees)? {
+                Some(delegation) => {
+                    ConstructorPlan::Secondary(SecondaryInitialization::from(delegation))
+                }
+                None => ConstructorPlan::Target,
+            })
+        });
         ConstructorInitialization {
-            selected,
             bodies,
             callees,
-            plan: plan(selected, bodies, callees),
+            plan,
         }
     }
 
+    fn planned(&self) -> Result<&ConstructorPlan<'a, 'b>, KlibBodyDeclineReason> {
+        self.plan.as_ref().map_err(Clone::clone)
+    }
+
     fn admitted(&self) -> Result<Option<&ClassInitialization<'a, 'b>>, KlibBodyDeclineReason> {
-        self.plan.as_ref().map(Option::as_ref).map_err(Clone::clone)
+        Ok(match self.planned()? {
+            ConstructorPlan::Class(plan) => Some(plan.as_ref()),
+            ConstructorPlan::Secondary(_) | ConstructorPlan::Target => None,
+        })
     }
 
     /// Exact edges of the same admitted initialization which lowering will execute.
     pub(crate) fn callees(
         &self,
     ) -> Result<Option<Vec<KlibDependencyCallable>>, KlibBodyDeclineReason> {
-        match self.admitted()? {
-            Some(plan) => Ok(Some(initialization_callees(
-                plan,
-                self.bodies,
-                self.callees,
-            ))),
-            None => own_delegation_callees(self.selected, self.bodies, self.callees),
-        }
+        Ok(match self.planned()? {
+            ConstructorPlan::Class(plan) => {
+                Some(initialization_callees(plan, self.bodies, self.callees))
+            }
+            ConstructorPlan::Secondary(plan) => Some(plan.callees(self.bodies)),
+            ConstructorPlan::Target => None,
+        })
     }
 
     /// The library objects the same admitted initialization reads as values.
     pub(crate) fn objects(&self) -> Result<Vec<KlibPublicIdSignature>, KlibBodyDeclineReason> {
-        Ok(self
-            .admitted()?
-            .map(|plan| initialization_objects(plan, self.bodies))
-            .unwrap_or_default())
+        Ok(match self.planned()? {
+            ConstructorPlan::Class(plan) => initialization_objects(plan, self.bodies),
+            ConstructorPlan::Secondary(plan) => {
+                initialized_objects(self.bodies, plan.module, plan.arena, plan.roots.clone())
+            }
+            ConstructorPlan::Target => Vec::new(),
+        })
     }
 
     /// The members of an admitted class that dispatch reaches, which are emitted with the class
@@ -837,7 +861,20 @@ fn initialization_objects(
     plan: &ClassInitialization<'_, '_>,
     bodies: &KlibDeclarationBodies,
 ) -> Vec<KlibPublicIdSignature> {
-    let (arena, roots) = (plan.header.arena, initialization_roots(plan));
+    initialized_objects(
+        bodies,
+        &plan.header.contract.module,
+        plan.header.arena,
+        initialization_roots(plan),
+    )
+}
+
+fn initialized_objects(
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    arena: &KlibIrArena,
+    roots: Vec<KlibIrExprId>,
+) -> Vec<KlibPublicIdSignature> {
     let mut objects: Vec<KlibPublicIdSignature> = Vec::new();
     for symbol in arena.emitted_object_symbols_from(roots.clone(), super::EMITTED_CALL_FORMS) {
         if let KlibIrSignature::Public(signature) = &symbol.signature {
@@ -847,7 +884,7 @@ fn initialization_objects(
         }
     }
     let entries = arena.emitted_enum_entry_symbols_from(roots, super::EMITTED_CALL_FORMS);
-    for class in bodies.enum_entry_classes(&plan.header.contract.module, entries) {
+    for class in bodies.enum_entry_classes(module, entries) {
         if !objects.contains(&class) {
             objects.push(class);
         }
@@ -924,37 +961,47 @@ fn initialization_callees(
         .collect()
 }
 
-/// Exact edges of a secondary constructor delegating to its class's primary constructor: the
-/// primary constructor, which initializes the instance, and the callees of the delegation's
-/// arguments and the constructor's own statements.
-fn own_delegation_callees(
-    selected: KlibBodyCallable<'_>,
-    bodies: &KlibDeclarationBodies,
-    callees: &super::KlibCalleeFacts<'_>,
-) -> Result<Option<Vec<KlibDependencyCallable>>, KlibBodyDeclineReason> {
-    let Some(delegation) = own_delegation(selected, bodies, callees)? else {
-        return Ok(None);
-    };
-    let arena = delegation.header.arena;
-    let roots = parameter_defaults(delegation.header.function)
-        .into_iter()
-        .chain(delegation.arguments.iter().flatten().copied())
-        .chain(arena.statement_expression_roots(delegation.statements))
-        .collect();
-    Ok(Some(
-        arena
-            .emitted_callable_symbols_from(roots, super::EMITTED_CALL_FORMS)
+/// The expressions that an authenticated secondary constructor and its default-argument entry
+/// execute, with the constructor the delegation selects.
+struct SecondaryInitialization<'a, 'b> {
+    module: &'a str,
+    arena: &'b KlibIrArena,
+    roots: Vec<KlibIrExprId>,
+    target: Option<KlibDependencyCallable>,
+}
+
+impl<'a, 'b> From<OwnDelegation<'a, 'b>> for SecondaryInitialization<'a, 'b> {
+    fn from(delegation: OwnDelegation<'a, 'b>) -> Self {
+        let arena = delegation.header.arena;
+        let roots = parameter_defaults(delegation.header.function)
+            .into_iter()
+            .chain(delegation.arguments.iter().flatten().copied())
+            .chain(arena.statement_expression_roots(delegation.statements))
+            .collect();
+        Self {
+            module: &delegation.header.contract.module,
+            arena,
+            roots,
+            target: delegation.target_selected.map(|_| delegation.target),
+        }
+    }
+}
+
+impl SecondaryInitialization<'_, '_> {
+    fn callees(&self, bodies: &KlibDeclarationBodies) -> Vec<KlibDependencyCallable> {
+        self.arena
+            .emitted_callable_symbols_from(self.roots.clone(), super::EMITTED_CALL_FORMS)
             .into_iter()
             .filter_map(|symbol| crate::klib_libraries::member_signature(&symbol.signature))
-            .filter_map(|signature| {
-                match bodies.linked_origin(&delegation.header.contract.module, &signature) {
+            .filter_map(
+                |signature| match bodies.linked_origin(self.module, &signature) {
                     KlibCalleeOrigin::Exact(identity) => Some(identity),
                     KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                }
-            })
-            .chain(delegation.target_selected.map(|_| delegation.target))
-            .collect(),
-    ))
+                },
+            )
+            .chain(self.target.iter().cloned())
+            .collect()
+    }
 }
 
 /// A constructor that delegates to another constructor of its own class and then runs statements
