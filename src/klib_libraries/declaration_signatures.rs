@@ -325,7 +325,9 @@ pub(super) fn sign_property(
                 .is_var
                 .then(|| {
                     package_property_accessor_signature(
-                        container, &declaration, MetadataAccessor::Setter,
+                        container,
+                        &declaration,
+                        MetadataAccessor::Setter,
                     )
                 })
                 .transpose()
