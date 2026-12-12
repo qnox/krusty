@@ -27,6 +27,13 @@ pub(super) enum ErasedResult {
         result: krusty::ir::ExprId,
         slot: Ty,
     },
+    /// A mutable captured variable read from `Ref$ObjectRef.element`, whose JVM slot is
+    /// `Ljava/lang/Object;`. Consumers materialize it at their own type rather than eagerly
+    /// narrowing it at every `getfield`.
+    SharedCell {
+        holder: krusty::ir::ExprId,
+        elem: Ty,
+    },
 }
 
 /// How a reference value reaches a consumer's reference type.
@@ -125,7 +132,11 @@ impl Emitter<'_> {
         // and then back to `Comparable` for a function that returns the bound itself.
         let source = if matches!(
             self.erased_reference_result(expression),
-            Some(ErasedResult::Suspension | ErasedResult::CopiedSuspension { .. })
+            Some(
+                ErasedResult::Suspension
+                    | ErasedResult::CopiedSuspension { .. }
+                    | ErasedResult::SharedCell { .. }
+            )
         ) || matches!(
             self.erased_reference_result(expression),
             Some(ErasedResult::Coerced { call, slot })
@@ -254,6 +265,9 @@ impl Emitter<'_> {
                 self.erased_results.remove(&result);
                 slot
             }
+            Some(ErasedResult::SharedCell { holder, elem }) => {
+                self.emit_shared_cell_read(holder, elem, false, code)
+            }
             Some(ErasedResult::Invocation) => {
                 // Scoped to this one emission: a copy of the node emitted elsewhere (a `finally`
                 // body) narrows as usual.
@@ -299,6 +313,11 @@ impl Emitter<'_> {
         if self.ir.jvm_storage_coercions.contains(&expression) {
             return None;
         }
+        let narrows_object = |target: Ty| {
+            let jvm = ir_ty_to_jvm(&target);
+            jvm.is_reference()
+                && krusty::jvm::names::instanceof_internal_name(jvm) != "java/lang/Object"
+        };
         let narrows = |slot: Ty, target: Ty| {
             ir_ty_to_jvm(&slot).is_reference()
                 && ir_ty_to_jvm(&target).is_reference()
@@ -406,6 +425,12 @@ impl Emitter<'_> {
                 (!matches!(*ret, Ty::Unit | Ty::Nothing)
                     && narrows(Ty::obj("java/lang/Object"), *ret))
                 .then_some(ErasedResult::Invocation)
+            }
+            krusty::ir::IrExpr::RefGet { holder, elem } if narrows_object(*elem) => {
+                Some(ErasedResult::SharedCell {
+                    holder: *holder,
+                    elem: *elem,
+                })
             }
             _ => None,
         }

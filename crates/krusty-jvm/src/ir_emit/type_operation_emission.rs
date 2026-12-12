@@ -1087,6 +1087,7 @@ impl Emitter<'_> {
                     | super::operand_representation::ErasedResult::CopiedSuspension { .. }
                     | super::operand_representation::ErasedResult::BlockValue { .. }
                     | super::operand_representation::ErasedResult::Coerced { .. }
+                    | super::operand_representation::ErasedResult::SharedCell { .. }
             )
         ) {
             let physical = self.emit_consumed_operand(operand, code);
