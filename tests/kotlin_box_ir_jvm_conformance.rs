@@ -1021,6 +1021,14 @@ fn compose_result_callbacks_materialize_plain_function_values() {
     );
 }
 
+#[test]
+fn compose_result_callbacks_preserve_ordinary_operand_order() {
+    assert_compose_callback_runtime(
+        "composableResultsInOrdinaryOperands",
+        include_str!("box_regressions/composableResultsInOrdinaryOperands.kt"),
+    );
+}
+
 fn assert_compose_callback_runtime(stem: &str, source: &str) {
     let source =
         krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
