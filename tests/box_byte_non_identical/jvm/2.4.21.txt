@@ -10,7 +10,6 @@ annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationInstances.kt
 annotations/instances/annotationInstancesEmptyDefault.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
-annotations/instances/annotationToString.kt
 annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/arraysAndKClass.kt
 annotations/instances/inInlineFunction.kt
@@ -32,10 +31,6 @@ argumentOrder/capturedInExtension.kt
 argumentOrder/extension.kt
 argumentOrder/extensionInClass.kt
 argumentOrder/kt17691WithEnabledFeature.kt
-argumentOrder/lambdaMigration.kt
-argumentOrder/lambdaMigrationInClass.kt
-argumentOrder/simple.kt
-argumentOrder/simpleInClass.kt
 argumentOrder/singleSideEffect.kt
 arithmetic/basic_charCornerCases.kt
 arithmetic/division.kt
