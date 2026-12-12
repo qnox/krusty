@@ -1027,7 +1027,7 @@ struct BuiltinClass {
     formal_bounds: Vec<Vec<Ty>>,
     formal_variances: Vec<crate::types::TypeVariance>,
     members: Vec<BuiltinMember>,
-    constructors: Vec<BuiltinConstructor>,
+    constructors: Vec<builtin_declared_members::BuiltinConstructor>,
     /// Metadata-declared companion source name and exact semantic builtin identity.
     companion_object: Option<(String, TypeName)>,
     kind: crate::libraries::TypeKind,
@@ -1036,6 +1036,7 @@ struct BuiltinClass {
     /// The builtin's own JVM class access flags, as an `InnerClasses` entry records them.
     access: u16,
     nullable_member_returns: Vec<(String, usize)>,
+    declared: builtin_declared_members::BuiltinDeclaredFacts,
 }
 
 /// The generic declaration facts decoded from one builtin classifier. They travel together so no
@@ -1046,14 +1047,6 @@ pub(super) struct BuiltinClassSignature {
     pub(super) formals: Vec<String>,
     pub(super) formal_bounds: Vec<Vec<Ty>>,
     pub(super) supertypes: Vec<Ty>,
-}
-
-struct BuiltinConstructor {
-    params: Vec<Ty>,
-    param_names: Vec<String>,
-    param_defaults: Vec<bool>,
-    vararg: Option<usize>,
-    visibility: crate::types::Visibility,
 }
 
 impl BuiltinsFile {
@@ -1133,21 +1126,10 @@ impl BuiltinsFile {
                     }
                 })
                 .collect();
-            let constructors = class
-                .constructors
-                .into_iter()
-                .map(|constructor| BuiltinConstructor {
-                    params: constructor
-                        .params
-                        .iter()
-                        .map(|parameter| builtin_ty(parameter, &class_bounds))
-                        .collect(),
-                    param_names: constructor.param_names,
-                    param_defaults: constructor.param_defaults,
-                    vararg: constructor.vararg,
-                    visibility: constructor.visibility,
-                })
-                .collect();
+            let constructors = builtin_declared_members::constructors_from_metadata(
+                class.constructors,
+                |parameter| builtin_ty(parameter, &class_bounds),
+            );
             file.classes.insert(
                 canonical,
                 BuiltinClass {
@@ -1165,6 +1147,7 @@ impl BuiltinsFile {
                     is_nested: class.is_nested,
                     access: class.access,
                     nullable_member_returns: class.nullable_member_returns,
+                    declared: (class.annotations, class.enum_entries).into(),
                 },
             );
         }
