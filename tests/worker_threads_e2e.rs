@@ -217,29 +217,46 @@ fn a_module_compiles_on_the_pool_to_what_it_compiles_to_in_order() {
 }
 
 /// What the failing module reports, whichever way its files are taken.
-const FAILING_MODULE_DIAGNOSTICS: &str = "\
+fn failing_module_diagnostics() -> String {
+    if krusty::kotlin_version::ReferenceProfile::of_release(
+        krusty::kotlin_version::environment_release(),
+    )
+    .has(krusty::kotlin_version::Quirk::ValueMismatchUsesOuterExpressionSpan)
+    {
+        "\
 Second.kt:3:22: error: initializer type mismatch: expected 'String', actual 'Int'.
     val text: String = first()
                      ^
 Fourth.kt:2:24: error: return type mismatch: expected 'String', actual 'Int'.
 fun fourth(): String = third()
                        ^^^^^^^
-";
+"
+        .to_owned()
+    } else {
+        "\
+Second.kt:3:24: error: initializer type mismatch: expected 'String', actual 'Int'.
+    val text: String = first()
+                       ^^^^^
+Fourth.kt:2:24: error: return type mismatch: expected 'String', actual 'Int'.
+fun fourth(): String = third()
+                       ^^^^^^^
+"
+        .to_owned()
+    }
+}
 
 #[test]
 fn a_failing_module_reports_the_same_diagnostics_on_any_number_of_threads() {
+    let expected_diagnostics = failing_module_diagnostics();
     let one = compile(FAILING_MODULE, Files::Pooled(1));
-    assert_eq!(one.diagnostics, FAILING_MODULE_DIAGNOSTICS);
+    assert_eq!(one.diagnostics, expected_diagnostics);
     // The file before the first error is emitted, and no file after it is.
     let names: Vec<&str> = one.classes.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["broken/FirstKt.class"]);
     for threads in [2, 3, 8] {
         for _ in 0..4 {
             let many = compile(FAILING_MODULE, Files::Pooled(threads));
-            assert_eq!(
-                many.diagnostics, FAILING_MODULE_DIAGNOSTICS,
-                "{threads} threads"
-            );
+            assert_eq!(many.diagnostics, expected_diagnostics, "{threads} threads");
             assert_same_classes(&many, &one, &format!("on {threads} threads"));
         }
     }
@@ -251,7 +268,7 @@ fn a_failing_module_reports_the_same_diagnostics_on_any_number_of_threads() {
 #[test]
 fn a_failing_module_reports_on_the_pool_what_it_reports_in_order() {
     let in_order = compile(FAILING_MODULE, Files::InOrder);
-    assert_eq!(in_order.diagnostics, FAILING_MODULE_DIAGNOSTICS);
+    assert_eq!(in_order.diagnostics, failing_module_diagnostics());
     assert!(in_order.classes.is_empty());
 }
 
