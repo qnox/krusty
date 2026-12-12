@@ -224,8 +224,13 @@ abstract class KrustyVerifyCompileTask @Inject constructor(
             arguments.addAll(listOf("--unsupported-from", refused.absolutePath, "--", "-d", destination.absolutePath))
             arguments.addAll(sourceFiles.asFileTree.files.map(File::getAbsolutePath).sorted())
         } else {
-            arguments.add("--")
-            arguments.addAll(krustyArguments(sources(), destination))
+            val sources = sources()
+            if (sources.isEmpty()) {
+                arguments.addAll(listOf("--", "-d", destination.absolutePath))
+            } else {
+                arguments.add("--")
+                arguments.addAll(krustyArguments(sources, destination))
+            }
         }
         val output = ByteArrayOutputStream()
         val result = execOperations.exec {
