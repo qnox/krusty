@@ -490,6 +490,18 @@ impl super::Checker<'_> {
             {
                 continue;
             }
+            if let Expr::IncDec { target, .. } = file.expr(expression) {
+                if self
+                    .resolved_inc_dec
+                    .contains_key(&super::IncDecSite::Expression(expression))
+                {
+                    if let Some(PathRoot::Value(written)) = self.read_flow_roots.get(target) {
+                        if on_write(&StorageUse::Binding(*written)) {
+                            return true;
+                        }
+                    }
+                }
+            }
             let mut statements = Vec::new();
             file.any_child_expr(
                 expression,

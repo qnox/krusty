@@ -382,6 +382,8 @@ impl Checker<'_> {
 
     fn clear_written_when_bindings(&mut self, scope: &CheckerScope<'_>, written: &HashSet<u32>) {
         for &identity in written {
+            scope.forget_paths_rooted_at(&PathRoot::Value(identity));
+            self.forget_implied_facts(scope, identity);
             if let Some((name, local)) = self.visible_flow_value(scope, identity) {
                 scope.narrow_local(&name, None);
                 if local.ty != local.declared_ty {
