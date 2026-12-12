@@ -440,7 +440,9 @@ impl Realizer<'_> {
         }
         // An unsigned constant is not folded: kotlinc converts it with the inline member like any
         // other unsigned operand.
-        let widening = unsigned_widening(self.ir, operand, target).cloned();
+        let widening = (self.inlining == HeaderInlining::Kotlinc)
+            .then(|| unsigned_widening(self.ir, operand, target).cloned())
+            .flatten();
         if let Some(constant) = constant_bound(self.ir, operand).filter(|_| widening.is_none()) {
             if let Some(converted) = converted_constant(&constant, target) {
                 let converted = self.add_checked(IrExpr::Const(converted), target);

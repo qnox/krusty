@@ -243,10 +243,7 @@ fn ubyte_and_ushort_ranges_lower_to_uint_counted_loops() {
         Some(Ty::UInt)
     );
     assert_eq!(Ty::range_counter_type_for(Ty::UByte, Ty::UShort), None);
-    let source = "fun constBytes(): UInt { var s = 0u; for (i in 5u.toUByte() downTo 10u.toUByte()) { s += i }; return s }\n\
-        fun varShorts(a: UShort, b: UShort): UInt { var s = 0u; for (i in a..b) { s += i }; return s }\n\
-        fun steppedBytes(): UInt { var s = 0u; for (i in (3u.toUByte()..8u.toUByte()) step 2) { s += i }; return s }\n\
-        fun reversedShorts(): UInt { var s = 0u; for (i in (3u.toUShort()..8u.toUShort()).reversed()) { s += i }; return s }\n";
+    let source = include_str!("../../../tests/box_regressions/narrowUnsignedCountedLoops.kt");
     let realized =
         crate::fir_lower::single_source_lowering::lower_and_realize_counted_loops_with_jvm_stdlib(
             source,
@@ -257,13 +254,13 @@ fn ubyte_and_ushort_ranges_lower_to_uint_counted_loops() {
                 until_steps: crate::backend::counted_loops::UntilSteps::Built,
             },
         );
-    // All four loops are realized as counted loops (`While`) rather than iterator loops.
+    // All five loops are realized as counted loops (`While`) rather than iterator loops.
     let while_count = realized
         .exprs
         .iter()
         .filter(|expr| matches!(expr, IrExpr::While { .. }))
         .count();
-    assert_eq!(while_count, 4);
+    assert_eq!(while_count, 5);
     // Constant `5u.toUByte() downTo 10u.toUByte()` folds its bounds to `UInt` constants.
     let const_body = realized
         .functions

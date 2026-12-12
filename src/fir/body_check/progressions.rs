@@ -188,9 +188,6 @@ impl BodyFirChecker<'_> {
         if let Some(indices) = self.checked_indices(source, checked)? {
             return Ok(Some(FirProgressionSource::Indices(indices)));
         }
-        if let Some(narrow) = self.narrow_unsigned_range_call(source, checked) {
-            return Ok(Some(narrow));
-        }
         let Some(expression) = self.body.expr(checked) else {
             return Ok(None);
         };
@@ -355,73 +352,6 @@ impl BodyFirChecker<'_> {
             _ => return None,
         };
         Some((intrinsic, *receiver_source, receiver.value, argument))
-    }
-
-    /// `UByte`/`UShort` `rangeTo`/`rangeUntil` calls resolve to inline stdlib members rather than
-    /// `RangeConstruction`, so inside `step`/`reversed` they arrive as `FirExprKind::Call`.
-    /// When counted-loop recognition treats them as range literals, they lower to `UInt` loops
-    /// without constructing an intermediate `UIntRange`.
-    fn narrow_unsigned_range_call(
-        &self,
-        source: ExprId,
-        checked: FirExprId,
-    ) -> Option<FirProgressionSource> {
-        let resolved = match self.file.expr(source) {
-            Expr::RangeTo { kind, .. } => self
-                .info
-                .resolved_operator_call(source, kind.operator_name()),
-            _ => self.info.resolved_calls.get(&source),
-        };
-        let Some(ResolvedCall::Member(selected)) = resolved else {
-            return None;
-        };
-        let Some(crate::types::SemanticCallableOwner::Classifier(owner)) =
-            selected.member.declaration_owner
-        else {
-            return None;
-        };
-        let element = if owner == crate::types::wk::ubyte() {
-            Ty::UByte
-        } else if owner == crate::types::wk::ushort() {
-            Ty::UShort
-        } else {
-            return None;
-        };
-        let operation = match selected.member.name.as_str() {
-            "rangeTo" => FirRangeOperation::Through,
-            "rangeUntil" => FirRangeOperation::OpenEnd,
-            _ => return None,
-        };
-        if selected.member.params.as_slice() != [element]
-            || selected.member.ret != Ty::obj_name(crate::types::wk::uint_range())
-        {
-            return None;
-        }
-        let FirExprKind::Call(call) = &self.body.expr(checked)?.kind else {
-            return None;
-        };
-        let receiver = call.dispatch_receiver.filter(|receiver| {
-            receiver.conversion.is_none_or(|conversion| {
-                matches!(
-                    conversion.kind,
-                    FirConversionKind::SmartCast { .. }
-                        | FirConversionKind::NullabilityWidening { .. }
-                )
-            })
-        })?;
-        let [FirCallArgument::Expression {
-            value: end,
-            conversion: None,
-            ..
-        }] = &call.arguments[..]
-        else {
-            return None;
-        };
-        Some(FirProgressionSource::Literal {
-            operation,
-            start: receiver.value,
-            end: *end,
-        })
     }
 
     /// `IndicesHandler`: an `indices` read is the range from 0 until the size member resolution

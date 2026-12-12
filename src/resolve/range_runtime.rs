@@ -37,8 +37,10 @@ pub(super) fn selected(source: &dyn SymbolSource) -> IrRangeRuntime {
 /// The member conversions a membership widens a narrower unsigned operand with.
 pub(super) fn unsigned_widenings(source: &dyn SymbolSource) -> Vec<crate::ir::UnsignedWidening> {
     [
+        (Ty::UByte, Ty::Int),
         (Ty::UByte, Ty::UInt),
         (Ty::UByte, Ty::ULong),
+        (Ty::UShort, Ty::Int),
         (Ty::UShort, Ty::UInt),
         (Ty::UShort, Ty::ULong),
         (Ty::UInt, Ty::ULong),
@@ -54,10 +56,11 @@ pub(super) fn unsigned_widenings(source: &dyn SymbolSource) -> Vec<crate::ir::Un
     .collect()
 }
 
-/// The member `from.toUInt()`/`from.toULong()` that converts the unsigned `from` to `to`: the one
-/// member function of its class with that name, no parameters and `to` as its result.
+/// The member `from.toInt()`/`from.toUInt()`/`from.toULong()` that converts the unsigned `from` to
+/// `to`: the one member function of its class with that name, no parameters and `to` as its result.
 fn unsigned_widening(source: &dyn SymbolSource, from: Ty, to: Ty) -> Option<IrRuntimeFunction> {
     let name = match to {
+        Ty::Int => "toInt",
         Ty::UInt => "toUInt",
         Ty::ULong => "toULong",
         _ => return None,

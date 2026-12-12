@@ -498,8 +498,22 @@ impl Realizer<'_> {
                 }
             }
         }
-        if let Some(widening) = unsigned_widening(self.ir, expression, target).cloned() {
-            return self.widen_unsigned_operand(expression, &widening);
+        if self.inlining == HeaderInlining::Kotlinc {
+            if let Some((widening, widened_ty)) =
+                unsigned_loop_bound_widening(self.ir, expression, target)
+                    .map(|(widening, ty)| (widening.clone(), ty))
+            {
+                let widened = self.widen_unsigned_operand(expression, &widening);
+                if widened_ty == target {
+                    return widened;
+                }
+                let coerced = self.add_checked(
+                    IrExpr::type_op(IrTypeOp::ImplicitCoercion, widened, target),
+                    target,
+                );
+                self.represented.push(coerced);
+                return coerced;
+            }
         }
         self.add(IrExpr::type_op(
             IrTypeOp::ImplicitCoercion,
@@ -705,6 +719,28 @@ pub(super) fn unsigned_widening(
     ir.range_runtime.unsigned_widening(ty, target)
 }
 
+/// The widening a counted-loop bound takes: kotlinc widens `UByte`/`UShort` directly to the
+/// `UInt` counter's `Int` carrier (`toInt()`) so `asElementType` carries no `UInt.constructor-impl`.
+fn unsigned_loop_bound_widening(
+    ir: &IrFile,
+    operand: ExprId,
+    counter: Ty,
+) -> Option<(&IrRuntimeFunction, Ty)> {
+    let ty = ir.checked_type(operand)?.range_operand_bound();
+    if ty == counter || !ty.is_unsigned() || !counter.is_unsigned() {
+        return None;
+    }
+    if counter == Ty::UInt && matches!(ty, Ty::UByte | Ty::UShort) {
+        return ir
+            .range_runtime
+            .unsigned_widening(ty, Ty::Int)
+            .map(|widening| (widening, Ty::Int));
+    }
+    ir.range_runtime
+        .unsigned_widening(ty, counter)
+        .map(|widening| (widening, counter))
+}
+
 fn range_loop_unsigned_widenings(
     ir: &IrFile,
     source: &IrProgressionSource,
@@ -715,7 +751,8 @@ fn range_loop_unsigned_widenings(
         IrProgressionSource::Literal { start, end, .. } => {
             for operand in [*start, *end] {
                 if constant_bound(ir, operand).is_none() {
-                    if let Some(widening) = unsigned_widening(ir, operand, counter) {
+                    if let Some((widening, _)) = unsigned_loop_bound_widening(ir, operand, counter)
+                    {
                         conversions.push(widening.function);
                     }
                 }
