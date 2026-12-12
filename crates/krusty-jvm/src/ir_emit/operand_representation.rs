@@ -330,23 +330,17 @@ impl Emitter<'_> {
         // scalar or value-class result is unboxed by the point itself when it closes.
         let value = self.value_ty(expression);
         if ir_ty_to_jvm(&value).is_reference()
-            && !self.is_value_class_ty(&value)
             && self
                 .erased_suspension_point(expression)
                 .and_then(|point| self.transformed_result(point))
-                .is_some_and(|result| {
-                    ir_ty_to_jvm(&result).is_reference()
-                        && !self.is_value_class_ty(&result)
-                        && narrows(Ty::obj("java/lang/Object"), result)
-                })
+                .is_some_and(narrows_object)
         {
             return Some(ErasedResult::Suspension);
         }
-        if let Some(result) = self.copied_suspension_result(expression).filter(|_| {
-            ir_ty_to_jvm(&value).is_reference()
-                && !self.is_value_class_ty(&value)
-                && narrows(Ty::obj("java/lang/Object"), value)
-        }) {
+        if let Some(result) = self
+            .copied_suspension_result(expression)
+            .filter(|_| narrows_object(value))
+        {
             return Some(ErasedResult::CopiedSuspension { result });
         }
         match self.ir.expr(expression) {
