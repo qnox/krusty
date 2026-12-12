@@ -273,3 +273,329 @@ fn visible_java_source_type_use_qualifiers_keep_their_paths() {
 fn invisible_java_source_type_use_qualifiers_keep_their_paths() {
     assert_java_source_type_use_qualifiers("CLASS");
 }
+
+#[test]
+fn jspecify_package_default_checks_the_java_result_at_its_initializer() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.PACKAGE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "package-info.java",
+            "@org.jspecify.annotations.NullMarked package sample;\n",
+        ),
+        (
+            "Items.java",
+            "package sample;\n\
+             public interface Items { java.util.List<String> values(); }\n",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java fixture");
+    let source = r#"import sample.Items
+
+fun lengths(input: Items): List<Int> {
+    val items = input.values()
+    return items.map { it.length }
+}
+
+fun first(input: Items): String = input.values().get(0)
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "MarkedItems",
+        source,
+        "MarkedItemsKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Kotlin facade");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "package-default nullability must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
+}
+
+#[test]
+fn jspecify_method_can_restore_flexibility_inside_a_marked_class() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "NullUnmarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.METHOD) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullUnmarked {}\n",
+        ),
+        (
+            "Values.java",
+            "package sample;\n\
+             @org.jspecify.annotations.NullMarked public interface Values {\n\
+                 String strict();\n\
+                 @org.jspecify.annotations.NullUnmarked String flexible(String input);\n\
+             }\n",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java fixture");
+    let source = r#"import sample.Values
+
+fun strict(values: Values): String = values.strict()
+fun flexible(values: Values): String? = values.flexible(null)
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "ScopedValues",
+        source,
+        "ScopedValuesKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Kotlin facade");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "the reset must preserve platform flexibility:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
+}
+
+#[test]
+fn jspecify_respects_nullable_class_and_method_bounds() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "Nullable.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface Nullable {}\n",
+        ),
+        (
+            "Box.java",
+            "package sample;\n\
+             import org.jspecify.annotations.*;\n\
+             @NullMarked public class Box<T extends @Nullable Object> {\n\
+                 private final T value;\n\
+                 public Box(T value) { this.value = value; }\n\
+                 public T value() { return value; }\n\
+                 public <U extends @Nullable Object> U echo(U value) { return value; }\n\
+             }\n",
+        ),
+        (
+            "NonNull.java",
+            "package org.jspecify.annotations;
+             import java.lang.annotation.*;
+             @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME)
+             public @interface NonNull {}
+",
+        ),
+        (
+            "View.java",
+            "package sample;
+             import org.jspecify.annotations.*;
+             @NullMarked public interface View<T extends @Nullable Object> {
+                 T value();
+                 @NonNull T required();
+             }
+",
+        ),
+        (
+            "NullableBox.java",
+            "package sample;\n\
+             @org.jspecify.annotations.NullMarked public class NullableBox
+                 extends Box<@org.jspecify.annotations.Nullable String> {
+                 public NullableBox() { super(null); }
+             }
+",
+        ),
+        (
+            "ForwardingBox.java",
+            "package sample;
+             import org.jspecify.annotations.*;
+             @NullMarked public class ForwardingBox<T extends @Nullable Object> extends Box<T> {
+                 public ForwardingBox(T value) { super(value); }
+             }",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java fixture");
+    let source = r#"import sample.Box
+import sample.NullableBox
+import sample.ForwardingBox
+import sample.View
+
+private class NullableView : View<String?> {
+    override fun value(): String? = null
+    override fun required(): String = "value"
+}
+
+private fun forwarded(value: ForwardingBox<String?>): Box<String?> = value
+
+fun box(): String {
+    val result = Box<String?>(null)
+    if (result.value() != null) return "class bound"
+    if (result.echo<String?>(null) != null) return "method bound"
+    if (NullableBox().value() != null) return "supertype argument"
+    if (forwarded(ForwardingBox<String?>(null)).value() != null) return "forwarded argument"
+    val view: View<String?> = NullableView()
+    if (view.value() != null || view.required() != "value") return "override bound"
+    return "OK"
+}
+"#;
+    assert_eq!(
+        common::kotlinc_box_result_with_classpath(source, std::slice::from_ref(&library)),
+        "OK"
+    );
+    let classpath = [library, common::stdlib_jar()];
+    let jdk = common::jdk_modules();
+    let compiled = common::compile_in_process(source, "Main", &classpath, Some(jdk.as_path()))
+        .expect("compile against Java nullable bounds");
+    assert_eq!(
+        common::run_box(&compiled, "MainKt", &classpath).expect("box runner"),
+        "OK"
+    );
+
+    let invalid = r#"import sample.View
+typealias MaybeText = String?
+class InvalidView : View<String?> {
+    override fun value(): String? = null
+    override fun required(): MaybeText = null
+}
+"#;
+    let [library, stdlib] = classpath;
+    let diagnostics =
+        common::compiler_diagnostics(&[("InvalidView.kt", invalid)], &[library, stdlib, jdk]);
+    assert_eq!(
+        (diagnostics.reference_code, diagnostics.krusty_code),
+        (1, 1)
+    );
+    diagnostics.assert_identical_stderr("explicit @NonNull still narrows the substituted result");
+}
+
+#[test]
+fn jspecify_rejects_nullable_arguments_to_default_non_null_class_bounds() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "Strict.java",
+            "package sample;\n\
+             @org.jspecify.annotations.NullMarked public class Strict<T> {}\n",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java fixture");
+    let source = "import sample.Strict\nfun use(input: Strict<String?>) = input\n";
+    let classpath = [library, common::stdlib_jar(), common::jdk_modules()];
+    let diagnostics = common::compiler_diagnostics(&[("StrictBounds.kt", source)], &classpath);
+    assert_eq!(
+        (diagnostics.reference_code, diagnostics.krusty_code),
+        (1, 1)
+    );
+    diagnostics.assert_identical_stderr("the marked class has a non-null implicit upper bound");
+}
+
+#[test]
+fn java_nullness_enhancement_does_not_assert_java_call_operands() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.PACKAGE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "NonNull.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NonNull {}\n",
+        ),
+        (
+            "package-info.java",
+            "@org.jspecify.annotations.NullMarked package sample;\n",
+        ),
+        (
+            "Api.java",
+            "package sample;\n\
+             public interface Api {\n\
+                 Api value();\n\
+                 Api use(Api input);\n\
+             }\n",
+        ),
+        (
+            "Other.java",
+            "package plain;\n\
+             import sample.Api;\n\
+             import org.jspecify.annotations.NonNull;\n\
+             public interface Other {\n\
+                 Api value();\n\
+                 Api use(Api input);\n\
+                 Api useExplicit(@NonNull Api input);\n\
+                 static void useStatic(@NonNull Api input) {}\n\
+                 Integer boxedValue();\n\
+                 void usePrimitive(@NonNull int input);\n\
+                 void useBoxed(@NonNull Integer input);\n\
+             }\n",
+        ),
+    ];
+    let java = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&java, &[]).expect("compile the Java boundaries");
+    let source = r#"import plain.Other
+import sample.Api
+
+fun javaArgument(api: Api) { api.use(api.value()) }
+fun kotlinArgument(api: Api) { accept(api.value()) }
+fun explicitReturn(api: Api): Api = api.value()
+fun inferredReturn(api: Api) = api.value()
+private fun accept(input: Api) {}
+
+fun unmarkedToMarked(api: Api, other: Other) { api.use(other.value()) }
+fun markedToUnmarked(api: Api, other: Other) { other.use(api.value()) }
+fun markedToExplicit(api: Api, other: Other) { other.useExplicit(api.value()) }
+fun unmarkedToExplicit(other: Other) { other.useExplicit(other.value()) }
+fun unmarkedToStatic(other: Other) { Other.useStatic(other.value()) }
+fun unbox(other: Other) { other.usePrimitive(other.boxedValue()) }
+fun keepBoxed(other: Other) { other.useBoxed(other.boxedValue()) }
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "EnhancedJavaArguments",
+        source,
+        "EnhancedJavaArgumentsKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Java boundary fixture");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "Java argument assertions must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
+}

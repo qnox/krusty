@@ -58,6 +58,9 @@ pub struct SamSignature {
     pub(crate) default_methods: Vec<SamMethodFrame>,
     /// The interface is a Kotlin declaration, not a Java one.
     pub(crate) kotlin_interface: bool,
+    /// The converted type applies an intersection type as an argument. Recorded when the call
+    /// containing the conversion completes, once its type variables are solved.
+    pub(crate) intersection_argument: bool,
     /// The specializable Java result was a flexible variable before method enhancement.
     pub(crate) java_result_variable_enhanced: bool,
     /// Provider-normalized semantic identities parallel to `declared_params`.
@@ -195,6 +198,9 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
     let receiver_annotations = &source.annotation_conventions().sam_with_receiver;
 
     let mut declarations: Vec<OverrideSlot> = Vec::new();
+    // Every member property of the hierarchy by its declaring interface and name, with the
+    // accessor frames a target can name (none for an abstract or this module's property).
+    let mut property_declarations: Vec<(TypeName, String, Vec<SamMethodFrame>)> = Vec::new();
     // Each interface of the hierarchy with every interface it extends, for the override rule.
     let mut ancestors: crate::fx_hash::HashMap<TypeName, crate::fx_hash::HashSet<TypeName>> =
         crate::fx_hash::HashMap::default();
@@ -251,6 +257,24 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
             );
         }
 
+        // A concrete property of the interface is an effective default too: its accessors are
+        // members an implementor inherits, though they are not among the flat member records.
+        if !function_type {
+            for name in &classifier.declared_callable_order {
+                let (_, properties) =
+                    super::declared_member_declarations(source, applied, name).into_parts();
+                for property in properties.overloads {
+                    if property.kind == crate::libraries::PropKind::Member {
+                        property_declarations.push((
+                            owner,
+                            name.clone(),
+                            property_default_frames(&property),
+                        ));
+                    }
+                }
+            }
+        }
+
         // Arrow-function supertypes are semantic callable shapes, not nominal classifier edges.
         // Their inherited abstract `invoke` must nevertheless participate in the same SAM member
         // set. Materialize one short-lived normalized candidate here; no spelling or backend owner
@@ -286,7 +310,20 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
     }
 
     let mut abstract_method = None;
-    let mut default_methods = Vec::new();
+    // A property is overridden where another declaration of its name belongs to an interface
+    // extending its own; the interface inherits the ones nothing overrides.
+    let mut default_methods = property_declarations
+        .iter()
+        .filter(|(owner, name, _)| {
+            !property_declarations.iter().any(|(other, other_name, _)| {
+                other_name == name
+                    && ancestors
+                        .get(other)
+                        .is_some_and(|extended| extended.contains(owner))
+            })
+        })
+        .flat_map(|(_, _, frames)| frames.iter().cloned())
+        .collect::<Vec<_>>();
     for (_, declarations) in declarations {
         // A declaration is overridden where another declaration of the same member belongs to an
         // interface extending its own; the interface inherits the ones nothing overrides.
@@ -422,6 +459,7 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
         dispatch_methods,
         default_methods,
         kotlin_interface,
+        intersection_argument: false,
         java_result_variable_enhanced: !kotlin_interface
             && matches!(declared_result(&sam).kind(), TyKind::TyParam(_, bound) if bound.is_platform_nullable())
             && !ret.admits_null(),
@@ -454,6 +492,32 @@ fn declared_result(member: &LibraryMember) -> Ty {
         .generic_sig
         .as_ref()
         .map_or(member.ret, |signature| signature.ret)
+}
+
+/// The accessors of a concrete member property an interface declares, each as a default frame: a
+/// getter taking nothing, and a setter taking the value. Only a dependency's accessors carry an
+/// identity a target can name.
+fn property_default_frames(property: &crate::libraries::PropertyInfo) -> Vec<SamMethodFrame> {
+    if property.visibility != Visibility::Public || property.getter.is_abstract {
+        return Vec::new();
+    }
+    let frame = |accessor: &crate::libraries::LibraryCallable| {
+        accessor.external_identity.map(|identity| SamMethodFrame {
+            declaration: Some(SamMethodDeclaration::External(identity)),
+            parameters: accessor.params.clone(),
+            result: accessor.ret,
+        })
+    };
+    frame(&property.getter)
+        .into_iter()
+        .chain(
+            property
+                .setter
+                .as_deref()
+                .filter(|_| property.setter_visibility == Visibility::Public)
+                .and_then(frame),
+        )
+        .collect()
 }
 
 /// The declaration identity a provider published for a classifier member.
@@ -553,12 +617,22 @@ fn collect_member(
             occurrence_bounds.remove(formal.as_str());
         }
     }
-    let declared_params = member
-        .generic_sig
-        .as_ref()
-        .map_or(member.params.as_slice(), |signature| {
-            signature.params.as_slice()
-        });
+    // A provider's generic signature lists the value parameters only; the extension receiver of a
+    // member extension is published beside them and takes its slot after the context parameters.
+    let declared_params = member.generic_sig.as_ref().map_or_else(
+        || member.params.clone(),
+        |signature| match signature.receiver {
+            Some(receiver)
+                if member.is_member_extension()
+                    && signature.params.len() + 1 == member.params.len() =>
+            {
+                let mut declared = signature.params.clone();
+                declared.insert(member.context_count.min(declared.len()), receiver);
+                declared
+            }
+            _ => signature.params.clone(),
+        },
+    );
     let declared_ret = declared_result(member);
     let substitute = |bindings: &GSigBinds| {
         declared_params

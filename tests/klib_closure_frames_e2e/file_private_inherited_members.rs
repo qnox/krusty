@@ -10,6 +10,16 @@ fn dependency_file_private_classes_call_the_members_they_inherit() {
     );
 }
 
+/// A file-private abstract base keeps its constructor property and abstract member, and the
+/// file-private classes extending it inherit and implement them.
+#[test]
+fn dependency_file_private_abstract_classes_pass_members_to_their_subclasses() {
+    assert_file_private_inheritance(
+        include_str!("../box_regressions/multimodule/dependencyFilePrivateAbstractClass.kt"),
+        "DependencyFilePrivateAbstractClass",
+    );
+}
+
 /// A file-private class carries the interface defaults it inherits, whether its own member calls
 /// one or only dispatch through the interface reaches it.
 #[test]

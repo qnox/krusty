@@ -7,12 +7,16 @@
 
 use super::*;
 
+mod classifier_type_parameters;
+mod declaration_pairs;
 mod dependency_members;
+mod expect_classifier_header;
 
 pub use dependency_members::{
     AnnotationConstructorDefaults, IncompatibilityReason, IncompatibleCandidate,
     InheritedDependencyMember,
 };
+pub use expect_classifier_header::RenderedClassifierHeader;
 
 /// The value-parameter facts of an actual callable that decide whether its parameter count can
 /// answer an `expect` one's.
@@ -104,6 +108,7 @@ pub struct ActualizedDeclarationPair {
 /// What one module's `expect` headers were matched with.
 #[derive(Clone, Debug, Default)]
 pub struct Actualization {
+    pub(crate) lexical_classifiers: crate::fx_hash::HashSet<DeclarationId>,
     pub pairs: Vec<ActualizedDeclarationPair>,
     pub(crate) alias_callables:
         crate::fx_hash::HashMap<DeclarationId, crate::source::ActualizedAliasCallable>,
@@ -143,6 +148,13 @@ pub struct Actualization {
     /// declarations it was compared with and why each was rejected. The reference compiler lists
     /// them beneath the implementation's own error.
     pub incompatible_actuals: Vec<IncompatibleActual>,
+    /// Classifier pairs that disagree only in their number of type parameters. They are not
+    /// actualized, yet the reference compiler still treats the two as a pair — it names no
+    /// redeclaration and reports the incompatibility on the implementation.
+    pub incompatible_classifiers: Vec<ActualizedDeclarationPair>,
+    /// The header of each `expect` in [`Self::incompatible_classifiers`], rendered from resolved
+    /// identities. Absent when a written type could not be read back.
+    pub expect_classifier_headers: crate::fx_hash::HashMap<DeclarationId, RenderedClassifierHeader>,
 }
 
 /// One rejected comparison of a top-level implementation with an `expect` declaration.
@@ -165,6 +177,8 @@ pub enum ShapeMismatch {
     UpperBounds,
     /// Two constructors declare a different number of value parameters.
     ValueParameterCount,
+    /// Two classifiers declare a different number of type parameters.
+    TypeParameterCount,
     Unmeasured,
 }
 
@@ -222,6 +236,8 @@ pub struct ActualizationTypeBindings {
     /// headers belong to the alias's member scope.
     dependency_target_source_supertypes:
         crate::fx_hash::HashMap<DeclarationId, Vec<crate::types::TypeName>>,
+    /// Per such alias, the number of type parameters its dependency target class declares.
+    dependency_target_arities: crate::fx_hash::HashMap<DeclarationId, usize>,
 }
 
 impl ActualizationTypeBindings {
@@ -344,6 +360,14 @@ impl ActualizationTypeBindings {
         syntax: HeaderTypeId,
     ) -> Option<crate::types::TypeName> {
         self.by_type.get(&(source, syntax)).copied()
+    }
+
+    pub(crate) fn bind_dependency_target_arity(&mut self, alias: DeclarationId, arity: usize) {
+        self.dependency_target_arities.insert(alias, arity);
+    }
+
+    fn dependency_target_arity(&self, alias: DeclarationId) -> Option<usize> {
+        self.dependency_target_arities.get(&alias).copied()
     }
 
     fn declaration_classifier(&self, declaration: DeclarationId) -> Option<crate::types::TypeName> {
@@ -706,6 +730,11 @@ pub fn actualization(
                 ),
                 DeclarationKind::Constructor => {
                     constructor_shape_mismatch(headers, expect.id, candidate, aliases, bindings)
+                }
+                DeclarationKind::Classifier => {
+                    classifier_type_parameters::type_parameter_count_mismatch(
+                        headers, bindings, expect.id, candidate,
+                    )
                 }
                 _ => Err(ShapeMismatch::Unmeasured),
             };
@@ -1296,8 +1325,13 @@ pub fn actualization(
                     bindings,
                     type_parameters,
                 ),
-                DeclarationKind::Classifier
-                | DeclarationKind::TypeAlias
+                DeclarationKind::Classifier => {
+                    classifier_type_parameters::type_parameter_count_mismatch(
+                        headers, bindings, expect.id, *candidate,
+                    )
+                    .is_ok()
+                }
+                DeclarationKind::TypeAlias
                 | DeclarationKind::Accessor
                 | DeclarationKind::Initializer
                 | DeclarationKind::EnumEntry => true,
@@ -1414,6 +1448,9 @@ pub fn actualization(
     let mut alias_callables = crate::fx_hash::HashMap::default();
     let mut incompatible_members = crate::fx_hash::HashMap::default();
     let mut incompatible_actuals = Vec::new();
+    // Classifier pairs that disagree only in their type-parameter count. They are never
+    // actualized, but the reference compiler still compares their nested classifiers.
+    let mut incompatible_classifier_pairs = Vec::new();
     let mut select_top_level = |stub: &DeclarationStub, aliases: &[ActualizedAlias]| {
         let candidates = actuals.get(&key(headers, stub)?)?;
         let actual = select_actual(
@@ -1434,6 +1471,14 @@ pub fn actualization(
                 bindings,
                 &mut incompatible_actuals,
             );
+            if let Some(counterpart) = classifier_type_parameters::incompatible_counterpart(
+                headers, bindings, stub.id, candidates,
+            ) {
+                incompatible_classifier_pairs.push(ActualizedDeclarationPair {
+                    expect: stub.id,
+                    actual: counterpart,
+                });
+            }
         }
         actual.map(|actual| ActualizedDeclarationPair {
             expect: stub.id,
@@ -1472,6 +1517,8 @@ pub fn actualization(
             })
             .filter_map(|stub| select_top_level(stub, &actualized_aliases)),
     );
+    let mut incompatible_pairs = incompatible_classifier_pairs;
+    pairs.extend(incompatible_pairs.iter().copied());
 
     /// What a member extension's RECEIVER contributes to the coarse child key.
     #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -1574,11 +1621,15 @@ pub fn actualization(
     while next < pairs.len() {
         let pair = pairs[next];
         next += 1;
+        // The members of a classifier that is not its `expect`'s counterpart are not compared with
+        // it; its nested classifiers still are.
+        let incompatible_owner = incompatible_pairs.contains(&pair);
         let expect_children = headers.stubs.iter().filter(|stub| {
-            headers
-                .declarations
-                .anchor(stub.id)
-                .is_some_and(|anchor| anchor.owner == Some(pair.expect))
+            (!incompatible_owner || stub.kind == DeclarationKind::Classifier)
+                && headers
+                    .declarations
+                    .anchor(stub.id)
+                    .is_some_and(|anchor| anchor.owner == Some(pair.expect))
         });
         let mut actual_children = crate::fx_hash::HashMap::<
             (DeclarationKind, String, ReceiverKey, usize),
@@ -1740,6 +1791,31 @@ pub fn actualization(
                 bindings,
                 TypeParameterScope::Declared,
             ) else {
+                if child.kind == DeclarationKind::Classifier {
+                    // A nested classifier is its own declaration: it is reported on its own
+                    // implementation, and its owner owes nothing for it.
+                    record_incompatible_actuals(
+                        headers,
+                        child,
+                        candidates,
+                        &actualized_aliases,
+                        bindings,
+                        &mut incompatible_actuals,
+                    );
+                    if let Some(counterpart) = classifier_type_parameters::incompatible_counterpart(
+                        headers, bindings, child.id, candidates,
+                    ) {
+                        let nested = ActualizedDeclarationPair {
+                            expect: child.id,
+                            actual: counterpart,
+                        };
+                        if !pairs.contains(&nested) {
+                            incompatible_pairs.push(nested);
+                            pairs.push(nested);
+                        }
+                    }
+                    continue;
+                }
                 // A candidate carried the member's key and lost on its shape. Ask the same
                 // comparison again without requiring the two to SPELL their type parameters
                 // alike: if one answers now, the declarations are each other's counterparts and
@@ -1783,31 +1859,100 @@ pub fn actualization(
             });
         }
     }
-    // Only a TOP-LEVEL implementation can be reported this way: the `actual` a member writes is
-    // recorded on the member itself, which compact headers do not carry a flag for, so a member
-    // pair says nothing about its modifier here.
-    let unmarked = pairs
+    // An implementation that did not write `actual` is named for that, whatever its type
+    // parameters: the reference compiler does not compare it with the `expect` it was written for.
+    let unmarked = declaration_pairs::unmarked_actuals(headers, &pairs);
+    pairs.retain(|pair| !incompatible_pairs.contains(pair));
+    let incompatible_classifiers = incompatible_pairs;
+    let expect_classifier_headers = incompatible_classifiers
         .iter()
-        .filter(|pair| {
-            headers
-                .declarations
-                .anchor(pair.actual)
-                .is_some_and(|anchor| anchor.owner.is_none())
-                && headers
-                    .stubs
-                    .iter()
-                    .find(|stub| stub.id == pair.actual)
-                    .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL))
+        .filter_map(|pair| {
+            Some((
+                pair.expect,
+                expect_classifier_header::render(headers, bindings, pair.expect)?,
+            ))
         })
-        .map(|pair| pair.actual)
-        .collect::<Vec<_>>();
+        .collect();
+    // A common reference needs the expect classifier's declared supertypes if the actual
+    // declaration reaches them through a different graph. Use the same checked type-shape
+    // comparison as member pairing, since an equal qualified name alone loses type arguments.
+    let distinct_supertype_views = pairs.iter().filter_map(|pair| {
+        let expect_anchor = headers.declarations.anchor(pair.expect)?;
+        let actual_anchor = headers.declarations.anchor(pair.actual)?;
+        let HeaderDeclarationKind::Classifier {
+            type_parameters: expected_parameters,
+            supertypes: expected,
+            base: expected_base,
+            ..
+        } = headers.syntax.declaration(pair.expect)?.kind
+        else {
+            return None;
+        };
+        let expected = || {
+            expected_base
+                .into_iter()
+                .chain(headers.syntax.type_operands(expected).iter().copied())
+        };
+        expected().next()?;
+        let HeaderDeclarationKind::Classifier {
+            type_parameters: actual_parameters,
+            supertypes: actual,
+            base: actual_base,
+            ..
+        } = headers.syntax.declaration(pair.actual)?.kind
+        else {
+            return None;
+        };
+        let own = headers
+            .syntax
+            .type_parameters(expected_parameters)
+            .iter()
+            .zip(headers.syntax.type_parameters(actual_parameters))
+            .map(|(expected, actual)| (expected.name, actual.name))
+            .collect::<Vec<_>>();
+        let parameters = positional_type_parameters(headers, pair.expect, pair.actual, &own)?;
+        let scope = MatchScope {
+            bindings,
+            expect: expect_anchor.source,
+            candidate: actual_anchor.source,
+            type_parameters: TypeParameterScope::Positional,
+        };
+        let difference = expected().any(|expected| {
+            !actual_base
+                .into_iter()
+                .chain(headers.syntax.type_operands(actual).iter().copied())
+                .any(|actual| {
+                    type_shape_matches(headers, expected, actual, &parameters, &[], scope)
+                })
+        });
+        difference.then(|| {
+            std::iter::successors(Some(pair.expect), |&declaration| {
+                headers.declarations.anchor(declaration)?.owner
+            })
+            .last()
+            .expect("a classifier pair has an expect root")
+        })
+    });
+    let mut lexical_classifiers = declaration_pairs::with_nominal_aliases(
+        headers,
+        bindings,
+        &pairs,
+        actualized_aliases.iter().map(|(name, ..)| *name),
+    );
+    lexical_classifiers.extend(declaration_pairs::with_inherited_actual_members(
+        headers, &pairs,
+    ));
+    lexical_classifiers.extend(distinct_supertype_views);
     Actualization {
+        lexical_classifiers,
         pairs,
         alias_callables,
         unmarked,
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        incompatible_classifiers,
+        expect_classifier_headers,
         incompatible,
     }
 }

@@ -117,8 +117,8 @@ impl crate::symbol_source::SymbolSource for EmptyFragmentLibraries {
         &self,
         _: crate::symbol_source::SymbolNamespace,
         _: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
     }
 }
 
@@ -302,6 +302,25 @@ impl SourceFragments {
         self.replaced_expects.contains_key(&declaration)
     }
 
+    /// Select the visible expect declaration closest to the use site in the fragment hierarchy.
+    pub(crate) fn visible_expect<T>(
+        &self,
+        from: Option<u32>,
+        candidates: impl IntoIterator<Item = (crate::fir::DeclarationId, u32, T)>,
+    ) -> Option<T> {
+        let mut selected = None;
+        for (declaration, source, candidate) in candidates {
+            if self.sees(from, Some(source), Some(declaration))
+                && selected
+                    .as_ref()
+                    .is_none_or(|(previous, _)| self.sees(Some(source), Some(*previous), None))
+            {
+                selected = Some((source, candidate));
+            }
+        }
+        selected.map(|(_, candidate)| candidate)
+    }
+
     /// The `actual` replacing the `expect` `declaration` a common source bound, when it is one.
     pub(crate) fn replacing_actual(
         &self,
@@ -344,6 +363,12 @@ impl SourceFragments {
     /// Whether a reference in source `from` sees the `typealias` `identity`.
     pub(crate) fn sees_alias(&self, from: Option<u32>, identity: crate::types::TypeName) -> bool {
         self.sees(from, self.alias_sources.get(&identity).copied(), None)
+    }
+
+    pub(crate) fn has_fragment(&self, source: u32) -> bool {
+        self.fragments
+            .get(source as usize)
+            .is_some_and(Option::is_some)
     }
 
     /// Whether a reference in source `from` sees `declaration` of source `declared_in`. A

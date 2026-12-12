@@ -17,6 +17,11 @@ kt_int kt_any_hash_code(KRef self) {
     return (kt_int)(uint32_t)((address >> 4) ^ (address >> 36));
 }
 
+/* `kotlin.native.identityHashCode`, which the standard library declares `external` with
+   `@GCUnsafeCall("Kotlin_Any_hashCode")`. The receiver is the first argument. It is the identity
+   hash itself, never a virtual `hashCode`, so it is the address-derived default above. */
+kt_int Kotlin_Any_hashCode(KRef self) { return kt_any_hash_code(self); }
+
 /* `<qualified name>@<hex hashCode>`, Kotlin's default shape. The hash is asked through the
    object's own `hashCode`, as `Any.toString` asks it, so a class that overrides only `hashCode`
    reaches its override here -- and one that throws ends the rendering with NULL and the exception
@@ -484,7 +489,7 @@ void kt_throw_index_overflow(void) {
    from being computed on the passing path — Kotlin's `lazyMessage` is lazy exactly there.
 
    The message arrives as the FUNCTION rather than as text, and is invoked here through the function
-   protocol, as `kt_lazy_value` invokes an initializer. NULL is the form that
+   protocol. NULL is the form that
    wrote no message, whose text Kotlin fixes as "Assertion failed". */
 void kt_assertion_failed(KRef lazy_message) {
     if (lazy_message == NULL) {

@@ -221,7 +221,11 @@ impl<'a> CommonIrBodySink<'a> {
         Ok(sink)
     }
 
-    pub fn finish(mut self, index: &ResolvedModuleIndex) -> Result<(), FirFileLoweringFailure> {
+    pub fn finish(
+        mut self,
+        index: &ResolvedModuleIndex,
+        redeclares_dependency: impl Fn(crate::types::TypeName) -> bool,
+    ) -> Result<(), FirFileLoweringFailure> {
         if let Some(failure) = self.failure {
             return Err(failure);
         }
@@ -267,12 +271,13 @@ impl<'a> CommonIrBodySink<'a> {
         finalize_interface_delegations(index, self.ir)?;
         super::inherited_superclass_members::finalize_inherited_superclass_members(index, self.ir)?;
         finalize_data_classes(index, self.ir)?;
-        super::module_declarations::publish_referenced(index, self.ir)?;
+        super::module_declarations::publish_referenced(index, self.ir, redeclares_dependency)?;
         super::companion_blocks::realize_companion_block_calls(self.ir);
         super::class_activation::record(index, self.ir);
         // Equality with a safe-call operand short-circuits the other operand when the receiver is
         // null. Record that source evaluation order in common IR before any backend consumes it.
         super::safe_call_equality::fold_safe_call_equalities(self.ir);
+        super::version_wrappers::publish(index, self.source, self.ir, &mut self.lowering_context)?;
         // Every inline lambda reaching a backend carries whether it leaves non-locally.
         self.ir.record_lambda_exits();
         // Every type operation, array literal and array read carries what each KLIB platform
@@ -1530,6 +1535,13 @@ impl<'a> CommonIrBodySink<'a> {
                         is_last: vararg + 1 == signature.parameters.len(),
                     });
             }
+            if let Some(bound) = index.callable_equality_bound(callable.id) {
+                self.ir.declared_parameters_mut(function).equality_bound =
+                    Some(crate::ir::IrEqualityBoundParameter {
+                        index: callable.shape.context_parameter_count as usize,
+                        bound: bound.get(),
+                    });
+            }
             attach_callable_generic_facts(index, declaration, function, self.ir);
             assert!(
                 self.ir
@@ -1635,13 +1647,6 @@ impl<'a> CommonIrBodySink<'a> {
         if !default_fragment && self.ir.functions[function as usize].body.is_some() {
             return Err(FirFileLoweringFailure::DuplicateBody(callable.id));
         }
-        if let Some(guard) = body.equality_bound_guard() {
-            self.ir.declared_parameters_mut(function).equality_bound =
-                Some(crate::ir::IrEqualityBoundParameter {
-                    index: guard.ordinal as usize,
-                    bound: guard.bound.get(),
-                });
-        }
         if callable.is_inline() {
             let (modifiers, modes) = body.inline_parameter_contract();
             let info = self.ir.facts_mut(function).params.as_mut().ok_or(
@@ -1684,7 +1689,6 @@ impl<'a> CommonIrBodySink<'a> {
                 function,
                 lowered.defaults.into_vec(),
                 value_receiver,
-                index.callable_default_provider(callable.id),
             );
         }
         let roots = lowered.roots.into_vec();
@@ -1780,7 +1784,6 @@ impl<'a> CommonIrBodySink<'a> {
             function,
             lowered.defaults.into_vec(),
             value_receiver,
-            index.callable_default_provider(callable.id),
         )?;
         Ok(())
     }
@@ -1791,7 +1794,6 @@ impl<'a> CommonIrBodySink<'a> {
         function: u32,
         lowered: Vec<(u32, crate::ir::ExprId)>,
         value_receiver: bool,
-        inherited_default_provider: Option<crate::fir::ResolvedFunctionOverrideTarget>,
     ) -> Result<(), FirFileLoweringFailure> {
         if lowered.is_empty() {
             return Ok(());
@@ -1817,15 +1819,6 @@ impl<'a> CommonIrBodySink<'a> {
             };
             if slot.replace(value).is_some() {
                 return Err(FirFileLoweringFailure::DuplicateBody(callable.id));
-            }
-        }
-        if let Some(provider) = inherited_default_provider {
-            match info.inherited_default_provider {
-                Some(existing) if existing != provider => {
-                    return Err(FirFileLoweringFailure::DuplicateBody(callable.id));
-                }
-                Some(_) => {}
-                None => info.inherited_default_provider = Some(provider),
             }
         }
         Ok(())
@@ -1863,6 +1856,13 @@ impl CheckedBodySink for IndexedCommonIrBodySink<'_, '_> {
 fn finalize_inherited_statuses(index: &ResolvedModuleIndex, ir: &mut IrFile) {
     let mut visibilities = Vec::new();
     for (&callable, &function) in &ir.checked_callable_functions {
+        if let Some(provider) = index.callable_default_provider(callable) {
+            ir.function_facts
+                .get_mut(function)
+                .params
+                .get_or_insert_with(Default::default)
+                .inherited_default_provider = Some(provider);
+        }
         let inherited = index.callable_inherited_status(callable);
         if inherited.return_value != crate::types::ReturnValueStatus::Unspecified {
             ir.function_facts.get_mut(function).return_value_status = Some(inherited.return_value);

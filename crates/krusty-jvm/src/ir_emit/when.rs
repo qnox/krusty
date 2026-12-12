@@ -203,6 +203,11 @@ impl Emitter<'_> {
             self.unassigned_values.extend(temporaries);
         }
         code.set_stack(emission.entry_height);
+        if self.ir.elvis_safe_call_guards.contains(&expression) {
+            // kotlinc emits the folded Elvis condition before the fallback's line. Keep that
+            // boundary so folding the null test puts its pop before the fallback line mark.
+            code.nop();
+        }
         let _ = emit_arm(self, null_result, selector_diverges, code);
         self.bind(emission.end, code);
         land_joined_value(
@@ -215,42 +220,6 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
-    /// kotlinc's `castForReified`: a `when` materializes each branch at its own type, and a branch
-    /// whose class already is that type still casts to it when the branch's type names a reified
-    /// type parameter (`PromisedValue.materializeAt`). A call that inlines the body specializes the
-    /// branch's own cast to the type argument, and the join still sees the erasure in every branch.
-    /// `StackValue.coerce` casts to no `Object`, and the redundant-cast pass keeps these casts only
-    /// in a method that still holds a reified-operation marker, as kotlinc's does.
-    fn cast_reified_branch(&mut self, branch: u32, result_ty: Ty, code: &mut CodeBuilder) {
-        if code.is_dead() || !result_ty.is_reference() {
-            return;
-        }
-        let reified = self
-            .ir
-            .logical_type(branch)
-            .is_some_and(|ty| crate::reified_operations::names_reified_type_parameter(self.ir, ty));
-        let class = krusty::jvm::names::instanceof_internal_name(result_ty);
-        let branch_class = krusty::jvm::names::instanceof_internal_name(self.uncoerced_ty(branch));
-        if reified && class != "java/lang/Object" && class == branch_class {
-            let class = self.cw.class_ref(&class);
-            code.checkcast(class);
-        }
-    }
-
-    /// The class `expression` leaves before the coercion from a generic call's erased result to
-    /// its substituted type, which kotlinc materializes as a branch's own `coerce`.
-    fn uncoerced_ty(&self, expression: u32) -> Ty {
-        match self.ir.expr(expression) {
-            IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg,
-                ..
-            } => self.ir.physical_type(*arg),
-            _ => None,
-        }
-        .unwrap_or_else(|| self.value_ty(expression))
-    }
-
     pub(super) fn emit_when(
         &mut self,
         expression: u32,
@@ -275,7 +244,7 @@ impl Emitter<'_> {
         (has_else || exhaustive_result.is_some())
             && result_ty == Ty::Unit
             && !self.machine_suspensions.contains_key(&expression)
-            && self.switch_plan(branches).is_some()
+            && self.switch_plan(expression, branches).is_some()
     }
 
     /// A statement [`Self::is_unit_switch`] `when` that leaves its joined `Unit` on the stack: the
@@ -332,7 +301,11 @@ impl Emitter<'_> {
         // A `when` comparing ONE Int, Char or String local against constants is a JVM switch in kotlinc, not a chain
         // of comparisons. Everything above (the result type, the statement/value decision, the entry
         // height) applies unchanged; only the dispatch differs.
-        if let Some(mut plan) = self.switch_plan(branches) {
+        if let Some(mut plan) = self.switch_plan(expression, branches) {
+            // A nullable Unit join uses the same class descriptor as boxed Unit. Its arms still
+            // supply their own values, including null.
+            let coerces_to_unit = result_ty == Ty::Unit
+                || self.ir.when_result_type(expression) == Some(krusty::types::Ty::Unit);
             let (is_stmt, result_ty, keeps_value, terminal_target) =
                 if discarded && exhaustive && result_ty == Ty::Unit {
                     (false, Ty::obj("kotlin/Unit"), !keeps_unit, None)
@@ -344,6 +317,7 @@ impl Emitter<'_> {
             }
             self.emit_switch(
                 &plan,
+                coerces_to_unit,
                 Emission::new(is_stmt, result_ty, entry_height, end, terminal_target),
                 code,
             );
@@ -389,6 +363,7 @@ impl Emitter<'_> {
                         code.set_stack(entry_height);
                         continue;
                     }
+                    self.mark_line_before_converted_arm(*body, code);
                     if !self.emit_when_arm(*body, is_stmt, result_ty, code) {
                         // Fall through only across empty ELSE branches. An empty conditional branch
                         // still evaluates its condition, which the selected arm must skip.

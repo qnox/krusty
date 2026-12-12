@@ -36,8 +36,8 @@ mod frame_objects;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
+use declared_capabilities::implemented_collections;
 pub use declared_capabilities::ProgramDeclarations;
-use declared_capabilities::{implemented_collections, overrides_a_throwable_accessor};
 mod atomic_accesses;
 mod functions;
 mod implementor_dispatch;
@@ -62,6 +62,7 @@ mod representation;
 mod scope;
 mod statics;
 mod strings;
+mod struct_members;
 mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
@@ -73,7 +74,6 @@ use cranelift_codegen::ir::{
     types, Block, BlockArg, InstBuilder, Signature, StackSlotData, StackSlotKind, TrapCode,
 };
 use cranelift_codegen::ir::{FuncRef, Inst, Type, Value};
-use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
@@ -176,6 +176,9 @@ pub struct FileInput<'a> {
     /// include it because stable callable/source ids restart for every independently analyzed
     /// module in one emission session.
     pub module_name: &'a str,
+    /// The module whose declarations this file's module records name: its own module, or the
+    /// program module a support unit is lowered into.
+    pub program_module_name: &'a str,
     /// Support units expose only their exact dependency exports; their internal functions are
     /// object-local and never enter the source module's C ABI.
     pub unit_kind: krusty::backend::CheckedIrUnitKind,
@@ -238,6 +241,7 @@ pub fn lower_file(
         imported_abis,
         source,
         module_name,
+        program_module_name,
         unit_kind,
         dependency_exports,
         dependency_signatures,
@@ -261,6 +265,7 @@ pub fn lower_file(
         slot_plan,
         &mut dependency_interface_numbers.extended,
         laid_out,
+        callables,
     )?;
     let extended = extended_elsewhere(
         ir,
@@ -358,7 +363,6 @@ pub fn lower_file(
         dependency_properties,
         dependency_property_skips: HashMap::default(),
         implemented_collections: implemented_collections(ir, classifiers),
-        overrides_a_throwable_accessor: overrides_a_throwable_accessor(ir),
         // Filled once the class model can be consulted: which classes are walkable is which ones
         // a thunk could be emitted for, and only the model knows that.
         unwalkable_collections: krusty::fx_hash::HashSet::default(),
@@ -367,6 +371,7 @@ pub fn lower_file(
         implemented_dependencies: program_declarations
             .implemented_dependencies_with(ir, |owner| laid_out.get(owner).is_some()),
         module_name,
+        program_module_name,
         unit_kind,
         dependency_signatures,
         dependency_symbols,
@@ -636,9 +641,6 @@ struct FileLowering<'a> {
         &'a krusty::fx_hash::HashMap<u32, super::super::dependency_references::DependencyProperty>,
     /// Why a dependency-property reference was left without an object, keyed by expression site.
     dependency_property_skips: HashMap<u32, String>,
-    /// Whether this file redeclares `Throwable.message` or `Throwable.cause`; see
-    /// [`overrides_a_throwable_accessor`].
-    overrides_a_throwable_accessor: bool,
     /// The classes of THIS FILE the runtime can walk, by their runtime collection shape.
     ///
     /// A class implementing `kotlin.collections.Iterable` or `Iterator` records where its own
@@ -658,6 +660,9 @@ struct FileLowering<'a> {
     declares_its_own_comparable: bool,
     /// Exact source-module identity used only for collision-free target symbol realization.
     module_name: &'a str,
+    /// The module whose declarations the module records of this file name, which defines their
+    /// symbols: [`Self::module_name`] for a source file, the program's module for a support unit.
+    program_module_name: &'a str,
     unit_kind: krusty::backend::CheckedIrUnitKind,
     /// The KLIB identities this file publishes: what its interface members are named by in the
     /// modules that implement them.
@@ -685,17 +690,13 @@ struct FileLowering<'a> {
 
 impl<'a> FileLowering<'a> {
     fn signature_of(&self, params: &[Ty], ret: Ty) -> Result<Signature, Unsupported> {
-        let mut signature = Signature::new(CallConv::SystemV);
-        for param in params {
-            match self.carrier(parameter_slot(*param)).abi_param() {
-                Some(abi) => signature.params.push(abi),
-                None => return Err("a `Unit` parameter".into()),
-            }
-        }
-        if let Some(abi) = self.carrier(ret).abi_param() {
-            signature.returns.push(abi);
-        }
-        Ok(signature)
+        carrier::signature(
+            self.module.target_config(),
+            params
+                .iter()
+                .map(|&param| self.carrier(parameter_slot(param))),
+            self.carrier(ret),
+        )
     }
 
     /// The signature of an IR function: a method takes its receiver first.
@@ -1089,6 +1090,9 @@ struct LoopFrame {
     label: Option<String>,
     break_block: Block,
     continue_block: Block,
+    /// Whether the loop's post-test condition is being lowered. kotlinc-native cannot compile a
+    /// `continue` written there, so none is realized.
+    in_condition: bool,
     /// Whether a `break` inside the body took the exit. A loop whose condition is never false and
     /// whose exit nothing jumps to is not left, which is what makes `while (true) { }` a `Nothing`.
     broken: bool,
@@ -1578,6 +1582,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             IrExpr::Continue { label } => {
                 let index = self.loop_index(label.as_deref(), "continue")?;
+                if self.loops[index].in_condition {
+                    return Err(declined!("a `continue` in a do/while condition"));
+                }
                 let target = self.loops[index].continue_block;
                 self.run_finallys_for_jump(index)?;
                 if self.terminated {
@@ -1721,6 +1728,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             label,
             break_block: exit,
             continue_block: update_block.unwrap_or(header),
+            in_condition: false,
             broken: false,
         });
         self.continue_in(body_block);
@@ -1736,13 +1744,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 self.builder.ins().jump(header, &[]);
             }
         }
-        // Popped BEFORE the post-test condition for the same reason the pre-test one is lowered
-        // before the push: a jump written in a condition leaves the enclosing loop, not this one.
-        let broken = self.loops.pop().is_some_and(|frame| frame.broken);
+        // A post-test condition is still inside its loop: kotlinc resolves a `break` or `continue`
+        // written there to this `do`/`while`, so the frame stays until the condition is lowered. A
+        // pre-test condition was lowered before the push, as it runs before the body does.
         if post_test {
+            if let Some(frame) = self.loops.last_mut() {
+                frame.in_condition = true;
+            }
             self.continue_in(header);
             self.loop_test(cond, always, body_block, exit)?;
         }
+        let broken = self.loops.pop().is_some_and(|frame| frame.broken);
 
         // Nothing branches to the exit of a loop that is never false and never broken, so there is
         // no position after it to continue in.
@@ -2205,23 +2217,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
                     target,
+                    dispatch,
                     receiver: Some(receiver),
                     ..
                 } = &**checked_op
                     && self.throwable_field(*target).is_some() =>
             {
-                let symbol = self.throwable_field(*target).expect("just matched");
-                if self.file.overrides_a_throwable_accessor {
-                    return Err(declined!(
-                        "a read of `Throwable.{}` in a file that overrides one",
-                        if symbol == "kt_throwable_cause" {
-                            "cause"
-                        } else {
-                            "message"
-                        }
-                    ));
-                }
-                self.throwable_field_read(symbol, *receiver)
+                let member = self.throwable_field(*target).expect("just matched");
+                // A `super` read names the base's own accessor, so what the file overrides does
+                // not change which storage it reads; every other read dispatches, since a class
+                // may override the accessor.
+                let nonvirtual = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
+                self.throwable_field_read(member, nonvirtual, *receiver)
             }
             // A getter the provider realizes as an exact operation reads as its call does.
             IrExpr::Checked(ref checked_op)
@@ -2260,6 +2267,29 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     && self.is_array_size(*target) =>
             {
                 self.intrinsic(IrIntrinsic::ArraySize, *result, Some(*receiver), &[])
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: Some(receiver),
+                    result,
+                    ..
+                } = &**checked_op
+                    && let Some(member) = self.struct_member_getter(*target) =>
+            {
+                self.struct_member_read(member, *receiver, *result)
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    receiver: Some(receiver),
+                    arguments,
+                    ..
+                } = &**checked_op
+                    && let [value] = arguments.as_slice()
+                    && let Some((member, declared)) = self.struct_member_setter(*target) =>
+            {
+                self.struct_member_write(member, declared, *receiver, *value)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
@@ -2324,12 +2354,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     receiver: Some(receiver),
                     ..
                 } = &**checked_op
-                    && (self.lazy_getter(*target, *receiver).is_some()
-                        || self.pair_getter(*target, *receiver).is_some()) =>
+                    && self.pair_getter(*target, *receiver).is_some() =>
             {
                 let name = self
-                    .lazy_getter(*target, *receiver)
-                    .or_else(|| self.pair_getter(*target, *receiver))
+                    .pair_getter(*target, *receiver)
                     .expect("checked by the guard");
                 match self.list_property_member(&name, *receiver, any()) {
                     Some(realized) => realized,
@@ -2846,9 +2874,16 @@ mod tests {
 
     #[test]
     fn only_a_verified_build_runs_the_cranelift_verifier() {
-        let target = NativeTarget::host().expect("a supported host");
-        assert!(!isa_for(target, false).unwrap().flags().enable_verifier());
-        assert!(isa_for(target, true).unwrap().flags().enable_verifier());
+        for &target in NativeTarget::ALL {
+            assert!(
+                !isa_for(target, false).unwrap().flags().enable_verifier(),
+                "{target}"
+            );
+            assert!(
+                isa_for(target, true).unwrap().flags().enable_verifier(),
+                "{target}"
+            );
+        }
     }
 }
 

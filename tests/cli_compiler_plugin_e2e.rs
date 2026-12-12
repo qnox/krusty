@@ -1085,12 +1085,29 @@ fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
          yet",
         20,
     );
+    // kotlinc's JVM and Native transforms lower no read of an atomic array but its elements'.
     assert_atomicfu_rejects(
-        "atomicfu-inner",
-        "class Counter {\nprivate val hits = atomic(0)\ninner class Probe { fun next() = hits.incrementAndGet() }\n}\n",
+        "atomicfu-array-size",
+        "class Slots {\nprivate val slots = AtomicIntArray(3)\nfun size() = slots.size\n}\n",
+        "5:14: error: krusty's atomicfu compiler plugin does not support the atomic array member \
+         `size` yet",
+        10,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-array-element",
+        "class Slots {\nprivate val slots = AtomicIntArray(3)\nfun first(): Any = slots[0]\n}\n",
+        "5:20: error: krusty's atomicfu compiler plugin does not support an atomic array element \
+         used as a value yet",
+        8,
+    );
+    // A class nested in an atomic array's class is declined on every target: the array's getter has
+    // no accessor for it.
+    assert_atomicfu_rejects(
+        "atomicfu-array-nested",
+        "class Slots {\nprivate val slots = AtomicIntArray(3)\ninner class Probe { fun next() = slots[0].incrementAndGet() }\n}\n",
         "5:34: error: krusty's atomicfu compiler plugin does not support an atomic operation \
          outside a member function of the atomic's class yet",
-        22,
+        26,
     );
 }
 
@@ -2053,6 +2070,17 @@ fn assert_compose_rejects(
     error: &str,
     width: usize,
 ) {
+    assert_compose_rejects_all(name, declarations, others, &[(error, width)]);
+}
+
+/// [`assert_compose_rejects`] for a source the plugin declines in several places: the complete
+/// diagnostics, in order.
+fn assert_compose_rejects_all(
+    name: &str,
+    declarations: &str,
+    others: &[(&str, &str)],
+    errors: &[(&str, usize)],
+) {
     let compose = reference_plugin_jar("compose-compiler-plugin.jar");
     let source =
         format!("package probe\nimport androidx.compose.runtime.Composable\n{declarations}");
@@ -2071,16 +2099,42 @@ fn assert_compose_rejects(
         plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
     }
     .message();
-    assert_eq!(
-        compiled.stderr,
-        format!(
-            "info: {partial}\n{}:{error}; compile this module with kotlinc\n{}\n",
-            probe.shown(),
-            refusal_excerpt(&source, error, width)
-        )
-    );
+    let reported: String = errors
+        .iter()
+        .map(|&(error, width)| {
+            format!(
+                "{}:{error}; compile this module with kotlinc\n{}\n",
+                probe.shown(),
+                refusal_excerpt(&source, error, width)
+            )
+        })
+        .collect();
+    assert_eq!(compiled.stderr, format!("info: {partial}\n{reported}"));
     assert_eq!(compiled.code, Some(3));
     assert_eq!(compiled.classes, Vec::<String>::new());
+}
+
+/// An `if` branch that holds another branch needs groups of its own, which the pass does not place
+/// yet, so every composable call in the statement is declined and none is left untransformed.
+#[test]
+fn a_composable_call_in_a_nested_branch_is_declined() {
+    assert_compose_rejects_all(
+        "compose-nested-branch",
+        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else if (b) {\nLeaf()\n}\n}\n",
+        &[],
+        &[
+            (
+                "6:1: error: krusty's Compose compiler plugin does not support a composable call \
+                 outside the statements of a composable body yet",
+                6,
+            ),
+            (
+                "8:1: error: krusty's Compose compiler plugin does not support a composable call \
+                 outside the statements of a composable body yet",
+                6,
+            ),
+        ],
+    );
 }
 
 #[path = "cli_compiler_plugin_e2e/atomic_visibility.rs"]

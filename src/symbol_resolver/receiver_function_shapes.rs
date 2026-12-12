@@ -42,6 +42,7 @@ impl<'a> SymbolResolver<'a> {
                         binding_receiver,
                         args,
                         type_args,
+                        self.type_variables,
                     ))
                 .then_some(parameters)
             })

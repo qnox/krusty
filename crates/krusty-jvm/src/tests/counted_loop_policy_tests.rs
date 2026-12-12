@@ -22,7 +22,7 @@ fn realized(policy: CountedLoopPolicy) -> IrFile {
 /// The checked IR of `source`, realized under a target's `policy`.
 fn realized_source(source: &str, stem: &str, policy: CountedLoopPolicy) -> IrFile {
     let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        krusty::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             krusty::jvm::classpath::Classpath::new(krusty::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),

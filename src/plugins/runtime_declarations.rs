@@ -39,7 +39,13 @@ pub enum RuntimeDeclaration {
     MemberGetter(TypeName),
     /// A static function this classifier declares (a Java `static` method).
     Static(TypeName),
+    /// A constructor this classifier declares. The requirement's name is [`CONSTRUCTOR_NAME`] and
+    /// its result is the constructed classifier's type.
+    Constructor(TypeName),
 }
+
+/// The name a [`RuntimeDeclaration::Constructor`] requirement carries.
+pub const CONSTRUCTOR_NAME: &str = "<init>";
 
 /// A runtime function a plugin declares it may call: where it is declared, its name and its exact
 /// signature. A plugin lists these before the file is checked, so resolution can select each one
@@ -127,6 +133,9 @@ pub struct PluginClassifier {
     pub supertypes: Vec<TypeName>,
     /// The annotations applied to it, with their arguments.
     pub annotations: Vec<ResolvedAnnotation>,
+    /// The classifier its static `CREATOR` field is declared as, for a source class that declares
+    /// one: a `@JvmField` property named `CREATOR` of its companion.
+    pub creator_field_type: Option<TypeName>,
 }
 
 impl RuntimeFunction {
@@ -147,7 +156,8 @@ impl RuntimeFunction {
             | RuntimeDeclaration::PackageExtension(package) => package,
             RuntimeDeclaration::Member(owner)
             | RuntimeDeclaration::MemberGetter(owner)
-            | RuntimeDeclaration::Static(owner) => owner,
+            | RuntimeDeclaration::Static(owner)
+            | RuntimeDeclaration::Constructor(owner) => owner,
         };
         let params = self
             .params

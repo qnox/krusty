@@ -90,7 +90,7 @@ fn receiver_type_args_match(
         .iter()
         .zip(recv.type_args().iter())
         .all(|(&d, &r)| {
-            if declared_wildcard(d) || nullable_declared_wildcard(d) || erased_top(r) {
+            if declared_wildcard(d) || nullable_declared_wildcard(d) || r.is_raw_projection() {
                 return true;
             }
             match d.kind() {
@@ -310,6 +310,11 @@ impl ReceiverMro {
         // The null literal has no classifier hierarchy of its own, but it is a valid receiver for
         // every nullable extension receiver. Candidate specificity is decided after this applicability
         // rung; inventing a class key for `Null` would incorrectly make it a member of `Any`'s MRO.
+        // `Nothing` is a subtype of every type, so it fits any declared extension receiver; which
+        // candidate wins is decided by the specificity pass after applicability, as for any tie.
+        if self.recv == Ty::Nothing {
+            return Some((0, self.recv));
+        }
         if self.recv == Ty::Null || (self.recv.is_nullable() && self.recv.non_null() == Ty::Nothing)
         {
             return accepts_nullable.then_some((0, self.recv));
@@ -393,6 +398,11 @@ impl ReceiverMro {
                 };
                 return Some((rung, binding_receiver));
             }
+        }
+        // A `@kotlin.NumericClass` receiver converts to the builtin integer its every
+        // actualization fits into, below every receiver it is a subtype of.
+        if crate::numeric_class::receiver_converts(src, self.recv, decl_recv) {
+            return Some((u32::MAX - 2, decl_recv));
         }
         // A universal `Any`-receiver extension (`<T> T.let`) applies to every receiver — arrays included
         // — at lowest precedence.

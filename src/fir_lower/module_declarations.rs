@@ -587,6 +587,7 @@ fn referenced_property(
 pub(super) fn publish_referenced(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
+    redeclares_dependency: impl Fn(TypeName) -> bool,
 ) -> Result<(), FirFileLoweringFailure> {
     let mut callables = HashSet::default();
     let mut properties = HashSet::default();
@@ -721,6 +722,19 @@ pub(super) fn publish_referenced(
             crate::fir::ResolvedFunctionOverrideTarget::External(_) => None,
         }
     }));
+    // A declaration can need its selected default provider's header even if no body calls it.
+    callables.extend(
+        ir.checked_callable_functions
+            .values()
+            .filter_map(
+                |&function| match ir.inherited_param_default_provider(function) {
+                    Some(crate::fir::ResolvedFunctionOverrideTarget::Module(provider)) => {
+                        Some(provider)
+                    }
+                    _ => None,
+                },
+            ),
+    );
     // A member of a slot a target compares by the header its declaring file realizes.
     callables.extend(
         ir.function_slot_families
@@ -738,6 +752,32 @@ pub(super) fn publish_referenced(
             crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
         }
     }));
+    // A class this file declares in place of a KLIB dependency's class of its identity exports
+    // its members, whose signatures the program links a library's references to.
+    for &declaration in ir.checked_classifier_classes.keys() {
+        let Some(header) = index
+            .classifier_header(declaration)
+            .filter(|header| redeclares_dependency(header.classifier))
+        else {
+            continue;
+        };
+        classifiers.insert(header.classifier);
+        for &member in index.owned_declarations(declaration) {
+            match index.declaration_header(member).map(|header| header.kind) {
+                Some(crate::fir::DeclarationKind::Property) => {
+                    properties.extend(index.property_for_declaration(member));
+                }
+                Some(crate::fir::DeclarationKind::Function) => {
+                    callables.extend(
+                        index
+                            .callable_for_declaration(member)
+                            .map(|callable| callable.id),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
     for callable in callables {
         publish_callable(index, ir, callable)?;
     }

@@ -139,6 +139,9 @@ pub(super) struct FileInput<'a> {
     pub(super) dependency_exports: &'a DependencyExportSignatures,
     /// The source module the file belongs to, which numbers its interfaces' members.
     pub(super) module_name: &'a str,
+    /// The module whose declarations the file's module records name: its own, or the program's
+    /// for a support unit lowered into it.
+    pub(super) program_module_name: &'a str,
     pub(super) plan: &'a ModuleSlotPlan,
     /// When the file's top-level initializers run.
     pub(super) initialization: FileInitialization,
@@ -170,6 +173,7 @@ pub(super) fn lower_file(
         callables,
         dependency_exports,
         module_name,
+        program_module_name,
         plan,
         initialization,
     } = file;
@@ -224,7 +228,7 @@ pub(super) fn lower_file(
         runtime
             .callable_references
             .begin_file(module_name, ir, dependency_exports)?;
-    let call_targets = callable_registry.file_calls(
+    let mut call_targets = callable_registry.file_calls(
         ir,
         callables,
         module_facts,
@@ -232,6 +236,7 @@ pub(super) fn lower_file(
         laid_out_classes,
         module,
     )?;
+    callable_registry.reserve_lambda_accessors(ir, plan.interfaces(), module, &mut call_targets);
     let inert_singleton_bindings = krusty::backend::inert_staged_singleton_bindings(
         ir,
         |expression| {
@@ -296,6 +301,7 @@ pub(super) fn lower_file(
         array_range_checks,
         classifiers,
         module_name,
+        program_module_name,
         reference_file,
         numbers: plan.interfaces(),
         plan,
@@ -532,6 +538,7 @@ struct FileContext<'a> {
     array_range_checks: bool,
     classifiers: &'a dyn krusty::backend::BackendClassifierSource,
     module_name: &'a str,
+    program_module_name: &'a str,
     /// Backend namespace of this file's local callable declarations.
     reference_file: u32,
     /// The module-wide numbers of the module's interface members.
@@ -832,12 +839,18 @@ struct Loop {
     label: Option<String>,
     exit: u32,
     next: u32,
+    /// Whether the loop's post-test condition is being lowered. kotlinc-wasm cannot compile a
+    /// `continue` written there, so none is realized.
+    in_condition: bool,
 }
 
 struct Body<'a> {
     array_range_checks: bool,
     classifiers: &'a dyn krusty::backend::BackendClassifierSource,
     module_name: &'a str,
+    /// The module the module records of the body's file name, which a construction through
+    /// another file's constructor entry is keyed by.
+    program_module_name: &'a str,
     reference_file: u32,
     numbers: &'a ModuleInterfaces,
     plan: &'a ModuleSlotPlan,
@@ -890,6 +903,9 @@ struct Body<'a> {
     /// `kotlin.Enum`'s `name` and `ordinal` for the enum constant whose construction is being
     /// lowered, taken by that construction's allocation.
     enum_base: Option<(Box<str>, u32)>,
+    /// The callable reference a fun-interface conversion is wrapping in place while its operand is
+    /// emitted, whose context arguments kotlinc-wasm leaves out of the reference's identity.
+    fused_reference: Option<krusty::ir::ExprId>,
 }
 
 impl<'a> Body<'a> {
@@ -913,6 +929,7 @@ impl<'a> Body<'a> {
         );
         Self {
             module_name: context.module_name,
+            program_module_name: context.program_module_name,
             reference_file: context.reference_file,
             array_range_checks: context.array_range_checks,
             classifiers: context.classifiers,
@@ -959,6 +976,7 @@ impl<'a> Body<'a> {
             cleanups: Vec::new(),
             scope: krusty::ir::IrEnclosure::File,
             enum_base: None,
+            fused_reference: None,
         }
     }
 
@@ -1403,7 +1421,11 @@ impl<'a> Body<'a> {
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
             IrExpr::Continue { label } => {
-                let target = self.find_loop(label.as_deref())?.next;
+                let frame = self.find_loop(label.as_deref())?;
+                if frame.in_condition {
+                    return Err("a `continue` in a do/while condition".to_string());
+                }
+                let target = frame.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
             IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
@@ -1529,7 +1551,7 @@ impl<'a> Body<'a> {
                     .calls
                     .instance(
                         &krusty::backend::instance_links::InstanceEntry::ConstructorDefaults {
-                            module: self.module_name.into(),
+                            module: self.program_module_name.into(),
                             declaration: *constructor,
                         },
                     )
@@ -1776,7 +1798,7 @@ impl<'a> Body<'a> {
                 && defaults.is_empty()
                 && let Some(field) = self.throwable_field(*target) =>
             {
-                self.throwable_field_read(field, dispatch_receiver, &args, *ret)?;
+                self.throwable_field_read(field, false, dispatch_receiver, &args, *ret)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -2146,8 +2168,8 @@ impl<'a> Body<'a> {
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
                     target,
                     dispatch:
-                        krusty::ir::IrPropertyDispatch::Ordinary
-                        | krusty::ir::IrPropertyDispatch::Super { .. },
+                        dispatch @ (krusty::ir::IrPropertyDispatch::Ordinary
+                        | krusty::ir::IrPropertyDispatch::Super { .. }),
                     receiver,
                     arguments,
                     parameters,
@@ -2158,8 +2180,10 @@ impl<'a> Body<'a> {
                     && parameters.is_empty()
                     && let Some(field) = self.throwable_field_property(*target) =>
             {
-                // A `super` read of the base accessor uses the same storage.
-                self.throwable_field_read(field, *receiver, arguments, *result)?;
+                // A `super` read names the base's own accessor, which reads the runtime's storage;
+                // every other read dispatches, since a class may override the accessor.
+                let own = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
+                self.throwable_field_read(field, own, *receiver, arguments, *result)?;
             }
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyWrite {
@@ -2311,7 +2335,21 @@ impl<'a> Body<'a> {
                     Some(target) => self.sam_conversion_equality(target, captures.len())?,
                     None => function_values::FunctionEquality::Identity,
                 };
-                self.function_value(id, impl_fn, &captures, equality, sam.as_deref())?;
+                // kotlinc-wasm drops the contexts a reference converted in place binds from the
+                // conversion's equality and hash.
+                self.fused_reference = sam
+                    .as_deref()
+                    .filter(|target| {
+                        target.function_adapter
+                            && self
+                                .runtime
+                                .library()
+                                .fused_conversion_ignores_reference_contexts
+                    })
+                    .and_then(|_| captures.first().copied());
+                let value = self.function_value(id, impl_fn, &captures, equality, sam.as_deref());
+                self.fused_reference = None;
+                value?;
             }
             IrExpr::CallableReference(reference) => self.callable_reference(id, &reference)?,
             IrExpr::InvokeFunction {
@@ -2475,6 +2513,7 @@ impl<'a> Body<'a> {
             label: label.clone(),
             exit,
             next,
+            in_condition: false,
         });
         self.statement(body)?;
         self.loops.pop();
@@ -2483,15 +2522,25 @@ impl<'a> Body<'a> {
             // The update is still the loop's own code: a counted loop over an inclusive bound
             // leaves from it before stepping past the last value.
             self.loops.push(Loop {
-                label,
+                label: label.clone(),
                 exit,
                 next: top,
+                in_condition: false,
             });
             self.statement(update)?;
             self.loops.pop();
         }
         if post_test {
+            // A post-test condition is still inside its loop: kotlinc resolves a `break` written
+            // there to this `do`/`while`.
+            self.loops.push(Loop {
+                label,
+                exit,
+                next: top,
+                in_condition: true,
+            });
             self.value(cond, Ty::Boolean)?;
+            self.loops.pop();
             let depth = self.relative(top);
             self.code.br_if(depth);
         } else {

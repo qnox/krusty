@@ -41,7 +41,7 @@ use type_use_annotations::HeaderTypeUseAnnotationArena;
 pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
 use visibility_suppressions::HeaderVisibilitySuppressionArena;
 
-pub(super) mod actualization;
+pub(crate) mod actualization;
 
 pub(crate) use actualization::AnnotationConstructorDefaults;
 pub use actualization::{
@@ -1327,7 +1327,7 @@ fn extract_file_stub_inventory(
                 signature_inference: None,
                 initialization_order: None,
                 kind: DeclarationKind::TypeAlias,
-                visibility: Visibility::Public,
+                visibility: alias.visibility,
                 flags: DeclarationFlags::default(),
             });
         }
@@ -1509,7 +1509,7 @@ fn extract_file_stub_inventory(
         );
         declaration_blocks.push((*declaration, first_stub..stubs.len()));
     }
-    multiplatform_declarations::retain_expect_constructor_signatures(
+    multiplatform_declarations::retain_expect_initialization_signatures(
         &mut stubs,
         ids,
         &expect_keywords,
@@ -1585,11 +1585,7 @@ fn extract_file_stub_inventory(
             signature_inference: None,
             initialization_order: None,
             kind: DeclarationKind::TypeAlias,
-            visibility: file
-                .type_alias_visibility
-                .get(&alias.name)
-                .copied()
-                .unwrap_or(Visibility::Public),
+            visibility: alias.visibility,
             // `actual typealias S = String` is how an `expect class` is actualized, so the alias
             // carries the same flag every other implementation does.
             flags: DeclarationFlags::default().with(

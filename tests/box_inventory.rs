@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use krusty::conformance::TestTarget;
+use krusty::kotlin_version::KotlinVersion;
 
 fn regressions() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions")
@@ -12,6 +13,35 @@ fn regressions() -> PathBuf {
 
 pub fn owned(file: &Path) -> bool {
     file.starts_with(regressions())
+}
+
+/// Whether the tested file matches the release tag that the corpus provisioner checks out.
+pub fn matches_release_source(version: KotlinVersion, corpus: &Path, file: &Path) -> bool {
+    if !KotlinVersion::modeled().contains(&version) {
+        return false;
+    }
+    let Ok(root) = checkout(corpus) else {
+        return false;
+    };
+    let Some(relative) = file.strip_prefix(root).ok().and_then(Path::to_str) else {
+        return false;
+    };
+    if owned(file) {
+        return false;
+    }
+    let expected = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "cat-file",
+            "blob",
+            &format!("refs/tags/v{version}:{relative}"),
+        ])
+        .output();
+    expected.is_ok_and(|expected| {
+        expected.status.success()
+            && std::fs::read(file).is_ok_and(|actual| actual == expected.stdout)
+    })
 }
 
 /// Locate the pinned Kotlin repository containing the canonical codegen/box directory.

@@ -539,7 +539,10 @@ impl Emitter<'_> {
             code.push_string(
                 &format!(
                     "null cannot be cast to non-null type {}",
-                    self.rendered_cast_target(target_semantic)
+                    self.rendered_cast_target(
+                        target_semantic,
+                        self.written_parameter_names(expression)
+                    )
                 ),
                 self.cw,
             );
@@ -576,9 +579,14 @@ impl Emitter<'_> {
     /// A cast target as kotlinc's IR renderer spells it in
     /// `null cannot be cast to non-null type …`, where a class in the root package reads
     /// `<root>.Token`.
-    fn rendered_cast_target(&self, ty: Ty) -> String {
+    fn rendered_cast_target(
+        &self,
+        ty: Ty,
+        names: Option<&krusty::ir::CastParameterNames>,
+    ) -> String {
         self.ir.rendered_cast_target(
             ty,
+            names,
             &|function| {
                 Some(
                     self.ir
@@ -592,7 +600,20 @@ impl Emitter<'_> {
 
     /// A reified cast target the inliner substitutes renders through the same IR renderer.
     pub(super) fn rendered_inlined_cast_target(&self, ty: Ty) -> String {
-        self.rendered_cast_target(ty)
+        self.rendered_cast_target(ty, None)
+    }
+
+    /// The parameter names the checker recorded for the function types a written cast spells.
+    fn written_parameter_names(
+        &self,
+        expression: ExprId,
+    ) -> Option<&krusty::ir::CastParameterNames> {
+        match self.ir.expr(expression) {
+            IrExpr::TypeOp {
+                parameter_names, ..
+            } => parameter_names.as_deref(),
+            _ => None,
+        }
     }
 
     /// Emit an implicit coercion's producer exactly as ordinary type-operation emission does, but
@@ -619,32 +640,44 @@ impl Emitter<'_> {
         self.emit_type_op_operand(arg, code)
     }
 
-    /// A checked declaration-result conversion under an empty lambda result block. The `Object`
-    /// consumer can read the call's own JVM slot through the block, which opens no frame and
-    /// declares no locals even when it is the lambda's lexical scope.
-    fn erased_reference_in_empty_value_blocks(&self, mut expression: ExprId) -> Option<ExprId> {
+    /// An Object consumer takes an ordinary block's checked call result in its declaration slot.
+    /// Keep statements and their scopes in place while deferring the narrowing of the tail.
+    fn emit_object_block_result(&mut self, block: ExprId, code: &mut CodeBuilder) -> Option<Ty> {
+        let mut expression = block;
+        let mut has_statements = false;
         while let IrExpr::Block {
             stmts,
             value: Some(value),
         } = self.ir.expr(expression)
         {
-            if !stmts.is_empty()
-                || self.ir.is_inline_copy(expression)
+            if self.ir.is_inline_copy(expression)
                 || self.ir.is_inline_result_boundary(expression)
+                || self.ir.inline_regions.contains(&expression)
                 || self.ir.external_inline_expansions.contains(&expression)
+                || self.ir.external_frame_closes.contains_key(&expression)
                 || self.transformed_result(expression).is_some()
                 || crate::line_numbers::marks_line_at_start(self.ir, expression)
             {
                 return None;
             }
+            has_statements |= !stmts.is_empty();
             expression = *value;
         }
         crate::call_result_boundaries::erased_reference_operand(self.ir, expression)?;
-        matches!(
-            self.erased_reference_result(expression),
-            Some(super::operand_representation::ErasedResult::Coerced { .. })
-        )
-        .then_some(expression)
+        let Some(super::operand_representation::ErasedResult::Coerced { slot, .. }) =
+            self.erased_reference_result(expression)
+        else {
+            return None;
+        };
+        if !has_statements {
+            return Some(self.emit_consumed_operand(expression, code));
+        }
+        let inserted = self.erased_results.insert(expression);
+        self.emit_value(block, code);
+        if inserted {
+            self.erased_results.remove(&expression);
+        }
+        Some(slot)
     }
 
     /// A reference target's operand, as [`Self::emit_implicit_coercion_operand`] emits it.
@@ -654,12 +687,11 @@ impl Emitter<'_> {
         type_operand: Ty,
         code: &mut CodeBuilder,
     ) -> (Ty, Ty) {
-        let arg = if ir_ty_to_jvm(&type_operand).non_null() == Ty::obj("java/lang/Object") {
-            self.erased_reference_in_empty_value_blocks(arg)
-                .unwrap_or(arg)
-        } else {
-            arg
-        };
+        if ir_ty_to_jvm(&type_operand).non_null() == Ty::obj("java/lang/Object") {
+            if let Some(slot) = self.emit_object_block_result(arg, code) {
+                return (slot, slot);
+            }
+        }
         if self.erased_reference_result(arg).is_some() {
             // A reference target materializes an erased result at its own type, so the result's
             // narrowing to the substituted type is not written first.

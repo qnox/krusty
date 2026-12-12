@@ -59,7 +59,7 @@ pub(crate) fn publish_checked_type_use_annotations(
                 file_index,
                 source_files: Some(files),
                 syms: table,
-                resolved_index: None,
+                declarations: CheckerDeclarationIndex::AnnotationPublication(index),
                 diags,
                 captures: CaptureDiscovery::Published,
                 selected_declarations: Some(&selected),
@@ -72,10 +72,10 @@ pub(crate) fn publish_checked_type_use_annotations(
             })
         });
         diags.with_authoritative_ranges(&owned_ranges, |diags| {
-            super::annotation_applications::emit_annotation_deprecations(
+            super::annotation_applications::emit_annotation_classifier_uses(
                 file,
                 file_index,
-                std::mem::take(&mut info.applied_annotations.deprecation_uses),
+                std::mem::take(&mut info.applied_annotations.classifier_uses),
                 index,
                 table,
                 diags,
@@ -209,24 +209,189 @@ impl Checker<'_> {
             .filter(|(&offset, _)| self.type_use_annotation_owner(offset) == owner)
             .map(|(&offset, annotations)| (offset, annotations.clone()))
             .collect::<Vec<_>>();
+        if occurrences.is_empty() {
+            return;
+        }
         occurrences.sort_by_key(|(offset, _)| *offset);
         let file = self.file;
-        for annotation in occurrences
-            .into_iter()
-            .flat_map(|(_, annotations)| annotations)
-        {
-            if !self
-                .bound_annotation_identities
-                .contains_key(&(annotation.span.lo, annotation.span.hi))
-            {
-                continue;
+        let bound = self
+            .bound_annotation_identities
+            .keys()
+            .copied()
+            .collect::<crate::fx_hash::HashSet<_>>();
+        for (offset, annotations) in occurrences {
+            let include = |annotation: &AnnotationRef| {
+                // Both the declaration metadata pass and the type-use pass keep only bound
+                // arguments. Opening a policy never rebinds an unresolved annotation.
+                bound.contains(&(annotation.span.lo, annotation.span.hi))
+            };
+            let depth = self.active_lexical_policies.len();
+            if let Some(owner) = owner {
+                self.open_type_use_declaration_policies(scope, file.decl(owner), offset, &include);
             }
-            let arguments = application_arguments(file, &annotation);
-            self.check_non_property_annotation_application(
+            let arguments = annotations
+                .iter()
+                .map(|annotation| application_arguments(file, annotation).to_vec())
+                .collect::<Vec<_>>();
+            self.check_selected_non_property_annotation_applications_in_declaration_scope(
                 scope,
-                &annotation,
-                arguments,
+                &annotations,
+                &arguments,
                 AnnotationHostKind::TypeUsage,
+                &include,
+            );
+            self.active_lexical_policies.truncate(depth);
+        }
+    }
+
+    fn open_type_use_declaration_policies(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        declaration: &Decl,
+        offset: u32,
+        include: &dyn Fn(&AnnotationRef) -> bool,
+    ) {
+        let contains = |span: Span| span.lo <= offset && offset < span.hi;
+        match declaration {
+            Decl::Fun(function) => {
+                self.open_type_use_function_policies(scope, function, offset, include)
+            }
+            Decl::Property(property) => {
+                self.open_type_use_property_policies(scope, property, offset, include)
+            }
+            Decl::Class(class) => {
+                self.push_selected_declaration_policies(
+                    scope,
+                    &class.annotations,
+                    &class.annotation_args,
+                    include,
+                );
+                if let Some(method) = class.methods.iter().find(|method| contains(method.span)) {
+                    self.open_type_use_function_policies(scope, method, offset, include);
+                } else if let Some(property) = class
+                    .body_props
+                    .iter()
+                    .find(|property| contains(property.span))
+                {
+                    self.open_type_use_property_policies(scope, property, offset, include);
+                } else if let Some(constructor) = class
+                    .secondary_ctors
+                    .iter()
+                    .find(|constructor| contains(constructor.span))
+                {
+                    self.push_selected_declaration_policies(
+                        scope,
+                        &constructor.annotations,
+                        &constructor.annotation_args,
+                        include,
+                    );
+                    if let Some(parameter) = constructor
+                        .params
+                        .iter()
+                        .find(|parameter| contains(parameter.span))
+                    {
+                        self.push_selected_declaration_policies(
+                            scope,
+                            &parameter.annotations,
+                            &parameter.annotation_args,
+                            include,
+                        );
+                    }
+                } else if let Some(parameter) = class
+                    .props
+                    .iter()
+                    .find(|parameter| contains(parameter.ty.span))
+                {
+                    if let Some(annotations) = &class.primary_ctor_annotations {
+                        self.push_selected_declaration_policies(
+                            scope,
+                            annotations,
+                            &class.primary_ctor_annotation_args,
+                            include,
+                        );
+                    }
+                    self.push_selected_declaration_policies(
+                        scope,
+                        &parameter.annotations,
+                        &parameter.annotation_args,
+                        include,
+                    );
+                }
+            }
+        }
+    }
+
+    fn open_type_use_function_policies(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        function: &FunDecl,
+        offset: u32,
+        include: &dyn Fn(&AnnotationRef) -> bool,
+    ) {
+        self.push_selected_declaration_policies(
+            scope,
+            &function.annotations,
+            &function.annotation_args,
+            include,
+        );
+        if let Some(parameter) = function
+            .params
+            .iter()
+            .find(|parameter| parameter.span.lo <= offset && offset < parameter.span.hi)
+        {
+            self.push_selected_declaration_policies(
+                scope,
+                &parameter.annotations,
+                &parameter.annotation_args,
+                include,
+            );
+        }
+    }
+
+    fn open_type_use_property_policies(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        property: &PropDecl,
+        offset: u32,
+        include: &dyn Fn(&AnnotationRef) -> bool,
+    ) {
+        use crate::types::PropertyAnnotationSite;
+        self.push_selected_declaration_policies(
+            scope,
+            &property.annotations,
+            &property.annotation_args,
+            &|annotation| {
+                include(annotation)
+                    && super::lexical_policies::property_declaration_site(annotation)
+            },
+        );
+        if property
+            .getter_span
+            .is_some_and(|span| span.lo <= offset && offset < span.hi)
+        {
+            self.push_selected_accessor_policies(
+                scope,
+                property,
+                PropertyAnnotationSite::Getter,
+                include,
+            );
+        }
+        if property
+            .setter
+            .as_ref()
+            .is_some_and(|setter| setter.span.lo <= offset && offset < setter.span.hi)
+        {
+            self.push_selected_accessor_policies(
+                scope,
+                property,
+                PropertyAnnotationSite::Setter,
+                include,
+            );
+            self.push_selected_accessor_policies(
+                scope,
+                property,
+                PropertyAnnotationSite::SetterParameter,
+                include,
             );
         }
     }

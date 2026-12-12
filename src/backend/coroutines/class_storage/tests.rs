@@ -20,6 +20,7 @@ fn runtime() -> crate::ir::IrCoroutineRuntime {
         context_getter: ExternalCallableId::from_raw(2),
         context_ty: Ty::obj_name(crate::types::wk::any()),
         context_receiver_ty: Ty::obj_name(crate::types::wk::any()),
+        base: None,
     }
 }
 

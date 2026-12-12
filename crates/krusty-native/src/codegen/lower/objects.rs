@@ -121,6 +121,9 @@ pub(super) fn any_member(symbol: &str) -> Option<(Vec<Ty>, Ty)> {
         // `Throwable.toString()`, which every class declared under one of the runtime's exception
         // types inherits — the qualified name, and `: message` after it when there is one.
         "kt_throwable_to_string" => (vec![any()], any()),
+        // `Throwable.message` and `Throwable.cause`, the two accessors that follow `Any`'s three in
+        // the table of every runtime exception class.
+        "kt_throwable_message" | "kt_throwable_cause" => (vec![any()], any()),
         _ => return None,
     })
 }
@@ -836,8 +839,10 @@ impl<'a> FileLowering<'a> {
             .ok_or("an interface default with no module-wide carriers")?;
         let mut params = vec![any()];
         params.extend_from_slice(parameters);
-        let symbol =
-            super::super::super::symbols::module_function_symbol(self.module_name, callable);
+        let symbol = super::super::super::symbols::module_function_symbol(
+            self.program_module_name,
+            callable,
+        );
         self.import(&symbol, &params, result)
     }
 
@@ -1458,6 +1463,7 @@ impl<'a> FileLowering<'a> {
                 (parameters, *result),
                 (&forwarded, forwarded_ret),
                 super::object_entries::BridgeTarget::Slot(*target_slot),
+                &[],
                 &format!("bridge to `{}`", self.ir.functions[*target as usize].name),
                 id,
             );
@@ -2899,7 +2905,7 @@ impl BodyLowering<'_, '_, '_> {
             );
         }
         let instance = krusty::backend::instance_links::InstanceEntry::Constructor {
-            module: self.file.module_name.into(),
+            module: self.file.program_module_name.into(),
             declaration: constructor,
         };
         let Some(symbol) = self.file.dependency_instances.get(&instance) else {
