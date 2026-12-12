@@ -15,7 +15,7 @@ use crate::types::Ty;
 pub(super) struct ConstructorOperands {
     pub(super) declaration: super::super::constructor_calls::ConstructorDeclaration,
     pub(super) external_target: Option<crate::fir::ExternalCallableId>,
-    pub(super) local_access: Option<crate::ir::IrConstructorAccess>,
+    pub(super) local_target: Option<crate::ir::IrConstructorTarget>,
     /// The constructor of the class this unit materializes that a dependency constructor call
     /// selects.
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
@@ -102,7 +102,7 @@ impl BodyLowering<'_> {
                 self.semantic(argument)
             })
             .collect::<Lowered<Vec<_>>>()?;
-        let (declaration, external_target, local_access, materialized, body) =
+        let (declaration, external_target, local_target, materialized, body) =
             match &access.symbol.signature {
                 KlibIrSignature::Public(callee)
                     if !self.linker.links_privately(&access.symbol.signature) =>
@@ -121,7 +121,7 @@ impl BodyLowering<'_> {
                     if linked.object {
                         return Err(mismatch("a constructor call creates an object's instance"));
                     }
-                    (linked.declaration, None, Some(linked.access), None, None)
+                    (linked.declaration, None, Some(linked.target), None, None)
                 }
             };
         // An inner class's type applies its outer class's type arguments after its own; the call
@@ -169,7 +169,7 @@ impl BodyLowering<'_> {
         Ok(ConstructorOperands {
             declaration,
             external_target,
-            local_access,
+            local_target,
             materialized,
             body,
             params,
@@ -187,7 +187,7 @@ impl BodyLowering<'_> {
         let ConstructorOperands {
             declaration,
             external_target,
-            local_access,
+            local_target,
             materialized,
             body,
             params,
@@ -253,9 +253,7 @@ impl BodyLowering<'_> {
         });
         // The construction selects its constructor by place, as a source construction records it:
         // a generic class's instantiated parameters need not spell its declared ones.
-        let target = local_access
-            .map(super::super::same_library_class::construction_target)
-            .or(materialized);
+        let target = local_target.or(materialized);
         if let Some(target) = target {
             self.ir.construction_targets.insert(site, target);
         }

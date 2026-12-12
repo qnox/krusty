@@ -382,6 +382,15 @@ impl ConstructorDeclaration {
         self
     }
 
+    /// Another constructor of the same installed class, with its own value parameters.
+    pub(super) fn with_local_parameters(&self, params: Vec<Ty>, defaults: ParamFlags) -> Self {
+        Self {
+            params,
+            defaults,
+            ..self.clone()
+        }
+    }
+
     /// The published declaration of an inner class, whose parameters do not list the outer
     /// instance of type `outer` it takes first.
     fn with_outer_instance(mut self, outer: Ty) -> Self {
