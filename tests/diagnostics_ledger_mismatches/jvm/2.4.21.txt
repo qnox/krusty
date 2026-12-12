@@ -861,7 +861,6 @@ compiler/testData/diagnostics/tests/companionBlocks/companionBlockWithoutLf.kt
 compiler/testData/diagnostics/tests/companionBlocks/companionBlocksInDifferentClassifiers.kt
 compiler/testData/diagnostics/tests/companionBlocks/companionPropertyConflicting.kt
 compiler/testData/diagnostics/tests/companionBlocks/conflictingDeclarations.kt
-compiler/testData/diagnostics/tests/companionBlocks/constUsage.kt
 compiler/testData/diagnostics/tests/companionBlocks/danglingModifierInsideCompanionBlock.kt
 compiler/testData/diagnostics/tests/companionBlocks/ebf.kt
 compiler/testData/diagnostics/tests/companionBlocks/expectActualCompanionBlockInvalid.kt
@@ -3951,7 +3950,6 @@ compiler/testData/diagnostics/tests/nullableTypes/uselessElvis.kt
 compiler/testData/diagnostics/tests/numbers/intValuesOutOfRange.kt
 compiler/testData/diagnostics/tests/numbers/integerLiteralWillChangeResolveInFunctionReturnPosition.kt
 compiler/testData/diagnostics/tests/numbers/kt45970.kt
-compiler/testData/diagnostics/tests/numbers/kt47729_parenthesis.kt
 compiler/testData/diagnostics/tests/numbers/kt48361.kt
 compiler/testData/diagnostics/tests/numbers/literalReceiverWithIntegerValueType.kt
 compiler/testData/diagnostics/tests/numbers/newLiteralOperatorsResolution_warning.kt
