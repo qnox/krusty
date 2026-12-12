@@ -1,5 +1,8 @@
 //! Exact public `IdSignature`s of the declarations a KLIB provider publishes.
 
+use std::borrow::Borrow;
+
+use super::compiled_entries::{CompiledEntries, CompiledEntry};
 use crate::fx_hash::HashMap;
 use crate::libraries::{
     associated_function_parameter_identities, associated_property_parameter_identities,
@@ -76,6 +79,10 @@ pub(super) struct SignedFunction {
     /// The constant default of each value parameter, read from the library's IR; empty when the
     /// IR was not read or no default is a constant.
     pub(super) defaults: Vec<Option<crate::libraries::DefaultValue>>,
+    /// The parameters the function's compiled entry takes after its source parameters, which a
+    /// compiler plugin appended before the library serialized it. `signature` is the identity of
+    /// that compiled entry; empty for a function the plugin left as the source wrote it.
+    pub(super) synthetic_parameters: Box<[crate::types::Ty]>,
 }
 
 /// A property joined with the identities its library serialized it and its accessors under, and
@@ -139,6 +146,36 @@ impl std::fmt::Display for KlibLibraryError {
 
 impl std::error::Error for KlibLibraryError {}
 
+/// The compiled entry of each of `declarations`, which sit together in `container`: `None` for
+/// one its library declares under the identity its metadata mangles to.
+pub(super) fn pair_functions(
+    container: MetadataContainer<'_>,
+    declarations: &[impl Borrow<KotlinFunction>],
+    compiled: &CompiledEntries,
+) -> Result<Vec<Option<CompiledEntry>>, KlibLibraryError> {
+    compiled.pair(container, declarations).map_err(|error| {
+        unsignable(
+            container.package,
+            &declarations[error.index].borrow().name,
+            error.detail,
+        )
+    })
+}
+
+/// [`pair_functions`] for top-level functions of the package with exactly these segments.
+pub(super) fn pair_package_functions(
+    package: &[String],
+    native_interop_library: bool,
+    declarations: &[impl Borrow<KotlinFunction>],
+    compiled: &CompiledEntries,
+) -> Result<Vec<Option<CompiledEntry>>, KlibLibraryError> {
+    pair_functions(
+        top_level(package, native_interop_library),
+        declarations,
+        compiled,
+    )
+}
+
 /// Sign one top-level function of the package with exactly these segments and validate its
 /// parameter identities.
 pub(super) fn sign_package_function(
@@ -147,6 +184,7 @@ pub(super) fn sign_package_function(
     internal_friend: bool,
     module: Option<&str>,
     native_interop_library: bool,
+    compiled: Option<CompiledEntry>,
 ) -> Result<SignedFunction, KlibLibraryError> {
     let path = declaration.name.clone();
     let mut signed = sign_function(
@@ -155,6 +193,7 @@ pub(super) fn sign_package_function(
         declaration,
         None,
         internal_friend,
+        compiled,
     )?;
     signed.module = module.map(str::to_owned);
     Ok(signed)
@@ -200,10 +239,20 @@ pub(super) fn sign_function(
     declaration: KotlinFunction,
     enclosing: Option<&TypeParameterIdentities>,
     internal_friend: bool,
+    compiled: Option<CompiledEntry>,
 ) -> Result<SignedFunction, KlibLibraryError> {
     let package = container.package;
     let signature = package_function_signature(container, &declaration)
         .map_err(|error| unsignable(package, path, error))?;
+    // The identity a call links to is the compiled entry's, which a plugin's appended parameters
+    // change; the metadata's own signature stays what the source wrote.
+    let (signature, synthetic_parameters) = match compiled {
+        Some(CompiledEntry {
+            signature,
+            synthetic_parameters,
+        }) => (signature, synthetic_parameters),
+        None => (signature, Box::default()),
+    };
     let parameters = if declaration.is_static {
         associated_function_parameter_identities(&declaration)
     } else {
@@ -223,6 +272,7 @@ pub(super) fn sign_function(
         module: None,
         file_local: None,
         defaults: Vec::new(),
+        synthetic_parameters,
     })
 }
 
