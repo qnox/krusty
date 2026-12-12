@@ -3765,7 +3765,6 @@ compiler/testData/diagnostics/tests/multiplatform/hmpp/hmppRedeclarationWithExpe
 compiler/testData/diagnostics/tests/multiplatform/hmpp/hmppSignatureClash.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/kt-55570.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/kt57320.kt
-compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/annotationMatching/typealiasedAsKClassArg.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/expectAndActualInTheSameModule.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/expectAndActualInTheSameModuleIncompatibilities.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsInComplexModuleStructure.kt
