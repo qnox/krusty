@@ -4,11 +4,32 @@ use crate::types::{Ty, TypeName};
 
 impl super::IrFile {
     /// Whether a SAM literal implements the method directly in the selected release.
-    pub(crate) fn sam_uses_direct_lambda(&self, contravariant_parameters: &[bool]) -> bool {
-        !contravariant_parameters.contains(&true)
+    pub(crate) fn sam_uses_direct_lambda(&self, conversion: &crate::fir::FirSamConversion) -> bool {
+        !conversion.contravariant_parameters.contains(&true)
             || self
                 .reference
                 .has(crate::kotlin_version::Quirk::ProjectedSamUsesDirectLambda)
+            || self.sam_projection_is_class(conversion)
+    }
+
+    /// kotlinc adapts a function value for a contravariantly projected slot, except where the
+    /// slot's type parameter declares an upper bound: that literal is compiled as a class of its own.
+    pub(crate) fn sam_projection_is_class(
+        &self,
+        conversion: &crate::fir::FirSamConversion,
+    ) -> bool {
+        let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
+        conversion
+            .contravariant_parameters
+            .iter()
+            .zip(conversion.declared_parameters.iter())
+            .any(|(&projected, declared)| {
+                projected
+                    && matches!(
+                        declared.get().kind(),
+                        crate::types::TyKind::TyParam(_, bound) if bound != default_bound
+                    )
+            })
     }
 }
 
@@ -56,6 +77,11 @@ pub struct IrSamTarget {
     pub source_suspend: bool,
     /// The selected declaration requires the object-method dispatch path, not an ordinary slot.
     pub requires_object_dispatch: bool,
+    /// kotlinc compiles this conversion as a class of its own rather than through a method handle
+    /// or a function adapter: the converted type applies an intersection argument, or a
+    /// contravariantly projected slot is declared with an upper bound. Lowering decides it once
+    /// from the checked facts.
+    pub class_realization: bool,
     /// The distinct own results of the declarations the method overrides, unspecialized. A target
     /// whose method result or bridges depend on the overridden results realizes them from these.
     pub overridden_results: Vec<Ty>,

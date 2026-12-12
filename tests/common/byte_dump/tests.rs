@@ -2262,3 +2262,29 @@ fn a_live_kotlinc_line_names_the_test_sources_and_fingerprint() {
     assert_eq!(classify_live_kotlinc(true, false), "cache-miss");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn touch_log_records_both_cache_hits_and_live_stores() {
+    let root = temp_root("touch-log");
+    let archive = archive_path(&root);
+    let touch_file = root.join("touched.txt");
+    let compiler = version("2.5.0");
+    let fp_hit = fingerprint_parts(&[b"hit-entry"]);
+    let fp_store = fingerprint_parts(&[b"store-entry"]);
+
+    store_files(&root, "mod", "hit-key", compiler, fp_hit, &files(b"a"));
+    flush_touched_entries(Some(&archive), Some(&touch_file));
+    std::fs::remove_file(&touch_file).unwrap();
+
+    // Reading an already-stored entry records it in unflushed_touches.
+    assert!(load_files(&root, "mod", "hit-key", compiler, fp_hit).is_some());
+    store_files(&root, "mod", "new-key", compiler, fp_store, &files(b"b"));
+    flush_touched_entries(Some(&archive), Some(&touch_file));
+
+    let contents = std::fs::read_to_string(&touch_file).unwrap();
+    let lines: Vec<&str> = contents.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.contains(&format!("mod\thit-key\t2.5.0\t{fp_hit:032x}").as_str()));
+    assert!(lines.contains(&format!("mod\tnew-key\t2.5.0\t{fp_store:032x}").as_str()));
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -80,3 +80,22 @@ fun box(): String {
 fn a_jdk_class_wildcard_satisfies_a_non_null_receiver_bound_like_kotlinc() {
     common::expect_box_same_as_kotlinc(CLASS_WILDCARD, "ClassWildcard");
 }
+
+// PLATFORM-SPECIFIC: Class<T>.kotlin narrows a Java wildcard to fit Kotlin's non-null bound.
+const CLASS_WILDCARD_CHAIN: &str = r#"
+fun load(name: String): Class<*>? = if (name.isEmpty()) null else Class.forName(name)
+
+fun pairs(names: List<String>) =
+    names.mapNotNull { name -> load(name)?.kotlin }
+        .mapNotNull { type -> type to type.simpleName }
+
+fun box(): String {
+    val result = pairs(listOf("java.lang.String", "")).single()
+    return if (result.first == String::class && result.second == "String") "OK" else "FAIL"
+}
+"#;
+
+#[test]
+fn a_non_null_java_capture_keeps_its_projection_between_calls() {
+    common::expect_box_same_as_kotlinc(CLASS_WILDCARD_CHAIN, "ClassWildcardChain");
+}

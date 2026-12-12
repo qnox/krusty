@@ -22,6 +22,7 @@ mod compiler_intrinsic;
 mod core_builtins;
 mod core_identities;
 mod declaration_header;
+mod declared_callable_table;
 mod declared_members;
 mod declared_result_alias;
 mod default_value;
@@ -33,6 +34,7 @@ pub mod function_classifiers;
 mod generic_signature;
 mod inline_body;
 mod inline_kind;
+pub(crate) mod intrinsic_const_character;
 pub(crate) mod intrinsic_const_numeric;
 pub(crate) mod intrinsic_const_string;
 mod klib_body_accessor;
@@ -51,7 +53,8 @@ mod property_producer;
 mod provider_override;
 mod resolved_symbols;
 mod result_nullability;
-pub use resolved_symbols::{Callables, ResolvedSymbols};
+pub use declared_callable_table::DeclaredCallableTable;
+pub use resolved_symbols::{Callables, ClassifierFacet, ResolvedSymbols};
 mod runtime_exception;
 mod sam_application;
 mod scalar_instruction;
@@ -68,7 +71,7 @@ pub use call_arg_mapping_failure::{CallArgMappingError, CallArgMappingFailure};
 pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
-    CFunctionAbi, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
+    CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
     ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
@@ -477,7 +480,42 @@ pub struct PluginExpressionDeclaration {
     pub operation: &'static str,
 }
 
-pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
+/// Checked top-level constant declarations and file annotations available in a source constant
+/// publication round. A platform may use the checked annotations to locate its physical owner.
+pub struct SourceConstantFile<'a> {
+    pub file_stem: &'a str,
+    pub package: Option<&'a str>,
+    pub annotations: Box<[crate::types::ResolvedAnnotation]>,
+    pub pending_annotations: Box<[TypeName]>,
+    pub properties: Vec<(&'a str, Visibility, Option<LibraryConst>)>,
+}
+
+/// Checked `const val` declarations of one source classifier that a platform exposes as static
+/// fields: the members of an `object`, or of a `companion object`, whose host the platform picks.
+pub struct SourceConstantClass<'a> {
+    /// The singleton that declares the constants.
+    pub singleton: TypeName,
+    /// The classifier whose companion `singleton` is, when it is one.
+    pub companion_of: Option<TypeName>,
+    pub properties: Vec<(&'a str, Visibility, Option<LibraryConst>)>,
+}
+
+/// The worker threads of one compilation query one platform, so a platform is shareable.
+pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
+    /// Whether this platform has source initializers depending on the shared constant publication.
+    fn has_pending_source_constants(&self) -> bool {
+        false
+    }
+
+    /// Publish any foreign source constant whose initializer now has a proved value.
+    fn advance_source_constants(
+        &self,
+        _files: &[SourceConstantFile<'_>],
+        _classes: &[SourceConstantClass<'_>],
+    ) -> bool {
+        false
+    }
+
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {
         None
     }
@@ -1189,6 +1227,8 @@ pub struct CallSig {
     /// Per logical Java parameter, whether it was flexible and an overridden declaration fixed it
     /// not-null, so it is read as rigid and keeps the enhancement mark a forwarder checks.
     pub enhanced_params: ParamFlags,
+    /// Per logical parameter, whether its Java declaration enhances its head to non-null.
+    pub java_declared_nonnull_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.
@@ -1945,7 +1985,7 @@ pub struct LibraryType {
     pub hidden_deprecated_callables: HashSet<String>,
     /// Exact source-level callable/property declarations keyed by source name. Providers populate this
     /// once with the classifier signature; core applies receiver type arguments and walks inheritance.
-    pub declared_callables: HashMap<String, Callables>,
+    pub declared_callables: DeclaredCallableTable,
     /// Source order for [`Self::declared_callables`], used where interface delegation or metadata
     /// emission materializes the full declaration surface.
     pub declared_callable_order: Vec<String>,
@@ -2151,7 +2191,7 @@ impl LibraryType {
             constructors: Vec::new(),
             hidden_member_properties: HashSet::default(),
             hidden_deprecated_callables: HashSet::default(),
-            declared_callables: HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members: Vec::new(),
             methods_as_declarations: false,
@@ -2509,7 +2549,7 @@ mod tests {
             constructors: vec![],
             hidden_member_properties: HashSet::default(),
             hidden_deprecated_callables: HashSet::default(),
-            declared_callables: crate::fx_hash::HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members: vec![],
             methods_as_declarations: false,

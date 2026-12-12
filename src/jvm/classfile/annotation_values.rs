@@ -203,7 +203,11 @@ impl ClassWriter {
                 IrConst::String(s) => self.ev_str_kt(out, s),
                 IrConst::Null => self.ev_str(out, ""),
             },
-            AnnoValue::Enum(ty, name) => {
+            AnnoValue::Enum {
+                classifier: ty,
+                name,
+                ..
+            } => {
                 out.push(b'e');
                 // An enum value's TYPE is a reference too: kotlinc records an `InnerClasses` entry
                 // for a nested enum used purely as an annotation argument (verified on 2.4.10).
@@ -325,7 +329,7 @@ fn annotation_values_record_physical_enum_class_and_nested_descriptors() {
         values: vec![
             (
                 "shade".to_string(),
-                AnnoValue::Enum(
+                AnnoValue::enum_entry(
                     crate::types::type_name_child(
                         crate::types::type_name("sample/anno6044"),
                         "Color.Shade",

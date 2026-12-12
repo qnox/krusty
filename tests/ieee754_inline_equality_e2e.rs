@@ -54,7 +54,7 @@ fn inlined_equality_keeps_the_checked_mode() {
          fun whenStructuralUse(a: Double): Boolean = whenGeneric(a, 0.0)\n\
          fun whenIeeeUse(a: Double): Boolean = when754(a, 0.0)\n"
     );
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
     ]));

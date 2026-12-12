@@ -203,6 +203,22 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn check_annotation_parameter_default_constness(&mut self, default: ExprId) {
+        use crate::diag::names::ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT;
+
+        if !self.suppresses_diagnostic(ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT.as_str())
+            && self
+                .first_non_constant_annotation_argument(default)
+                .is_some_and(|(_, kind)| !matches!(kind, NonConstantArgument::ResolutionError))
+        {
+            self.diags.error_named(
+                self.span(default),
+                ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT,
+                "Default value of annotation parameter must be a compile-time constant.",
+            );
+        }
+    }
+
     /// A nested annotation selects a constructor or an annotation application. A function
     /// returning an annotation is still an ordinary call, including through a function value.
     pub(super) fn constructs_nested_annotation(&self, call: ExprId) -> bool {
@@ -275,6 +291,17 @@ impl<'a> Checker<'a> {
                     return self.non_constant_callable_name(leaf, *receiver);
                 }
                 _ => {}
+            }
+            if constant_evaluation::selected_character_code_receiver(
+                self.checked_constant_context(),
+                leaf,
+            )
+            .is_some()
+            {
+                if self.annotation_scalar_folds(leaf) {
+                    return None;
+                }
+                return self.non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression);
             }
         }
         self.non_constant_expression(leaf, constant_use)
@@ -357,6 +384,9 @@ impl<'a> Checker<'a> {
         expression: ExprId,
         constant_use: ConstantUse,
     ) -> Option<Located> {
+        if let Some(&receiver) = self.resolved_constant_receivers.get(&expression) {
+            return Some((receiver, NonConstantArgument::NotConst));
+        }
         if self.resolved_constants.contains_key(&expression) {
             return None;
         }
@@ -412,6 +442,23 @@ impl<'a> Checker<'a> {
             Expr::Call { args, .. } if self.constructs_nested_annotation(expression) => args
                 .iter()
                 .find_map(|&argument| self.first_non_constant_annotation_argument(argument)),
+            Expr::Call { callee, .. }
+                if super::constant_evaluation::selected_unary_numeric_operation(
+                    self.checked_constant_context(),
+                    expression,
+                )
+                .is_some() =>
+            {
+                match (
+                    self.file.language.intrinsic_const_evaluation,
+                    self.file.expr(*callee),
+                ) {
+                    (true, Expr::Member { receiver, .. }) => {
+                        self.non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression)
+                    }
+                    _ => Some((expression, NonConstantArgument::NotConst)),
+                }
+            }
             Expr::Call { .. } => (self.resolved_constructors.contains_key(&expression)
                 || matches!(
                     self.expr_lowers.get(&expression),
@@ -518,28 +565,7 @@ impl<'a> Checker<'a> {
     /// simply not constant.
     fn non_constant_property_read(&self, expression: ExprId) -> Option<NonConstantArgument> {
         let lowering = self.expr_lowers.get(&expression)?;
-        let declaration =
-            constant_evaluation::ordinary_property_declaration(lowering).or_else(|| {
-                // A Java field can contribute HAS_CONSTANT to a Kotlin property's metadata while
-                // having no constant value usable as an annotation argument.
-                let metadata_only_field = match lowering {
-                    ExprLowering::TopLevelPropertyGet(access) => {
-                        access.property.producer == crate::libraries::PropertyProducer::Field
-                            && access.property.metadata_constant_read
-                    }
-                    ExprLowering::MemberPropertyRead {
-                        producer: crate::libraries::PropertyProducer::Field,
-                        metadata_constant_read: true,
-                        ..
-                    }
-                    | ExprLowering::AssociatedPropertyRead {
-                        metadata_constant_read: true,
-                        ..
-                    } => true,
-                    _ => false,
-                };
-                metadata_only_field.then_some(None)
-            })?;
+        let declaration = constant_evaluation::ordinary_property_declaration(lowering)?;
         let ty = self.expr_types[expression.0 as usize];
         if ty.kotlin_class_internal() == Some(crate::types::wk::kclass()) {
             return Some(NonConstantArgument::NotKClassLiteral);
@@ -548,7 +574,6 @@ impl<'a> Checker<'a> {
             return Some(NonConstantArgument::NotEnumConstant);
         }
         match self.source_property_flags(declaration) {
-            Some(flags) if flags.has(crate::fir::DeclarationFlags::CONST) => None,
             flags if Self::is_literal_val_candidate(flags) => {
                 Some(NonConstantArgument::NonConstVal)
             }

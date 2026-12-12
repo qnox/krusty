@@ -218,7 +218,7 @@ fn suppressed_value_class_members_do_not_stop_later_header_publication() {
     ) else {
         return;
     };
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let inputs =
         [
             SourceInput::kotlin("@JvmInline value class Wrapped(val value: Int)\nclass Following")
@@ -703,7 +703,7 @@ fun box() = Sam(Outer("O")::Inner).get("K").text()
         crate::toolchain::jdk_modules()
             .expect("Java SAM inner-constructor regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
@@ -737,7 +737,7 @@ fun interface Sam { fun make(size: Int): IntArray }
 fun array(): IntArray = Sam(::IntArray).make(2)
 "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("SamArrayConstructorReference")];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
@@ -777,7 +777,7 @@ fun merge(map: java.util.HashMap<String, Int>) = map.merge("a", 2, Int::plus)
         crate::toolchain::jdk_modules()
             .expect("provider member callable-reference regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
@@ -816,7 +816,7 @@ fun adapt(): BottomSam = BottomSam(::thr)
         crate::toolchain::jdk_modules()
             .expect("Nothing callable-reference regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
@@ -860,7 +860,7 @@ fun box() = Reader(Value::read)
         crate::toolchain::jdk_modules()
             .expect("Java SAM member-reference regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -905,7 +905,7 @@ class App {
 "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("ExplicitMemberTypeArgument")];
     let stems = ["ExplicitMemberTypeArgument".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
     ));
     let mut diagnostics = DiagSink::new();
@@ -1016,7 +1016,7 @@ fn inferred_explicit_backing_field_uses_public_type_as_generic_expectation() {
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(classpath),
             ))
             .expect("JVM provider initialization"),
@@ -1225,7 +1225,7 @@ class Holder {
 "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("NestedLocalConstraint")];
     let mut diagnostics = DiagSink::new();
-    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
             "// WITH_STDLIB",
         )),
@@ -1611,7 +1611,7 @@ class Callable<T> : suspend (T) -> String {
 }
 "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("FunctionSupertypeHierarchy")];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
@@ -2394,7 +2394,7 @@ fn java_static_field_qualifier_becomes_a_value_before_member_selection() {
         crate::toolchain::jdk_modules()
             .expect("Java static-field signature regression requires the configured JDK modules"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -2435,7 +2435,7 @@ fn java_source_static_call_finalizes_through_classifier_candidates() {
         crate::toolchain::jdk_modules()
             .expect("Java source static signature regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -2842,7 +2842,7 @@ fn inferred_property_reference_finalizes_before_body_streaming() {
     )
     .with_file_stem("PropertyReferenceSignature")];
     let stems = ["PropertyReferenceSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -2876,7 +2876,7 @@ fn companion_lateinit_reference_finalizes_inferred_boolean_signature() {
     )
     .with_file_stem("CompanionLateinitSignature")];
     let stems = ["CompanionLateinitSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -2913,7 +2913,7 @@ fn inferred_signature_invokes_nominal_constructor_reference_through_callable_sha
     )
     .with_file_stem("ConstructorReferenceInvokeSignature")];
     let stems = ["ConstructorReferenceInvokeSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
     ));
     let mut diagnostics = DiagSink::new();
@@ -2966,7 +2966,7 @@ fn inferred_signatures_select_nested_and_unbound_inner_constructor_references() 
     )
     .with_file_stem("NestedConstructorReferenceSignature")];
     let stems = ["NestedConstructorReferenceSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
     ));
     let mut diagnostics = DiagSink::new();
@@ -3104,7 +3104,7 @@ fn qualified_companion_singleton_reference_is_bound_during_signature_solving() {
     )
     .with_file_stem("BoundCompanionReferenceSignature")];
     let stems = ["BoundCompanionReferenceSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
     ));
     let mut diagnostics = DiagSink::new();
@@ -3134,7 +3134,7 @@ fn object_property_reference_is_bound_in_the_signature_graph() {
     )
     .with_file_stem("ObjectPropertyReferenceSignature")];
     let stems = ["ObjectPropertyReferenceSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -3179,7 +3179,7 @@ fn natural_bound_callable_reference_prefers_the_member_rung_over_extensions() {
     )
     .with_file_stem("NaturalMemberCallableReferenceSignature")];
     let stems = ["NaturalMemberCallableReferenceSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
     ));
     let mut diagnostics = DiagSink::new();
@@ -3222,7 +3222,7 @@ class Child : Base<String>("") {
 "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("InnerClassLiteralSignature")];
     let stems = ["InnerClassLiteralSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
     ));
     let mut diagnostics = DiagSink::new();
@@ -3290,7 +3290,7 @@ fn delegated_signature_checks_bound_property_reference_against_reflective_parame
     "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("BoundPropertyDelegateSignature")];
     let stems = ["BoundPropertyDelegateSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
@@ -3329,7 +3329,7 @@ fn nested_object_value_resolves_in_a_delegated_signature() {
     )
     .with_file_stem("NestedObjectDelegateSignature")];
     let stems = ["NestedObjectDelegateSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -3364,7 +3364,7 @@ fn extension_delegate_conventions_receive_the_property_extension_receiver() {
     )
     .with_file_stem("ExtensionDelegateSignature")];
     let stems = ["ExtensionDelegateSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -3412,7 +3412,7 @@ fn same_named_delegated_extensions_form_distinct_signature_dependencies() {
     )
     .with_file_stem("OverloadedExtensionDelegateSignature")];
     let stems = ["OverloadedExtensionDelegateSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -3459,7 +3459,7 @@ fn inline_delegate_preparation_does_not_commit_unchecked_constructor_types() {
     )
     .with_file_stem("InlineDelegatePreparation")];
     let stems = ["InlineDelegatePreparation".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -3496,7 +3496,7 @@ fn explicit_generic_constructor_shapes_a_trailing_lambda_signature() {
     )
     .with_file_stem("GenericConstructorLambdaSignature")];
     let stems = ["GenericConstructorLambdaSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -3528,7 +3528,7 @@ fn expected_callable_reference_specializes_a_postponed_generic_argument() {
     )
     .with_file_stem("ExpectedCallableReferenceSignature")];
     let stems = ["ExpectedCallableReferenceSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -3887,7 +3887,7 @@ fn compact_graph_finalizes_an_extension_property_after_legacy_approximation_decl
     "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("CapturedExtensionPropertySignature")];
     let stems = ["CapturedExtensionPropertySignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
     ));
     let mut diagnostics = DiagSink::new();
@@ -4056,7 +4056,7 @@ fn inherited_generic_member_extension_is_visible_inside_a_receiver_lambda() {
     "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("InheritedMemberExtensionSignature")];
     let stems = ["InheritedMemberExtensionSignature".to_string()];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
@@ -5150,7 +5150,7 @@ fn dependency_extension_constraints_finalize_the_enclosing_generic_signature() {
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(classpath),
             ))
             .expect("JVM provider initialization"),
@@ -5673,7 +5673,7 @@ fn nested_generic_member_signature_uses_its_published_type_parameter_identity() 
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -5791,7 +5791,7 @@ fn assert_jvm_streaming_frontend(source: &str, stem: &str) {
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -5823,7 +5823,7 @@ fun statement(scope: Scope<List<String>>) = exec { scope returns emptyList() }
         crate::toolchain::jdk_modules()
             .expect("member contextual-call regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
@@ -5860,7 +5860,7 @@ fun broken() = run { undefinedCall(); 1 }
         crate::toolchain::jdk_modules()
             .expect("failing block statement regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
@@ -5924,7 +5924,7 @@ fun sourceContract(runtime: Runtime?) = run {
         crate::toolchain::jdk_modules()
             .expect("contract-narrowed signature regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
@@ -5976,7 +5976,7 @@ fun destructured(line: String) = run {
         crate::toolchain::jdk_modules()
             .expect("failed local read regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let _ = crate::frontend::analyze_source_set_in(
         &inputs,
@@ -6055,7 +6055,7 @@ class Holder {
         crate::toolchain::jdk_modules()
             .expect("omitted defaulted parameter regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
@@ -6108,7 +6108,7 @@ fun explicit(repo: Repo, scope: Scope) = stub { repo.delete(scope.any()) }
         crate::toolchain::jdk_modules()
             .expect("implicit-receiver any() regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
@@ -6164,7 +6164,7 @@ fun safeNe(r: Runtime?) = run { if (r?.status != null) r.mock else false }
         crate::toolchain::jdk_modules()
             .expect("signature flow facts regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,
@@ -6212,7 +6212,7 @@ fun conditional(r: Runtime?, flag: Boolean) = run {
         crate::toolchain::jdk_modules()
             .expect("conditional not-null assertion regression requires the configured JDK"),
     );
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &inputs,

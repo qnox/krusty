@@ -385,7 +385,7 @@ impl Checker<'_> {
                 alias: None,
             }),
             ResolvedQualifier::Package(package) => {
-                let record = source.symbols(SymbolNamespace::Package(package), name);
+                let record = source.classifier_symbols(SymbolNamespace::Package(package), name);
                 if let Some(internal) = record.classifier_name {
                     let alias = self
                         .selected_provider_alias(internal, record.classifier_declaration.as_ref())
@@ -439,7 +439,7 @@ impl Checker<'_> {
         }
         let record = self
             .fed_source()
-            .symbols(SymbolNamespace::Package(package), name);
+            .classifier_symbols(SymbolNamespace::Package(package), name);
         !record.classifier_name.is_some_and(|classifier| {
             self.resolver()
                 .classifier(classifier)

@@ -135,25 +135,27 @@ pub(crate) fn compile_inputs(
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let _pg = super::ProfGuard::new("krusty");
     let mut diags = DiagSink::new();
-    let cp = super::cached_classpath(cp_jars, jdk_modules);
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
-            .expect("JVM provider initialization")
-            .with_api_version(language_settings.api_version),
-    );
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        inputs,
-        super::with_native_plugins(CompilationTarget::Jvm, platform),
-        &Session::from(language_settings.features.clone()),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, stems, symbols),
-        &mut diags,
-    );
-    let backend = krusty_jvm::JvmBackend::new(cp)
-        .with_class_major(class_major)
-        .with_annotations_in_metadata(language_settings.features.has("AnnotationsInMetadata"))
-        .with_pre_release_metadata(language_settings.features.is_pre_release())
-        .with_metadata_version(metadata_version);
-    let outputs = krusty::compiler::emit_analyzed(analysis, stems, &backend, &mut diags);
+    let outputs = super::on_compiler_thread(|| {
+        let cp = super::cached_classpath(cp_jars, jdk_modules);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
+                .expect("JVM provider initialization")
+                .with_api_version(language_settings.api_version),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            inputs,
+            super::with_native_plugins(CompilationTarget::Jvm, platform),
+            &Session::from(language_settings.features.clone()),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, stems, symbols),
+            &mut diags,
+        );
+        let backend = krusty_jvm::JvmBackend::new(cp)
+            .with_class_major(class_major)
+            .with_annotations_in_metadata(language_settings.features.has("AnnotationsInMetadata"))
+            .with_pre_release_metadata(language_settings.features.is_pre_release())
+            .with_metadata_version(metadata_version);
+        krusty::compiler::emit_analyzed(analysis, stems, &backend, &mut diags)
+    });
     let classes = outputs
         .into_iter()
         .map(|(path, bytes)| {
@@ -193,19 +195,21 @@ pub fn source_set_diagnostics(sources: &[(&str, &str)], common: usize) -> Vec<St
         })
         .collect::<Vec<_>>();
     let jdk = super::jdk_modules();
-    let cp = super::cached_classpath(&[super::stdlib_jar()], Some(jdk.as_path()));
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-    );
     let mut diags = DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        super::with_native_plugins(CompilationTarget::Jvm, platform),
-        &Session::from(features.clone()),
-        |_, _| {},
-        &mut diags,
-    );
-    let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
+    super::on_compiler_thread(|| {
+        let cp = super::cached_classpath(&[super::stdlib_jar()], Some(jdk.as_path()));
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            super::with_native_plugins(CompilationTarget::Jvm, platform),
+            &Session::from(features.clone()),
+            |_, _| {},
+            &mut diags,
+        );
+        let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
+    });
     diags
         .diags
         .iter()
