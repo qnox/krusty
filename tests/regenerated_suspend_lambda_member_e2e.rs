@@ -4,35 +4,12 @@
 //! invoke's operands last first (narrowing the erased argument as it reaches the top of the stack),
 //! and keeps the `InlineMarker.mark(AFTER_INLINE_SUSPEND)` the `$$forInline` body wrote.
 //!
-//! PLATFORM-SPECIFIC: the shape is the JVM class files'. The program is not a shared box
-//! regression because the Native and Wasm lanes do not yet run a suspend member reading its
-//! erased parameter at the substituted type.
+//! PLATFORM-SPECIFIC: only the byte-for-byte comparison is the JVM class files'; the program is
+//! the shared box regression `regeneratedSuspendLambdaMember.kt`, which every lane runs.
 
 use super::common;
 
-const SOURCE: &str = "import kotlin.coroutines.*\n\
-object EmptyContinuation : Continuation<Unit> {\n\
-\x20   override val context: CoroutineContext = EmptyCoroutineContext\n\
-\x20   override fun resumeWith(result: Result<Unit>) { result.getOrThrow() }\n\
-}\n\
-interface FlowCollector<T> { suspend fun emit(value: T) }\n\
-interface Flow<T : Any> { suspend fun collect(collector: FlowCollector<T>) }\n\
-object Source : Flow<Int> {\n\
-\x20   override suspend fun collect(collector: FlowCollector<Int>) = collector.emit(41)\n\
-}\n\
-suspend inline fun <T : Any> Flow<T>.collect(crossinline action: suspend (T) -> Unit): Unit =\n\
-\x20   collect(object : FlowCollector<T> {\n\
-\x20       override suspend fun emit(value: T) = action(value)\n\
-\x20   })\n\
-var seen = 0\n\
-suspend fun check() {\n\
-\x20   Source.collect { seen = it + 1 }\n\
-}\n\
-fun box(): String {\n\
-\x20   val block: suspend () -> Unit = { check() }\n\
-\x20   block.startCoroutine(EmptyContinuation)\n\
-\x20   return if (seen == 42) \"OK\" else \"FAIL: $seen\"\n\
-}\n";
+const SOURCE: &str = include_str!("box_regressions/regeneratedSuspendLambdaMember.kt");
 
 #[test]
 fn a_regenerated_object_runs_the_spliced_suspend_lambda_as_kotlinc_does() {
