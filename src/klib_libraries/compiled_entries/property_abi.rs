@@ -1,6 +1,6 @@
 //! The physical value type a compiler plugin gave to a serialized Kotlin property.
 
-use super::{compiled_callback_type, CompiledEntries};
+use super::{compiled_callback_type, has_callback_type_annotations, CompiledEntries};
 use crate::libraries::KlibCompiledFunctionParameters;
 use crate::metadata::id_signature::KlibAccessorIdSignature;
 use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
@@ -21,53 +21,63 @@ impl CompiledEntries {
         declaration: &KotlinProperty,
         getter: &KlibAccessorIdSignature,
         setter: Option<&KlibAccessorIdSignature>,
-    ) -> CompiledPropertyAccessors {
-        self.compiled_property(declaration, getter, setter)
-            .unwrap_or_default()
-    }
-
-    fn compiled_property(
-        &self,
-        declaration: &KotlinProperty,
-        getter: &KlibAccessorIdSignature,
-        setter: Option<&KlibAccessorIdSignature>,
-    ) -> Option<CompiledPropertyAccessors> {
-        let trees = &self.library.as_ref()?.trees;
-        let (arena, property) = trees.property_declaring_getter(getter)?;
-        let getter = arena.function(property.getter?);
-        if !is_accessor_shape(declaration, getter, 0) {
-            return None;
+    ) -> Result<CompiledPropertyAccessors, &'static str> {
+        if !has_callback_type_annotations(&declaration.ty) {
+            return Ok(CompiledPropertyAccessors::default());
         }
-        let value_type = compiled_callback_type(&declaration.ty, arena, getter.return_type)?;
+        let Some(library) = &self.library else {
+            return Ok(CompiledPropertyAccessors::default());
+        };
+        let getter_signature = KlibIrSignature::Accessor(getter.clone());
+        let Some((arena, function)) = library.trees.function(&getter_signature) else {
+            return Ok(CompiledPropertyAccessors::default());
+        };
+        let Some(value_type) = compiled_callback_type(&declaration.ty, arena, function.return_type)
+        else {
+            return Ok(CompiledPropertyAccessors::default());
+        };
+        let (property_arena, property) = library
+            .trees
+            .property_declaring_getter(getter)
+            .ok_or("the transformed getter has no exact serialized property group")?;
+        if !std::ptr::eq(arena, property_arena) || !is_accessor_shape(declaration, function, 0) {
+            return Err("the transformed getter disagrees with its declared property shape");
+        }
         if property
             .backing_field
             .as_ref()
             .is_some_and(|field| KlibIrSignatureType::read(arena, field.ty) != value_type)
         {
-            return None;
+            return Err("the transformed property backing field has a different type from its getter result");
         }
         let setter = match (setter, property.setter) {
             (None, None) => None,
             (Some(identity), Some(function)) => {
                 let function = arena.function(function);
                 let [value] = function.regular_parameters.as_slice() else {
-                    return None;
+                    return Err("the transformed property setter does not take one value");
                 };
                 if !is_accessor_shape(declaration, function, 1)
                     || function.base.symbol.signature != KlibIrSignature::Accessor(identity.clone())
-                    || KlibIrSignatureType::read(arena, value.ty) != value_type
                 {
-                    return None;
+                    return Err("the transformed property setter disagrees with its declared identity or shape");
+                }
+                if KlibIrSignatureType::read(arena, value.ty) != value_type {
+                    return Err("the transformed property setter has a different value type from its getter result");
                 }
                 Some(Arc::new(
                     KlibCompiledFunctionParameters::from_property_setter(arena, function),
                 ))
             }
-            _ => return None,
+            _ => {
+                return Err(
+                    "the transformed property's serialized and declared setter slots disagree",
+                )
+            }
         };
-        Some(CompiledPropertyAccessors {
+        Ok(CompiledPropertyAccessors {
             getter: Some(Arc::new(KlibCompiledFunctionParameters::from_result_only(
-                arena, getter, value_type,
+                arena, function, value_type,
             ))),
             setter,
         })
