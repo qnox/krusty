@@ -1156,6 +1156,16 @@ fn compose_library_lambda_parameters_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_library_plain_callbacks_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("libraryPlainCallbacks");
+}
+
+#[test]
+fn compose_plain_callback_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("plainCallbackArguments");
+}
+
+#[test]
 fn compose_lambdas_in_plain_functions_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("lambdasInPlainFunctions");
 }
