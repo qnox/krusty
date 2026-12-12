@@ -3,8 +3,10 @@
 use krusty::compilation_target::CompilationTarget;
 use krusty::features::Session;
 mod box_execution;
+mod compiler_threads;
 mod java_runner;
 pub use box_execution::run_box;
+pub(crate) use compiler_threads::{cached_classpath, on_compiler_thread};
 pub(crate) mod byte_dump;
 pub(crate) mod conformance_report;
 pub(crate) mod kotlin_metadata;
@@ -349,28 +351,6 @@ pub(super) fn parse_source_set_named(
     Some(files)
 }
 
-pub(crate) fn cached_classpath(
-    cp_jars: &[PathBuf],
-    jdk_modules: Option<&Path>,
-) -> std::rc::Rc<Classpath> {
-    let mut paths = cp_jars.to_vec();
-    if let Some(path) = jdk_modules {
-        paths.push(path.to_path_buf());
-    }
-    thread_local! {
-        static CACHE: std::cell::RefCell<
-            std::collections::HashMap<Vec<PathBuf>, std::rc::Rc<Classpath>>,
-        > = std::cell::RefCell::new(std::collections::HashMap::new());
-    }
-    CACHE.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry(paths.clone())
-            .or_insert_with(|| std::rc::Rc::new(Classpath::new(paths)))
-            .clone()
-    })
-}
-
 /// Compile Kotlin `src` to `(internal_name, class_bytes)` pairs entirely in-process through the
 /// production two-pass FIR pipeline, sharing process-global classpath caches across every call. This
 /// is dramatically faster than spawning the `krusty` binary once per snippet (each subprocess
@@ -463,14 +443,16 @@ pub(crate) fn compile_in_process_report(
     cp_jars: &[PathBuf],
     jdk_modules: Option<&std::path::Path>,
 ) -> InProcessCompileReport {
-    compile_in_process_report_with_classpath(src, stem, cached_classpath(cp_jars, jdk_modules))
+    on_compiler_thread(|| {
+        compile_in_process_report_with_classpath(src, stem, cached_classpath(cp_jars, jdk_modules))
+    })
 }
 
 /// [`compile_in_process_report`] against an explicitly configured classpath (friend modules).
 pub(crate) fn compile_in_process_report_with_classpath(
     src: &str,
     stem: &str,
-    cp: std::rc::Rc<Classpath>,
+    cp: std::sync::Arc<Classpath>,
 ) -> InProcessCompileReport {
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
@@ -529,7 +511,6 @@ pub fn compile_in_process_metadata_cp_module(
 /// [`compile_in_process_metadata_cp_module`] at an explicit class-file major (kotlinc
 /// `-jvm-target`), for byte-identity fixtures whose codegen forks on the target — string
 /// concatenation is `invokedynamic` from JVM 9 (major 53) on.
-#[allow(dead_code)]
 pub fn compile_in_process_metadata_cp_module_target(
     src: &str,
     stem: &str,
@@ -549,27 +530,29 @@ pub fn compile_in_process_metadata_cp_module_target(
             jars.push(default);
         }
     }
-    let cp = std::rc::Rc::new(Classpath::new(jars));
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
-            .expect("JVM provider initialization"),
-    );
-    let inputs = [SourceInput::kotlin(src).with_file_stem(stem)];
-    let stems = [stem.to_string()];
-    let features = krusty::features::LangFeatures::from_source_in_environment(src);
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        with_native_plugins(CompilationTarget::Jvm, platform),
-        &Session::new(features, module_name),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
-        &mut diags,
-    );
-    let outputs = krusty::compiler::emit_analyzed(
-        analysis,
-        &stems,
-        &krusty_jvm::JvmBackend::new(cp).with_class_major(class_major),
-        &mut diags,
-    );
+    let outputs = on_compiler_thread(|| {
+        let cp = cached_classpath(&jars, None);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
+                .expect("JVM provider initialization"),
+        );
+        let inputs = [SourceInput::kotlin(src).with_file_stem(stem)];
+        let stems = [stem.to_string()];
+        let features = krusty::features::LangFeatures::from_source_in_environment(src);
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            with_native_plugins(CompilationTarget::Jvm, platform),
+            &Session::new(features, module_name),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diags,
+        );
+        krusty::compiler::emit_analyzed(
+            analysis,
+            &stems,
+            &krusty_jvm::JvmBackend::new(cp).with_class_major(class_major),
+            &mut diags,
+        )
+    });
     let classes = outputs
         .into_iter()
         .filter_map(|(path, bytes)| {
@@ -718,7 +701,7 @@ pub fn front_end_diagnostics_with_friend_paths(
     if let Some(path) = jdk_modules {
         paths.push(path.to_path_buf());
     }
-    let cp = std::rc::Rc::new(Classpath::new_with_friend_paths(
+    let cp = std::sync::Arc::new(Classpath::new_with_friend_paths(
         paths,
         friend_paths.to_vec(),
     ));
@@ -747,15 +730,17 @@ fn front_end_diagnostics_files_with_prepare<F>(
     prepare: F,
 ) -> Vec<String>
 where
-    F: FnOnce(&[krusty::ast::File], &mut krusty::frontend::FrontendSymbols),
+    F: FnOnce(&[krusty::ast::File], &mut krusty::frontend::FrontendSymbols) + Send,
 {
-    let cp = cached_classpath(cp_jars, jdk_modules);
-    front_end_diagnostics_files_with_classpath(sources, cp, prepare)
+    on_compiler_thread(|| {
+        let cp = cached_classpath(cp_jars, jdk_modules);
+        front_end_diagnostics_files_with_classpath(sources, cp, prepare)
+    })
 }
 
 fn front_end_diagnostics_files_with_classpath<F>(
     sources: &[&str],
-    cp: std::rc::Rc<Classpath>,
+    cp: std::sync::Arc<Classpath>,
     prepare: F,
 ) -> Vec<String>
 where
@@ -1970,7 +1955,6 @@ pub fn compile_libs_build(tag: &str, sources: &[(&str, &str)]) -> Option<Arc<Lib
 /// same pipeline `krusty -d` uses), writing every output — classes AND the `.kotlin_module` facade
 /// index — verbatim into a scratch classpath dir. `Err` carries the diagnostics (or the bail
 /// shape) so the caller can fail the test descriptively; `Ok(None)` = scratch dir unavailable.
-#[allow(dead_code)]
 fn krusty_lib_out(sources: &[(&str, &str)]) -> Result<Option<PathBuf>, String> {
     use krusty::diag::DiagSink;
     use krusty::source::SourceInput;
@@ -1991,24 +1975,26 @@ fn krusty_lib_out(sources: &[(&str, &str)]) -> Result<Option<PathBuf>, String> {
         .map(|((_, source), stem)| SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
     let jdk = krusty::toolchain::jdk_modules();
-    let cp = cached_classpath(&[stdlib_jar()], jdk.as_deref());
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
-            .expect("JVM provider initialization"),
-    );
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        with_native_plugins(CompilationTarget::Jvm, platform),
-        &Session::from(krusty::features::LangFeatures::from_environment()),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
-        &mut diags,
-    );
-    let outputs = krusty::compiler::emit_analyzed(
-        analysis,
-        &stems,
-        &krusty_jvm::JvmBackend::new(cp),
-        &mut diags,
-    );
+    let outputs = on_compiler_thread(|| {
+        let cp = cached_classpath(&[stdlib_jar()], jdk.as_deref());
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
+                .expect("JVM provider initialization"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            with_native_plugins(CompilationTarget::Jvm, platform),
+            &Session::from(krusty::features::LangFeatures::from_environment()),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diags,
+        );
+        krusty::compiler::emit_analyzed(
+            analysis,
+            &stems,
+            &krusty_jvm::JvmBackend::new(cp),
+            &mut diags,
+        )
+    });
     if diags.has_errors() {
         return Err(render(&diags));
     }
@@ -2439,40 +2425,43 @@ pub fn checker_diags_with_stdlib(main: &str) -> Option<Vec<String>> {
     Some(inspect_checker_with_classpath(main, classpath, |_, _, _| ()).0)
 }
 
-pub fn inspect_checker_with_classpath<T>(
+pub fn inspect_checker_with_classpath<T: Send>(
     main: &str,
     classpath: Vec<PathBuf>,
     inspect: impl FnOnce(
-        &krusty::ast::File,
-        &krusty::frontend::FrontendTypeInfo,
-        &krusty::frontend::FrontendSymbols,
-    ) -> T,
+            &krusty::ast::File,
+            &krusty::frontend::FrontendTypeInfo,
+            &krusty::frontend::FrontendSymbols,
+        ) -> T
+        + Send,
 ) -> (Vec<String>, T) {
     use krusty::diag::DiagSink;
     use krusty::frontend::{analyze_source_set_in, SourceInput};
     let mut diags = DiagSink::new();
     let features = krusty::features::LangFeatures::from_source_in_environment(main);
-    let cp = std::rc::Rc::new(Classpath::new(classpath));
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-    );
-    let inputs = [SourceInput::kotlin(main)];
-    let analysis = analyze_source_set_in(
-        &inputs,
-        krusty::frontend::PlatformProvider::jvm(platform),
-        &Session::from(features.clone()),
-        &mut diags,
-    );
-    let file = analysis
-        .files
-        .first()
-        .expect("retained inspection analysis must keep its source file");
-    let info = analysis
-        .types
-        .first()
-        .and_then(Option::as_ref)
-        .expect("retained inspection analysis must check its source file");
-    let inspected = inspect(file, info, &analysis.symbols);
+    let inspected = on_compiler_thread(|| {
+        let cp = cached_classpath(&classpath, None);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+        );
+        let inputs = [SourceInput::kotlin(main)];
+        let analysis = analyze_source_set_in(
+            &inputs,
+            krusty::frontend::PlatformProvider::jvm(platform),
+            &Session::from(features.clone()),
+            &mut diags,
+        );
+        let file = analysis
+            .files
+            .first()
+            .expect("retained inspection analysis must keep its source file");
+        let info = analysis
+            .types
+            .first()
+            .and_then(Option::as_ref)
+            .expect("retained inspection analysis must check its source file");
+        inspect(file, info, &analysis.symbols)
+    });
     (
         diags
             .diags

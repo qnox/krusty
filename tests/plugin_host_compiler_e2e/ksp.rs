@@ -4,7 +4,7 @@
 //! Ignored by default because it downloads KSP's API and a JDK; CI runs it.
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::features::Session;
 use krusty::jvm::classpath::Classpath;
@@ -43,7 +43,7 @@ fn scratch(name: &str) -> PathBuf {
 
 /// What krusty analyzes against: KSP's API, the standard library, the runtime's JDK and
 /// `dependencies`.
-fn classpath(runtime: &KspRuntime, dependencies: &[PathBuf]) -> Rc<Classpath> {
+fn classpath(runtime: &KspRuntime, dependencies: &[PathBuf]) -> Arc<Classpath> {
     let jdk = runtime.java_home.join("lib/modules");
     assert!(
         jdk.is_file(),
@@ -53,7 +53,7 @@ fn classpath(runtime: &KspRuntime, dependencies: &[PathBuf]) -> Rc<Classpath> {
     let mut paths = runtime.api_classpath.clone();
     paths.push(jdk);
     paths.extend(dependencies.iter().cloned());
-    Rc::new(Classpath::new(paths))
+    Arc::new(Classpath::new(paths))
 }
 
 fn platform(runtime: &KspRuntime, dependencies: &[PathBuf]) -> krusty::frontend::PlatformProvider {

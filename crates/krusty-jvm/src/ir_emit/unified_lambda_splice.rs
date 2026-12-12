@@ -215,11 +215,14 @@ const REQUIRED_SPLICE_HAS_UNSUPPORTED_HOST: &str =
 impl Emitter<'_> {
     /// Splice `call`, whose selected literal positions are `positions`, with the host's locals from
     /// `base`. [`InlineCallOutcome::NotApplicable`] only when the host's shape is unsupported, which
-    /// is decided before anything is placed; once placed, a failure is the run's emission error.
+    /// is decided before anything is placed. An expanded default bridge must be spliced because
+    /// its descriptor and arguments describe the expanded body. After placement, a failure is the
+    /// run's emission error.
     pub(super) fn splice_selected_literals(
         &mut self,
         call: &bytecode_inline_call::ClasspathInlineCall<'_, '_>,
         positions: &[usize],
+        default_bridge_omissions: Option<&[usize]>,
         base: u16,
         code: &mut CodeBuilder,
     ) -> InlineCallOutcome {
@@ -231,7 +234,8 @@ impl Emitter<'_> {
         let (params, plan) = match self.plan_unified_splice(call, positions, base, code) {
             Ok((params, UnifiedSplice::Planned(plan))) => (params, plan),
             Ok((_, UnifiedSplice::UnsupportedHost))
-                if !call.target.inline_only
+                if default_bridge_omissions.is_none()
+                    && !call.target.inline_only
                     && !positions.iter().any(|&position| {
                         call.args
                             .get(position)
@@ -257,7 +261,8 @@ impl Emitter<'_> {
                 return InlineCallOutcome::HandledWithError;
             }
         };
-        match self.splice_unified_call(call, positions, base, (&params, &plan), code) {
+        let omitted = default_bridge_omissions.unwrap_or_default();
+        match self.splice_unified_call(call, (positions, omitted), base, (&params, &plan), code) {
             Ok(()) => InlineCallOutcome::Handled,
             Err(reason) => {
                 self.run.set_emit_error(reason.to_string());
@@ -300,7 +305,7 @@ impl Emitter<'_> {
     fn splice_unified_call(
         &mut self,
         call: &bytecode_inline_call::ClasspathInlineCall<'_, '_>,
-        positions: &[usize],
+        (positions, omitted): (&[usize], &[usize]),
         base: u16,
         (params, plan): (&[Ty], &UnifiedSplicePlan),
         code: &mut CodeBuilder,
@@ -356,9 +361,16 @@ impl Emitter<'_> {
         }
         // Probe at offset 0. Switch padding and absolute handler/external-transfer offsets require a
         // second splice at the method's real byte offset; relative branches do not.
-        let probe =
-            krusty::jvm::inline::splice_unified(body, descriptor, base, &lam_splices, 0, self.cw)
-                .ok_or("an inline body cannot be spliced around its placed lambdas")?;
+        let probe = krusty::jvm::inline::splice_unified_with_omitted(
+            body,
+            descriptor,
+            base,
+            &lam_splices,
+            omitted,
+            0,
+            self.cw,
+        )
+        .ok_or("an inline body cannot be spliced around its placed lambdas")?;
         let needs_relayout = probe.needs_relayout;
         // Ordinary branches preserve the caller's operand prefix and final-body dataflow computes
         // it. A handler clears that prefix, while an external transfer targets code outside the
@@ -381,6 +393,9 @@ impl Emitter<'_> {
                     self.adapt_physical_operand_for(capture, self.value_ty(capture), ty, code);
                     store(ty, slot, code);
                 }
+                continue;
+            }
+            if omitted.contains(&i) {
                 continue;
             }
             self.emit_value(a, code);
@@ -409,11 +424,12 @@ impl Emitter<'_> {
         }
         // RE-splice at the real method offset so any switch in the host/lambda body pads correctly.
         let splice_start = code.bytes.len();
-        let bs = krusty::jvm::inline::splice_unified(
+        let bs = krusty::jvm::inline::splice_unified_with_omitted(
             body,
             descriptor,
             base,
             &lam_splices,
+            omitted,
             splice_start,
             self.cw,
         )

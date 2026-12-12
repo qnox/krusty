@@ -3,6 +3,7 @@
 //! Ordinary calls normally need only selected/none/ambiguous. Diagnostics for conventions need
 //! the exact tied maximal declarations, in provider order, without repeating candidate lookup.
 
+use super::declaration_specificity::fixed_arity_then_fewer_omitted_defaults;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
 use super::separately_mapped_selection::{select_separately_mapped, SeparatelyMapped};
 use super::*;
@@ -282,7 +283,7 @@ pub(super) fn non_vararg_among<'a>(
             .map(|(candidate, params)| (params.clone(), *candidate))
             .collect(),
         |_, left, right| {
-            super::parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
+            parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
         },
     )
 }
@@ -340,15 +341,19 @@ fn prefer_non_vararg(
     let CandidateSelectionWithTies::Ambiguous(candidates) = selection else {
         return selection;
     };
-    let fixed = candidates
+    let fixed = |candidate: &FunctionInfo| candidate.call_sig.vararg_index.is_none();
+    let preferred = candidates
         .iter()
         .copied()
-        .filter(|candidate| candidate.call_sig.vararg_index.is_none())
+        .filter(|&candidate| {
+            !candidates.iter().any(|&other| {
+                fixed_arity_then_fewer_omitted_defaults(fixed(other), 0, fixed(candidate), 0)
+            })
+        })
         .collect::<Vec<_>>();
-    match fixed.len() {
-        0 => CandidateSelectionWithTies::Ambiguous(candidates),
-        1 => CandidateSelectionWithTies::Selected(fixed[0]),
-        _ => CandidateSelectionWithTies::Ambiguous(fixed),
+    match preferred.as_slice() {
+        [only] => CandidateSelectionWithTies::Selected(only),
+        _ => CandidateSelectionWithTies::Ambiguous(preferred),
     }
 }
 
@@ -774,7 +779,14 @@ fn select_separately_mapped_among(
             .position(|candidate| std::ptr::eq(candidate, o))
             .expect("a ranked receiver candidate is one of the family's declarations");
         let args = &calls[index].args;
-        if !generic_function_call_admits(src, o, binding_receiver, args, type_args) {
+        if !generic_function_call_admits(
+            src,
+            o,
+            binding_receiver,
+            args,
+            type_args,
+            ext.type_variables,
+        ) {
             continue;
         }
         let arg_tys = args.iter().map(CallArgKind::ty).collect::<Vec<_>>();
@@ -956,7 +968,14 @@ fn select_among_overloads(
             };
             params
         } else {
-            if !generic_function_call_admits(src, o, binding_receiver, args, type_args) {
+            if !generic_function_call_admits(
+                src,
+                o,
+                binding_receiver,
+                args,
+                type_args,
+                ext.type_variables,
+            ) {
                 crate::trace_compiler!(
                     "resolve",
                     "  drop {name} because inferred type arguments violate declared bounds"
@@ -1156,6 +1175,7 @@ pub(super) fn generic_function_call_admits(
     receiver: Ty,
     arguments: &[CallArgKind],
     type_args: &[Ty],
+    enclosing: &[crate::types::TyParamName],
 ) -> bool {
     let signature = overload.semantic_signature();
     if !signature.admits_explicit_type_arguments(type_args.len()) {
@@ -1227,9 +1247,11 @@ pub(super) fn generic_function_call_admits(
         &overload.call_sig.only_input_type_formals,
         type_args,
         &mut bindings,
-    ) && generic_bindings_satisfy_bounds(&signature, &bindings, |actual, bound| {
-        resolution_subtype(src, actual, bound)
-    })
+    ) && {
+        let subtype = |actual: Ty, bound: Ty| resolution_subtype(src, actual, bound);
+        generic_bindings_satisfy_bounds(&signature, &bindings, subtype)
+            || generic_bound_failures_wait_on(&signature, &bindings, enclosing, subtype)
+    }
 }
 
 pub(super) fn generic_bounds_admit_slots(
@@ -1238,24 +1260,30 @@ pub(super) fn generic_bounds_admit_slots(
     call_sig: &CallSig,
     receiver: Ty,
     slots: &[Option<Ty>],
+    whole_array_vararg: bool,
     type_args: &[Ty],
 ) -> bool {
     let Some(gsig) = generic_sig else {
         return true;
     };
     let mut binds = seeded_gsig_binds(gsig, type_args);
-    let mut inferred = GSigBinds::default();
-    if let Some(declared_receiver) = gsig.receiver {
-        unify_inferred_ty_impl(Some(src), declared_receiver, receiver, &mut inferred);
-    }
-    for (index, (&parameter, argument)) in gsig.params.iter().zip(slots).enumerate() {
-        if !call_sig.parameter_contributes_to_inference(index) {
-            continue;
-        }
-        if let Some(argument) = argument {
-            unify_inferred_ty_impl(Some(src), parameter, *argument, &mut inferred);
-        }
-    }
+    // `whole_array_vararg` says the vararg slot holds a spread or named whole array, which
+    // constrains the array declaration itself rather than its element.
+    // The receiver and the value arguments are one constraint set: a lambda parameter declared as a
+    // supertype of the receiver (`closeable.use { g: Supertype -> }`) is a contravariant use that
+    // bounds `T` from above, not a lower bound that widens `T` past its declared bound.
+    let inferred = infer_generic_call_bindings_with_receiver_from_symbols(
+        src,
+        gsig,
+        gsig.receiver.map(|_| receiver),
+        slots.iter().enumerate().filter_map(|(index, argument)| {
+            call_sig
+                .parameter_contributes_to_inference(index)
+                .then(|| argument.map(|argument| (index, argument, whole_array_vararg)))
+                .flatten()
+        }),
+        call_sig.vararg_index,
+    );
     merge_generic_bindings_from(Some(src), gsig, type_args, &mut binds, inferred);
     let actuals = slots
         .iter()
@@ -1568,6 +1596,58 @@ pub(super) fn indexed_call_shape(
     Some((params, ret, bindings))
 }
 
+/// Whether `left` is at least as specific as `right` for `arg`.
+///
+/// Numeric parameters that are not subtypes of one another still have a specificity order: every
+/// signed integer is at least as specific as every unsigned integer, `Int` as `Long`/`Short`/`Byte`,
+/// `Short` as `Byte`, `UInt` as `ULong`/`UShort`/`UByte`, `UShort` as `UByte`, and `Double` as
+/// `Float`. The relation compares the parameter types. It is not limited to a `Nothing` argument;
+/// `Nothing` (and an integer literal) is what makes several of those parameters applicable at once.
+/// Pairs kotlinc leaves unordered, such as `Short` and `Long` or `Int` and `Double`, stay tied.
+/// The comparison is per argument, so a mixed call and a family of more than two candidates use
+/// the same relation.
+pub(crate) fn parameter_at_least_as_specific(
+    src: &dyn SymbolSource,
+    left: Ty,
+    right: Ty,
+    arg: CallArgKind,
+) -> bool {
+    left == right
+        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
+        || semantic_arg_assignable(src, &right, &left)
+        || numeric_parameter_at_least_as_specific(left, right)
+        || crate::numeric_class::is_more_specific(src, left, right)
+}
+
+/// kotlinc's non-subtype numeric specificity. `specific` and `general` are parameter types.
+/// Nullability is outside the order: `Int?` is at least as specific as `Long`, and `Int` as
+/// `Long?`, when both parameters are applicable.
+/// `nullable_numeric_specificity_matches_kotlinc_diagnostics` records kotlinc 2.4.21's complete
+/// diagnostic list for both directions.
+pub(super) fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
+    let specific = specific.non_null();
+    let general = general.non_null();
+    if signed_integer(specific) && unsigned_integer(general) {
+        return true;
+    }
+    matches!(
+        (specific, general),
+        (Ty::Int, Ty::Long | Ty::Short | Ty::Byte)
+            | (Ty::Short, Ty::Byte)
+            | (Ty::UInt, Ty::ULong | Ty::UShort | Ty::UByte)
+            | (Ty::UShort, Ty::UByte)
+            | (Ty::Double, Ty::Float)
+    )
+}
+
+fn signed_integer(ty: Ty) -> bool {
+    matches!(ty, Ty::Byte | Ty::Short | Ty::Int | Ty::Long)
+}
+
+fn unsigned_integer(ty: Ty) -> bool {
+    matches!(ty, Ty::UByte | Ty::UShort | Ty::UInt | Ty::ULong)
+}
+
 /// Assignability through the SOURCE symbol federation (module classes first): a module-declared
 /// class passed where a library member expects its (library) supertype — `class V : Thread()` into
 /// `take(Thread)` — is invisible to the platform oracle, which only walks classpath supertypes.
@@ -1834,9 +1914,7 @@ fn receiver_argument_fits(
     if arg.is_omitted_default() || arg.constructible_as(*p) {
         return true;
     }
-    let sam = p.non_null().fun_arity().is_none()
-        && (arg.is_lambda_literal() || arg.function_type().is_some())
-        && sam_arg_matches(lib, src, *p, arg.function_type().unwrap_or(arg.ty()));
+    let sam = p.non_null().fun_arity().is_none() && sam_arg_matches(src, *p, arg);
     if arg.is_lambda_literal() && arg.ty() == Ty::Error {
         return untyped_lambda_pertinent(lib, src, *p);
     }
@@ -1897,8 +1975,14 @@ fn best_by_args_at_priority_with_ties<'a>(
         }
         CandidateSelectionWithTies::None => {}
     }
-    let specificity = |_: usize, left: Ty, right: Ty| {
-        parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
+    // The argument's runtime type, without integer-literal provenance. Literal adaptation stays in
+    // its own pass; a `Nothing` argument still reaches the shared specificity relation.
+    let specificity = |position: usize, left: Ty, right: Ty| {
+        let argument = args
+            .get(position)
+            .map(|argument| CallArgKind::Typed(argument.ty()))
+            .unwrap_or(CallArgKind::Typed(Ty::Error));
+        parameter_at_least_as_specific(src, left, right, argument)
     };
 
     // Contextual nested calls use this same comparison. Keeping them in a fixed-only pre-pass

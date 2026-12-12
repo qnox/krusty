@@ -1693,6 +1693,9 @@ pub struct File {
     pub when_subject_variables: crate::fx_hash::HashSet<u32>,
     /// Assignment lvalue spans keyed by statement ID.
     pub assignment_target_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The span of the member name an assignment statement writes (`a.name = v`), keyed by
+    /// statement ID; a backticked name is longer than its decoded spelling.
+    pub assignment_member_name_spans: crate::fx_hash::HashMap<u32, Span>,
     /// `target.assign(value)` for `target = value`, the call kotlinc's assignment plugin makes of
     /// an assignment to an annotated `val`, keyed by statement ID.
     pub assignment_overload_calls: crate::fx_hash::HashMap<u32, ExprId>,
@@ -1948,6 +1951,8 @@ pub struct File {
     /// The full source range of a written type, keyed by its shorter classifier anchor.
     /// A type whose anchor already covers the full range needs no entry.
     pub written_type_spans: crate::fx_hash::HashMap<Span, Span>,
+    /// Complete written supertype list, keyed by its first type reference.
+    pub written_supertype_lists: crate::fx_hash::HashMap<u32, Span>,
     /// Every `typealias Name<T…> = Target`: the alias name, its declared type-parameter names, and
     /// the complete source target shape. Resolution binds this once for semantic use and metadata.
     pub type_alias_fun: Vec<(String, Vec<String>, TypeRef)>,
@@ -2026,6 +2031,7 @@ impl File {
         // Both return-label span tables are keyed by the arenas released here.
         self.return_label_spans.clear();
         self.assignment_target_spans = Default::default();
+        self.assignment_member_name_spans = Default::default();
         self.assignment_overload_calls = Default::default();
         self.compound_assignment_read_spans = Default::default();
         self.init_blocks = Default::default();
@@ -2086,6 +2092,38 @@ impl File {
             .get(id.0 as usize)
             .copied()
             .or_else(|| self.retained_expr_spans.get(&id).copied())
+    }
+
+    /// The span the frontend assigns to a call or property read for emitted source positions.
+    pub(crate) fn expression_source_span(&self, expression: ExprId) -> Span {
+        let index = expression.0 as usize;
+        let expr = self.expr(expression);
+        let member_name_span = |index: usize, name: &str| {
+            self.exact_member_name_spans
+                .get(&(index as u32))
+                .copied()
+                .unwrap_or_else(|| {
+                    let span = self.expr_spans[index];
+                    Span::new(span.hi.saturating_sub(name.len() as u32), span.hi)
+                })
+        };
+        match expr {
+            // kotlinc anchors a binary-operator form `a foo b` at its left operand, like `a + b`,
+            // even when the name starts the next line inside parentheses.
+            Expr::Call { .. } if self.infix_calls.contains(&(index as u32)) => {
+                self.expr_spans[index]
+            }
+            Expr::Call { callee, .. } => match &self.expr_arena[callee.0 as usize] {
+                Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
+                    member_name_span(callee.0 as usize, name)
+                }
+                _ => self.expr_spans[callee.0 as usize],
+            },
+            Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
+                member_name_span(index, name)
+            }
+            _ => self.expr_spans[index],
+        }
     }
 
     /// The span of the name the member access `member` (`receiver.name`, or a safe call
@@ -2461,6 +2499,15 @@ fn expr_refs_name_inner(
 // ---- S-expression debug printer (used by parser tests) ---------------------------------------
 
 impl File {
+    /// The whole written type that begins at `anchor` (its type arguments and nullability
+    /// included), or `anchor` itself when the type is written as that one token.
+    pub fn written_type_span(&self, anchor: Span) -> Span {
+        self.written_type_spans
+            .get(&anchor)
+            .copied()
+            .unwrap_or(anchor)
+    }
+
     pub fn debug_tree(&self) -> String {
         let mut s = String::new();
         for &d in &self.decls {

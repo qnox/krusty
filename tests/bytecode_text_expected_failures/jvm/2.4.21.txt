@@ -64,7 +64,6 @@ inlineClasses/equalsIsCalledByInlineClass.kt
 inlineClasses/noManglingForFunctionsWithJvmName.kt
 inlineClasses/passInlineClassesWithSpreadOperatorToVarargs.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
-inlineClasses/toStringOfInlineClassValue.kt
 inlineClasses/toStringOfReferenceInlineClassValue.kt
 innerClasses/kt27936.kt
 interfaces/addedInterfaceBridge.kt
@@ -91,8 +90,6 @@ optimizedDelegatedProperties/withNonNullMetadataParameter.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt
-ranges/inMixedUnsignedRange.kt
-ranges/inMixedUnsignedRange_2.kt
 statements/ifSingleBranch.kt
 storeStackBeforeInline/arrayConstructor.kt
 storeStackBeforeInline/withLambda.kt
@@ -106,4 +103,3 @@ typeAnnotationsOfLocalFunctions.kt
 unsignedTypes/whenByUnsigned.kt
 varargs/doNotCopyImmediatelyCreatedArrays.kt
 when/whenNull.kt
-when/whenZero.kt

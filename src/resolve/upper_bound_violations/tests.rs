@@ -10,7 +10,7 @@ typealias MissingVisibility = String
 public typealias InvalidBound = Bound<String>
 "#;
     let inputs = [SourceInput::kotlin(source).with_file_stem("MixedAliasDiagnostics")];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();

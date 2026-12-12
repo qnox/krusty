@@ -271,6 +271,7 @@ impl KlibBackend {
                 classifier,
             )
         };
+        let declaration_names = |key| file.classifiers.classifier_declaration_name(key);
         let approximate =
             |ty| crate::metadata::declaration_approximation::approximate(&file.classifiers, ty);
         let tails = records
@@ -287,6 +288,7 @@ impl KlibBackend {
                         intersection: Some(&approximate),
                         classifier_applications: &classifier_application,
                         primary_ctor_annotations: None,
+                        declaration_names: Some(&declaration_names),
                     },
                     secondary,
                     nested,
@@ -339,8 +341,12 @@ impl KlibBackend {
             &declarations,
             self.annotations_in_metadata,
             ir.reference,
-            &classifier_application,
-            Some(&approximate),
+            crate::metadata::MetadataTypeLookups {
+                declaration_names: Some(&declaration_names),
+                intersection_approximation: Some(&approximate),
+                classifier_applications: &classifier_application,
+                ..crate::metadata::MetadataTypeLookups::default()
+            },
         ) {
             Ok(fragment) => fragment,
             Err(error) => {
@@ -394,6 +400,7 @@ impl KlibBackend {
             .as_ref()
             .map(super::dependency_inline_bodies::DependencyInlineBodies::new);
         let facts = super::inline_ir::BodyFacts {
+            classifiers: &file.classifiers,
             callables: &file.callables,
             builtins: super::inline_ir::builtin_operators(),
             exports: &package_exports.executables,
@@ -994,19 +1001,50 @@ fn record_class_function_exports(
             if declaration.visibility == crate::types::Visibility::Private {
                 continue;
             }
-            let FunctionOrigin::Declared(callable) = origin else {
-                continue;
-            };
-            let function = ir
-                .checked_callable_functions
-                .get(callable)
-                .copied()
-                .ok_or_else(|| {
-                    format!(
-                        "class function {} has no IR body identity",
-                        declaration.name
+            let function = match origin {
+                FunctionOrigin::Declared(callable) => ir
+                    .checked_callable_functions
+                    .get(callable)
+                    .copied()
+                    .ok_or_else(|| {
+                        format!(
+                            "class function {} has no IR body identity",
+                            declaration.name
+                        )
+                    })?,
+                // The `equals`, `hashCode` and `toString` common lowering generates are
+                // declarations of the class like any other: the metadata publishes them.
+                FunctionOrigin::DataMember(role) => ir
+                    .data_class_member(source.fq_name_id(), *role)
+                    .ok_or_else(|| {
+                        format!(
+                            "generated class function {} has no IR body identity",
+                            declaration.name
+                        )
+                    })?,
+                FunctionOrigin::ValueClassAny(member) => ir
+                    .data_class_member(
+                        source.fq_name_id(),
+                        match member {
+                            crate::ir::IrValueClassAnyMember::Equals => {
+                                crate::ir::IrDataClassMemberRole::Equals
+                            }
+                            crate::ir::IrValueClassAnyMember::HashCode => {
+                                crate::ir::IrDataClassMemberRole::HashCode
+                            }
+                            crate::ir::IrValueClassAnyMember::ToString => {
+                                crate::ir::IrDataClassMemberRole::ToString
+                            }
+                        },
                     )
-                })?;
+                    .ok_or_else(|| {
+                        format!(
+                            "generated class function {} has no IR body identity",
+                            declaration.name
+                        )
+                    })?,
+                _ => continue,
+            };
             let signature = package_function_signature(container, declaration)
                 .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
             let receiver = if declaration.is_static {
@@ -1616,19 +1654,15 @@ fn library_classes(ir: &IrFile) -> Result<Vec<&IrClass>, crate::metadata::class_
         .rev()
         .map(|(_, class)| class)
         .collect::<Vec<_>>();
+    let nested = crate::metadata::class_declarations::NestedClassifierInventory::new(ir);
     while let Some(class) = pending.pop() {
         ordered.push(class);
-        pending.extend(
-            crate::metadata::class_declarations::nested_classifiers(ir, class)
-                .iter()
-                .rev()
-                .map(|segment| {
-                    let id = ir
-                        .class_id_by_name(class.fq_name.nested_child(segment))
-                        .expect("a listed nested classifier is declared in its owner's file");
-                    &ir.classes[id as usize]
-                }),
-        );
+        pending.extend(nested.names(class).into_iter().rev().map(|segment| {
+            let id = ir
+                .class_id_by_name(class.fq_name.nested_child(segment))
+                .expect("a listed nested classifier is declared in its owner's file");
+            &ir.classes[id as usize]
+        }));
     }
     Ok(ordered)
 }

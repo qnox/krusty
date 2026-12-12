@@ -73,6 +73,7 @@ fn sam_value(
             suspend: false,
             source_suspend: false,
             requires_object_dispatch: false,
+            class_realization: false,
             overridden_results: vec![],
             dispatch_methods: vec![frame(method), frame(alias)],
             default_methods: vec![frame(default)],

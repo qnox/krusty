@@ -13,7 +13,7 @@ use crate::diag::Span;
 use crate::types::{Ty, TyKind};
 
 use super::scope::{ImplyingQuestion, NarrowPath, PathRoot, PropertyPathStability};
-use super::{Checker, CheckerScope, Local, StablePathRead};
+use super::{Checker, CheckerScope, DeclinedFlowNarrowing, Local, StablePathRead};
 
 impl Checker<'_> {
     /// The facts recorded for the stable value at `path` that its being non-null (`non_null`) or
@@ -24,7 +24,7 @@ impl Checker<'_> {
         path: &NarrowPath,
         non_null: bool,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
         site: Span,
     ) {
         let Some(implications) = scope
@@ -47,7 +47,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         path: &NarrowPath,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
         site: Span,
     ) {
         self.implied_null_check_facts(scope, path, false, out, declined, site);
@@ -62,7 +62,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         path: &NarrowPath,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
         site: Span,
     ) {
         self.implied_null_check_facts(scope, path, true, out, declined, site);
@@ -78,8 +78,40 @@ impl Checker<'_> {
     ) {
         let mut implied = Vec::new();
         self.implied_null_check_facts(scope, path, true, &mut implied, &mut Vec::new(), site);
-        for (path, ty) in implied {
-            self.apply_narrowing_unchecked(scope, &path, ty);
+        self.apply_safe_selector_proofs(scope, implied);
+    }
+
+    /// Keep a subtype already proved for the path while adding a selector's non-null proof.
+    fn apply_safe_selector_proofs(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        proofs: Vec<(NarrowPath, Ty)>,
+    ) {
+        for (path, ty) in proofs {
+            let prior = self.current_path_proof(scope, &path);
+            let refined = prior
+                .filter(|prior| !prior.mentions_error() && !prior.mentions_pending())
+                .map(|prior| {
+                    if ty.upper_bound_admits_null() {
+                        prior
+                    } else {
+                        prior.definitely_non_null()
+                    }
+                })
+                .filter(|&prior| {
+                    prior == ty
+                        || (prior != Ty::Nothing
+                            && crate::assignable::is_subtype(
+                                &crate::assignable::TyCtx::new(),
+                                self,
+                                prior,
+                                ty,
+                            ))
+                })
+                .unwrap_or(ty);
+            if prior != Some(refined) {
+                self.apply_narrowing_unchecked(scope, &path, refined);
+            }
         }
     }
 
@@ -91,37 +123,39 @@ impl Checker<'_> {
         receiver: ExprId,
         safe_rt: Ty,
     ) {
-        if let Some(path) = self.expr_access_path(receiver).filter(|path| {
+        let stable_path = self.expr_access_path(receiver).filter(|path| {
             self.stable_path_ty(scope, path, self.span(receiver))
                 .is_some()
-        }) {
-            self.apply_narrowing_unchecked(selector_scope, &path, safe_rt);
-            // The same branch also proves the receiver's own safe-call ORIGIN non-null: a chain
-            // stored in a local (`val parent = explicit?.let { … }`) is null whenever its base
-            // is, so reaching the selector proves the base non-null too. Without it,
-            // `parent?.let { explicit.name }` reads `explicit` as still nullable.
-            self.apply_implied_non_null_narrowing(selector_scope, &path, self.span(receiver));
-        } else {
-            // A receiver that is itself a safe-call chain (`a?.f()?.g(a)`) is no access path,
-            // but reaching this selector proves it non-null, which is the `chain != null`
-            // proof: every link held, so the chain's stable root is non-null here too.
+        });
+        let is_safe_chain = matches!(self.file.expr(receiver), Expr::SafeCall { .. });
+        if stable_path.is_none() || is_safe_chain {
+            // Reaching this selector proves every safe-call receiver in the chain non-null.
             let mut proven = Vec::new();
             let root =
                 self.collect_non_null_narrowings(scope, receiver, &mut proven, &mut Vec::new());
             if let Some(root) = root {
                 let site = self.span(receiver);
-                if let Some(target) = self.declined_property_proof(scope, &root, site) {
+                if let Some(target) = self
+                    .unstable_property_read_ty(scope, &root, site)
+                    .and_then(proven_non_null)
+                {
                     selector_scope.decline_property_cast(root, target);
                 }
             }
-            for (path, ty) in proven {
-                self.apply_narrowing_unchecked(selector_scope, &path, ty);
+            self.apply_safe_selector_proofs(selector_scope, proven);
+        }
+        if let Some(path) = stable_path {
+            // Preserve the checked receiver type after the collector applies declared-type proofs.
+            self.apply_narrowing_unchecked(selector_scope, &path, safe_rt);
+            if !is_safe_chain {
+                // A stored safe-call result can also imply that its original receiver is non-null.
+                self.apply_implied_non_null_narrowing(selector_scope, &path, self.span(receiver));
             }
         }
     }
 
-    /// A single unstable property read on a stable receiver can explain a declined smart cast.
-    fn declined_property_proof(
+    /// The declared type of an unstable property read on a stable receiver.
+    pub(super) fn unstable_property_read_ty(
         &self,
         scope: &CheckerScope<'_>,
         path: &NarrowPath,
@@ -147,8 +181,7 @@ impl Checker<'_> {
                 | PropertyPathStability::OpenOrCustomGetter
                 | PropertyPathStability::Delegated
         )
-        .then(|| proven_non_null(property.ty))
-        .flatten()
+        .then_some(property.ty)
     }
 
     /// Capture the selected property path after expression checking, once implicit and explicit
@@ -188,26 +221,67 @@ impl Checker<'_> {
     }
 
     /// Emit the failed proof only when its target would satisfy this use's requirement.
-    pub(super) fn report_declined_read(&mut self, span: Span, expected: Ty) -> bool {
+    pub(super) fn report_declined_read(&mut self, span: Span, expected: Ty, actual: Ty) -> bool {
+        self.report_declined_read_when(span, |checker, read| {
+            (read.property_stability.is_some() || actual.is_nullable() && !expected.is_nullable())
+                && checker.receiver_is_assignable(
+                    read.target,
+                    checker.declared_function_semantic_type(expected),
+                )
+        })
+    }
+
+    pub(super) fn report_declined_member_read(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: Option<ExprId>,
+        name: &str,
+    ) -> bool {
+        receiver.is_some_and(|receiver| {
+            self.report_declined_property_receiver(receiver, |checker, target| {
+                checker.member_read_exists_on_non_null(scope, target, name)
+            })
+        })
+    }
+
+    pub(super) fn report_declined_property_receiver(
+        &mut self,
+        receiver: ExprId,
+        accepts: impl FnOnce(&Self, Ty) -> bool,
+    ) -> bool {
+        self.report_declined_read_when(self.span(receiver), |checker, read| {
+            read.property_stability.is_some()
+                && !read.target.upper_bound_admits_null()
+                && accepts(checker, read.target)
+        })
+    }
+
+    fn report_declined_read_when(
+        &mut self,
+        span: Span,
+        accepts: impl FnOnce(&Self, &DeclinedRead) -> bool,
+    ) -> bool {
         let Some(read) = self.declined_read_targets.get(&span) else {
             return false;
         };
-        if !self.receiver_is_assignable(read.target, self.declared_function_semantic_type(expected))
-        {
+        if !accepts(self, read) {
             return false;
         }
         let message = match read.property_stability {
             Some(PropertyPathStability::Mutable) => format!(
-                "smart cast to '{}' is impossible, because '{}' is a mutable property that could be mutated concurrently.",
-                read.target.source_name(), read.name,
+                "Smart cast to '{}' is impossible, because '{}' is a mutable property that could be mutated concurrently.",
+                read.target.source_name(),
+                read.name,
             ),
             Some(PropertyPathStability::OpenOrCustomGetter) => format!(
-                "smart cast to '{}' is impossible, because '{}' is a property that has an open or custom getter.",
-                read.target.source_name(), read.name,
+                "Smart cast to '{}' is impossible, because '{}' is a property that has an open or custom getter.",
+                read.target.source_name(),
+                read.name,
             ),
             Some(PropertyPathStability::Delegated) => format!(
-                "smart cast to '{}' is impossible, because '{}' is a delegated property.",
-                read.target.source_name(), read.name,
+                "Smart cast to '{}' is impossible, because '{}' is a delegated property.",
+                read.target.source_name(),
+                read.name,
             ),
             None => Self::declined_smartcast_message(&read.name, read.target),
             _ => return false,
@@ -231,7 +305,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         path: &NarrowPath,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
         site: Span,
     ) {
         match self
@@ -245,7 +319,10 @@ impl Checker<'_> {
                         if self.closure_writes_conform(&name, site, proven) {
                             out.push((path.clone(), proven));
                         } else {
-                            declined.push((name, proven));
+                            declined.push(DeclinedFlowNarrowing::CapturedLocal {
+                                name,
+                                target: proven,
+                            });
                         }
                     }
                 }

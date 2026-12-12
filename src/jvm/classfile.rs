@@ -15,6 +15,7 @@ mod codegen_markers;
 mod constant_pool_queries;
 mod control_flow;
 mod copied_class;
+mod copied_line_starts;
 mod coroutine_markers;
 mod coroutine_transform;
 mod debug_metadata;
@@ -389,6 +390,9 @@ struct MethodInfo {
     /// `Code` exception table: `(start_pc, end_pc, handler_pc, catch_type)` — `catch_type` is a
     /// constant-pool class index, or 0 for a catch-all.
     exceptions: Vec<(u16, u16, u16, u16)>,
+    /// `Exceptions` attribute: constant-pool class indices of the declared `@Throws` classes, in
+    /// source order. Empty ⇒ no attribute.
+    throws: Vec<u16>,
     /// Pre-built StackMapTable attribute body (after name+length fields). `None` if no frames.
     stackmap: Option<Vec<u8>>,
     /// `Signature` attribute: constant-pool UTF8 index of the generic signature string, or `None`.
@@ -792,6 +796,7 @@ impl ClassWriter {
             dropped_constant: false,
             rewrite_source: None,
             exceptions: Vec::new(),
+            throws: Vec::new(),
             stackmap: None,
             signature: sig,
             lnt: Vec::new(),
@@ -1145,6 +1150,11 @@ impl ClassWriter {
         if let Some(s) = signature {
             self.cp.utf8(s);
         }
+        // ASM's `MethodWriter` constructor interns the `Exceptions` classes right after the
+        // signature, before anything the body or the annotations add.
+        for class in method_annotations::throws_classes(annotations) {
+            self.cp.class(&class);
+        }
         // `MethodParameters` names sit between the header and the annotation types: ASM visits
         // `visitParameter` before `visitParameterAnnotation` and before the code, so a parameter name
         // precedes both the `@NotNull`/`@Nullable` descriptors and every constant the body introduces.
@@ -1230,6 +1240,7 @@ impl ClassWriter {
             rewrite_source: (!code.bytes.is_empty())
                 .then(|| method_rewrite::RewriteSource::new(access, name, desc, code)),
             exceptions: code.resolved_exceptions(),
+            throws: Vec::new(),
             stackmap: None,
             signature: sig,
             // `<init>`/`<clinit>` line tables are CURATED after the fact (`set_method_debug` /
@@ -1307,10 +1318,12 @@ impl ClassWriter {
         // Every method's tables are final now: the coroutine transformer runs over the suspend
         // functions it was asked for, the operand stack is saved around the other methods' inline
         // calls, then kotlinc's bytecode rewrites run over the rest.
-        let coroutines = self.transform_coroutines();
-        let failures = self.fix_inline_call_stacks();
+        let written = self.written_method_lines();
+        let mut failures = Vec::new();
+        let coroutines = self.transform_coroutines(&mut failures);
+        failures.extend(self.fix_inline_call_stacks());
         let bytes = if failures.is_empty() {
-            self.write()
+            self.write(&written)
         } else {
             Vec::new()
         };
@@ -1321,10 +1334,9 @@ impl ClassWriter {
         }
     }
 
-    fn write(mut self) -> Vec<u8> {
-        let written = self.written_method_lines();
+    fn write(mut self, written: &[Option<Vec<u16>>]) -> Vec<u8> {
         let relaid = self.rewrite_methods();
-        self.copy_method_source_maps(&written);
+        self.copy_method_source_maps(written);
         // Every body is final now: write the frames it implies.
         self.compute_stack_maps();
         // A class without `@Metadata` realizes its deferred fields first: fields precede attributes.
@@ -1365,6 +1377,7 @@ impl ClassWriter {
         #[derive(PartialEq)]
         enum An {
             Code,
+            Exc,
             Lnt,
             Lvt,
             Dep,
@@ -1457,6 +1470,10 @@ impl ClassWriter {
             if !m.lvt.is_empty() && !seq.contains(&An::Lvt) {
                 seq.push(An::Lvt);
             }
+            // `Exceptions` follows `Code` and precedes `Signature` (ASM's `putMethodInfo`).
+            if !m.throws.is_empty() && !seq.contains(&An::Exc) {
+                seq.push(An::Exc);
+            }
             // A method's own generic `Signature` — after its Code sub-attributes, before its
             // annotations (kotlinc's per-method attribute order).
             if m.signature.is_some() && !seq.contains(&An::Sig) {
@@ -1506,9 +1523,11 @@ impl ClassWriter {
         // A method-level RIA first use dedups onto the field-level index when both are present.
         let mut invis_ann_name = field_ria;
         let mut annotation_default_attrs = HashMap::default();
+        let mut exceptions_attr_name = None;
         for k in &seq {
             match k {
                 An::Code => code_attr_name = self.cp.utf8("Code"),
+                An::Exc => exceptions_attr_name = Some(self.cp.utf8("Exceptions")),
                 An::Lnt => lnt_attr_name = Some(self.cp.utf8("LineNumberTable")),
                 An::Lvt => lvt_attr_name = Some(self.cp.utf8("LocalVariableTable")),
                 An::Ria => invis_ann_name = Some(self.cp.utf8("RuntimeInvisibleAnnotations")),
@@ -1744,7 +1763,13 @@ impl ClassWriter {
             let ripa_attr: u16 = u16::from(!invisible_params.is_empty());
             let mp_attr: u16 = u16::from(!m.method_parameters.is_empty());
             let rita_attr = u16::from(self.has_type_annotations(m.name, m.desc));
-            let ann_attr = mrva_attr + mria_attr + rvpa_attr + ripa_attr + rita_attr + mp_attr;
+            let ann_attr = mrva_attr
+                + mria_attr
+                + rvpa_attr
+                + ripa_attr
+                + rita_attr
+                + mp_attr
+                + u16::from(!m.throws.is_empty());
             let default_attr = u16::from(m.annotation_default.is_some());
             match &m.code {
                 None => u2(&mut out, sig_attr + dep_attr + ann_attr + default_attr), // abstract: optional Signature [+ Deprecated] [+ anns/default]
@@ -1825,6 +1850,15 @@ impl ClassWriter {
                             u2(&mut out, slot);
                         }
                     }
+                }
+            }
+            // `Exceptions` (after `Code`): the declared `@Throws` classes.
+            if !m.throws.is_empty() {
+                u2(&mut out, exceptions_attr_name.unwrap());
+                u4(&mut out, (2 + 2 * m.throws.len()) as u32);
+                u2(&mut out, m.throws.len() as u16);
+                for &class in &m.throws {
+                    u2(&mut out, class);
                 }
             }
             // `Signature` attribute (after `Code`): name_index, length=2, signature UTF8 index.
@@ -1961,6 +1995,8 @@ pub struct CodeBuilder {
     /// class initializers curate their final table, so they retain this provenance separately from
     /// ordinary nested-expression marks.
     inlined_line_marks: Vec<(u16, u16)>,
+    /// Earlier starts of copied lines, indexed in physical visit order.
+    copied_line_starts: Vec<(usize, u16)>,
     /// Inlined lines met in dead code, each with the count of `line_marks` before it.
     dropped_inlined_lines: Vec<(usize, u16)>,
     /// `(start_pc, length, slot, name, descriptor)` entries in scope-close order.
@@ -2038,6 +2074,7 @@ impl CodeBuilder {
             exceptions: Vec::new(),
             line_marks: Vec::new(),
             inlined_line_marks: Vec::new(),
+            copied_line_starts: Vec::new(),
             dropped_inlined_lines: Vec::new(),
             local_entries: Vec::new(),
             local_entry_placements: Vec::new(),
@@ -2721,7 +2758,7 @@ mod tests {
 
     #[test]
     fn inner_class_name_seeding_sorts_late_resolver_rows_with_source_rows() {
-        let resolver: InnerClassResolver = Rc::new(|internal| {
+        let resolver: InnerClassResolver = std::sync::Arc::new(|internal| {
             (internal == "aa/Outer$Alpha").then(|| InnerClassDetails {
                 outer: Some("aa/Outer".to_owned()),
                 name: Some("Alpha".to_owned()),

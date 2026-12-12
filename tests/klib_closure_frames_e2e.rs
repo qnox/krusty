@@ -23,6 +23,9 @@ mod private_member_signatures;
 #[path = "klib_closure_frames_e2e/inner_classes.rs"]
 mod inner_classes;
 
+#[path = "klib_closure_frames_e2e/inline_accessor_calls.rs"]
+mod inline_accessor_calls;
+
 #[path = "klib_closure_frames_e2e/library_enums.rs"]
 mod library_enums;
 
@@ -41,11 +44,22 @@ mod non_local_returns;
 #[path = "klib_closure_frames_e2e/captured_vars.rs"]
 mod captured_vars;
 
+#[path = "klib_closure_frames_e2e/nested_star_results.rs"]
+mod nested_star_results;
 #[path = "klib_closure_frames_e2e/reified_inline_calls.rs"]
 mod reified_inline_calls;
 
+#[path = "klib_closure_frames_e2e/delegated_suspend_nullable_result.rs"]
+mod delegated_suspend_nullable_result;
+
 #[path = "klib_closure_frames_e2e/local_superclass_arguments.rs"]
 mod local_superclass_arguments;
+
+#[path = "klib_closure_frames_e2e/local_class_constructor_parameters.rs"]
+mod local_class_constructor_parameters;
+
+#[path = "klib_closure_frames_e2e/local_functions.rs"]
+mod local_functions;
 
 #[path = "klib_closure_frames_e2e/private_inline_members.rs"]
 mod private_inline_members;
@@ -268,7 +282,7 @@ fun box(): String {
 }
 
 #[test]
-fn dependency_class_cannot_consume_same_name_source_classifier_facts() {
+fn a_dependency_body_constructs_the_class_the_consumer_redeclares() {
     let consumer = format!(
         "class BodyOnly(seed: Int) {{ val replacement: Long = seed.toLong() }}\n{CONSTRUCTOR_CONSUMER}"
     );
@@ -276,7 +290,7 @@ fn dependency_class_cannot_consume_same_name_source_classifier_facts() {
         include_str!("fixtures/klib_closure_frames/DependencyCalls.kt"),
         &consumer,
         "ImportedClassSourceCollision",
-        DependencyConsumer::SourceClassifierCollision,
+        DependencyConsumer::ProgramRedeclaration,
     );
 }
 
@@ -412,7 +426,7 @@ enum DependencyConsumer {
     Native,
     ConstructorIdentity,
     InitializationLayout,
-    SourceClassifierCollision,
+    ProgramRedeclaration,
 }
 
 /// Observe the same common preparation Native requests without claiming its imported-class
@@ -574,9 +588,9 @@ fn assert_official_dependency_closures(
                 "OK",
                 "{fixture_name}: unexpected kotlinc result"
             );
-            // Different modules with equal classifier names are not a source redeclaration, so
-            // only the other consumers also run as one krusty source module.
-            if !matches!(purpose, DependencyConsumer::SourceClassifierCollision) {
+            // A consumer redeclaring the library's class is a different program from one source
+            // module declaring it once, so only the other consumers also run as one module.
+            if !matches!(purpose, DependencyConsumer::ProgramRedeclaration) {
                 common::expect_box_ok_with_stdlib(
                     &format!("{library_source}\n{consumer}"),
                     &format!("{fixture_name}Oracle"),
@@ -691,7 +705,7 @@ fn assert_official_dependency_sources_produced_with(
         .map(|(stem, _)| (*stem).to_owned())
         .collect::<Vec<_>>();
     let artifacts = match purpose {
-        DependencyConsumer::Native | DependencyConsumer::SourceClassifierCollision => {
+        DependencyConsumer::Native | DependencyConsumer::ProgramRedeclaration => {
             krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
         DependencyConsumer::ConstructorIdentity | DependencyConsumer::InitializationLayout => {
@@ -710,22 +724,6 @@ fn assert_official_dependency_sources_produced_with(
             )
         }
     };
-    if matches!(purpose, DependencyConsumer::SourceClassifierCollision) {
-        assert_eq!(
-            diags.diags.iter().map(|diag| (
-                diag.file, diag.span, diag.editor_span, diag.severity, diag.name,
-                diag.kind, diag.identity, diag.msg.as_str(),
-            )).collect::<Vec<_>>(),
-            vec![(
-                0, krusty::diag::Span::new(0, 0), None, krusty::diag::Severity::Error, None,
-                krusty::diag::DiagnosticKind::Compiler, None,
-                "cannot materialize a dependency class that collides with a current-module classifier",
-            )]
-        );
-        assert!(artifacts.is_empty());
-        std::fs::remove_dir_all(work).unwrap();
-        return;
-    }
     assert_eq!(
         diags
             .diags

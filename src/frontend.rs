@@ -215,7 +215,7 @@ pub(crate) struct ReparseSource {
     /// The definition a script compiles against; `None` for any other source.
     script_definition: Option<ScriptDefinition>,
     #[cfg(test)]
-    parse_count: std::cell::Cell<usize>,
+    parse_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     released_before_collection: bool,
 }
@@ -267,7 +267,8 @@ impl ReparseSource {
             "production declaration-unit streaming accepts Kotlin sources only"
         );
         #[cfg(test)]
-        self.parse_count.set(self.parse_count.get() + 1);
+        self.parse_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.kind == SourceKind::KotlinScript {
             // A script is one declaration: its script class.
             let features = module_features.for_source(&self.text);
@@ -349,7 +350,7 @@ impl ReparseSource {
 
     #[cfg(test)]
     fn parse_count(&self) -> usize {
-        self.parse_count.get()
+        self.parse_count.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -421,7 +422,7 @@ struct ActualizedHeaders {
     /// A common source sees the expect signature, and a source that sees the actual binds that
     /// declaration instead.
     common_expects: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// [`Self::common_expects`], each with the source of its `actual`.
+    /// Retained expect declarations, each with the source of its replacing declaration.
     replaced_expects: Vec<crate::source::ReplacedExpect>,
     alias_callables:
         crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::source::ActualizedAliasCallable>,
@@ -442,6 +443,11 @@ struct ActualizedHeaders {
         crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
     /// Top-level implementations rejected against an `expect` declaration, with why.
     incompatible_actuals: Vec<crate::fir::IncompatibleActual>,
+    /// The header of each incompatible `expect` classifier, rendered from resolved identities.
+    expect_headers: crate::fx_hash::HashMap<
+        crate::fir::DeclarationId,
+        crate::fir::header::actualization::RenderedClassifierHeader,
+    >,
 }
 
 fn actualize_headers_and_collect_inherited_defaults(
@@ -457,10 +463,13 @@ fn actualize_headers_and_collect_inherited_defaults(
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        incompatible_classifiers,
+        expect_classifier_headers,
         lexical_classifiers,
     } = actualization;
     let matched = pairs
         .iter()
+        .chain(&incompatible_classifiers)
         .filter_map(|pair| {
             headers
                 .declarations
@@ -509,7 +518,9 @@ fn actualize_headers_and_collect_inherited_defaults(
         std::iter::successors(Some(expect), |&declaration| {
             headers.declarations.anchor(declaration)?.owner
         })
-        .any(|declaration| common_expects.contains_key(&declaration))
+        .any(|declaration| {
+            common_expects.contains_key(&declaration) || aliased.contains_key(&declaration)
+        })
     };
     let replaced_expects = pairs
         .iter()
@@ -623,6 +634,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        expect_headers: expect_classifier_headers,
     }
 }
 
@@ -1349,7 +1361,7 @@ where
             script_definition: (source.kind == SourceKind::KotlinScript)
                 .then(|| script_definition.clone()),
             #[cfg(test)]
-            parse_count: std::cell::Cell::new(0),
+            parse_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             released_before_collection: false,
         });
@@ -1496,6 +1508,11 @@ where
     } else {
         crate::fx_hash::HashMap::default()
     };
+    let expect_classifiers = if multiplatform {
+        no_expect_for_actual::expect_classifiers(&files, &pass1_headers)
+    } else {
+        crate::fx_hash::HashMap::default()
+    };
     let source_classifiers = pass1_headers.source_classifiers();
     let platform_sources = sources
         .iter()
@@ -1572,6 +1589,7 @@ where
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        expect_headers,
     ) = if multiplatform {
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
@@ -1593,6 +1611,7 @@ where
             unactualized_members,
             incompatible_members,
             incompatible_actuals,
+            expect_headers,
         } = actualize_headers_and_collect_inherited_defaults(
             &mut pass1_headers,
             actualization,
@@ -1653,6 +1672,7 @@ where
             unactualized_members,
             incompatible_members,
             incompatible_actuals,
+            expect_headers,
         )
     } else {
         (
@@ -1665,6 +1685,7 @@ where
             Vec::new(),
             crate::fx_hash::HashMap::default(),
             Vec::new(),
+            crate::fx_hash::HashMap::default(),
         )
     };
     let platform = if inferred_count < files.len() {
@@ -1804,6 +1825,7 @@ where
         // argument may name a top-level constant.
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
+            &sources[..inferred_end],
             &mut symbols,
         );
         crate::resolve::publish_checked_declaration_annotations(
@@ -1831,6 +1853,8 @@ where
                 written: &expected_members,
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
+                expect_classifiers: &expect_classifiers,
+                expect_headers: &expect_headers,
             };
             no_expect_for_actual::report(
                 &unmatched_actuals,
@@ -1878,6 +1902,11 @@ where
         index.publish_return_value_checker_mode(project_features.return_value_checker_mode());
         crate::resolve::publish_override_plans(&mut index, &mut symbols);
         crate::resolve::operator_override_relations::publish_module(&mut index, &symbols);
+        crate::resolve::equality_bounds::publish_inherited(
+            &files[..inferred_end],
+            &mut index,
+            &symbols,
+        );
         crate::resolve::function_type_parameters::publish_function_type_parameters(
             &mut index, &symbols,
         );
@@ -1953,6 +1982,7 @@ where
         // it (an annotation argument), exactly as when no other declaration failed.
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
+            &sources[..inferred_end],
             &mut symbols,
         );
         // Declarations that finalized stay candidates, so their declaration annotations are
@@ -1993,9 +2023,6 @@ where
             file.release_body_arenas();
         }
     }
-    // Signatures are finalized above. Remember applied supertypes until this compilation's
-    // checking and inline preparation finish; the next source set must not see them.
-    let _supertype_projection = crate::resolve::SupertypeProjectionCache::enter();
     let (types, streamed) = if retain_inspection_analysis {
         let retained_anonymous_captures = crate::resolve::discover_anonymous_object_captures(
             &files[..inferred_end],

@@ -107,6 +107,13 @@ impl<'a> CheckerModuleSymbols<'a> {
 }
 
 impl SymbolSource for CheckerModuleSymbols<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        match self {
+            Self::Legacy(source) => source.numeric_class_actualizations(internal),
+            Self::Streamed(source) => source.numeric_class_actualizations(internal),
+        }
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -134,6 +141,27 @@ impl SymbolSource for CheckerModuleSymbols<'_> {
         }
     }
 
+    fn declared_classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        match self {
+            Self::Legacy(source) => source.declared_classifier(internal),
+            Self::Streamed(source) => source.declared_classifier(internal),
+        }
+    }
+
+    fn classifier_symbols(
+        &self,
+        namespace: crate::symbol_source::SymbolNamespace,
+        name: &str,
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+        match self {
+            Self::Legacy(source) => source.classifier_symbols(namespace, name),
+            Self::Streamed(source) => source.classifier_symbols(namespace, name),
+        }
+    }
+
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
         match self {
             Self::Legacy(source) => source.sees_function(function),
@@ -148,8 +176,11 @@ impl SymbolSource for CheckerModuleSymbols<'_> {
         }
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.type_parameter_bounds(name)
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
+        match self {
+            Self::Legacy(source) => source.type_variable_bounds(name),
+            Self::Streamed(source) => source.type_variable_bounds(name),
+        }
     }
 
     fn package_exists(&self, parent: TypeName, name: &str) -> bool {
@@ -163,7 +194,7 @@ impl SymbolSource for CheckerModuleSymbols<'_> {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         match self {
             Self::Legacy(source) => source.symbols(namespace, name),
             Self::Streamed(source) => source.symbols(namespace, name),

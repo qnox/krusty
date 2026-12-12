@@ -1119,6 +1119,8 @@ impl BodyFirChecker<'_> {
                 mut stable_declaration,
                 source_member,
                 accessor,
+                owner,
+                ref name,
                 declaration_ty,
                 context_access,
                 compiler_intrinsic: _,
@@ -1146,61 +1148,80 @@ impl BodyFirChecker<'_> {
                 };
                 let dispatch_receiver = self.unnarrowed_receiver(expression, dispatch_receiver)?;
                 if stable_declaration.is_none() {
-                    stable_declaration = source_member.and_then(|source| {
-                        self.session
-                            .active_source
-                            .as_ref()?
-                            .source_member_declaration(self.file, self.index, source)
-                    });
+                    stable_declaration = source_member
+                        .and_then(|source| {
+                            self.session
+                                .active_source
+                                .as_ref()?
+                                .source_member_declaration(self.file, self.index, source)
+                        })
+                        .or_else(|| {
+                            super::redeclared_members::redeclared_member_property(
+                                self.index,
+                                self.source.raw(),
+                                owner,
+                                name,
+                                context_access
+                                    .as_ref()
+                                    .map_or(0, |access| access.context_args.len()),
+                            )
+                        });
                 }
                 // The role is the selected property declaration's. The resolved member is the
                 // call-facing view of the same getter and need not repeat the declaration's facts.
-                let external = resolved_member
-                    .as_ref()
-                    .and_then(|selected| {
-                        selected.member.external_property_identity.map(|property| {
-                            ExternalPropertyTarget {
-                                property,
-                                receiver: Some(selected.receiver),
-                                parameters: selected.member.params.clone(),
-                                result: selected.ret,
-                                extension_receiver_parameter: None,
-                                metadata_constant_read,
-                                semantic_role: accessor
-                                    .as_ref()
-                                    .map_or(selected.member.semantic_role, |accessor| {
-                                        accessor.semantic_role
-                                    }),
-                            }
-                        })
+                let external = stable_declaration
+                    .is_none()
+                    .then(|| {
+                        resolved_member
+                            .as_ref()
+                            .and_then(|selected| {
+                                selected.member.external_property_identity.map(|property| {
+                                    ExternalPropertyTarget {
+                                        property,
+                                        receiver: Some(selected.receiver),
+                                        parameters: selected.member.params.clone(),
+                                        result: selected.ret,
+                                        extension_receiver_parameter: None,
+                                        metadata_constant_read,
+                                        semantic_role: accessor
+                                            .as_ref()
+                                            .map_or(selected.member.semantic_role, |accessor| {
+                                                accessor.semantic_role
+                                            }),
+                                    }
+                                })
+                            })
+                            .or_else(|| {
+                                let accessor = accessor.as_ref()?;
+                                let identity = accessor.external_property_identity?;
+                                // The bare member can be selected on a smart-cast receiver whose
+                                // underlying value still has its declared type. The getter frame
+                                // must describe the checked receiver passed to it.
+                                let receiver_ty =
+                                    match dispatch_receiver.conversion.map(|cast| cast.kind) {
+                                        Some(FirConversionKind::SmartCast { to, .. }) => to.get(),
+                                        _ => self
+                                            .info
+                                            .implicit_receiver_selections
+                                            .get(&expression)
+                                            .map(|receiver| receiver.ty)
+                                            .or_else(|| {
+                                                receiver
+                                                    .map(|receiver| self.info.semantic_ty(receiver))
+                                            })?,
+                                    };
+                                Some(ExternalPropertyTarget {
+                                    property: identity,
+                                    receiver: Some(receiver_ty),
+                                    parameters: accessor.params.clone(),
+                                    result: declaration_ty,
+                                    extension_receiver_parameter: None,
+                                    metadata_constant_read,
+                                    semantic_role: accessor.semantic_role,
+                                })
+                            })
                     })
-                    .or_else(|| {
-                        let accessor = accessor.as_ref()?;
-                        let identity = accessor.external_property_identity?;
-                        // The bare member can be selected on a smart-cast receiver whose
-                        // underlying value still has its declared type. The getter frame
-                        // must describe the checked receiver passed to it.
-                        let receiver_ty = match dispatch_receiver.conversion.map(|cast| cast.kind) {
-                            Some(FirConversionKind::SmartCast { to, .. }) => to.get(),
-                            _ => self
-                                .info
-                                .implicit_receiver_selections
-                                .get(&expression)
-                                .map(|receiver| receiver.ty)
-                                .or_else(|| {
-                                    receiver.map(|receiver| self.info.semantic_ty(receiver))
-                                })?,
-                        };
-                        Some(ExternalPropertyTarget {
-                            property: identity,
-                            receiver: Some(receiver_ty),
-                            parameters: accessor.params.clone(),
-                            result: declaration_ty,
-                            extension_receiver_parameter: None,
-                            metadata_constant_read,
-                            semantic_role: accessor.semantic_role,
-                        })
-                    });
+                    .flatten();
                 if owner_storage {
                     // The owner reads its explicit backing field itself, typed as the field.
                     let target = stable_declaration
@@ -1401,10 +1422,21 @@ impl BodyFirChecker<'_> {
                 stable_declaration,
                 external_identity,
                 singleton_dispatch,
+                owner,
+                ref name,
                 metadata_constant_read,
                 ..
             }) => {
                 let ty = self.info.semantic_ty(expression);
+                let stable_declaration = stable_declaration.or_else(|| {
+                    super::redeclared_members::redeclared_member_property(
+                        self.index,
+                        self.source.raw(),
+                        owner,
+                        name,
+                        0,
+                    )
+                });
                 let dispatch_receiver = singleton_dispatch
                     .as_ref()
                     .map(|singleton| {
@@ -1418,17 +1450,21 @@ impl BodyFirChecker<'_> {
                     .transpose()?;
                 (
                     stable_declaration,
-                    external_identity.map(|property| ExternalPropertyTarget {
-                        property,
-                        receiver: singleton_dispatch
-                            .as_ref()
-                            .map(|singleton| Ty::obj_name(singleton.classifier)),
-                        parameters: Vec::new(),
-                        result: ty,
-                        extension_receiver_parameter: None,
-                        metadata_constant_read,
-                        semantic_role: None,
-                    }),
+                    if stable_declaration.is_some() {
+                        None
+                    } else {
+                        external_identity.map(|property| ExternalPropertyTarget {
+                            property,
+                            receiver: singleton_dispatch
+                                .as_ref()
+                                .map(|singleton| Ty::obj_name(singleton.classifier)),
+                            parameters: Vec::new(),
+                            result: ty,
+                            extension_receiver_parameter: None,
+                            metadata_constant_read,
+                            semantic_role: None,
+                        })
+                    },
                     dispatch_receiver,
                     None,
                     Vec::new(),
@@ -1453,7 +1489,7 @@ impl BodyFirChecker<'_> {
                 | ExprLowering::ClassStorageRead(_)
                 | ExprLowering::EnumEntryStorageRead { .. }
                 | ExprLowering::EnumEntryPropertyRead { .. }
-                | ExprLowering::BackingFieldRead
+                | ExprLowering::BackingFieldRead { .. }
                 | ExprLowering::ImplicitPropertyIncDec(_)
                 | ExprLowering::TopLevelPropertyIncDec(_)
                 | ExprLowering::LateinitInitialized { .. }
@@ -2123,7 +2159,7 @@ impl BodyFirChecker<'_> {
         // `field++` as a statement.
         if matches!(
             self.info.expr_lowers.get(&target),
-            Some(ExprLowering::BackingFieldRead)
+            Some(ExprLowering::BackingFieldRead { .. })
         ) {
             let property = self.enclosing_property(target)?;
             let span = self
@@ -2465,10 +2501,12 @@ impl BodyFirChecker<'_> {
                     )
                 }
                 Some(StmtLowering::MemberPropertyWrite {
-                    stable_declaration,
+                    mut stable_declaration,
                     backing_field,
                     setter,
                     setter_declaration,
+                    owner,
+                    name,
                     context_access,
                     ..
                 }) => {
@@ -2507,27 +2545,44 @@ impl BodyFirChecker<'_> {
                             conversion: None,
                         }));
                     }
-                    let external = setter
-                        .as_deref()
-                        .or_else(|| {
-                            context_access
-                                .as_ref()
-                                .and_then(|access| access.property.setter.as_deref())
-                        })
-                        .and_then(|setter| {
-                            setter.external_property_identity.map(|property| {
-                                ExternalPropertyTarget {
-                                    property,
-                                    receiver: Some(receiver_ty),
-                                    parameters: setter.params.clone(),
-                                    result: setter.ret,
-                                    extension_receiver_parameter: None,
+                    if stable_declaration.is_none() {
+                        let context_count = context_access
+                            .as_deref()
+                            .map_or(0, |access| access.context_args.len());
+                        stable_declaration = super::redeclared_members::redeclared_member_property(
+                            self.index,
+                            self.source.raw(),
+                            owner,
+                            &name,
+                            context_count,
+                        );
+                    }
+                    let external = stable_declaration
+                        .is_none()
+                        .then(|| {
+                            setter
+                                .as_deref()
+                                .or_else(|| {
+                                    context_access
+                                        .as_ref()
+                                        .and_then(|access| access.property.setter.as_deref())
+                                })
+                                .and_then(|setter| {
+                                    setter.external_property_identity.map(|property| {
+                                        ExternalPropertyTarget {
+                                            property,
+                                            receiver: Some(receiver_ty),
+                                            parameters: setter.params.clone(),
+                                            result: setter.ret,
+                                            extension_receiver_parameter: None,
 
-                                    metadata_constant_read: false,
-                                    semantic_role: None,
-                                }
-                            })
-                        });
+                                            metadata_constant_read: false,
+                                            semantic_role: None,
+                                        }
+                                    })
+                                })
+                        })
+                        .flatten();
                     if stable_declaration.is_none() && external.is_none() {
                         let setter = setter
                             .as_deref()
@@ -2721,24 +2776,40 @@ impl BodyFirChecker<'_> {
                 Some(StmtLowering::AssociatedPropertyWrite {
                     stable_declaration,
                     external_identity,
+                    owner,
+                    ref name,
                     ty,
-                    ..
-                }) => (
-                    stable_declaration,
-                    external_identity.map(|property| ExternalPropertyTarget {
-                        property,
-                        receiver: None,
-                        parameters: vec![ty],
-                        result: Ty::Unit,
-                        extension_receiver_parameter: None,
+                }) => {
+                    let stable_declaration = stable_declaration.or_else(|| {
+                        super::redeclared_members::redeclared_member_property(
+                            self.index,
+                            self.source.raw(),
+                            owner,
+                            name,
+                            0,
+                        )
+                    });
+                    (
+                        stable_declaration,
+                        if stable_declaration.is_some() {
+                            None
+                        } else {
+                            external_identity.map(|property| ExternalPropertyTarget {
+                                property,
+                                receiver: None,
+                                parameters: vec![ty],
+                                result: Ty::Unit,
+                                extension_receiver_parameter: None,
 
-                        metadata_constant_read: false,
-                        semantic_role: None,
-                    }),
-                    None,
-                    None,
-                    Vec::new(),
-                ),
+                                metadata_constant_read: false,
+                                semantic_role: None,
+                            })
+                        },
+                        None,
+                        None,
+                        Vec::new(),
+                    )
+                }
                 None => return Ok(None),
                 Some(
                     StmtLowering::LocalFunction(_)

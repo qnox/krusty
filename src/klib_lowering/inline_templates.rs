@@ -327,7 +327,7 @@ fn lower<'a>(
         &builtins,
         ir,
         &mut calls,
-    )
+    )?
     .body(statements)?;
     ir.functions[template as usize].body = Some(body);
     publish_parameter_defaults(
@@ -400,7 +400,7 @@ fn lower_constructor(
         symbol: &function.base.symbol,
         function: template,
     };
-    let body = BodyLowering::new(arena, lowered, &header, &builtins, ir, &mut calls)
+    let body = BodyLowering::new(arena, lowered, &header, &builtins, ir, &mut calls)?
         .constructor_template_body(&this, statements)?;
     ir.functions[template as usize].body = Some(body);
     publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls, None)?;
@@ -619,6 +619,14 @@ impl TemplateCalls<'_, '_> {
 }
 
 impl CallLinker for TemplateCalls<'_, '_> {
+    fn bind_foreign_type_parameters(
+        &self,
+        arena: &crate::metadata::klib_ir::tree::KlibIrArena,
+        types: &mut super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        super::foreign_type_parameters::bind(types, arena, self.callees.declarations, self.module)
+    }
+
     fn sam_declaration(
         &self,
         classifier: &KlibPublicIdSignature,
@@ -830,7 +838,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
             super::constructor_calls::authenticate(selected, self.callees.declarations)
                 .map_err(declined)?;
         Ok(LinkedConstructor {
-            target,
+            target: super::body_lowering::ConstructorTarget::External(target),
             declaration,
             materialized: None,
             body: None,
