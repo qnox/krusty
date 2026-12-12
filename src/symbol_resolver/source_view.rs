@@ -20,6 +20,13 @@ impl<'a> ResolverSource<'a> {
         Self::Direct(CompositeSource::new(children))
     }
 
+    pub(super) fn with_numeric_classes(self, enabled: bool) -> Self {
+        match self {
+            Self::Direct(source) => Self::Direct(source.with_numeric_classes(enabled)),
+            Self::Memoized(source) => Self::Memoized(source.with_numeric_classes(enabled)),
+        }
+    }
+
     pub(super) fn memoize_in(self, cache: &'a SymbolQueryCache) -> Self {
         match self {
             Self::Direct(source) => {
@@ -113,6 +120,12 @@ impl<'a> SymbolResolver<'a> {
         }
     }
 
+    /// Report `@kotlin.NumericClass` classes to receiver matching.
+    pub(crate) fn with_numeric_classes(mut self, enabled: bool) -> Self {
+        self.src = self.src.with_numeric_classes(enabled);
+        self
+    }
+
     /// Read declaration records through `cache`: a caller-owned memo of this resolver's own
     /// federation (the module over the platform) for one bounded source unit, during which neither
     /// changes. A checker resolves every call, receiver and supertype walk of its unit against the
@@ -124,6 +137,13 @@ impl<'a> SymbolResolver<'a> {
 }
 
 impl SymbolSource for ResolverSource<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        match self {
+            Self::Direct(source) => source.numeric_class_actualizations(internal),
+            Self::Memoized(source) => source.numeric_class_actualizations(internal),
+        }
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -273,6 +293,13 @@ impl SymbolSource for ResolverSource<'_> {
         match self {
             Self::Direct(_) => None,
             Self::Memoized(source) => source.hierarchy_member_memo(),
+        }
+    }
+
+    fn ground_subtype_memo(&self) -> Option<&crate::symbol_source::GroundSubtypeMemo> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Memoized(source) => source.ground_subtype_memo(),
         }
     }
 }

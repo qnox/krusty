@@ -27,6 +27,7 @@ mod serialized_references;
 mod shared_libraries;
 mod shared_signed;
 mod shared_trees;
+mod struct_members;
 mod target_intrinsics;
 #[cfg(test)]
 mod tests;
@@ -347,6 +348,10 @@ impl SymbolSource for KlibLibraries {
 
     fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
         Some(&self.memos.hierarchy_members)
+    }
+
+    fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
+        Some(&self.memos.body_graph)
     }
 
     fn classifier_declaration_name(

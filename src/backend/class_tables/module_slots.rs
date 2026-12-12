@@ -29,7 +29,7 @@ use crate::ir::FunId;
 use crate::types::{SemanticCallRole, Ty, TypeName};
 
 use super::members::any_slot;
-use super::{AnyMember, FunctionInvoke, Representation, Unsupported};
+use super::{AnyMember, FunctionInvoke, Representation, ThrowableMember, Unsupported};
 
 /// A member's identity in a planned table, the same in every file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -84,6 +84,8 @@ impl PlanKey {
 pub(crate) enum PlannedSlot {
     /// `kotlin.Any`'s own member, which no class of the hierarchy overrides.
     Any(AnyMember),
+    /// `kotlin.Throwable`'s own member, which no class of the hierarchy overrides.
+    ThrowableMember(ThrowableMember),
     /// A physical producer slot whose declaration is not visible in this consumer inventory.
     Inherited { slot: u32 },
     /// The member's implementation: its own, or the one it inherits.
@@ -131,6 +133,9 @@ pub struct PlannedTable {
     pub(crate) inherited: u32,
     /// Whether the class is a dependency class, planned from its provider's declarations.
     pub(crate) dependency: bool,
+    /// Whether the table begins with a runtime exception class's: `kotlin.Any`'s slots, then
+    /// [`ThrowableMember`]'s.
+    pub(crate) runtime_exception: bool,
     pub(crate) entries: Vec<PlannedSlot>,
     pub slots: HashMap<PlanKey, u32>,
     /// The function types its instances implement, inherited ones included.
@@ -153,6 +158,8 @@ pub struct ModuleSlotPlan {
 pub enum PlannedSignature<'p> {
     /// `kotlin.Any`'s own member at its fixed slot.
     Any(AnyMember),
+    /// `kotlin.Throwable`'s `message` or `cause` at its fixed slot of a runtime exception table.
+    ThrowableMember(ThrowableMember),
     /// A slot holding a function-type bridge: no file types it.
     Untyped,
     Member {
@@ -308,6 +315,9 @@ impl ModuleSlotPlan {
         };
         match table.entries.get(slot as usize)? {
             PlannedSlot::Any(any) => Some(PlannedSignature::Any(*any)),
+            PlannedSlot::ThrowableMember(member) => {
+                Some(PlannedSignature::ThrowableMember(*member))
+            }
             PlannedSlot::Inherited { .. } | PlannedSlot::FunctionBridge { .. } => {
                 Some(PlannedSignature::Untyped)
             }
@@ -456,13 +466,38 @@ impl Planner<'_> {
             .as_ref()
             .map(|parent| parent.function_invokes.clone())
             .unwrap_or_default();
+        let runtime_exception = match &parent {
+            Some(parent) => parent.runtime_exception,
+            None => class
+                .superclass
+                .is_some_and(|superclass| self.representation.runtime_exception_base(superclass)),
+        };
         let (mut entries, mut slots) = match parent {
             Some(parent) => (parent.entries, parent.slots),
-            None => (
-                AnyMember::ALL.map(PlannedSlot::Any).into_iter().collect(),
-                HashMap::default(),
-            ),
+            None => {
+                let mut entries: Vec<PlannedSlot> =
+                    AnyMember::ALL.map(PlannedSlot::Any).into_iter().collect();
+                if runtime_exception {
+                    entries.extend(ThrowableMember::ALL.map(PlannedSlot::ThrowableMember));
+                }
+                (entries, HashMap::default())
+            }
         };
+        // A runtime exception's `message` and `cause` are numbered by role, so an override edge to
+        // one finds its slot by the declaration's authenticated identity.
+        for edge in &class.property_overrides {
+            if let ResolvedPropertyOverrideTarget::External(getter) = edge.overridden {
+                if let Some(member) = self
+                    .representation
+                    .dependency_callable(getter)
+                    .and_then(ThrowableMember::of_declaration)
+                {
+                    if (member.slot() as usize) < entries.len() {
+                        slots.insert(PlanKey::DependencyGetter(getter), member.slot());
+                    }
+                }
+            }
+        }
         for member in &class.members {
             match member {
                 ModuleMember::Function {
@@ -560,6 +595,7 @@ impl Planner<'_> {
             superclass: planned_superclass,
             inherited,
             dependency: class.dependency,
+            runtime_exception,
             entries,
             slots,
             function_invokes,
@@ -756,6 +792,12 @@ impl PlannedTable {
     /// Whether the class is a dependency class, planned from its provider's declarations.
     pub fn is_dependency(&self) -> bool {
         self.dependency
+    }
+
+    /// Whether the table is a runtime exception class's table extended: it begins with
+    /// `kotlin.Any`'s slots, then [`ThrowableMember`]'s.
+    pub fn extends_runtime_exception(&self) -> bool {
+        self.runtime_exception
     }
 }
 

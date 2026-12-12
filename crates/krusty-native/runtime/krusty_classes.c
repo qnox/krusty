@@ -489,7 +489,7 @@ void kt_throw_index_overflow(void) {
    from being computed on the passing path — Kotlin's `lazyMessage` is lazy exactly there.
 
    The message arrives as the FUNCTION rather than as text, and is invoked here through the function
-   protocol, as `kt_lazy_value` invokes an initializer. NULL is the form that
+   protocol. NULL is the form that
    wrote no message, whose text Kotlin fixes as "Assertion failed". */
 void kt_assertion_failed(KRef lazy_message) {
     if (lazy_message == NULL) {

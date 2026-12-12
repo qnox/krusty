@@ -30,7 +30,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         expression: ExprId,
         name: &str,
-    ) -> Option<Ty> {
+    ) -> Option<(Ty, bool)> {
         if scope.tparam_contains(name) || self.lookup(scope, name).is_some() {
             return None;
         }
@@ -53,10 +53,11 @@ impl Checker<'_> {
                     .selected_alias_expansion(name, internal, false)
                     .is_some();
             if Ty::obj_name(internal).is_reference_array() && !source_alias {
-                return Some(Ty::obj_args_name(
+                let ty = Ty::obj_args_name(
                     internal,
                     &[Ty::out_projection(Ty::nullable(Ty::obj("kotlin/Any")))],
-                ));
+                );
+                return Some((ty, true));
             }
         }
         let reference = TypeRef {
@@ -81,7 +82,7 @@ impl Checker<'_> {
         // Keep the Kotlin classifier type in semantic results (`KClass<Int>`, not
         // `KClass<java.lang.Integer>`). The backend chooses the boxed JVM class token when it emits
         // the literal; representation must not leak into frontend generic arguments.
-        Some(ty)
+        Some((ty, false))
     }
 
     pub(super) fn validate_class_literal_type_arguments(

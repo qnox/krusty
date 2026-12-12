@@ -410,7 +410,7 @@ impl SelectsExternalMembers for ExprLowering {
             | Self::ClassStorageRead(_)
             | Self::EnumEntryStorageRead { .. }
             | Self::EnumEntryPropertyRead { .. }
-            | Self::BackingFieldRead
+            | Self::BackingFieldRead { .. }
             | Self::LateinitInitialized { .. }
             | Self::LocalFunction { .. }
             | Self::AdaptedLocalFunctionRef { .. }

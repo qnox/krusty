@@ -110,6 +110,25 @@ impl super::Classpath {
             .insert(internal, ty);
     }
 
+    /// Publishing values for stub fields can change an associated property selected through
+    /// either its declaring classifier or an inheriting classifier.
+    pub(in crate::jvm) fn invalidate_source_constant_symbols(
+        &self,
+        fields: &crate::fx_hash::HashSet<String>,
+    ) {
+        for symbols in self
+            .records()
+            .symbol_memos
+            .borrow_mut()
+            .records
+            .values_mut()
+        {
+            for field in fields {
+                symbols.remove(field.as_str());
+            }
+        }
+    }
+
     /// Read the already-composed namespace record for a declaration key under one compilation view.
     pub fn cached_symbols(
         &self,

@@ -196,4 +196,7 @@ pub struct BuiltinClass {
     /// returns `Object`), which carries no Kotlin nullability — this is then the only surviving record
     /// that the source return is `T?`. Consulted by the member walk to null-annotate that resolved return.
     pub nullable_member_returns: Vec<(String, usize)>,
+    /// The class's own annotations as the fragment declares them; an annotation builtin states its
+    /// `@Target` and `@Retention` here, exactly as a class read from a class file does.
+    pub annotations: Vec<crate::metadata::semantic::AnnotationApplication>,
 }

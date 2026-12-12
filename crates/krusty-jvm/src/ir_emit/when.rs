@@ -110,6 +110,7 @@ impl Emitter<'_> {
         expression: u32,
         (guard, null_result, selector): (u32, u32, u32),
         emission: Emission,
+        selector_to_unit: bool,
         code: &mut CodeBuilder,
     ) {
         let exit = self.safe_call_null_exits.remove(&expression);
@@ -119,7 +120,8 @@ impl Emitter<'_> {
         let always_null = self.emit_cond_branch(guard, null_path, true, code);
         let emit_arm =
             |emitter: &mut Self, arm: u32, after_diverging: bool, code: &mut CodeBuilder| {
-                if emission.is_stmt {
+                let materializes_unit = selector_to_unit && arm == selector;
+                if emission.is_stmt || materializes_unit {
                     // A discarded value is never materialized: its implicit conversion (boxing into the
                     // safe call's nullable result) is not written, and a discarded constant is nothing
                     // at all, not a push and a `pop`.
@@ -146,7 +148,14 @@ impl Emitter<'_> {
                         IrExpr::UnitInstance => {}
                         _ => emitter.emit(arm, code),
                     }
-                    emitter.discarding_diverges(arm)
+                    let diverges = emitter.discarding_diverges(arm);
+                    if materializes_unit && !diverges {
+                        let unit = emitter
+                            .cw
+                            .fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                        code.getstatic(unit, 1);
+                    }
+                    diverges
                 } else {
                     emitter.emit_value(arm, code);
                     emitter.adapt_physical_operand_for(
@@ -345,6 +354,7 @@ impl Emitter<'_> {
                         code.set_stack(entry_height);
                         continue;
                     }
+                    self.mark_line_before_converted_arm(*body, code);
                     if !self.emit_when_arm(*body, is_stmt, result_ty, code) {
                         // Fall through only across empty ELSE branches. An empty conditional branch
                         // still evaluates its condition, which the selected arm must skip.
