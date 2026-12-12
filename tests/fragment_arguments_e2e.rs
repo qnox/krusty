@@ -710,6 +710,31 @@ typealias Visible = kotlin.Deprecated
 }
 
 #[test]
+fn aliases_promote_to_errors_with_forbid_type_alias_to_compiler_required_annotation() {
+    let source = "package p\ntypealias Direct = kotlin.Deprecated\ntypealias Chain = Direct\ntypealias JvmOnly = kotlin.jvm.JvmName\n";
+    let compiled = compile_sources(source, "package other\n", |_, _| {
+        vec![
+            "-language-version".to_string(),
+            "2.3".to_string(),
+            "-XXLanguage:+ForbidTypeAliasToCompilerRequiredAnnotation".to_string(),
+            "-Xrender-internal-diagnostic-names".to_string(),
+        ]
+    });
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert_eq!(
+        compiled
+            .kotlinc
+            .1
+            .matches("[TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_ERROR]")
+            .count(),
+        3,
+        "{}",
+        compiled.kotlinc.1,
+    );
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
 fn the_actual_value_class_supplies_the_jvm_inline_annotation() {
     let compiled = compile_sources(
         r#"package shape
