@@ -49,7 +49,7 @@ pub(crate) fn finalize_suspend_bridges(
             let targets_suspend_member = bridge
                 .target_function
                 .is_some_and(|function| suspend_functions.contains(&function));
-            if !named_target && !targets_suspend_member {
+            if !named_target && !targets_suspend_member && !bridge.suspends {
                 continue;
             }
             bridge.erased_params.push(continuation);
