@@ -304,10 +304,9 @@ impl OwnInvokeParameters {
                 }
             ),
             has_omitted_defaults: reference.adaptation.as_deref().is_some_and(|adaptation| {
-                adaptation
-                    .arguments
-                    .iter()
-                    .any(|argument| matches!(argument, krusty::fir::FirAdaptedReferenceArgument::Default))
+                adaptation.arguments.iter().any(|argument| {
+                    matches!(argument, krusty::fir::FirAdaptedReferenceArgument::Default)
+                })
             }),
             checks,
         })

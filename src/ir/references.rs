@@ -332,9 +332,8 @@ impl IrCallableReference {
         let reports_vararg = !self.constructs() || reports_empty_and_after_default;
         let mut flags = u8::from(self.suspend_conversion()) << 1;
         if let Some(adaptation) = self.adaptation.as_deref() {
-            let vararg_conversion = adaptation
-                .vararg_conversion(reports_empty_and_after_default)
-                && reports_vararg;
+            let vararg_conversion =
+                adaptation.vararg_conversion(reports_empty_and_after_default) && reports_vararg;
             let unit_conversion =
                 adaptation.result_type.get() == Ty::Unit && self.declaration_result != Ty::Unit;
             flags |= u8::from(vararg_conversion)
