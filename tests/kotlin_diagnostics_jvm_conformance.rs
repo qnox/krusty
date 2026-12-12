@@ -278,6 +278,11 @@ pub(super) fn javac_runtime_classpath(classpath: &[PathBuf]) -> Vec<PathBuf> {
         .map(|entry| {
             if entry.extension().is_some_and(|ext| ext == "mock-runtime") {
                 entry.with_extension("jar")
+            } else if let Some(parent) = entry
+                .parent()
+                .filter(|parent| parent.extension().is_some_and(|ext| ext == "mock-runtime"))
+            {
+                parent.with_extension("jar")
             } else {
                 entry.clone()
             }
@@ -1199,6 +1204,22 @@ mod tests {
             vec![
                 (FALSE_ACCEPTS, BTreeSet::from([other.to_string()])),
                 (NOT_SCORED, BTreeSet::from([LISTED.to_string()])),
+            ]
+        );
+    }
+
+    #[test]
+    fn javac_runtime_classpath_restores_mock_runtime_directories_to_stdlib_jar() {
+        let legacy = PathBuf::from("/tmp/kotlinc/lib/kotlin-stdlib.mock-runtime");
+        let versioned =
+            PathBuf::from("/tmp/kotlinc/lib/kotlin-stdlib.mock-runtime/v-0123456789abcdef");
+        let other = PathBuf::from("/tmp/kotlinc/lib/annotations.jar");
+        assert_eq!(
+            javac_runtime_classpath(&[legacy, versioned, other.clone()]),
+            vec![
+                PathBuf::from("/tmp/kotlinc/lib/kotlin-stdlib.jar"),
+                PathBuf::from("/tmp/kotlinc/lib/kotlin-stdlib.jar"),
+                other,
             ]
         );
     }
