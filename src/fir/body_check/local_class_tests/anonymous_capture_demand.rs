@@ -16,7 +16,11 @@ fn initializer_lambdas_capture_the_constructor_operand() {
             }}
             "#
         );
-        let (index, bodies) = checked_streamed_bodies(&source);
+        let (index, bodies) = if modifier.is_empty() {
+            checked_streamed_bodies(&source)
+        } else {
+            retained_initializer_bodies(&source)
+        };
         let maker = bodies
             .iter()
             .find(|body| {
@@ -76,6 +80,32 @@ fn initializer_lambdas_capture_the_constructor_operand() {
             assert_eq!(body.implicit_receiver_captures(), []);
         }
     }
+}
+
+fn retained_initializer_bodies(source: &str) -> (ResolvedModuleIndex, Vec<FirBody>) {
+    let input = crate::source::SourceInput::kotlin(source).with_file_stem("FirLocalCapture");
+    let mut diagnostics = crate::diag::DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_streaming(
+        &[input],
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    let module = analysis
+        .streamed
+        .expect("Pass 1 retains the inline body")
+        .module;
+    let (index, inline_bodies, _, _) = module.into_parts();
+    let retained = inline_bodies
+        .retained_bodies_for_source(&index, crate::fir::SourceFileId::from_raw(0))
+        .collect::<Vec<_>>();
+    let [maker] = retained.as_slice() else {
+        panic!("one inline maker and its nested declarations are retained");
+    };
+    let mut bodies = maker.inline_nested_declaration_bodies().to_vec();
+    bodies.push((**maker).clone());
+    (index, bodies)
 }
 
 #[test]
