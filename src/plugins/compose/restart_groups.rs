@@ -136,7 +136,7 @@ impl Slots {
             dirty: facts
                 .parameters
                 .iter()
-                .any(|parameter| parameter.used)
+                .any(|parameter| parameter.used || parameter.vararg_key.is_some())
                 .then_some(next),
         }
     }
@@ -280,7 +280,11 @@ pub(super) fn transform(ir: &mut IrFile) {
             instantiate(ir, &facts.runtime, lambda);
         }
     }
-    for function in &facts.functions {
+    // A function without a body has no group, only the annotation that names its key.
+    for function in facts.functions.iter().filter(|function| function.bodiless) {
+        annotate_key(ir, function);
+    }
+    for function in facts.functions.iter().filter(|function| !function.bodiless) {
         let slots = Slots::of(function);
         for lambda in &facts.lambdas {
             if lambda.memoization
@@ -347,8 +351,9 @@ fn add_composer_parameters(ir: &mut IrFile, facts: &RestartableFunction) {
             declaration.param_checks[index] = None;
         }
     }
-    let body = declaration.body.expect("a restartable function has a body");
-    crate::ir::shift_value_indices(ir, body, slots.composer, slots.generated());
+    if let Some(body) = declaration.body {
+        crate::ir::shift_value_indices(ir, body, slots.composer, slots.generated());
+    }
     let parameters = ir
         .facts_mut(function)
         .params
@@ -367,6 +372,10 @@ fn add_composer_parameters(ir: &mut IrFile, facts: &RestartableFunction) {
         ));
         // The group assigns the defaults itself, so the function has no `$default` synthetic.
         parameters.defaults = None;
+    }
+    // The composer and `$changed` follow a `vararg` parameter, so it no longer ends the signature.
+    if let Some(vararg) = &mut ir.declared_parameters_mut(function).vararg {
+        vararg.is_last = false;
     }
     let nullable = &mut ir.declared_parameters_mut(function).nullable;
     nullable.resize(source_parameters, false);
@@ -675,7 +684,16 @@ fn lambda_group(ir: &mut IrFile, runtime: &ComposeRuntime, lambda: &ComposableLa
         ));
     }
     let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
-    dirty_preamble(ir, runtime, &lambda.parameters, 0, slots, &mut statements);
+    let free = free_value_slot(ir, lambda.implementation, slots);
+    dirty_preamble(
+        ir,
+        runtime,
+        &lambda.parameters,
+        0,
+        slots,
+        free,
+        &mut statements,
+    );
     let read = lambda_read_bits(lambda);
     let state = and_constant(ir, slots.decided(0), 1 | read);
     let any_changed = int_comparison(ir, IrBinOp::Ne, state, read);
@@ -1340,8 +1358,10 @@ fn dirty_preamble(
     parameters: &[TrackedParameter],
     receiver: u32,
     slots: Slots,
+    first_free: u32,
     statements: &mut Vec<ExprId>,
 ) {
+    let mut free = first_free;
     for int in 0..slots.changed_ints {
         let Some(dirty) = slots.dirty_int(int) else {
             continue;
@@ -1357,6 +1377,10 @@ fn dirty_preamble(
         statements.push(declaration);
     }
     for (index, parameter) in (0u32..).zip(parameters) {
+        if parameter.vararg_key.is_some() {
+            vararg_comparison(ir, runtime, parameter, index, slots, &mut free, statements);
+            continue;
+        }
         if !parameter.used {
             continue;
         }
@@ -1464,6 +1488,168 @@ fn dirty_preamble(
         };
         statements.push(compare);
     }
+}
+
+/// The comparison of a `vararg` parameter, which the caller never describes: its length and each
+/// of its elements are compared inside a movable group keyed by the parameter, and the parameter
+/// counts as the same when none differs.
+///
+/// ```text
+/// $composer.startMovableGroup(key, labels.size)
+/// $dirty = $dirty or if ($composer.changed(labels.size)) 0b0100 else 0
+/// for (value in labels) $dirty = $dirty or if ($composer.changed(value)) 0b0100 else 0
+/// $composer.endMovableGroup()
+/// if ($dirty and 0b1110 == 0) $dirty = $dirty or 0b0010
+/// ```
+fn vararg_comparison(
+    ir: &mut IrFile,
+    runtime: &ComposeRuntime,
+    parameter: &TrackedParameter,
+    index: u32,
+    slots: Slots,
+    free: &mut u32,
+    outer: &mut Vec<ExprId>,
+) {
+    // The comparison's own locals end with it, so the body's take their slots.
+    let mut statements = Vec::new();
+    let key = parameter
+        .vararg_key
+        .expect("a vararg parameter has its group's key");
+    let int = index / SLOTS_PER_INT as u32;
+    let slot = index % SLOTS_PER_INT as u32;
+    let dirty = slots
+        .dirty_int(int)
+        .expect("a vararg parameter gives its function a `$dirty` for each int");
+    let element_ty = parameter
+        .ty
+        .array_read_elem()
+        .expect("a vararg parameter is an array");
+    let array = |ir: &mut IrFile| ir.add_expr(IrExpr::GetValue(slots.value(index)));
+    let size = |ir: &mut IrFile| {
+        let receiver = array(ir);
+        ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: crate::ir::IrIntrinsic::ArraySize,
+                ret: Ty::Int,
+            }),
+            dispatch_receiver: Some(receiver),
+            args: Vec::new(),
+        })
+    };
+    let different = |ir: &mut IrFile, compared: ExprId| {
+        let bits = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(DIFFERENT, slot))));
+        let none = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+        let state = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(compared), bits), (None, none)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
+        });
+        ir.whens.exhaustive.insert(state, Ty::Int);
+        or_into(ir, dirty, state)
+    };
+    let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+    let group_key = ir.add_expr(IrExpr::Const(IrConst::Int(key)));
+    let group_size = size(ir);
+    statements.push(runtime::call(
+        ir,
+        &runtime.start_movable_group,
+        Some(composer),
+        vec![group_key, group_size],
+    ));
+    let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+    let length = size(ir);
+    let length_changed = runtime::call(
+        ir,
+        runtime.changed_for(Ty::Int),
+        Some(composer),
+        vec![length],
+    );
+    statements.push(different(ir, length_changed));
+
+    let (cursor, limit, element) = (*free, *free + 1, *free + 2);
+    *free += 3;
+    let zero = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+    statements.push(ir.add_expr(IrExpr::Variable {
+        index: cursor,
+        ty: Ty::Int,
+        init: Some(zero),
+        named: false,
+    }));
+    let length = size(ir);
+    statements.push(ir.add_expr(IrExpr::Variable {
+        index: limit,
+        ty: Ty::Int,
+        init: Some(length),
+        named: false,
+    }));
+    let cursor_read = ir.add_expr(IrExpr::GetValue(cursor));
+    let limit_read = ir.add_expr(IrExpr::GetValue(limit));
+    let remaining = ir.add_expr(IrExpr::primitive_bin_op(
+        IrBinOp::Lt,
+        cursor_read,
+        limit_read,
+    ));
+    let receiver = array(ir);
+    let at = ir.add_expr(IrExpr::GetValue(cursor));
+    let read = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::Intrinsic {
+            operation: crate::ir::IrIntrinsic::array_get(),
+            ret: element_ty,
+        }),
+        dispatch_receiver: Some(receiver),
+        args: vec![at],
+    });
+    let declaration = ir.add_expr(IrExpr::Variable {
+        index: element,
+        ty: element_ty,
+        init: Some(read),
+        named: true,
+    });
+    ir.value_names.insert(declaration, "value".to_string());
+    let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+    let value = ir.add_expr(IrExpr::GetValue(element));
+    let element_changed = runtime::call(
+        ir,
+        runtime.changed_for(element_ty),
+        Some(composer),
+        vec![value],
+    );
+    let compare = different(ir, element_changed);
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![declaration, compare],
+        value: None,
+    });
+    let cursor_read = ir.add_expr(IrExpr::GetValue(cursor));
+    let one = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+    let next = ir.add_arithmetic(IrBinOp::Add, cursor_read, one, Ty::Int);
+    let update = ir.add_expr(IrExpr::SetValue {
+        var: cursor,
+        value: next,
+    });
+    statements.push(ir.add_expr(IrExpr::While {
+        cond: remaining,
+        body,
+        update: Some(update),
+        post_test: false,
+        label: None,
+        inline_return_frame: false,
+    }));
+    let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+    statements.push(runtime::call(
+        ir,
+        &runtime.end_movable_group,
+        Some(composer),
+        Vec::new(),
+    ));
+
+    let masked = and_constant(ir, dirty, bits_for_slot(SLOT_MASK, slot));
+    let unknown = int_comparison(ir, IrBinOp::Eq, masked, 0);
+    let same = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(SAME, slot))));
+    let settled = or_into(ir, dirty, same);
+    statements.push(if_then(ir, unknown, settled));
+    outer.push(ir.add_expr(IrExpr::Block {
+        stmts: statements,
+        value: None,
+    }));
 }
 
 /// `$dirty = $dirty or bits`
@@ -1707,6 +1893,7 @@ fn restart_group(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
         &facts.parameters,
         u32::from(facts.receiver),
         slots,
+        free_value_slot(ir, facts.function, slots),
         &mut statements,
     );
 
@@ -1789,7 +1976,24 @@ fn traced_result(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
         unreachable!("a result function ends in a return");
     };
     let mut statements = Vec::new();
-    if let Some(information) = &facts.source_information {
+    if facts.replace_group {
+        let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+        let key = ir.add_expr(IrExpr::Const(IrConst::Int(facts.key)));
+        let start = runtime::call(ir, &runtime.start_replace_group, Some(composer), vec![key]);
+        mark_line(ir, start, facts.opening_line);
+        ir.set_source_line(start, facts.opening_line);
+        statements.push(start);
+        if let Some(information) = &facts.source_information {
+            let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+            let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
+            statements.push(runtime::call(
+                ir,
+                &runtime.source_information,
+                None,
+                vec![composer, text],
+            ));
+        }
+    } else if let Some(information) = &facts.source_information {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
         let key = ir.add_expr(IrExpr::Const(IrConst::Int(facts.key)));
         let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
@@ -1841,7 +2045,13 @@ fn traced_result(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
         let event = runtime::call(ir, &runtime.trace_event_end, None, Vec::new());
         statements.push(if_trace_in_progress(ir, runtime, event));
     }
-    if facts.source_information.is_some() {
+    if facts.replace_group {
+        let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+        let end = runtime::call(ir, &runtime.end_replace_group, Some(composer), Vec::new());
+        mark_line(ir, end, facts.opening_line);
+        ir.set_source_line(end, facts.opening_line);
+        statements.push(end);
+    } else if facts.source_information.is_some() {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
         ir.mark_positionless(composer);
         let end = runtime::call(
@@ -2048,7 +2258,10 @@ fn recompose_lambda(
         inline_body: None,
     });
     ir.note_synthesized_lambda(lambda);
-    let (sequence, source_order) = facts.lifting.clone();
+    let (sequence, source_order) = facts
+        .lifting
+        .clone()
+        .expect("a restartable function is numbered in a lifting sequence");
     ir.place_generated_lambda(
         sequence,
         source_order,
@@ -2072,6 +2285,17 @@ fn annotate_key(ir: &mut IrFile, facts: &RestartableFunction) {
     if facts.key_meta {
         annotations.push(runtime::function_key_meta(facts.key, facts.offsets));
     }
+}
+
+/// The first value slot the group's own temporaries may take: past the body's locals and the
+/// function's generated values.
+fn free_value_slot(ir: &IrFile, function: FunId, slots: Slots) -> u32 {
+    let generated = slots
+        .dirty
+        .map_or(slots.changed + slots.changed_ints, |dirty| {
+            dirty + slots.changed_ints
+        });
+    next_value_slot(ir, function).max(generated)
 }
 
 /// The first value slot past every one the function's body uses.

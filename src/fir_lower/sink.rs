@@ -39,6 +39,7 @@ pub enum FirFileLoweringFailure {
     MissingProperty(DeclarationId),
     MissingSourceOrder(DeclarationId),
     MissingPackageFunctionSignatureSpan(DeclarationId),
+    MissingPackageFunctionParameterSpans(DeclarationId),
     MissingContinuationOrdinal(DeclarationId),
     MissingClassSourceQualifiedName(DeclarationId),
     MissingSourcePackage(crate::fir::SourceFileId),
@@ -1436,6 +1437,9 @@ impl<'a> CommonIrBodySink<'a> {
             self.ir.facts_mut(function).source_name = Some(source_name);
             self.ir.facts_mut(function).signature_span =
                 class.and(index.callable_signature_span(declaration));
+            self.ir.facts_mut(function).parameter_spans = class
+                .and(index.callable_parameter_spans(declaration))
+                .map(Box::from);
             self.ir.facts_mut(function).source_order = Some(
                 index
                     .source_order(declaration)

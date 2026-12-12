@@ -12,11 +12,20 @@ use crate::diag::Span;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct CallableSourceOrigins {
     signatures: HashMap<DeclarationId, Span>,
+    /// Each value parameter's whole source range, in declaration order.
+    parameters: HashMap<DeclarationId, Box<[Span]>>,
 }
 
 impl CallableSourceOrigins {
     pub(super) fn storage_payload_bytes(&self) -> usize {
         self.signatures.len() * (std::mem::size_of::<DeclarationId>() + std::mem::size_of::<Span>())
+            + self
+                .parameters
+                .values()
+                .map(|spans| {
+                    std::mem::size_of::<DeclarationId>() + std::mem::size_of_val::<[Span]>(spans)
+                })
+                .sum::<usize>()
     }
 }
 
@@ -38,6 +47,26 @@ impl ResolvedModuleIndex {
             replaced.is_none(),
             "a callable signature origin may be published only once"
         );
+    }
+
+    /// A callable's parameters' source ranges, each the whole parameter as written.
+    pub(crate) fn publish_callable_parameter_spans(
+        &mut self,
+        declaration: DeclarationId,
+        spans: Box<[Span]>,
+    ) {
+        let replaced = self.callable_origins.parameters.insert(declaration, spans);
+        assert!(
+            replaced.is_none(),
+            "a callable's parameter origins may be published only once"
+        );
+    }
+
+    pub(crate) fn callable_parameter_spans(&self, declaration: DeclarationId) -> Option<&[Span]> {
+        self.callable_origins
+            .parameters
+            .get(&declaration)
+            .map(|spans| &**spans)
     }
 
     pub(crate) fn callable_signature_span(&self, declaration: DeclarationId) -> Option<Span> {

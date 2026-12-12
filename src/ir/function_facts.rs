@@ -56,6 +56,8 @@ pub struct FunctionFacts {
     /// The span of a member function's signature, starting at its `fun` keyword, which a plugin
     /// locates the declaration by. A package function's is on its [`IrPackageFunction`](super::IrPackageFunction).
     pub signature_span: Option<crate::diag::Span>,
+    /// Each value parameter's whole source range of a member function, in declaration order.
+    pub parameter_spans: Option<Box<[crate::diag::Span]>>,
     /// The position this `suspend` function's continuation class takes in the generated-class
     /// sequence its enclosing scope numbers, 1-based in declaration order.
     ///
@@ -96,6 +98,7 @@ impl FunctionFacts {
             return_value_status,
             source_order,
             signature_span,
+            parameter_spans,
             continuation_ordinal,
             contract,
             type_variable_parameters
