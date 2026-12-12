@@ -2,7 +2,7 @@
 //! IR plugins to run over, and reads back from the module they leave. Offsets are UTF-16 code-unit offsets into the file's text, as kotlinc's
 //! are; every element carries the offsets kotlinc gives the same source.
 
-use super::identity::{CallableIdentity, TypeIdentity};
+use super::identity::{CallableIdentity, ClassName, TypeIdentity};
 
 /// Every source file of the module, in the order kotlinc reads them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub struct FileIr {
     /// offsets are measured in it.
     pub text: String,
     pub functions: Vec<FunctionIr>,
+    pub classes: Vec<ClassIr>,
 }
 
 /// UTF-16 offsets into the file's text, start inclusive and end exclusive, as kotlinc's IR keeps
@@ -51,6 +52,33 @@ pub enum Visibility {
     Public,
     Internal,
     Private,
+    Protected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassKind {
+    Class,
+    Interface,
+    Object,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modality {
+    Final,
+    Open,
+    Abstract,
+}
+
+/// A top-level class, object, or interface declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassIr {
+    pub span: Span,
+    pub name: String,
+    pub kind: ClassKind,
+    pub visibility: Visibility,
+    pub modality: Modality,
+    pub super_types: Vec<TypeIdentity>,
+    pub functions: Vec<FunctionIr>,
 }
 
 /// A top-level function with a body.
@@ -110,6 +138,8 @@ pub struct ExpressionIr {
 pub enum ExpressionKind {
     Constant(Constant),
     GetValue(ValueId),
+    /// Implicit value read (`IrGetValue` with `IrStatementOrigin.IMPLICIT_ARGUMENT`), e.g. an implicit `<this>` dispatch receiver.
+    GetImplicitArgument(ValueId),
     /// A plain assignment, `value = to`.
     SetValue {
         value: ValueId,
@@ -124,6 +154,8 @@ pub enum ExpressionKind {
     When(Box<WhenIr>),
     Throw(Box<ExpressionIr>),
     Try(Box<TryIr>),
+    /// singleton instance read (`IrGetObjectValue`), e.g. `Foo` for `object Foo`.
+    GetObject(ClassName),
 }
 
 /// A lexical block of statements whose final expression (when not `Unit`) produces the block value.
@@ -233,6 +265,13 @@ pub struct CallIr {
 pub enum Callee {
     /// The module's own function: the `function`th of the `file`th file.
     Module { file: u32, function: u32 },
+    /// A member function of the module's own class: the `function`th method of the `class`th
+    /// top-level class of the `file`th file.
+    ModuleMember {
+        file: u32,
+        class: u32,
+        function: u32,
+    },
     /// A function on the session's classpath.
     External(Box<CallableIdentity>),
 }

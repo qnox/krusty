@@ -5,19 +5,22 @@
 
 use crate::ast::{Expr, File, Stmt};
 use crate::diag::Span;
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 
 pub(super) struct CallSpans {
     /// The IR span of each call by the span of its syntax, `None` where two calls share that span.
     spans: HashMap<Span, Option<Span>>,
     /// The `catch` keyword span for each `catch` clause indexed by its parameter span.
     catch_keywords: HashMap<Span, Option<Span>>,
+    /// Source spans of explicit `this` references (`Expr::Name("this")`).
+    explicit_this: HashSet<Span>,
 }
 
 impl CallSpans {
     pub(super) fn new(file: &File) -> Self {
         let mut spans = HashMap::default();
         let mut catch_keywords = HashMap::default();
+        let mut explicit_this = HashSet::default();
         for (id, expr) in file.expr_arena.iter().enumerate() {
             let expr_id = crate::ast::ExprId(id as u32);
             if let Expr::Try { catches, .. } = expr {
@@ -35,6 +38,9 @@ impl CallSpans {
             let Some(span) = file.expr_span(expr_id) else {
                 continue;
             };
+            if matches!(expr, Expr::Name(name) if name == "this") {
+                explicit_this.insert(span);
+            }
             let ir = match expr {
                 Expr::Call { callee, .. } => match file.expr(*callee) {
                     Expr::Member { name, .. } => {
@@ -82,6 +88,7 @@ impl CallSpans {
         Self {
             spans,
             catch_keywords,
+            explicit_this,
         }
     }
 
@@ -93,5 +100,10 @@ impl CallSpans {
     /// The `catch` keyword span for a `catch` clause with `param_span`, if unambiguous.
     pub(super) fn catch_keyword(&self, param_span: Span) -> Option<Span> {
         self.catch_keywords.get(&param_span).copied().flatten()
+    }
+
+    /// Whether `span` wrote an explicit `this` expression in source.
+    pub(super) fn is_explicit_this(&self, span: Span) -> bool {
+        self.explicit_this.contains(&span)
     }
 }

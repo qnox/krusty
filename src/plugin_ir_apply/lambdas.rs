@@ -264,8 +264,8 @@ fn collect_in_expr(
     captures: &mut Vec<u32>,
 ) -> Result<(), String> {
     match &expression.kind {
-        ExpressionKind::Constant(_) => Ok(()),
-        ExpressionKind::GetValue(slot) => {
+        ExpressionKind::Constant(_) | ExpressionKind::GetObject(_) => Ok(()),
+        ExpressionKind::GetValue(slot) | ExpressionKind::GetImplicitArgument(slot) => {
             if (slot.0 as usize) < outer_len && !captures.contains(&slot.0) {
                 captures.push(slot.0);
             }

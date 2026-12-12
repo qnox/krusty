@@ -102,7 +102,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
 
         let (_, suspended) = by_name["suspended"];
         assert_eq!(
-            decoder.module_call(&empty_call(Vec::new()), Ty::Int, suspended),
+            decoder.module_call(&empty_call(Vec::new()), Ty::Int, suspended, None),
             Err(
                 "plugin IR called suspend module function `suspended` from a non-suspend function"
                     .into()
@@ -111,7 +111,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
 
         let (_, inlined) = by_name["inlined"];
         assert_eq!(
-            decoder.module_call(&empty_call(Vec::new()), Ty::Int, inlined),
+            decoder.module_call(&empty_call(Vec::new()), Ty::Int, inlined, None),
             Err("plugin IR called inline module function `inlined`".into())
         );
 
@@ -121,16 +121,173 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
             kind: ExpressionKind::Constant(Constant::Int(1)),
         });
         assert_eq!(
-            decoder.module_call(&empty_call(vec![int_arg]), Ty::Int, variadic),
+            decoder.module_call(&empty_call(vec![int_arg]), Ty::Int, variadic, None),
             Err("plugin IR called vararg module function `variadic`".into())
         );
 
         let (_, member) = by_name["member"];
         assert_eq!(
-            decoder.module_call(&empty_call(Vec::new()), Ty::Int, member),
-            Err("plugin IR called member module function `member`".into())
+            decoder.module_call(&empty_call(Vec::new()), Ty::Int, member, None),
+            Err("plugin IR called member module function `member` as top-level".into())
+        );
+
+        let singleton = classifier_type_name(&ClassName {
+            package: "demo".into(),
+            classes: vec!["Singleton".into()],
+        })
+        .unwrap();
+        let other_class = classifier_type_name(&ClassName {
+            package: "demo".into(),
+            classes: vec!["Other".into()],
+        })
+        .unwrap();
+        assert_eq!(
+            decoder.module_call(&empty_call(vec![None]), Ty::Int, member, Some(singleton),),
+            Err("plugin IR omitted dispatch receiver on module method `member`".into())
+        );
+        let wrong_recv = Some(ExpressionIr {
+            span: IrSpan::UNDEFINED,
+            kind: ExpressionKind::Constant(Constant::Int(1)),
+        });
+        assert_eq!(
+            decoder.module_call(
+                &empty_call(vec![wrong_recv]),
+                Ty::Int,
+                member,
+                Some(singleton),
+            ),
+            Err("plugin IR passed receiver to module method `member`: `Int` is not assignable to `Singleton`".into())
+        );
+        assert_eq!(
+            decoder.module_call(
+                &empty_call(vec![Some(ExpressionIr {
+                    span: IrSpan::UNDEFINED,
+                    kind: ExpressionKind::GetObject(ClassName {
+                        package: "demo".into(),
+                        classes: vec!["Other".into()],
+                    }),
+                })]),
+                Ty::Int,
+                member,
+                Some(other_class),
+            ),
+            Err(
+                "plugin IR called module method `member` whose owner does not match its class"
+                    .into()
+            )
+        );
+        assert_eq!(
+            decoder.expression(&ExpressionIr {
+                span: IrSpan::UNDEFINED,
+                kind: ExpressionKind::GetObject(ClassName {
+                    package: "demo".into(),
+                    classes: vec!["Other".into()],
+                }),
+            }),
+            Err("plugin IR read `Other` as an object, but it is Class".into())
+        );
+        decoder.values.insert(
+            0,
+            Some(ScopedLocal {
+                ir_slot: 0,
+                ty: Ty::obj_name(other_class),
+                mutable: false,
+                is_parameter: true,
+                name: "<this>".into(),
+            }),
+        );
+        assert_eq!(
+            decoder.expression(&ExpressionIr {
+                span: IrSpan::UNDEFINED,
+                kind: ExpressionKind::SetValue {
+                    value: ValueId(0),
+                    to: Box::new(ExpressionIr {
+                        span: IrSpan::UNDEFINED,
+                        kind: ExpressionKind::Constant(Constant::Int(1)),
+                    }),
+                },
+            }),
+            Err("plugin IR assigned immutable local slot 0".into())
         );
     }
+}
+
+#[test]
+fn verify_class_header_refuses_mutated_header_or_method_count() {
+    use krusty_plugin_api::ir::{ClassIr, ClassKind, Modality, Visibility};
+
+    let any = TypeIdentity {
+        classifier: Classifier::Class {
+            class: ClassName {
+                package: "kotlin".into(),
+                classes: vec!["Any".into()],
+            },
+            arguments: Vec::new(),
+        },
+        nullable: false,
+        annotations: Vec::new(),
+    };
+    let base = ClassIr {
+        span: IrSpan::UNDEFINED,
+        name: "Holder".into(),
+        kind: ClassKind::Class,
+        visibility: Visibility::Public,
+        modality: Modality::Final,
+        super_types: vec![any],
+        functions: Vec::new(),
+    };
+    let source = SourceFileId::from_raw(0);
+    assert!(verify_class_header(source, &base, &base).is_ok());
+
+    let mut renamed = base.clone();
+    renamed.name = "Changed".into();
+    assert_eq!(
+        verify_class_header(source, &base, &renamed),
+        Err((
+            source,
+            "compiler plugin changed declaration of class `Holder`".into()
+        ))
+    );
+
+    let mut rekinded = base.clone();
+    rekinded.kind = ClassKind::Object;
+    assert_eq!(
+        verify_class_header(source, &base, &rekinded),
+        Err((
+            source,
+            "compiler plugin changed declaration of class `Holder`".into()
+        ))
+    );
+
+    let mut extra_method = base.clone();
+    extra_method.functions.push(FunctionIr {
+        span: IrSpan::UNDEFINED,
+        name: "f".into(),
+        visibility: Visibility::Public,
+        parameters: Vec::new(),
+        return_type: TypeIdentity {
+            classifier: Classifier::Class {
+                class: ClassName {
+                    package: "kotlin".into(),
+                    classes: vec!["Unit".into()],
+                },
+                arguments: Vec::new(),
+            },
+            nullable: false,
+            annotations: Vec::new(),
+        },
+        body: BodyIr {
+            span: IrSpan::UNDEFINED,
+            statements: Vec::new(),
+        },
+    });
+    assert_eq!(
+        verify_class_header(source, &base, &extra_method),
+        Err((
+            source,
+            "compiler plugin returned 1 methods in `Holder` for 0 encoded methods".into()
+        ))
+    );
 }
 
 #[test]
@@ -142,6 +299,7 @@ suspend fun suspended(): Int = 1
 inline fun inlined(): Int = 2
 fun variadic(vararg xs: Int): Int = 3
 object Singleton { fun member(): Int = 4 }
+class Other { fun nope(): Int = 5 }
 ";
     let mut diags = DiagSink::new();
     let inputs = [SourceInput::kotlin(source).with_file_stem("Demo")];

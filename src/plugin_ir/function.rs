@@ -3,8 +3,9 @@
 
 use krusty_plugin_api::ir::{
     BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, CatchIr,
-    ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr, ParameterIr,
-    StatementIr, TryIr, TypeIdentity, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    ClassKind as PluginClassKind, ClassName, Classifier, Constant, ExpressionIr, ExpressionKind,
+    FunctionIr, ParameterIr, StatementIr, TryIr, TypeIdentity, ValueId, VariableIr, Visibility,
+    WhenIr, WhenOrigin,
 };
 
 use crate::ast::{AnnotationRef, File, FunBody, FunDecl, Param};
@@ -21,6 +22,7 @@ use crate::libraries::ExternalCallableKind;
 use crate::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
 use super::call_spans::CallSpans;
+use super::encoder::ModuleFunctionPosition;
 use super::types::{class_name, identity, package_name, TypeParameters};
 use super::Refusal;
 use crate::diag::kotlinc_offsets::Utf16Offsets;
@@ -32,7 +34,8 @@ pub(super) fn encode_function(
     raw_text: &str,
     offsets: &Utf16Offsets,
     calls: &CallSpans,
-    positions: &HashMap<DeclarationId, (u32, u32)>,
+    positions: &HashMap<DeclarationId, ModuleFunctionPosition>,
+    owner_class: Option<(TypeName, PluginClassKind)>,
 ) -> Result<FunctionIr, Refusal> {
     let index = observed.index;
     let name = index
@@ -59,7 +62,8 @@ pub(super) fn encode_function(
     if !syntax.annotations.is_empty() {
         return Err(refuse(syntax.span, format!("the annotations of `{name}`")));
     }
-    if let Some(modifier) = modifier(syntax) {
+    let owner_kind = owner_class.map(|(_, kind)| kind);
+    if let Some(modifier) = modifier(syntax, owner_kind) {
         return Err(refuse(
             syntax.span,
             format!("the `{modifier}` modifier of `{name}`"),
@@ -78,6 +82,7 @@ pub(super) fn encode_function(
         Some(crate::types::Visibility::Public) => Visibility::Public,
         Some(crate::types::Visibility::Internal) => Visibility::Internal,
         Some(crate::types::Visibility::Private) => Visibility::Private,
+        Some(crate::types::Visibility::Protected) if owner_class.is_some() => Visibility::Protected,
         other => {
             return Err(refuse(
                 syntax.span,
@@ -92,14 +97,19 @@ pub(super) fn encode_function(
     if body.parameters().len() != syntax.params.len() {
         return Err(refuse(syntax.span, format!("the parameters of `{name}`")));
     }
+    let has_dispatch_receiver = owner_class.is_some();
     let mut encoder = BodyEncoder {
         observed,
         raw_text,
         offsets,
         calls,
         positions,
+        has_dispatch_receiver,
         values: Vec::new(),
     };
+    if has_dispatch_receiver {
+        encoder.values.push(ValueSlot::DispatchReceiver);
+    }
     let mut parameters = Vec::new();
     for (parameter, written) in body.parameters().iter().zip(&syntax.params) {
         if let Some(what) = parameter_shape(written) {
@@ -108,7 +118,7 @@ pub(super) fn encode_function(
                 format!("{what} of the parameter `{}` of `{name}`", written.name),
             ));
         }
-        encoder.values.push(parameter.value);
+        encoder.values.push(ValueSlot::Local(parameter.value));
         parameters.push(ParameterIr {
             span: plugin_span(offsets, written.span),
             name: written.name.clone(),
@@ -142,11 +152,17 @@ pub(super) fn encode_function(
 /// The others it could write are refused before this: `operator` and `infix` need a receiver,
 /// `external` has no body, `inline` is not checked as an ordinary body, and `actual` needs a
 /// multiplatform module.
-fn modifier(function: &FunDecl) -> Option<&'static str> {
+fn modifier(function: &FunDecl, owner_class: Option<PluginClassKind>) -> Option<&'static str> {
     if function.is_suspend() {
         Some("suspend")
     } else if function.is_tailrec() {
         Some("tailrec")
+    } else if function.is_override() {
+        Some("override")
+    } else if function.is_abstract() {
+        Some("abstract")
+    } else if function.is_open() && owner_class != Some(PluginClassKind::Interface) {
+        Some("open")
     } else {
         None
     }
@@ -181,14 +197,22 @@ fn parameter_shape(parameter: &Param) -> Option<&'static str> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueSlot {
+    DispatchReceiver,
+    Local(LocalValueId),
+}
+
 struct BodyEncoder<'a, 'o> {
     observed: &'a ObservedBody<'o>,
     raw_text: &'a str,
     offsets: &'a Utf16Offsets,
     calls: &'a CallSpans,
-    positions: &'a HashMap<DeclarationId, (u32, u32)>,
-    /// Lexical stack of active value declarations: parameters, then locals in active scopes.
-    values: Vec<LocalValueId>,
+    positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
+    has_dispatch_receiver: bool,
+    /// Lexical stack of active value declarations: optional `<this>`, parameters, then locals in
+    /// active scopes.
+    values: Vec<ValueSlot>,
 }
 
 impl BodyEncoder<'_, '_> {
@@ -302,7 +326,7 @@ impl BodyEncoder<'_, '_> {
                     }
                     _ => None,
                 };
-                self.values.push(*target);
+                self.values.push(ValueSlot::Local(*target));
                 Ok(StatementIr::Variable(VariableIr {
                     span: plugin_span(self.offsets, span),
                     name: name.to_string(),
@@ -392,7 +416,7 @@ impl BodyEncoder<'_, '_> {
     fn value(&self, value: LocalValueId, span: Span) -> Result<ValueId, Refusal> {
         self.values
             .iter()
-            .rposition(|&id| id == value)
+            .rposition(|&slot| slot == ValueSlot::Local(value))
             .map(|id| ValueId(id as u32))
             .ok_or_else(|| self.refuse(span, "a value the compiler introduced"))
     }
@@ -402,6 +426,47 @@ impl BodyEncoder<'_, '_> {
         let Some(expression) = body.expr(id) else {
             return Err(self.refuse(Span::new(0, 0), "an expression missing from its body"));
         };
+        if matches!(
+            &expression.kind,
+            FirExprKind::ImplicitReceiver {
+                current: true,
+                depth: 0
+            } if self.has_dispatch_receiver
+        ) {
+            if let Some(Origin::Synthetic {
+                cause,
+                kind: SyntheticOriginKind::ImplicitReceiver,
+            }) = self.observed.source_map.origins().get(expression.origin)
+            {
+                let cause_span = self.span(cause)?;
+                return if self.calls.is_explicit_this(cause_span) {
+                    Ok(ExpressionIr {
+                        span: plugin_span(self.offsets, cause_span),
+                        kind: ExpressionKind::GetValue(ValueId(0)),
+                    })
+                } else {
+                    let ir_span = self.calls.get(cause_span).unwrap_or(cause_span);
+                    Ok(ExpressionIr {
+                        span: plugin_span(self.offsets, ir_span),
+                        kind: ExpressionKind::GetImplicitArgument(ValueId(0)),
+                    })
+                };
+            }
+        }
+        if let FirExprKind::SingletonValue { classifier } = &expression.kind {
+            if matches!(
+                self.observed.source_map.origins().get(expression.origin),
+                Some(Origin::Synthetic {
+                    kind: SyntheticOriginKind::ImplicitReceiver,
+                    ..
+                })
+            ) {
+                return Ok(ExpressionIr {
+                    span: krusty_plugin_api::ir::Span::UNDEFINED,
+                    kind: ExpressionKind::GetObject(class_name(*classifier)),
+                });
+            }
+        }
         let span = self.span(expression.origin)?;
         let kind = match &expression.kind {
             FirExprKind::Constant(constant) => {
@@ -409,6 +474,13 @@ impl BodyEncoder<'_, '_> {
                     return Err(self.refuse(span, "a read of a constant"));
                 }
                 ExpressionKind::Constant(self.constant(constant, expression.ty.get(), span)?)
+            }
+            FirExprKind::ImplicitReceiver {
+                current: true,
+                depth: 0,
+            } if self.has_dispatch_receiver => ExpressionKind::GetValue(ValueId(0)),
+            FirExprKind::SingletonValue { classifier } => {
+                ExpressionKind::GetObject(class_name(*classifier))
             }
             FirExprKind::ValueRead(value) => ExpressionKind::GetValue(self.value(*value, span)?),
             FirExprKind::ValueWrite {
@@ -607,7 +679,7 @@ impl BodyEncoder<'_, '_> {
                         .unwrap_or("_")
                         .to_string();
                     let saved = self.values.len();
-                    self.values.push(catch.parameter);
+                    self.values.push(ValueSlot::Local(catch.parameter));
                     let result = self.expression(catch.body);
                     self.values.truncate(saved);
                     let result = result?;
@@ -1299,20 +1371,37 @@ impl BodyEncoder<'_, '_> {
         let header = index
             .callable(callable)
             .ok_or_else(|| self.refuse(span, "a call to an unknown module function"))?;
-        let &(file, function) = self.positions.get(&header.declaration).ok_or_else(|| {
+        let &position = self.positions.get(&header.declaration).ok_or_else(|| {
             self.refuse(
                 span,
-                "a call to a module declaration that is not a top-level function",
+                "a call to a module declaration that is not a top-level or member function",
             )
         })?;
         let values = index
             .signature(header.declaration)
             .map(|signature| signature.parameters.len())
             .ok_or_else(|| self.refuse(span, "a call to a module function without a signature"))?;
+        let (callee, dispatch) = match position {
+            ModuleFunctionPosition::TopLevel { file, function } => {
+                (Callee::Module { file, function }, false)
+            }
+            ModuleFunctionPosition::Member {
+                file,
+                class,
+                function,
+            } => (
+                Callee::ModuleMember {
+                    file,
+                    class,
+                    function,
+                },
+                true,
+            ),
+        };
         Ok((
-            Callee::Module { file, function },
+            callee,
             Layout {
-                dispatch: false,
+                dispatch,
                 extension: false,
                 values,
                 type_parameters: 0,
@@ -1571,7 +1660,7 @@ fn expression_kind(kind: &FirExprKind) -> String {
 }
 
 /// `span` of the file as kotlinc's offsets into the text it reads.
-fn plugin_span(offsets: &Utf16Offsets, span: Span) -> krusty_plugin_api::ir::Span {
+pub(super) fn plugin_span(offsets: &Utf16Offsets, span: Span) -> krusty_plugin_api::ir::Span {
     krusty_plugin_api::ir::Span {
         start: kotlinc_offset(offsets.unit(span.lo)),
         end: kotlinc_offset(offsets.unit(span.hi)),
@@ -1661,6 +1750,7 @@ mod tests {
                 &offsets,
                 &calls,
                 &positions,
+                None,
             ) {
                 Ok(function) => self.functions.push((name, function)),
                 Err(refusal) => {

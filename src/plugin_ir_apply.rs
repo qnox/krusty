@@ -5,8 +5,8 @@ mod external_calls;
 mod lambdas;
 
 use krusty_plugin_api::ir::{
-    BlockIr, BodyIr, CallIr, Callee, Constant, ExpressionIr, ExpressionKind, FunctionIr, ModuleIr,
-    StatementIr, TryIr, ValueId, VariableIr, WhenIr, WhenOrigin,
+    BlockIr, BodyIr, CallIr, Callee, ClassIr, ClassName, Constant, ExpressionIr, ExpressionKind,
+    FunctionIr, ModuleIr, StatementIr, TryIr, ValueId, VariableIr, WhenIr, WhenOrigin,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 
@@ -14,7 +14,8 @@ use crate::assignable::{applied_supertype, can_be_null, is_assignable, TyCtx};
 use crate::backend::{Artifact, Backend, CheckedBackendCallables};
 use crate::compiler::{
     emit_analyzed_with_observer, inline_body_was_expanded, ArtifactOrigin, CheckedBodyObserver,
-    CheckedModuleTransform, ModuleFile, ModuleTransformContext, ObservedBody, ObservedModule,
+    CheckedModuleTransform, ModuleFile, ModuleTransformContext, ObservedBody,
+    ObservedDeclarationUnit, ObservedModule,
 };
 use crate::diag::{DiagSink, DiagnosticKind, Span};
 use crate::fir::{
@@ -22,18 +23,18 @@ use crate::fir::{
     StreamedModuleSymbols,
 };
 use crate::fir_lower::{
-    lower_plugin_module_call, DependencyInlineTemplates, DependencyTemplateCache, DispatchOperand,
-    ModuleCallRequest,
+    lower_plugin_module_call, publish_module_classifier, DependencyInlineTemplates,
+    DependencyTemplateCache, DispatchOperand, ModuleCallRequest,
 };
 use crate::frontend::StreamingSourceSetAnalysis;
 use crate::ir::{
     ExprId, FunId, IrCatch, IrCheckedArgument, IrConcatForm, IrConst, IrExpr, IrWhenOrigin,
 };
 use crate::kt_string::KtString;
-use crate::libraries::SemanticPlatform;
-use crate::plugin_ir::{ty_from_identity, EncodedModule, ModuleIrEncoder};
+use crate::libraries::{SemanticPlatform, TypeKind};
+use crate::plugin_ir::{classifier_type_name, ty_from_identity, EncodedModule, ModuleIrEncoder};
 use crate::symbol_resolver::SourceOracle;
-use crate::symbol_source::CompositeSource;
+use crate::symbol_source::{CompositeSource, SymbolSource};
 use crate::types::{Ty, TypeName};
 
 /// Compiles `analysis` with `plugin` inspecting and rewriting the module's checked IR before any
@@ -78,6 +79,10 @@ struct PluginIrObserver<'p>(ModuleIrEncoder<'p>);
 impl CheckedBodyObserver for PluginIrObserver<'_> {
     fn begin_module(&mut self, module: ObservedModule<'_>) {
         self.0.begin_module(module);
+    }
+
+    fn observe_declaration_unit(&mut self, unit: ObservedDeclarationUnit<'_>) {
+        self.0.observe_declaration_unit(unit);
     }
 
     fn observe(&mut self, observed: ObservedBody<'_>) {
@@ -209,6 +214,20 @@ fn apply_checked(
                 ),
             ));
         }
+        if output_file.classes.len() != input_file.classes.len() {
+            return Err((
+                source,
+                format!(
+                    "compiler plugin returned {} classes in `{}` for {} encoded classes",
+                    output_file.classes.len(),
+                    input_file.path,
+                    input_file.classes.len()
+                ),
+            ));
+        }
+        for (input_class, output_class) in input_file.classes.iter().zip(&output_file.classes) {
+            verify_class_header(source, input_class, output_class)?;
+        }
     }
 
     for file_idx in 0..encoded.files.len() {
@@ -218,50 +237,40 @@ fn apply_checked(
         for func_idx in 0..func_count {
             let input_func = &encoded.ir.files[file_idx].functions[func_idx];
             let output_func = &transformed.files[file_idx].functions[func_idx];
-            if output_func == input_func {
-                continue;
-            }
-            verify_signature(source, input_func, output_func)?;
             let callable = encoded.files[file_idx].functions[func_idx];
-            let fun_id = files[file_idx]
-                .ir
-                .checked_callable_functions
-                .get(&callable)
-                .copied()
-                .ok_or_else(|| {
-                    (
-                        source,
-                        format!(
-                            "missing checked IR function realization for `{}`",
-                            input_func.name
-                        ),
-                    )
-                })?;
-            if inline_body_was_expanded(files, file_idx, fun_id) {
-                return Err((
-                    source,
-                    format!(
-                        "compiler plugin rewrote inline function `{}`, whose body a caller already expanded",
-                        input_func.name
-                    ),
-                ));
+            if apply_function_rewrite(
+                files,
+                file_idx,
+                source,
+                callable,
+                None,
+                context,
+                (input_func, output_func),
+            )? {
+                rewritten = true;
             }
-            let declaration = context
-                .index
-                .callable(callable)
-                .map(|header| header.declaration)
-                .ok_or_else(|| {
-                    (
-                        source,
-                        format!(
-                            "missing checked declaration header for `{}`",
-                            input_func.name
-                        ),
-                    )
-                })?;
-            decode_function_body(files, file_idx, fun_id, declaration, context, output_func)
-                .map_err(|message| (source, message))?;
-            rewritten = true;
+        }
+        let class_count = encoded.ir.files[file_idx].classes.len();
+        for class_idx in 0..class_count {
+            let encoded_class = &encoded.files[file_idx].classes[class_idx];
+            let input_class = &encoded.ir.files[file_idx].classes[class_idx];
+            let output_class = &transformed.files[file_idx].classes[class_idx];
+            let owner_ty = Ty::obj_name(encoded_class.classifier);
+            for (func_idx, callable) in encoded_class.functions.iter().copied().enumerate() {
+                let input_func = &input_class.functions[func_idx];
+                let output_func = &output_class.functions[func_idx];
+                if apply_function_rewrite(
+                    files,
+                    file_idx,
+                    source,
+                    callable,
+                    Some(owner_ty),
+                    context,
+                    (input_func, output_func),
+                )? {
+                    rewritten = true;
+                }
+            }
         }
         if rewritten {
             let ir = &mut *files[file_idx].ir;
@@ -293,6 +302,101 @@ struct ApplyContext<'a> {
     encoded: &'a EncodedModule,
 }
 
+fn apply_function_rewrite(
+    files: &mut [ModuleFile<'_>],
+    file_idx: usize,
+    source: SourceFileId,
+    callable: CallableId,
+    dispatch_receiver: Option<Ty>,
+    context: &ApplyContext<'_>,
+    (input_func, output_func): (&FunctionIr, &FunctionIr),
+) -> Result<bool, (SourceFileId, String)> {
+    if output_func == input_func {
+        return Ok(false);
+    }
+    verify_signature(source, input_func, output_func)?;
+    let fun_id = files[file_idx]
+        .ir
+        .checked_callable_functions
+        .get(&callable)
+        .copied()
+        .ok_or_else(|| {
+            (
+                source,
+                format!(
+                    "missing checked IR function realization for `{}`",
+                    input_func.name
+                ),
+            )
+        })?;
+    if inline_body_was_expanded(files, file_idx, fun_id) {
+        return Err((
+            source,
+            format!(
+                "compiler plugin rewrote inline function `{}`, whose body a caller already expanded",
+                input_func.name
+            ),
+        ));
+    }
+    let declaration = context
+        .index
+        .callable(callable)
+        .map(|header| header.declaration)
+        .ok_or_else(|| {
+            (
+                source,
+                format!(
+                    "missing checked declaration header for `{}`",
+                    input_func.name
+                ),
+            )
+        })?;
+    decode_function_body(
+        files,
+        file_idx,
+        fun_id,
+        declaration,
+        dispatch_receiver,
+        context,
+        output_func,
+    )
+    .map_err(|message| (source, message))?;
+    Ok(true)
+}
+
+fn verify_class_header(
+    source: SourceFileId,
+    input: &ClassIr,
+    output: &ClassIr,
+) -> Result<(), (SourceFileId, String)> {
+    if output.name != input.name
+        || output.kind != input.kind
+        || output.visibility != input.visibility
+        || output.modality != input.modality
+        || output.super_types != input.super_types
+    {
+        return Err((
+            source,
+            format!(
+                "compiler plugin changed declaration of class `{}`",
+                input.name
+            ),
+        ));
+    }
+    if output.functions.len() != input.functions.len() {
+        return Err((
+            source,
+            format!(
+                "compiler plugin returned {} methods in `{}` for {} encoded methods",
+                output.functions.len(),
+                input.name,
+                input.functions.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn verify_signature(
     source: SourceFileId,
     input: &FunctionIr,
@@ -319,24 +423,32 @@ fn decode_function_body(
     file_idx: usize,
     fun_id: FunId,
     owner: DeclarationId,
+    dispatch_receiver: Option<Ty>,
     context: &ApplyContext<'_>,
     function: &FunctionIr,
 ) -> Result<(), String> {
-    let values = function
-        .parameters
-        .iter()
-        .enumerate()
-        .map(|(idx, parameter)| {
-            Ok(Some(ScopedLocal {
-                ir_slot: u32::try_from(idx)
-                    .map_err(|_| "too many parameters in plugin function".to_string())?,
-                ty: ty_from_identity(&parameter.ty, context.platform)?,
-                mutable: false,
-                is_parameter: true,
-                name: parameter.name.clone(),
-            }))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut values =
+        Vec::with_capacity(usize::from(dispatch_receiver.is_some()) + function.parameters.len());
+    if let Some(receiver_ty) = dispatch_receiver {
+        values.push(Some(ScopedLocal {
+            ir_slot: 0,
+            ty: receiver_ty,
+            mutable: false,
+            is_parameter: true,
+            name: "<this>".into(),
+        }));
+    }
+    let receiver_offset = values.len();
+    for (idx, parameter) in function.parameters.iter().enumerate() {
+        values.push(Some(ScopedLocal {
+            ir_slot: u32::try_from(receiver_offset + idx)
+                .map_err(|_| "too many parameters in plugin function".to_string())?,
+            ty: ty_from_identity(&parameter.ty, context.platform)?,
+            mutable: false,
+            is_parameter: true,
+            name: parameter.name.clone(),
+        }));
+    }
     let next_ir_slot = u32::try_from(values.len())
         .map_err(|_| "too many parameters in plugin function".to_string())?;
     let return_type = ty_from_identity(&function.return_type, context.platform)?;
@@ -492,7 +604,8 @@ impl BodyDecoder<'_, '_> {
     pub(super) fn expression(&mut self, expression: &ExpressionIr) -> Result<(ExprId, Ty), String> {
         match &expression.kind {
             ExpressionKind::Constant(constant) => self.constant(constant),
-            ExpressionKind::GetValue(ValueId(slot)) => {
+            ExpressionKind::GetValue(ValueId(slot))
+            | ExpressionKind::GetImplicitArgument(ValueId(slot)) => {
                 let Some(local) = self
                     .values
                     .get(*slot as usize)
@@ -579,7 +692,39 @@ impl BodyDecoder<'_, '_> {
                 Ok((expr, Ty::Nothing))
             }
             ExpressionKind::Try(try_ir) => self.try_expr(try_ir),
+            ExpressionKind::GetObject(class_name) => self.get_object(class_name),
         }
+    }
+
+    fn get_object(&mut self, class_name: &ClassName) -> Result<(ExprId, Ty), String> {
+        let classifier = classifier_type_name(class_name)?;
+        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
+        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
+        let Some(record) = composite.classifier(classifier) else {
+            return Err(format!(
+                "plugin IR referenced unknown object `{}`",
+                class_name.classes.join(".")
+            ));
+        };
+        if record.kind != TypeKind::Object {
+            return Err(format!(
+                "plugin IR read `{}` as an object, but it is {:?}",
+                class_name.classes.join("."),
+                record.kind
+            ));
+        }
+        if self.index.classifier_declaration(classifier).is_some() {
+            publish_module_classifier(self.index, self.ir, classifier).map_err(|failure| {
+                format!(
+                    "plugin IR cannot publish module object `{}`: {failure:?}",
+                    class_name.classes.join(".")
+                )
+            })?;
+        }
+        let ty = Ty::obj_name(classifier);
+        let expr = self.ir.add_expr(IrExpr::SingletonValue { classifier });
+        self.ir.set_logical_type(expr, ty);
+        Ok((expr, ty))
     }
 
     fn block_expr(&mut self, block: &BlockIr) -> Result<(ExprId, Ty), String> {
@@ -770,7 +915,39 @@ impl BodyDecoder<'_, '_> {
                     .ok_or_else(|| {
                         format!("plugin IR called unknown module function ({file}, {function})")
                     })?;
-                self.module_call(call, call_ty, target_callable)
+                self.module_call(call, call_ty, target_callable, None)
+            }
+            Callee::ModuleMember {
+                file,
+                class,
+                function,
+            } => {
+                if !call.type_arguments.is_empty() {
+                    return Err("plugin IR passed type arguments to a module method".into());
+                }
+                let encoded_class = self
+                    .encoded
+                    .files
+                    .get(*file as usize)
+                    .and_then(|f| f.classes.get(*class as usize))
+                    .ok_or_else(|| {
+                        format!("plugin IR called method on unknown module class ({file}, {class})")
+                    })?;
+                let target_callable =
+                    *encoded_class
+                        .functions
+                        .get(*function as usize)
+                        .ok_or_else(|| {
+                            format!(
+                            "plugin IR called unknown module method ({file}, {class}, {function})"
+                        )
+                        })?;
+                self.module_call(
+                    call,
+                    call_ty,
+                    target_callable,
+                    Some(encoded_class.classifier),
+                )
             }
             Callee::External(identity) => self.external_call(call, call_ty, identity),
         }
@@ -781,6 +958,7 @@ impl BodyDecoder<'_, '_> {
         call: &CallIr,
         call_ty: Ty,
         target_callable: CallableId,
+        expected_owner: Option<TypeName>,
     ) -> Result<(ExprId, Ty), String> {
         let callable = self.index.callable(target_callable).ok_or_else(|| {
             format!("plugin IR called unknown module callable {target_callable:?}")
@@ -817,22 +995,67 @@ impl BodyDecoder<'_, '_> {
                 record.name
             ));
         }
-        if record.owner.is_some() || self.index.callable_receiver(callable).is_some() {
+        if self.index.callable_receiver(callable).is_some() {
             return Err(format!(
-                "plugin IR called member module function `{}`",
+                "plugin IR called extension module function `{}`",
                 record.name
             ));
         }
         let expected_params = record.parameters.len();
-        if call.arguments.len() != expected_params {
+        let expected_args = expected_params + usize::from(expected_owner.is_some());
+        if call.arguments.len() != expected_args {
             return Err(format!(
-                "plugin IR passed {} arguments to module function `{}` expecting {expected_params}",
+                "plugin IR passed {} arguments to module function `{}` expecting {expected_args}",
                 call.arguments.len(),
                 record.name
             ));
         }
+        let mut arg_iter = call.arguments.iter();
+        let dispatch = if let Some(owner_tn) = expected_owner {
+            if record.owner != Some(owner_tn) {
+                return Err(format!(
+                    "plugin IR called module method `{}` whose owner does not match its class",
+                    record.name
+                ));
+            }
+            let Some(Some(receiver)) = arg_iter.next() else {
+                return Err(format!(
+                    "plugin IR omitted dispatch receiver on module method `{}`",
+                    record.name
+                ));
+            };
+            let (recv_id, recv_ty) = self.expression(receiver)?;
+            self.require_assignable(
+                recv_ty,
+                Ty::obj_name(owner_tn),
+                &format!("passed receiver to module method `{}`", record.name),
+            )?;
+            if self.index.classifier_declaration(owner_tn).is_some() {
+                publish_module_classifier(self.index, self.ir, owner_tn).map_err(|failure| {
+                    format!(
+                        "plugin IR cannot publish module class for method `{}`: {failure:?}",
+                        record.name
+                    )
+                })?;
+            }
+            DispatchOperand {
+                receiver: Some(recv_id),
+                class: Some(owner_tn),
+            }
+        } else {
+            if record.owner.is_some() {
+                return Err(format!(
+                    "plugin IR called member module function `{}` as top-level",
+                    record.name
+                ));
+            }
+            DispatchOperand {
+                receiver: None,
+                class: None,
+            }
+        };
         let mut checked_args = Vec::with_capacity(expected_params);
-        for (idx, argument) in call.arguments.iter().enumerate() {
+        for (idx, argument) in arg_iter.enumerate() {
             let Some(argument) = argument else {
                 return Err(format!(
                     "plugin IR omitted a default argument on module function `{}`",
@@ -863,10 +1086,7 @@ impl BodyDecoder<'_, '_> {
             self.owner,
             ModuleCallRequest {
                 target: target_callable,
-                dispatch: DispatchOperand {
-                    receiver: None,
-                    class: None,
-                },
+                dispatch,
                 extension_receiver: None,
                 arguments: &checked_args,
                 specialized_parameters: &record.parameters,

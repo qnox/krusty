@@ -25,7 +25,8 @@ use crate::diag::{DiagSink, Span};
 use crate::frontend::StreamingSourceSetAnalysis;
 pub use artifact_origin::ArtifactOrigin;
 pub(crate) use checked_body_observer::{
-    CheckedBodyObserver, NoObserver, ObservedBody, ObservedModule, ObservedSource,
+    CheckedBodyObserver, NoObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule,
+    ObservedSource,
 };
 use diagnostic_recovery::recover_pass_two_diagnostics;
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
@@ -559,6 +560,12 @@ fn emit_analyzed_into<B: Backend>(
                     return;
                 }
             };
+            checked_bodies.observe_declaration_unit(ObservedDeclarationUnit {
+                index: &index,
+                file: &active_file,
+                declarations: &active,
+                source: source_id,
+            });
             metadata_handoff::accept_active_debug_metadata(
                 &index,
                 &active_file,

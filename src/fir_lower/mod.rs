@@ -74,7 +74,7 @@ mod loops;
 mod member_dispatch;
 mod metadata_constants;
 mod module_declarations;
-pub(crate) use module_declarations::module_callable_record;
+pub(crate) use module_declarations::{module_callable_record, publish_module_classifier};
 mod node_positions;
 mod package_declarations;
 mod properties;

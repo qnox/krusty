@@ -457,6 +457,14 @@ fn publish_property(
     Ok(())
 }
 
+pub(crate) fn publish_module_classifier(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    classifier: TypeName,
+) -> Result<(), FirFileLoweringFailure> {
+    publish_classifier(index, ir, classifier)
+}
+
 fn publish_classifier(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,

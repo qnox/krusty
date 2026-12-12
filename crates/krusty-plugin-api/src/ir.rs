@@ -10,7 +10,7 @@ pub use identity::{
     TypeParameterOwner,
 };
 pub use module::{
-    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, Constant, ExpressionIr,
-    ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr, ModuleIr, ParameterIr, Span,
-    StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind, Constant,
+    ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr,
+    ParameterIr, Span, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };

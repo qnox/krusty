@@ -475,7 +475,7 @@ internal fun DataInputStream.readCallable(): CallableIdentity {
     return CallableIdentity(kind, packageName, classes, name, typeParameters, contextParameters, extensionReceiver, valueParameters)
 }
 
-private fun DataInputStream.readClassName() = ClassName(readString(), readList { readString() })
+internal fun DataInputStream.readClassName() = ClassName(readString(), readList { readString() })
 
 internal fun DataInputStream.readType(): TypeIdentity = when (val tag = readByte().toInt()) {
     0 -> {

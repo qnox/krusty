@@ -256,7 +256,7 @@ impl Builder<'_> {
                     .arena
                     .push_expr(Some(ty), KlibIrExprKind::Const(constant)))
             }
-            ExpressionKind::GetValue(id) => {
+            ExpressionKind::GetValue(id) | ExpressionKind::GetImplicitArgument(id) => {
                 let value = self.value(*id)?;
                 let (symbol, ty) = (value.symbol.clone(), value.ty);
                 Ok(self.arena.push_expr(
@@ -297,7 +297,8 @@ impl Builder<'_> {
             | ExpressionKind::FunctionExpression(_)
             | ExpressionKind::When(_)
             | ExpressionKind::Throw(_)
-            | ExpressionKind::Try(_) => Err(
+            | ExpressionKind::Try(_)
+            | ExpressionKind::GetObject(_) => Err(
                 "krusty's KLIB plugin function lowering does not cover this expression yet".into(),
             ),
         }
@@ -319,6 +320,12 @@ impl Builder<'_> {
                 .symbol(callee)
                 .cloned()
                 .ok_or("a call to a classpath declaration the plugin boundary did not bind")?,
+            Callee::ModuleMember { .. } => {
+                return Err(
+                    "krusty's KLIB plugin function lowering does not cover module member calls yet"
+                        .into(),
+                );
+            }
         };
         let constructor = symbol.kind == KlibIrSymbolKind::Constructor;
         let ty = self.ty(&call.ty)?;

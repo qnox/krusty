@@ -1,9 +1,13 @@
 package krusty.pluginhost
 
+import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
+import org.jetbrains.kotlin.descriptors.DescriptorVisibility
+import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.IrClass
+import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrFunction
@@ -17,9 +21,12 @@ import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrConstKind
+import org.jetbrains.kotlin.ir.expressions.IrDelegatingConstructorCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
+import org.jetbrains.kotlin.ir.expressions.IrGetObjectValue
 import org.jetbrains.kotlin.ir.expressions.IrGetValue
+import org.jetbrains.kotlin.ir.expressions.IrInstanceInitializerCall
 import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.ir.expressions.IrSetValue
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
@@ -54,8 +61,15 @@ internal class ModuleWriter(
     /** Each file krusty sent, in its order, with its text. */
     private val sent: Map<IrFile, String>,
 ) {
-    /** Each function of the module as it is now, by its file and its position in it. */
-    private val functions = HashMap<IrSimpleFunction, Pair<Int, Int>>()
+    private sealed interface ModuleCallee {
+        class TopLevel(val file: Int, val function: Int) : ModuleCallee
+        class Member(val file: Int, val classIndex: Int, val function: Int) : ModuleCallee
+    }
+
+    /** Each function of the module as it is now, by its file (and class) and position. */
+    private val functions = HashMap<IrSimpleFunction, ModuleCallee>()
+    private val fileTopLevelFunctions = HashMap<IrFile, List<IrSimpleFunction>>()
+    private val fileClasses = HashMap<IrFile, List<Pair<IrClass, List<IrSimpleFunction>>>>()
 
     fun write(files: List<IrFile>): ByteArray {
         val added = files.filter { it !in sent }
@@ -65,11 +79,27 @@ internal class ModuleWriter(
         val missing = sent.keys.filter { it !in files }
         if (missing.isNotEmpty()) throw Refused("a plugin removed the file ${missing.first().fileEntry.name}")
         files.forEachIndexed { fileIndex, file ->
-            file.declarations.forEachIndexed { index, declaration ->
-                val function = declaration as? IrSimpleFunction
-                    ?: throw uncovered(declaration, "a top-level declaration other than a function")
-                functions[function] = fileIndex to index
+            val topFunctions = mutableListOf<IrSimpleFunction>()
+            val classes = mutableListOf<Pair<IrClass, List<IrSimpleFunction>>>()
+            for (declaration in file.declarations) {
+                when (declaration) {
+                    is IrSimpleFunction -> {
+                        functions[declaration] = ModuleCallee.TopLevel(fileIndex, topFunctions.size)
+                        topFunctions += declaration
+                    }
+                    is IrClass -> {
+                        val memberFunctions = classFunctions(declaration)
+                        val classIndex = classes.size
+                        memberFunctions.forEachIndexed { fnIndex, fn ->
+                            functions[fn] = ModuleCallee.Member(fileIndex, classIndex, fnIndex)
+                        }
+                        classes += declaration to memberFunctions
+                    }
+                    else -> throw uncovered(declaration, "a top-level declaration other than a function or class")
+                }
             }
+            fileTopLevelFunctions[file] = topFunctions
+            fileClasses[file] = classes
         }
         val bytes = java.io.ByteArrayOutputStream()
         DataOutputStream(bytes).apply {
@@ -79,37 +109,142 @@ internal class ModuleWriter(
         return bytes.toByteArray()
     }
 
+    private fun classFunctions(irClass: IrClass): List<IrSimpleFunction> {
+        if (irClass.typeParameters.isNotEmpty()) throw uncovered(irClass, "a class with type parameters")
+        if (irClass.annotations.isNotEmpty()) throw uncovered(irClass, "an annotated class")
+        val flags = listOfNotNull(
+            "data".takeIf { irClass.isData },
+            "inner".takeIf { irClass.isInner },
+            "companion".takeIf { irClass.isCompanion },
+            "value".takeIf { irClass.isValue },
+            "expect".takeIf { irClass.isExpect },
+            "external".takeIf { irClass.isExternal },
+            "fun".takeIf { irClass.isFun },
+        )
+        if (flags.isNotEmpty()) throw uncovered(irClass, "a class with the ${flags.joinToString(" ")} modifier")
+        val memberFunctions = mutableListOf<IrSimpleFunction>()
+        var seenDefaultCtor = false
+        for (declaration in irClass.declarations) {
+            when (declaration) {
+                is IrSimpleFunction -> {
+                    if (!declaration.isFakeOverride) {
+                        memberFunctions += declaration
+                    }
+                }
+                is IrConstructor -> {
+                    if (seenDefaultCtor || !isDefaultPrimaryConstructor(irClass, declaration)) {
+                        throw uncovered(declaration, "a non-default constructor")
+                    }
+                    seenDefaultCtor = true
+                }
+                else -> throw uncovered(declaration, "a class member other than a function")
+            }
+        }
+        return memberFunctions
+    }
+
+    private fun isDefaultPrimaryConstructor(irClass: IrClass, ctor: IrConstructor): Boolean {
+        if (irClass.kind != ClassKind.CLASS && irClass.kind != ClassKind.OBJECT) return false
+        if (!ctor.isPrimary || ctor.typeParameters.isNotEmpty() || ctor.annotations.isNotEmpty()) return false
+        if (ctor.parameters.isNotEmpty()) return false
+        val body = ctor.body as? IrBlockBody ?: return false
+        return body.statements.all { stmt ->
+            when (stmt) {
+                is IrDelegatingConstructorCall -> stmt.symbol.owner.parentClassOrNull?.classId?.asFqNameString() == "kotlin.Any"
+                is IrInstanceInitializerCall -> stmt.classSymbol == irClass.symbol
+                else -> false
+            }
+        }
+    }
+
     private fun DataOutputStream.writeFile(file: IrFile) {
         writeString(file.fileEntry.name)
         writeString(file.packageFqName.asString())
         writeString(sent.getValue(file))
-        writeInt(file.declarations.size)
-        for (declaration in file.declarations) writeFunction(declaration as IrSimpleFunction)
+        val topFunctions = fileTopLevelFunctions.getValue(file)
+        writeInt(topFunctions.size)
+        for (declaration in topFunctions) writeFunction(declaration, ownerClass = null)
+        val classes = fileClasses.getValue(file)
+        writeInt(classes.size)
+        for ((irClass, memberFunctions) in classes) writeClass(irClass, memberFunctions)
     }
 
-    private fun DataOutputStream.writeFunction(function: IrSimpleFunction) {
-        writeOffsets(function)
-        writeString(function.name.asString())
+    private fun DataOutputStream.writeClass(irClass: IrClass, memberFunctions: List<IrSimpleFunction>) {
+        writeOffsets(irClass)
+        writeString(irClass.name.asString())
         writeByte(
-            when (function.visibility) {
+            when (irClass.kind) {
+                ClassKind.CLASS -> 0
+                ClassKind.INTERFACE -> 1
+                ClassKind.OBJECT -> 2
+                else -> throw uncovered(irClass, "a ${irClass.kind} class")
+            },
+        )
+        writeVisibility(irClass, irClass.visibility)
+        writeByte(
+            when (irClass.modality) {
+                Modality.FINAL -> 0
+                Modality.OPEN -> 1
+                Modality.ABSTRACT -> 2
+                else -> throw uncovered(irClass, "a ${irClass.modality} class")
+            },
+        )
+        writeInt(irClass.superTypes.size)
+        for (superType in irClass.superTypes) writeType(superType, null)
+        writeInt(memberFunctions.size)
+        for (function in memberFunctions) writeFunction(function, ownerClass = irClass)
+    }
+
+    private fun DataOutputStream.writeVisibility(at: IrElement, visibility: DescriptorVisibility) {
+        writeByte(
+            when (visibility) {
                 DescriptorVisibilities.PUBLIC -> 0
                 DescriptorVisibilities.INTERNAL -> 1
                 DescriptorVisibilities.PRIVATE -> 2
-                else -> throw uncovered(function, "a function with ${function.visibility} visibility")
+                DescriptorVisibilities.PROTECTED -> 3
+                else -> throw uncovered(at, "a declaration with $visibility visibility")
             },
         )
+    }
+
+    private fun DataOutputStream.writeFunction(function: IrSimpleFunction, ownerClass: IrClass?) {
+        writeOffsets(function)
+        writeString(function.name.asString())
+        writeVisibility(function, function.visibility)
         if (function.typeParameters.isNotEmpty()) throw uncovered(function, "a function with type parameters")
         if (function.annotations.isNotEmpty()) throw uncovered(function, "an annotated function")
-        checkFunctionShape(function)
-        writeParameters(function)
+        if (function.overriddenSymbols.isNotEmpty()) throw uncovered(function, "an overriding function")
+        checkFunctionShape(function, ownerClass)
+        val regular = writeParameters(function)
         writeType(function.returnType, function)
         val body = function.body as? IrBlockBody
             ?: throw uncovered(function, "a function without a block body")
         val values = function.parameters.toMutableList<IrValueDeclaration>()
+        if (ownerClass == null && values.size != regular) {
+            throw uncovered(function, "a function with non-regular parameters")
+        }
         writeBody(body, function, values)
     }
 
-    private fun checkFunctionShape(function: IrSimpleFunction) {
+    private fun checkFunctionShape(function: IrSimpleFunction, ownerClass: IrClass?) {
+        if (ownerClass != null) {
+            val expectedModality = if (ownerClass.kind == ClassKind.INTERFACE) Modality.OPEN else Modality.FINAL
+            if (function.modality != expectedModality) {
+                throw uncovered(function, "a ${function.modality} member function")
+            }
+            val dispatch = function.parameters.firstOrNull()
+            if (dispatch == null || dispatch.kind != IrParameterKind.DispatchReceiver) {
+                throw uncovered(function, "a member function without a dispatch receiver parameter")
+            }
+            val other = function.parameters.drop(1).firstOrNull { it.kind != IrParameterKind.Regular }
+            if (other != null) throw uncovered(function, "a function with a ${other.kind} parameter")
+        } else {
+            if (function.modality != Modality.FINAL) {
+                throw uncovered(function, "a ${function.modality} function")
+            }
+            val other = function.parameters.firstOrNull { it.kind != IrParameterKind.Regular }
+            if (other != null) throw uncovered(function, "a function with a ${other.kind} parameter")
+        }
         val modifiers = listOfNotNull(
             "inline".takeIf { function.isInline },
             "suspend".takeIf { function.isSuspend },
@@ -120,13 +255,12 @@ internal class ModuleWriter(
             "expect".takeIf { function.isExpect },
         )
         if (modifiers.isNotEmpty()) throw uncovered(function, "a function with the ${modifiers.joinToString(" ")} modifier")
-        val other = function.parameters.firstOrNull { it.kind != IrParameterKind.Regular }
-        if (other != null) throw uncovered(function, "a function with a ${other.kind} parameter")
     }
 
-    private fun DataOutputStream.writeParameters(function: IrSimpleFunction) {
-        writeInt(function.parameters.size)
-        for (parameter in function.parameters) {
+    private fun DataOutputStream.writeParameters(function: IrSimpleFunction): Int {
+        val regular = function.parameters.filter { it.kind == IrParameterKind.Regular }
+        writeInt(regular.size)
+        for (parameter in regular) {
             if (parameter.defaultValue != null) throw uncovered(parameter, "a parameter with a default value")
             if (parameter.varargElementType != null) throw uncovered(parameter, "a vararg parameter")
             if (parameter.annotations.isNotEmpty()) throw uncovered(parameter, "an annotated parameter")
@@ -137,6 +271,7 @@ internal class ModuleWriter(
             writeString(parameter.name.asString())
             writeType(parameter.type, function)
         }
+        return regular.size
     }
 
     private fun DataOutputStream.writeBody(
@@ -218,7 +353,12 @@ internal class ModuleWriter(
                 writeConstant(expression, function)
             }
             is IrGetValue -> {
-                writeByte(1)
+                val tag = when (expression.origin) {
+                    null -> 1
+                    IrStatementOrigin.IMPLICIT_ARGUMENT -> 12
+                    else -> throw uncovered(expression, "a value read with origin ${expression.origin}")
+                }
+                writeByte(tag)
                 writeInt(valueId(expression, expression.symbol.owner, values))
             }
             is IrSetValue -> {
@@ -256,7 +396,7 @@ internal class ModuleWriter(
                 val lambda = expression.function
                 if (lambda.typeParameters.isNotEmpty()) throw uncovered(lambda, "a generic lambda")
                 if (lambda.annotations.isNotEmpty()) throw uncovered(lambda, "an annotated lambda")
-                checkFunctionShape(lambda)
+                checkFunctionShape(lambda, null)
                 val lambdaBody = lambda.body as? IrBlockBody
                     ?: throw uncovered(lambda, "a lambda without a block body")
                 writeByte(7)
@@ -297,6 +437,15 @@ internal class ModuleWriter(
                     }
                 }
                 writeOptionalExpression(expression.finallyExpression, function, values)
+            }
+            is IrGetObjectValue -> {
+                val classId = expression.symbol.owner.classId
+                    ?: throw uncovered(expression, "an object value without a class id")
+                writeByte(11)
+                writeString(classId.packageFqName.asString())
+                val names = classId.relativeClassName.pathSegments()
+                writeInt(names.size)
+                for (name in names) writeString(name.asString())
             }
             else -> throw uncovered(expression, "an expression")
         }
@@ -391,14 +540,22 @@ internal class ModuleWriter(
     ) {
         if (call.superQualifierSymbol != null) throw uncovered(call, "a super call")
         val callee = call.symbol.owner
-        val module = functions[callee]
-        if (module != null) {
-            writeByte(0)
-            writeInt(module.first)
-            writeInt(module.second)
-        } else {
-            writeByte(1)
-            writeCallable(callee, call)
+        when (val module = functions[callee]) {
+            is ModuleCallee.TopLevel -> {
+                writeByte(0)
+                writeInt(module.file)
+                writeInt(module.function)
+            }
+            is ModuleCallee.Member -> {
+                writeByte(2)
+                writeInt(module.file)
+                writeInt(module.classIndex)
+                writeInt(module.function)
+            }
+            null -> {
+                writeByte(1)
+                writeCallable(callee, call)
+            }
         }
         writeByte(callOriginTag(call.origin))
         writeType(call.type, function)
@@ -451,7 +608,7 @@ internal class ModuleWriter(
     }
 
     /** [type] as [readType] reads it, its type parameters named by the declaration that owns them. */
-    private fun DataOutputStream.writeType(type: IrType, function: IrFunction) {
+    private fun DataOutputStream.writeType(type: IrType, function: IrFunction?) {
         if (type !is IrSimpleType) throw Refused("krusty's plugin IR does not cover the type ${type.render()} yet")
         when (val classifier = type.classifier) {
             is IrClassSymbol -> {
@@ -504,7 +661,7 @@ internal class ModuleWriter(
         }
     }
 
-    private fun DataOutputStream.writeArgument(argument: IrTypeArgument, function: IrFunction) {
+    private fun DataOutputStream.writeArgument(argument: IrTypeArgument, function: IrFunction?) {
         when (argument) {
             is IrStarProjection -> writeByte(0)
             is IrTypeProjection -> {
