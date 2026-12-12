@@ -26,6 +26,7 @@ pub use metadata_declarations::{
     EnumClassMemberSignatures, MetadataAccessor, MetadataClass, MetadataContainer,
 };
 pub use signature_tree::SignatureTree;
+pub(crate) use metadata_declarations::compiled_property_setter_signature;
 
 /// One exact qualified path in a public KLIB signature.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

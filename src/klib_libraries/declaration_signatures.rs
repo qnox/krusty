@@ -1,6 +1,6 @@
 //! Exact public `IdSignature`s of the declarations a KLIB provider publishes.
 
-use super::compiled_entries::{CompiledEntries, CompiledEntry};
+use super::compiled_entries::{CompiledEntries, CompiledEntry, CompiledPropertyAccessors};
 use crate::fx_hash::HashMap;
 use crate::libraries::{
     associated_function_parameter_identities, associated_property_parameter_identities,
@@ -105,7 +105,8 @@ pub(super) struct SignedProperty {
     pub(super) getter_member: Option<crate::libraries::CStructMember>,
     /// The struct member the setter writes in place.
     pub(super) setter_member: Option<crate::libraries::CStructMember>,
-    pub(super) compiled_accessors: super::compiled_entries::CompiledPropertyAccessors,
+    pub(super) compiled_getter: Option<Arc<KlibCompiledFunctionParameters>>,
+    pub(super) compiled_setter: Option<Arc<KlibCompiledFunctionParameters>>,
 }
 
 /// A declaration the provider cannot publish, because its identity or its parameter identities
@@ -297,13 +298,30 @@ pub(super) fn sign_property(
     let getter =
         package_property_accessor_signature(container, &declaration, MetadataAccessor::Getter)
             .map_err(|error| fail(&error))?;
-    let setter = declaration
-        .is_var
-        .then(|| {
-            package_property_accessor_signature(container, &declaration, MetadataAccessor::Setter)
-        })
-        .transpose()
-        .map_err(|error| fail(&error))?;
+    let compiled_accessors = compiled
+        .pair_property(container, &declaration, &getter)
+        .map_err(|reason| unsignable(package, path, reason))?;
+    let (setter, compiled_getter, compiled_setter) = match compiled_accessors {
+        Some(CompiledPropertyAccessors { getter, setter }) => {
+            let (setter, parameters) = match setter {
+                Some(setter) => (Some(setter.signature), Some(setter.parameters)),
+                None => (None, None),
+            };
+            (setter, Some(getter), parameters)
+        }
+        None => {
+            let setter = declaration
+                .is_var
+                .then(|| {
+                    package_property_accessor_signature(
+                        container, &declaration, MetadataAccessor::Setter,
+                    )
+                })
+                .transpose()
+                .map_err(|error| fail(&error))?;
+            (setter, None, None)
+        }
+    };
     let parameters = if declaration.is_static {
         associated_property_parameter_identities(&declaration)
     } else {
@@ -332,14 +350,12 @@ pub(super) fn sign_property(
             )
         })
         .flatten();
-    let compiled_accessors = compiled
-        .pair_property(&declaration, &getter, setter.as_ref())
-        .map_err(|reason| unsignable(package, path, reason))?;
     Ok(SignedProperty {
         compiler_builtin_owner: false,
         getter_member,
         setter_member,
-        compiled_accessors,
+        compiled_getter,
+        compiled_setter,
         declaration,
         signature,
         getter,

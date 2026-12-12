@@ -416,6 +416,34 @@ pub fn package_property_accessor_signature(
     })
 }
 
+/// The setter identity after the producer changed its value type. The property, its
+/// receiver and contexts, and its own type parameters keep their metadata identities.
+pub(crate) fn compiled_property_setter_signature(
+    container: MetadataContainer<'_>,
+    property: &KotlinProperty,
+    value: &SignatureTree<KotlinTypeParameterId>,
+) -> Result<KlibAccessorIdSignature, ManglingError> {
+    let declared = package_property_shape(property)?;
+    let contexts = declared
+        .contexts
+        .into_iter()
+        .map(SignatureTree::of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let receiver = declared.receiver.map(SignatureTree::of).transpose()?;
+    let own_bounds = owned_bounds(&property.formals)?;
+    let shape = PropertyShape {
+        name: declared.name,
+        contexts: contexts.iter().collect(),
+        receiver: receiver.as_ref(),
+        type_parameters: owned_type_parameters(&property.formals, &own_bounds),
+        expect: declared.expect,
+        placement: declared.placement,
+    };
+    with_compiled_container(container, |container| {
+        accessor_signature(container, &shape, Accessor::Setter { value })
+    })?
+}
+
 fn member_property_shape(
     member: &KotlinMember,
 ) -> Result<PropertyShape<'_, KotlinType>, ManglingError> {
