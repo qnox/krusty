@@ -392,7 +392,7 @@ impl Library {
         Some(CompiledEntry {
             signature: signature.clone(),
             compiled_parameters: Arc::new(KlibCompiledFunctionParameters::from_result_only(
-                arena, function, result,
+                arena, function, result.raw,
             )),
             synthetic_parameters: Box::default(),
             target_scheme: target_scheme(arena, function),
@@ -426,7 +426,7 @@ impl Library {
         );
         if let Some(result) = compiled_callback_type(&declaration.ret, arena, function.return_type)
         {
-            parameters = parameters.with_result(result);
+            parameters = parameters.with_result(result.raw);
         }
         Some(CompiledEntry {
             signature: candidate.clone(),
@@ -478,11 +478,16 @@ fn has_callback_type_annotations(ty: &KotlinType) -> bool {
 /// A source function type whose exact compiled shape the producer published. The plugin
 /// authenticates its generated frame, and the structural matcher checks the declared input and
 /// result types independently of those new operands.
+struct CompiledCallbackType {
+    raw: KlibIrSignatureType,
+    mangled: Tree,
+}
+
 fn compiled_callback_type(
     declared: &KotlinType,
     arena: &KlibIrArena,
     raw: KlibIrTypeId,
-) -> Option<KlibIrSignatureType> {
+) -> Option<CompiledCallbackType> {
     let KotlinType::Class { args, shape, .. } = declared else {
         return None;
     };
@@ -524,8 +529,10 @@ fn compiled_callback_type(
     if !physical.non_null().is_fun() {
         return None;
     }
-    expected(declared, false, arena, raw)?;
-    Some(KlibIrSignatureType::read(arena, raw))
+    Some(CompiledCallbackType {
+        mangled: expected(declared, false, arena, raw)?,
+        raw: KlibIrSignatureType::read(arena, raw),
+    })
 }
 
 /// The types of an IR function paired with a metadata declaration.
