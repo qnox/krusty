@@ -81,7 +81,8 @@ impl Emitter<'_> {
                     let entry_height = code.stack_height().max(0) as u16;
                     let elvis = self.ir.elvis_safe_call_guards.contains(&expression);
                     let (value_ty, selector_to_unit) = if elvis {
-                        (Some(self.when_value_ty(expression)), false)
+                        let ty = self.when_value_ty(expression);
+                        (when::keeps_discarded_value(true, ty).then_some(ty), false)
                     } else {
                         let scalar = self.discarded_safe_call_scalar_wrapper(*selector);
                         let selector_to_unit = scalar.is_some()
