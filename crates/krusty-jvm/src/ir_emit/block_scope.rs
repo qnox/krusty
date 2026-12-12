@@ -2218,10 +2218,6 @@ impl Emitter<'_> {
             self.release_reserved_inline_stack(pending.reserved);
         }
         if pending.closes_spliced_frame {
-            // kotlinc closes the frame inside the inlined call and only then resets the line in
-            // effect (`markLineNumberAfterInlineIfNeeded`). Deferring the close past that reset
-            // must not spend it: the next mark of the frame's line is still written.
-            let reset = code.line_forgotten();
             self.close_spliced_lambda_frame_with(
                 pending.block,
                 false,
@@ -2229,8 +2225,8 @@ impl Emitter<'_> {
                 pending.lambda_returned,
                 code,
             );
-            if reset {
-                code.forget_line();
+            if pending.marks_after_inlined_call {
+                code.line_after_inline(self.inside_condition);
             }
         }
         true
@@ -2516,6 +2512,29 @@ mod tests {
         assert_eq!(slots, HashMap::from_iter([(5, int(4)), (6, int(3))]));
         assert_eq!(unassigned, HashSet::default());
     }
+
+    #[test]
+    fn deferred_inline_coercion_delays_post_inline_line_mark_until_frame_closes() {
+        let mut state = InlineCoercionState::default();
+        assert!(!state.defer_mark_after_inlined_call(42));
+
+        let _ = state.replace_pending(Some(InlineResultCoercionOwner::LambdaFrame(42)));
+        // Before `closes_spliced_frame` is set by `emit_value_block`, nothing is deferred.
+        assert!(!state.defer_mark_after_inlined_call(42));
+
+        state
+            .pending_for(42)
+            .expect("pending owner")
+            .closes_spliced_frame = true;
+        assert!(!state.defer_mark_after_inlined_call(99));
+        assert!(state.defer_mark_after_inlined_call(42));
+        assert!(
+            state
+                .take_pending()
+                .expect("pending owner")
+                .marks_after_inlined_call
+        );
+    }
 }
 
 /// Open a bracket FixStack saves the caller's operand stack across. Its analysis clears the stack at
@@ -2737,6 +2756,17 @@ impl InlineCoercionState {
         )
     }
 
+    pub(super) fn defer_mark_after_inlined_call(&mut self, block: u32) -> bool {
+        let Some(pending) = self
+            .pending_for(block)
+            .filter(|pending| pending.closes_spliced_frame)
+        else {
+            return false;
+        };
+        pending.marks_after_inlined_call = true;
+        true
+    }
+
     pub(super) fn note_call_line_restored(&mut self) {
         if let Some(pending) = self.pending.as_mut() {
             pending.restored_call_line = true;
@@ -2768,6 +2798,8 @@ pub(super) struct PendingInlineStackCoercion {
     closes_spliced_frame: bool,
     /// The block already wrote its lambda's return (`return_from_spliced_lambda`).
     lambda_returned: bool,
+    /// `mark_after_inlined_call` reached `block` before its deferred coercion finished closing it.
+    marks_after_inlined_call: bool,
     /// The coercion wrote the call's line back ahead of its cast, which is the entry the frame's
     /// closing mark would otherwise add.
     restored_call_line: bool,
@@ -2786,6 +2818,7 @@ impl PendingInlineStackCoercion {
             reserved: None,
             closes_spliced_frame: false,
             lambda_returned: false,
+            marks_after_inlined_call: false,
             restored_call_line: false,
         }
     }

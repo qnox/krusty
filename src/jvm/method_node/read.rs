@@ -259,6 +259,7 @@ impl MethodNode {
             try_catch_blocks,
             local_variables,
             inline_local_ranges: Vec::new(),
+            dead_arrival_labels: Vec::new(),
             max_stack: body.max_stack,
             max_locals: body.max_locals,
             label_count: labels.len() as u32,

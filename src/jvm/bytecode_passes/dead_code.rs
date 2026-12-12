@@ -22,8 +22,9 @@
 //! [`super::local_slots`]); the pipeline does that once, after the final run, since no step in
 //! between adds or moves an access, so closing the gaps twice numbers them as closing them once.
 
+use crate::fx_hash::HashSet;
 use crate::jvm::method_node::LabelPositions;
-use crate::jvm::method_node::{Insn, MethodNode, Node};
+use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
 
 const JSR: u8 = 0xa8;
 const RET: u8 = 0xa9;
@@ -88,12 +89,21 @@ fn liveness(
 
 /// Per node, whether it is a line number kotlinc's `shouldRemove` drops.
 fn removed_lines(nodes: &[Node], live: &[bool]) -> Vec<bool> {
+    let placed: HashSet<LabelId> = nodes
+        .iter()
+        .filter_map(|node| match node {
+            Node::Label(label) => Some(*label),
+            _ => None,
+        })
+        .collect();
     let mut removed = vec![false; nodes.len()];
     for (at, node) in nodes.iter().enumerate() {
-        let Node::Line { line, .. } = *node else {
+        let Node::Line { line, start } = *node else {
             continue;
         };
-        let mut passed_dead = false;
+        // An unplaced `start` label marks dead instructions that the builder already dropped right
+        // after this line; scanning forward thus starts as if dead instructions already passed.
+        let mut passed_dead = !placed.contains(&start);
         removed[at] = 'scan: {
             for (p, node) in nodes.iter().enumerate().skip(at + 1) {
                 match node {
