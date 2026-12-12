@@ -12,28 +12,24 @@ impl super::IrFile {
             || self.sam_projection_is_class(conversion)
     }
 
-    /// Before 2.5 kotlinc adapts a function value for a contravariantly projected slot, except
-    /// where the slot's type parameter declares an upper bound: that literal is compiled as a
-    /// class of its own.
+    /// kotlinc adapts a function value for a contravariantly projected slot, except where the
+    /// slot's type parameter declares an upper bound: that literal is compiled as a class of its own.
     pub(crate) fn sam_projection_is_class(
         &self,
         conversion: &crate::fir::FirSamConversion,
     ) -> bool {
         let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
-        !self
-            .reference
-            .has(crate::kotlin_version::Quirk::ProjectedSamUsesDirectLambda)
-            && conversion
-                .contravariant_parameters
-                .iter()
-                .zip(conversion.declared_parameters.iter())
-                .any(|(&projected, declared)| {
-                    projected
-                        && matches!(
-                            declared.get().kind(),
-                            crate::types::TyKind::TyParam(_, bound) if bound != default_bound
-                        )
-                })
+        conversion
+            .contravariant_parameters
+            .iter()
+            .zip(conversion.declared_parameters.iter())
+            .any(|(&projected, declared)| {
+                projected
+                    && matches!(
+                        declared.get().kind(),
+                        crate::types::TyKind::TyParam(_, bound) if bound != default_bound
+                    )
+            })
     }
 }
 
@@ -82,8 +78,8 @@ pub struct IrSamTarget {
     /// The selected declaration requires the object-method dispatch path, not an ordinary slot.
     pub requires_object_dispatch: bool,
     /// kotlinc compiles this conversion as a class of its own rather than through a method handle
-    /// or a function adapter: the converted type applies an intersection argument, or (before 2.5)
-    /// a contravariantly projected slot is declared with an upper bound. Lowering decides it once
+    /// or a function adapter: the converted type applies an intersection argument, or a
+    /// contravariantly projected slot is declared with an upper bound. Lowering decides it once
     /// from the checked facts.
     pub class_realization: bool,
     /// The distinct own results of the declarations the method overrides, unspecialized. A target
