@@ -163,6 +163,17 @@ fn unsigned_carrier_conversion(facts: &BuiltinMemberDeclaration<'_>) -> bool {
 }
 
 fn primitive_binary(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntrinsic> {
+    let operation = primitive_binary_operation(facts)?;
+    let zero_divisor = super::ZeroDivisorCheck::for_primitive(operation, facts.ret);
+    Some(CompilerIntrinsic::PrimitiveBinary(operation, zero_divisor))
+}
+
+/// The arithmetic operation a builtin scalar `plus`, `minus`, `times`, `div` or `rem` operator
+/// declaration is, from its exact owner, parameter and result. This is the one definition both the
+/// provider's realization and the checker's constant evaluation read.
+fn primitive_binary_operation(
+    facts: &BuiltinMemberDeclaration<'_>,
+) -> Option<PrimitiveBinaryIntrinsic> {
     if !facts.is_operator || facts.params.len() != 1 {
         return None;
     }
@@ -178,33 +189,94 @@ fn primitive_binary(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntr
     if facts.ret != expected {
         return None;
     }
-    let operation = match facts.name {
+    Some(match facts.name {
         "plus" => PrimitiveBinaryIntrinsic::Add,
         "minus" => PrimitiveBinaryIntrinsic::Subtract,
         "times" => PrimitiveBinaryIntrinsic::Multiply,
         "div" => PrimitiveBinaryIntrinsic::Divide,
         "rem" => PrimitiveBinaryIntrinsic::Remainder,
         _ => return None,
-    };
-    let zero_divisor = super::ZeroDivisorCheck::for_primitive(operation, facts.ret);
-    Some(CompilerIntrinsic::PrimitiveBinary(operation, zero_divisor))
+    })
+}
+
+/// The operation a builtin scalar `unaryPlus` or `unaryMinus` operator declaration is.
+fn primitive_unary_operation(
+    facts: &BuiltinMemberDeclaration<'_>,
+) -> Option<PrimitiveUnaryIntrinsic> {
+    (matches!(facts.name, "unaryPlus" | "unaryMinus")
+        && facts.is_operator
+        && facts.params.is_empty()
+        && owner_scalar(facts.owner).and_then(unary_result) == Some(facts.ret))
+    .then(|| {
+        if facts.name == "unaryPlus" {
+            PrimitiveUnaryIntrinsic::Identity
+        } else {
+            PrimitiveUnaryIntrinsic::Negate
+        }
+    })
+}
+
+/// Whether the declaration is `Boolean.not()`.
+fn is_boolean_not(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+    facts.owner.matches("kotlin/Boolean")
+        && facts.name == "not"
+        && facts.is_operator
+        && facts.params.is_empty()
+        && facts.ret == Ty::Boolean
+}
+
+/// A builtin scalar member the checker's constant evaluation folds when it is called explicitly,
+/// read from its complete declaration. The provider's realization classifies the same members
+/// with the same matches.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ScalarMemberOperation {
+    Binary(PrimitiveBinaryIntrinsic),
+    Compare,
+    StringCompare,
+    Unary(PrimitiveUnaryIntrinsic),
+    BooleanNot,
+}
+
+pub(crate) fn scalar_member_operation(
+    facts: &BuiltinMemberDeclaration<'_>,
+) -> Option<ScalarMemberOperation> {
+    if let Some(operation) = primitive_binary_operation(facts) {
+        return Some(ScalarMemberOperation::Binary(operation));
+    }
+    if is_primitive_compare(facts) {
+        return Some(ScalarMemberOperation::Compare);
+    }
+    if is_string_compare(facts) {
+        return Some(ScalarMemberOperation::StringCompare);
+    }
+    if let Some(operation) = primitive_unary_operation(facts) {
+        return Some(ScalarMemberOperation::Unary(operation));
+    }
+    is_boolean_not(facts).then_some(ScalarMemberOperation::BooleanNot)
 }
 
 fn primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntrinsic> {
+    is_primitive_compare(facts).then_some(CompilerIntrinsic::PrimitiveCompare)
+}
+
+/// Whether the declaration is a builtin scalar `compareTo` operator over two numeric, two `Char`
+/// or two `Boolean` values.
+fn is_primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> bool {
     if facts.name != "compareTo"
         || !facts.is_operator
         || facts.params.len() != 1
         || facts.ret != Ty::Int
     {
-        return None;
+        return false;
     }
-    let left = owner_scalar(facts.owner)?;
-    let right = signature_scalar(facts.params[0])?;
-    let valid = match (left, right) {
+    let (Some(left), Some(right)) = (owner_scalar(facts.owner), signature_scalar(facts.params[0]))
+    else {
+        return false;
+    };
+    match (left, right) {
         (Scalar::Char, Scalar::Char) | (Scalar::Boolean, Scalar::Boolean) => true,
         (left, right) => left.numeric_rank().is_some() && right.numeric_rank().is_some(),
-    };
-    valid.then_some(CompilerIntrinsic::PrimitiveCompare)
+    }
 }
 
 fn primitive_bit_operation(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntrinsic> {
@@ -382,13 +454,17 @@ pub(crate) fn unsigned_member_operation(
 pub(crate) fn string_compare_intrinsic(
     facts: &BuiltinMemberDeclaration<'_>,
 ) -> Option<CompilerIntrinsic> {
-    (facts.owner == crate::types::wk::string()
+    is_string_compare(facts).then_some(CompilerIntrinsic::StringCompare)
+}
+
+/// Whether the declaration is `String.compareTo(other: String): Int`.
+fn is_string_compare(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+    facts.owner == crate::types::wk::string()
         && facts.name == "compareTo"
         && !facts.is_property
         && !facts.is_infix
         && facts.params == [Ty::String]
-        && facts.ret == Ty::Int)
-        .then_some(CompilerIntrinsic::StringCompare)
+        && facts.ret == Ty::Int
 }
 
 /// `String.subSequence(startIndex: Int, endIndex: Int): CharSequence`, by its exact declaration.
@@ -588,18 +664,8 @@ pub(crate) fn realization(facts: BuiltinMemberDeclaration<'_>) -> MemberRealizat
     }
 
     let receiver = owner_scalar(facts.owner);
-    if matches!(facts.name, "unaryPlus" | "unaryMinus")
-        && facts.is_operator
-        && facts.params.is_empty()
-        && receiver.and_then(unary_result) == Some(facts.ret)
-    {
-        return MemberRealization::Intrinsic(CompilerIntrinsic::PrimitiveUnary(
-            if facts.name == "unaryPlus" {
-                PrimitiveUnaryIntrinsic::Identity
-            } else {
-                PrimitiveUnaryIntrinsic::Negate
-            },
-        ));
+    if let Some(operation) = primitive_unary_operation(&facts) {
+        return MemberRealization::Intrinsic(CompilerIntrinsic::PrimitiveUnary(operation));
     }
 
     if facts.params.is_empty()
@@ -628,12 +694,7 @@ pub(crate) fn realization(facts: BuiltinMemberDeclaration<'_>) -> MemberRealizat
         return MemberRealization::Intrinsic(CompilerIntrinsic::PrimitiveEquals);
     }
 
-    if facts.owner.matches("kotlin/Boolean")
-        && facts.name == "not"
-        && facts.is_operator
-        && facts.params.is_empty()
-        && facts.ret == Ty::Boolean
-    {
+    if is_boolean_not(&facts) {
         return MemberRealization::Intrinsic(CompilerIntrinsic::BooleanNot);
     }
 

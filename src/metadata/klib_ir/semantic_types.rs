@@ -45,6 +45,8 @@ pub(crate) struct KlibTypeParameters {
     classifiers: HashMap<KlibIrSignature, TypeName>,
     /// A named bound's exact classifier from the serialized declaration's type table.
     bound_classifiers: HashMap<TypeName, KlibIrSignature>,
+    /// The type parameters of another declaration a body names, each bound to its erasure.
+    erasures: HashSet<KlibIrSymbol>,
 }
 
 impl KlibTypeParameters {
@@ -52,6 +54,24 @@ impl KlibTypeParameters {
     /// declaration.
     pub(crate) fn bind(&mut self, symbol: &KlibIrSymbol, semantic: Ty) -> bool {
         self.bindings.insert(symbol.clone(), semantic).is_none()
+    }
+
+    /// Bind the type parameter `symbol` of another declaration to its `erasure`, which every use
+    /// of a value of it is adapted from. A repeated symbol is a malformed declaration.
+    pub(crate) fn bind_erasure(&mut self, symbol: &KlibIrSymbol, erasure: Ty) -> bool {
+        self.erasures.insert(symbol.clone());
+        self.bind(symbol, erasure)
+    }
+
+    /// Whether the serialized type parameter `symbol` is another declaration's, bound to its
+    /// erasure.
+    pub(crate) fn binds_erasure(&self, symbol: &KlibIrSymbol) -> bool {
+        self.erasures.contains(symbol)
+    }
+
+    /// Whether any type parameter of another declaration is bound to its erasure.
+    pub(crate) fn binds_any_erasure(&self) -> bool {
+        !self.erasures.is_empty()
     }
 
     /// Record the bound formal `semantic` as declared `reified`.
@@ -392,6 +412,28 @@ pub(crate) fn is_function_classifier_member(member: &KlibPublicIdSignature) -> b
     };
     declaration_name(member.package().segments(), class)
         .is_ok_and(|owner| function_classifiers::classifier(owner).is_some())
+}
+
+/// The declared supertypes of the builtin function classifier that owns `member`, as the class
+/// identities a member of that classifier is inherited through. Empty when `member` belongs to no
+/// builtin function classifier.
+pub(crate) fn function_classifier_supertypes(
+    member: &KlibPublicIdSignature,
+) -> Vec<KlibPublicIdSignature> {
+    let Some((_, class)) = member.declaration().segments().split_last() else {
+        return Vec::new();
+    };
+    let Some(function) = declaration_name(member.package().segments(), class)
+        .ok()
+        .and_then(function_classifiers::classifier)
+    else {
+        return Vec::new();
+    };
+    function_classifiers::synthetic(function)
+        .supertypes
+        .iter()
+        .map(KlibPublicIdSignature::classifier)
+        .collect()
 }
 
 fn invocation_arity(

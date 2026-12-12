@@ -1,6 +1,6 @@
 //! JVM realization of backend-neutral checked range construction.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::fir::{FirRangeOperation, SyntheticOriginKind};
 use krusty::ir::{Callee, ExprId, IrCheckedOperation, IrExpr, IrFile, IrNodeOrigin, IrTypeOp};
@@ -28,7 +28,7 @@ pub(super) fn realize(
     ir: &mut IrFile,
     callables: &krusty::backend::CheckedBackendCallables,
     classifiers: &dyn krusty::backend::BackendClassifierSource,
-    classpath: Rc<Classpath>,
+    classpath: Arc<Classpath>,
 ) -> Result<(), RangeRealizationFailure> {
     krusty::backend::counted_loops::realize(ir, callables, classifiers, COUNTED_LOOPS);
     let runtime = JvmLibraries::new(classpath).map_err(RangeRealizationFailure::Initialization)?;

@@ -41,10 +41,10 @@ concurrency:
   group: ci-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
-# Every cache below is restored everywhere but saved only by a master run, after the step that
-# fills it. A queue branch's own entries are visible only to that branch, and one run's
-# copies of the toolchains and Gradle caches (several GB) evicted the master entries that every
-# branch restores, so later runs downloaded the toolchains again.
+# Toolchains and Gradle caches (several GB) are saved only on master runs because queue-branch
+# copies evicted the master entries restored by every branch. Kotlinc output caches restore from
+# master and also upload incremental deltas on `mq/**` runs regardless of job outcome;
+# `.github/workflows/kotlinc-cache.yml` merges those deltas into master's cache entries.
 jobs:
   # Asks the runner controller where this run's jobs should run (infragnite/route-runner). The jobs
   # it places read its answer in their runs-on and fall back to their own labels when the answer
@@ -98,6 +98,14 @@ jobs:
     outputs:
       check-failed: ${{ steps.check_failed.outputs.check-failed }}
     steps:
+      # GitHub's Azure runners mount / with online TRIM (discard), so every deleted file waits on the
+      # disk's unmap, and deleting a tree takes about ten times as long (runnersbench.com, Azure x64:
+      # 13.2 s with discard, 1.3 s without). The disk is thrown away with the runner, so nothing needs
+      # the freed blocks back. Our own runners keep their mounts.
+      - &nodiscard
+        name: mount / without TRIM on a GitHub-hosted runner
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        run: sudo mount -o remount,nodiscard /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit history only: the build number counts commits and lint reads their
@@ -134,56 +142,25 @@ jobs:
       - name: validate Gradle wrappers
         id: gradle_wrappers
         run: scripts/check-gradle-wrappers.sh
-      # A tag can be moved to other code after review; a commit cannot. Dependabot advances the pins.
+      # The pin rules live in the script, which scripts/smoke.sh runs too.
       - name: actions are pinned to a commit
         id: action_pins
-        run: |
-          if grep -rnE '^ *(- )?uses: ' .github/workflows | grep -vE 'uses: [^ ]+@[0-9a-f]{40}( |$)'; then
-            echo "pin each action above to a full commit SHA, with its version as a comment" >&2
-            exit 1
-          fi
-      # A bare major resolves differently by pool: a runner keeps the build already in its tool
-      # cache, while a GitHub-hosted runner downloads Azul's newest. The kotlinc reference caches are
-      # keyed by the producing JDK, so a cache saved on one pool then misses on the other.
+        run: scripts/check-workflow-pins.sh actions
       - name: JDKs are pinned to an exact build
         id: jdk_pins
-        run: |
-          python3 - .github/workflows/*.yml <<'PY'
-          import re, sys
-          bad = []
-          for path in sys.argv[1:]:
-              block = False
-              for n, line in enumerate(open(path), 1):
-                  single = re.match(r"\s*java-version:\s*(?!\|)(\S+)", line)
-                  if re.match(r"\s*java-version:\s*\|\s*$", line):
-                      block = True
-                      continue
-                  item = re.match(r"\s+([^\s:#]+)\s*$", line) if block else None
-                  if not item:
-                      block = False
-                  value = (single or item)
-                  if value and not re.fullmatch(r"['\"]?\d+\.\d+\.\d+\+[\d.]+['\"]?", value.group(1)):
-                      bad.append(f"{path}:{n}: {line.strip()}")
-          if bad:
-              print("\n".join(bad), file=sys.stderr)
-              print("name each JDK by its exact build, as setup-java resolves it (major.minor.patch+build)", file=sys.stderr)
-              sys.exit(1)
-          PY
+        run: scripts/check-workflow-pins.sh jdks
       - name: outcome manifests only shrink
         id: outcome_lists
         env:
           BASE: ${{ steps.base.outputs.sha }}
           HEAD: ${{ github.sha }}
         run: scripts/check-outcome-lists.sh "$BASE" "$HEAD"
-      # The site's compatibility page reads the quirk table when it is built, and only the pages
-      # workflow on master builds the site. Reading the table here rejects an entry the page cannot
-      # read before it lands, instead of failing the next deploy.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.5
       - name: the site reads the quirk table
-        working-directory: site
-        run: node -e 'import("./scripts/quirks.mjs").then((m) => console.log(`${m.readQuirks().quirks.length} quirks`))'
+        id: quirk_table
+        run: scripts/check-quirk-table.sh
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
@@ -212,6 +189,7 @@ jobs:
           failure()
           && (steps.attribution.outcome == 'failure' || steps.intellij_patch.outcome == 'failure'
           || steps.gradle_wrappers.outcome == 'failure' || steps.action_pins.outcome == 'failure'
+          || steps.jdk_pins.outcome == 'failure' || steps.quirk_table.outcome == 'failure'
           || steps.outcome_lists.outcome == 'failure'
           || steps.lint.outcome == 'failure')
         run: echo "check-failed=true" >> "$GITHUB_OUTPUT"
@@ -250,6 +228,7 @@ jobs:
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
       id-token: write
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -310,6 +289,7 @@ jobs:
       # what GitHub's four-core runners use; eight do not.
       CARGO_BUILD_JOBS: "4"
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit history only: the build number counts commits and lint reads their
@@ -377,9 +357,16 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/kotlin-toolchain-oracle
-          key: kotlin-toolchain-oracle-${{ steps.base.outputs.sha }}
+          key: kotlin-toolchain-oracle-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             kotlin-toolchain-oracle-
+      - name: snapshot Kotlin Toolchain oracle output
+        id: toolchain-oracle-snapshot
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py snapshot
+          --kind dir-files
+          --dir target/cache/kotlin-toolchain-oracle
+          --out "$RUNNER_TEMP/snapshot-kotlin-toolchain-oracle.json"
       - name: restore Kotlin Toolchain distribution
         id: kotlin-toolchain-cli
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -565,12 +552,51 @@ jobs:
         with:
           path: target/cache/krusty-deps
           key: ${{ steps.maven-deps.outputs.cache-primary-key }}
+      - name: prune Kotlin Toolchain oracle cache
+        id: toolchain-oracle-prune
+        if: >-
+          !cancelled() && steps.toolchain-oracle-snapshot.outcome == 'success'
+          && github.ref == 'refs/heads/master'
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py prune
+          --kind dir-files
+          --dir target/cache/kotlin-toolchain-oracle
+          --snapshot "$RUNNER_TEMP/snapshot-kotlin-toolchain-oracle.json"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
       - name: save Kotlin Toolchain oracle output
-        if: github.ref == 'refs/heads/master' && steps.toolchain-oracle.outputs.cache-hit != 'true'
+        if: >-
+          !cancelled() && github.ref == 'refs/heads/master'
+          && steps.toolchain-oracle-prune.outputs.changed == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/kotlin-toolchain-oracle
-          key: kotlin-toolchain-oracle-${{ github.sha }}
+          key: ${{ steps.toolchain-oracle.outputs.cache-primary-key }}
+      - name: extract Kotlin Toolchain oracle cache delta
+        id: toolchain-oracle-delta
+        if: >-
+          always() && steps.toolchain-oracle-snapshot.outcome == 'success'
+          && startsWith(github.ref, 'refs/heads/mq/')
+        env:
+          OUT_DIR: ${{ runner.temp }}/delta-kotlin-toolchain-oracle
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py extract
+          --kind dir-files
+          --dir target/cache/kotlin-toolchain-oracle
+          --snapshot "$RUNNER_TEMP/snapshot-kotlin-toolchain-oracle.json"
+          --out "$OUT_DIR"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
+      - name: upload Kotlin Toolchain oracle cache delta
+        if: >-
+          always() && startsWith(github.ref, 'refs/heads/mq/')
+          && steps.toolchain-oracle-delta.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kotlinc-cache-delta-kotlin-toolchain-oracle
+          path: ${{ runner.temp }}/delta-kotlin-toolchain-oracle
+          retention-days: 1
+          overwrite: true
       - name: save kotlinc ${{ steps.max-version.outputs.version }}
         if: github.ref == 'refs/heads/master' && steps.kotlinc.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -612,6 +638,7 @@ jobs:
       max: ${{ steps.versions.outputs.max }}
       runs-on: ${{ steps.route.outputs.runs-on }}
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -703,6 +730,7 @@ jobs:
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
       id-token: write
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The fallback pool is rust-4c-8gb and the suite runs one thread per core. The report at the
       # end names the machine and any process the kernel killed for memory, so an exit 137 says
@@ -762,27 +790,13 @@ jobs:
           key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-
-      - name: select recorded-byte cache mode
-        id: recorded-mode
-        env:
-          MASTER_PUSH: ${{ github.ref == 'refs/heads/master' }}
-        run: |
-          set -euo pipefail
-          # A restored entry is replayed. A test absent from this job's archive compiles
-          # with kotlinc instead of failing. Master records those compiles and drops the
-          # entries no test used, then saves the result if it differs from what it restored.
-          # A queue branch does not write the archive.
-          write=0
-          if [ "$MASTER_PUSH" = true ]; then
-            write=1
-          fi
-          echo "write=$write" >> "$GITHUB_OUTPUT"
-          archive=target/cache/class-dumps/recorded-bytes.zz
-          if [ -f "$archive" ]; then
-            echo "restored=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          else
-            echo "restored=none" >> "$GITHUB_OUTPUT"
-          fi
+      - name: snapshot recorded kotlinc bytes
+        id: recorded-bytes-snapshot
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py snapshot
+          --kind byte-dump
+          --dir target/cache/class-dumps
+          --out "$RUNNER_TEMP/snapshot-recorded-bytes.json"
       # The KLIB semantics, value-class and kotlinc-native oracle tests run against the
       # maximum-version Native distribution, fetched through Infragnite's package cache.
       - name: send the Kotlin/Native download through the package cache
@@ -840,8 +854,9 @@ jobs:
           # A cold archive needs the same longer deadline for live kotlinc compilation.
           KRUSTY_E2E_TIMEOUT_SECONDS: ${{ (runner.environment == 'self-hosted' || steps.recorded-bytes.outputs.cache-matched-key == '') && '6000' || '3600' }}
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
-          KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
-          KRUSTY_CLASS_DUMP_PRUNE: ${{ steps.recorded-mode.outputs.write }}
+          KRUSTY_CLASS_DUMP_WRITE: "1"
+          KRUSTY_CLASS_DUMP_PRUNE: "0"
+          KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-recorded-bytes.txt
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
           KRUSTY_REQUIRE_KLIB: "1"
           KRUSTY_REQUIRE_KOTLIN_NATIVE: "1"
@@ -860,27 +875,53 @@ jobs:
           # Reserve memory for the shared suite process as well as each worker's children.
           # The suite reached 3 GiB while compiling against a cold Kotlin 2.5.0 archive.
           run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048 3072)"
-      - name: detect a changed recorded-byte archive
-        id: recorded-changed
-        if: steps.recorded-mode.outputs.write == '1'
-        env:
-          RESTORED: ${{ steps.recorded-mode.outputs.restored }}
-        run: |
-          set -euo pipefail
-          archive=target/cache/class-dumps/recorded-bytes.zz
-          now=none
-          if [ -f "$archive" ]; then
-            now=$(sha256sum "$archive" | cut -d' ' -f1)
-          fi
-          if [ "$now" != none ] && [ "$now" != "$RESTORED" ]; then
-            echo "changed=1" >> "$GITHUB_OUTPUT"
-          fi
+      - name: prune recorded kotlinc bytes
+        id: recorded-prune
+        if: >-
+          !cancelled() && steps.recorded-bytes-snapshot.outcome == 'success'
+          && github.ref == 'refs/heads/master'
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py prune
+          --kind byte-dump
+          --dir target/cache/class-dumps
+          --snapshot "$RUNNER_TEMP/snapshot-recorded-bytes.json"
+          --touch-file "$RUNNER_TEMP/touched-recorded-bytes.txt"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
       - name: save recorded kotlinc bytes
-        if: steps.recorded-changed.outputs.changed == '1'
+        if: >-
+          !cancelled() && github.ref == 'refs/heads/master'
+          && steps.recorded-prune.outputs.changed == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/class-dumps
           key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: extract recorded kotlinc bytes delta
+        id: recorded-delta
+        if: >-
+          always() && startsWith(github.ref, 'refs/heads/mq/')
+          && steps.recorded-bytes-snapshot.outcome == 'success'
+        env:
+          OUT_DIR: ${{ runner.temp }}/delta-recorded-bytes
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py extract
+          --kind byte-dump
+          --dir target/cache/class-dumps
+          --snapshot "$RUNNER_TEMP/snapshot-recorded-bytes.json"
+          --touch-file "$RUNNER_TEMP/touched-recorded-bytes.txt"
+          --out "$OUT_DIR"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
+      - name: upload recorded kotlinc bytes delta
+        if: >-
+          always() && startsWith(github.ref, 'refs/heads/mq/')
+          && steps.recorded-delta.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kotlinc-cache-delta-recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}
+          path: ${{ runner.temp }}/delta-recorded-bytes
+          retention-days: 1
+          overwrite: true
       # The same binary's ignored plugin and KSP controls.
       - *plugin-host-runtime-cache
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -959,6 +1000,7 @@ jobs:
       # Each target row keeps its own kotlinc box reference cache; see its restore step.
       BOX_REFERENCES: box-reference-classes-${{ matrix.target != 'jvm' && format('{0}-', matrix.target) || '' }}${{ matrix.version }}
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # One label serves machines of different speeds. The last step reports which machine this
       # row had and how much of its CPU time went to other guests or waited on CPU, disk or memory.
@@ -1060,24 +1102,19 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/native-recordings
-          key: recorded-kotlinc-native-bytes-${{ matrix.version }}-${{ steps.base.outputs.sha }}
+          key: recorded-kotlinc-native-bytes-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             recorded-kotlinc-native-bytes-${{ matrix.version }}-
-      - name: select kotlinc-native recording mode
+      - name: snapshot recorded kotlinc-native bytes
         if: matrix.target == 'native'
-        id: native-recording-mode
-        env:
-          CACHE_HIT: ${{ steps.native-recordings.outputs.cache-hit }}
-          MASTER_PUSH: ${{ github.ref == 'refs/heads/master' }}
-        run: |
-          set -euo pipefail
-          write=0
-          if [ "$MASTER_PUSH" = true ] && [ "$CACHE_HIT" != true ]; then
-            write=1
-          fi
-          echo "write=$write" >> "$GITHUB_OUTPUT"
+        id: native-recordings-snapshot
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py snapshot
+          --kind byte-dump
+          --dir target/cache/native-recordings
+          --out "$RUNNER_TEMP/snapshot-native-recordings.json"
       # kotlinc's KLIB bytes for each box case, keyed like the JVM recordings: restored from the
-      # base, completed live for a missing entry, and saved only by a master push.
+      # newest entry, completed live for a missing entry, saved by master or merged from queue deltas.
       # The key names the version, so it must not hash the whole kotlin-versions manifest: any edit
       # to that file (a new release, a `#modeled` line, a comment) would orphan every version's
       # recordings and run each Wasm and Native row cold, past its deadline, until master re-saves.
@@ -1087,15 +1124,17 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/klib-references
-          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ steps.base.outputs.sha }}
+          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-
-      # A restore through `restore-keys` never reports a hit, so whether a master push saves is
-      # decided by the entries it added: one archive per exact-input fingerprint, never rewritten.
-      - name: list restored KLIB box reference bytes
+      - name: snapshot KLIB box reference bytes
         if: matrix.target != 'jvm'
-        id: klib-recordings-restored
-        run: echo "entries=$(scripts/cache-entries.sh target/cache/klib-references)" >> "$GITHUB_OUTPUT"
+        id: klib-recordings-snapshot
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py snapshot
+          --kind klib-references
+          --dir target/cache/klib-references
+          --out "$RUNNER_TEMP/snapshot-klib-references.json"
       - name: restore box corpus (${{ matrix.version }})
         id: box-corpus
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1117,50 +1156,51 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/class-dumps
-          key: recorded-kotlinc-bytes-conformance-${{ matrix.version }}-${{ steps.base.outputs.sha }}
+          key: recorded-kotlinc-bytes-conformance-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             recorded-kotlinc-bytes-conformance-${{ matrix.version }}-
-      - name: select recorded-byte cache mode
+      - name: snapshot recorded kotlinc bytes (${{ matrix.version }})
         if: matrix.target == 'jvm'
-        id: recorded-mode
-        env:
-          CACHE_HIT: ${{ steps.recorded-bytes.outputs.cache-hit }}
-          MASTER_PUSH: ${{ github.ref == 'refs/heads/master' }}
-        run: |
-          set -euo pipefail
-          compile_missing=1
-          write=0
-          if [ "$MASTER_PUSH" = true ] && [ "$CACHE_HIT" != true ]; then
-            write=1
-          fi
-          echo "write=$write" >> "$GITHUB_OUTPUT"
-          echo "compile_missing=$compile_missing" >> "$GITHUB_OUTPUT"
+        id: recorded-bytes-snapshot
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py snapshot
+          --kind byte-dump
+          --dir target/cache/class-dumps
+          --out "$RUNNER_TEMP/snapshot-recorded-bytes.json"
       # The byte score compiles every applicable box case with that version's kotlinc. Those
       # inventories live in their own cache, target/cache/ref-classes, whose entries
       # tests/box_reference_classes.rs keys by source, classpath, unit modes, the exact compiler and
       # the producing JDK, plus REF_CACHE_SALT, which a producer or layout change bumps. Restored
-      # from the base and saved by master like the recorded bytes. The GHA key names only the
-      # Kotlin version: an edit to the test harness or to one case invalidates just the entries
+      # from the newest entry, saved by master, or merged from queue deltas. The GHA key names only
+      # the Kotlin version: an edit to the test harness or to one case invalidates just the entries
       # whose inputs it changed, instead of the ~7,300 compiles behind a fresh cache.
       # Owned Native/Wasm cases require these same JVM oracle inventories.
       # The bytecodeText and bytecodeListing reference checks in the non-box step compile through
-      # the same cache, so master saves it after that step and pull requests replay those compiles.
+      # the same cache, so master saves it after that step and queue runs upload their additions.
       # The focused Native and Wasm tests compile JVM oracles no JVM row reads (about 30 per Kotlin
-      # version), so each of those rows saves its own copy. The JVM row's cache seeds a row that has
-      # none yet, and that row's first save keeps only the entries its own run read or compiled.
+      # version), so each of those rows keeps its own copy. The JVM row's cache seeds a row that has
+      # none yet, and only the entries that row read or compiled are saved or uploaded.
       - name: restore kotlinc box references (${{ matrix.version }})
         id: box-references
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/ref-classes
-          key: ${{ env.BOX_REFERENCES }}-${{ steps.base.outputs.sha }}
+          key: ${{ env.BOX_REFERENCES }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ env.BOX_REFERENCES }}-
             box-reference-classes-${{ matrix.version }}-
+      - name: snapshot kotlinc box references (${{ matrix.version }})
+        id: box-references-snapshot
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py snapshot
+          --kind ref-classes
+          --dir target/cache/ref-classes
+          --out "$RUNNER_TEMP/snapshot-box-references.json"
       - name: mark seeded kotlinc box references (${{ matrix.version }})
         id: box-references-seeded
         if: >-
-          matrix.target != 'jvm' && github.ref == 'refs/heads/master'
+          matrix.target != 'jvm'
+          && steps.box-references.outputs.cache-matched-key != ''
           && !startsWith(steps.box-references.outputs.cache-matched-key, format('{0}-', env.BOX_REFERENCES))
         run: mkdir -p target && touch target/ref-classes-seeded
       - name: download conformance binary
@@ -1185,8 +1225,9 @@ jobs:
           # The full JVM corpus can exceed 30 minutes on slower self-hosted workers.
           KRUSTY_CONFORMANCE_TIMEOUT_SECONDS: "2400"
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
-          KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
-          KRUSTY_CLASS_DUMP_COMPILE_MISSING: ${{ steps.recorded-mode.outputs.compile_missing }}
+          KRUSTY_CLASS_DUMP_WRITE: "1"
+          KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-recorded-bytes.txt
+          KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
           # The box cases' extra libraries (the atomicfu plugin and runtime, Compose, serialization)
           # resolve from the restored `krusty-deps` entry; without this they went to
           # `~/.cache/krusty-deps` and were downloaded from Maven Central on every run.
@@ -1212,7 +1253,8 @@ jobs:
           KRUSTY_KLIB_REFERENCE_CACHE: ${{ github.workspace }}/target/cache/klib-references
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/native-recordings
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
-          KRUSTY_CLASS_DUMP_WRITE: ${{ steps.native-recording-mode.outputs.write }}
+          KRUSTY_CLASS_DUMP_WRITE: "1"
+          KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-native-recordings.txt
         run: |
           chmod +x conformance-bin
           just native-conformance-run "$PWD/conformance-bin" "${{ matrix.version }}" native-pct.txt
@@ -1227,7 +1269,8 @@ jobs:
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/native-recordings
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
-          KRUSTY_CLASS_DUMP_WRITE: ${{ steps.native-recording-mode.outputs.write }}
+          KRUSTY_CLASS_DUMP_WRITE: "1"
+          KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-native-recordings.txt
         run: just native-conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
       - name: upload Native conformance
         if: always() && matrix.target == 'native'
@@ -1236,12 +1279,55 @@ jobs:
           name: native-pct-${{ matrix.version }}
           path: native-pct.txt
           if-no-files-found: error
+      - name: prune recorded kotlinc-native bytes
+        id: native-recordings-prune
+        if: >-
+          !cancelled() && matrix.target == 'native'
+          && steps.native-recordings-snapshot.outcome == 'success'
+          && github.ref == 'refs/heads/master'
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py prune
+          --kind byte-dump
+          --dir target/cache/native-recordings
+          --snapshot "$RUNNER_TEMP/snapshot-native-recordings.json"
+          --touch-file "$RUNNER_TEMP/touched-native-recordings.txt"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
       - name: save recorded kotlinc-native bytes
-        if: matrix.target == 'native' && steps.native-recording-mode.outputs.write == '1'
+        if: >-
+          !cancelled() && matrix.target == 'native' && github.ref == 'refs/heads/master'
+          && steps.native-recordings-prune.outputs.changed == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/native-recordings
-          key: recorded-kotlinc-native-bytes-${{ matrix.version }}-${{ github.sha }}
+          key: ${{ steps.native-recordings.outputs.cache-primary-key }}
+      - name: extract recorded kotlinc-native bytes delta
+        id: native-recordings-delta
+        if: >-
+          always() && matrix.target == 'native'
+          && steps.native-recordings-snapshot.outcome == 'success'
+          && startsWith(github.ref, 'refs/heads/mq/')
+        env:
+          OUT_DIR: ${{ runner.temp }}/delta-native-recordings
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py extract
+          --kind byte-dump
+          --dir target/cache/native-recordings
+          --snapshot "$RUNNER_TEMP/snapshot-native-recordings.json"
+          --touch-file "$RUNNER_TEMP/touched-native-recordings.txt"
+          --out "$OUT_DIR"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
+      - name: upload recorded kotlinc-native bytes delta
+        if: >-
+          always() && matrix.target == 'native' && startsWith(github.ref, 'refs/heads/mq/')
+          && steps.native-recordings-delta.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kotlinc-cache-delta-recorded-kotlinc-native-bytes-${{ matrix.version }}
+          path: ${{ runner.temp }}/delta-native-recordings
+          retention-days: 1
+          overwrite: true
       - name: enforce native box conformance ${{ matrix.version }}
         if: matrix.target == 'native' && steps.native_box.outcome == 'failure'
         run: exit 1
@@ -1272,7 +1358,8 @@ jobs:
           KRUSTY_KLIB_REFERENCE_CACHE: ${{ github.workspace }}/target/cache/klib-references
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/klib-references
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
-          KRUSTY_CLASS_DUMP_WRITE: ${{ github.ref == 'refs/heads/master' && steps.klib-recordings.outputs.cache-hit != 'true' && '1' || '0' }}
+          KRUSTY_CLASS_DUMP_WRITE: "1"
+          KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-klib-references.txt
         run: |
           set -euo pipefail
           chmod +x conformance-bin
@@ -1281,28 +1368,63 @@ jobs:
       - name: run focused Wasm conformance ${{ matrix.version }}
         if: matrix.target == 'wasm-js'
         # The focused tests that compile with the reference kotlinc-wasm replay its recorded
-        # library from the same cache the corpus step restores, and master publishes new ones.
+        # library from the same cache the corpus step restores, and master/queue runs record missing entries.
         env:
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/klib-references
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
-          KRUSTY_CLASS_DUMP_WRITE: ${{ github.ref == 'refs/heads/master' && steps.klib-recordings.outputs.cache-hit != 'true' && '1' || '0' }}
+          KRUSTY_CLASS_DUMP_WRITE: "1"
+          KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-klib-references.txt
         run: just wasm-conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
-      - name: list new KLIB box reference bytes
-        if: always() && matrix.target != 'jvm' && github.ref == 'refs/heads/master'
-        id: klib-recordings-added
-        env:
-          RESTORED: ${{ steps.klib-recordings-restored.outputs.entries }}
-        run: |
-          set -euo pipefail
-          entries=$(scripts/cache-entries.sh target/cache/klib-references)
-          echo "added=$([ "$entries" != "$RESTORED" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: prune KLIB box reference bytes
+        id: klib-recordings-prune
+        if: >-
+          !cancelled() && matrix.target != 'jvm'
+          && steps.klib-recordings-snapshot.outcome == 'success'
+          && github.ref == 'refs/heads/master'
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py prune
+          --kind klib-references
+          --dir target/cache/klib-references
+          --snapshot "$RUNNER_TEMP/snapshot-klib-references.json"
+          --touch-file "$RUNNER_TEMP/touched-klib-references.txt"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
       - name: save KLIB box reference bytes
-        if: always() && steps.klib-recordings-added.outputs.added == 'true'
+        if: >-
+          !cancelled() && matrix.target != 'jvm' && github.ref == 'refs/heads/master'
+          && steps.klib-recordings-prune.outputs.changed == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/klib-references
-          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ github.sha }}
+          key: ${{ steps.klib-recordings.outputs.cache-primary-key }}
+      - name: extract KLIB box reference bytes delta
+        id: klib-recordings-delta
+        if: >-
+          always() && matrix.target != 'jvm'
+          && steps.klib-recordings-snapshot.outcome == 'success'
+          && startsWith(github.ref, 'refs/heads/mq/')
+        env:
+          OUT_DIR: ${{ runner.temp }}/delta-klib-references
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py extract
+          --kind klib-references
+          --dir target/cache/klib-references
+          --snapshot "$RUNNER_TEMP/snapshot-klib-references.json"
+          --touch-file "$RUNNER_TEMP/touched-klib-references.txt"
+          --out "$OUT_DIR"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
+      - name: upload KLIB box reference bytes delta
+        if: >-
+          always() && matrix.target != 'jvm' && startsWith(github.ref, 'refs/heads/mq/')
+          && steps.klib-recordings-delta.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kotlinc-cache-delta-box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}
+          path: ${{ runner.temp }}/delta-klib-references
+          retention-days: 1
+          overwrite: true
       - name: upload KLIB byte equality
         if: always() && matrix.target != 'jvm'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1323,8 +1445,9 @@ jobs:
           KRUSTY_BOX_TIMEOUT_MS: "60000"
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
           KRUSTY_RECORD_CLASS_DUMPS: "0"
-          KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
-          KRUSTY_CLASS_DUMP_COMPILE_MISSING: ${{ steps.recorded-mode.outputs.compile_missing }}
+          KRUSTY_CLASS_DUMP_WRITE: "1"
+          KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-recorded-bytes.txt
+          KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
           KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE: "1"
         run: just conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
@@ -1346,30 +1469,113 @@ jobs:
       # the cache follows the suite instead of growing with every input it ever compiled. Entries
       # a cut-short run never reached stay until they have gone a week unread.
       - name: prune kotlinc box references (${{ matrix.version }})
+        id: box-references-prune
         if: >-
-          !cancelled() && github.ref == 'refs/heads/master'
-          && steps.box-references.outputs.cache-hit != 'true'
-        run: >-
-          scripts/prune-reference-cache.sh target/cache/ref-classes 7
-          ${{ steps.box-references-seeded.outcome == 'success' && 'target/ref-classes-seeded' || '' }}
-      # Also after a failed or timed-out run: each entry is published whole (an OK or FAILED marker
+          !cancelled() && steps.box-references-snapshot.outcome == 'success'
+          && github.ref == 'refs/heads/master'
+        run: |
+          set -euo pipefail
+          seeded=()
+          if [ -f target/ref-classes-seeded ]; then
+            seeded=(--seeded-marker target/ref-classes-seeded)
+          fi
+          python3 scripts/kotlinc-cache-delta.py prune \
+            --kind ref-classes \
+            --dir target/cache/ref-classes \
+            --snapshot "$RUNNER_TEMP/snapshot-box-references.json" \
+            --max-age-days 7 \
+            --github-output "$GITHUB_OUTPUT" \
+            "${seeded[@]}"
+      # Also after a failed or timed-out run: each entry is published whole (an OK or REJECTED marker
       # renamed into place) and only for a complete compile, so what a cut-short run saves is exact.
-      # A cold cache takes longer than the lane's deadline on the slower runners; saving only on
-      # success left it cold for every queue run.
       - name: save kotlinc box references (${{ matrix.version }})
         if: >-
           !cancelled() && github.ref == 'refs/heads/master'
-          && steps.box-references.outputs.cache-hit != 'true'
+          && steps.box-references-prune.outputs.changed == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/ref-classes
-          key: ${{ env.BOX_REFERENCES }}-${{ github.sha }}
+          key: ${{ steps.box-references.outputs.cache-primary-key }}
+      - name: extract kotlinc box references delta (${{ matrix.version }})
+        id: box-references-delta
+        if: >-
+          always() && startsWith(github.ref, 'refs/heads/mq/')
+          && steps.box-references-snapshot.outcome == 'success'
+        env:
+          OUT_DIR: ${{ runner.temp }}/delta-box-references
+        run: |
+          set -euo pipefail
+          seeded=()
+          if [ -f target/ref-classes-seeded ]; then
+            seeded=(--seeded-marker target/ref-classes-seeded)
+          fi
+          python3 scripts/kotlinc-cache-delta.py extract \
+            --kind ref-classes \
+            --dir target/cache/ref-classes \
+            --snapshot "$RUNNER_TEMP/snapshot-box-references.json" \
+            --out "$OUT_DIR" \
+            --max-age-days 7 \
+            --github-output "$GITHUB_OUTPUT" \
+            "${seeded[@]}"
+      - name: upload kotlinc box references delta (${{ matrix.version }})
+        if: >-
+          always() && startsWith(github.ref, 'refs/heads/mq/')
+          && steps.box-references-delta.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kotlinc-cache-delta-${{ env.BOX_REFERENCES }}
+          path: ${{ runner.temp }}/delta-box-references
+          retention-days: 1
+          overwrite: true
+      - name: prune recorded kotlinc bytes (${{ matrix.version }})
+        id: recorded-bytes-prune
+        if: >-
+          !cancelled() && matrix.target == 'jvm'
+          && steps.recorded-bytes-snapshot.outcome == 'success'
+          && github.ref == 'refs/heads/master'
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py prune
+          --kind byte-dump
+          --dir target/cache/class-dumps
+          --snapshot "$RUNNER_TEMP/snapshot-recorded-bytes.json"
+          --touch-file "$RUNNER_TEMP/touched-recorded-bytes.txt"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
       - name: save recorded kotlinc bytes (${{ matrix.version }})
-        if: matrix.target == 'jvm' && steps.recorded-mode.outputs.write == '1'
+        if: >-
+          !cancelled() && matrix.target == 'jvm' && github.ref == 'refs/heads/master'
+          && steps.recorded-bytes-prune.outputs.changed == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/class-dumps
-          key: recorded-kotlinc-bytes-conformance-${{ matrix.version }}-${{ github.sha }}
+          key: ${{ steps.recorded-bytes.outputs.cache-primary-key }}
+      - name: extract recorded kotlinc bytes delta (${{ matrix.version }})
+        id: recorded-bytes-delta
+        if: >-
+          always() && matrix.target == 'jvm'
+          && steps.recorded-bytes-snapshot.outcome == 'success'
+          && startsWith(github.ref, 'refs/heads/mq/')
+        env:
+          OUT_DIR: ${{ runner.temp }}/delta-recorded-bytes
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py extract
+          --kind byte-dump
+          --dir target/cache/class-dumps
+          --snapshot "$RUNNER_TEMP/snapshot-recorded-bytes.json"
+          --touch-file "$RUNNER_TEMP/touched-recorded-bytes.txt"
+          --out "$OUT_DIR"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
+      - name: upload recorded kotlinc bytes delta (${{ matrix.version }})
+        if: >-
+          always() && matrix.target == 'jvm' && startsWith(github.ref, 'refs/heads/mq/')
+          && steps.recorded-bytes-delta.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kotlinc-cache-delta-recorded-kotlinc-bytes-conformance-${{ matrix.version }}
+          path: ${{ runner.temp }}/delta-recorded-bytes
+          retention-days: 1
+          overwrite: true
       - name: upload pct
         if: always() && matrix.target == 'jvm'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1496,6 +1702,7 @@ jobs:
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
       id-token: write
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit history only: the build number counts commits and lint reads their
@@ -1550,6 +1757,7 @@ jobs:
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
       id-token: write
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit history only: the build number counts commits and lint reads their
@@ -1635,6 +1843,7 @@ jobs:
     # hours, holding the batch that waits on it.
     timeout-minutes: 30
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit history only: the build number counts commits and lint reads their
@@ -1779,6 +1988,7 @@ jobs:
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
       id-token: write
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit history only: the build number counts commits and lint reads their
@@ -1827,6 +2037,7 @@ jobs:
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
       id-token: write
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit history only: the build number counts commits and lint reads their
@@ -1876,6 +2087,7 @@ jobs:
         bazel: [8.4.2, 9.3.1]
     runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['bazel'][matrix.bazel] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit history only: the build number counts commits and lint reads their
@@ -1951,6 +2163,7 @@ jobs:
           - { triple: aarch64-pc-windows-msvc,  os: windows-11-arm }
     runs-on: ${{ matrix.target.os }}
     steps:
+      - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit history only: the build number counts commits and lint reads their

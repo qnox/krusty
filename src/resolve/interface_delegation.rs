@@ -58,7 +58,7 @@ fn hierarchy_names(source: &dyn SymbolSource, root: Ty) -> Option<Vec<String>> {
         for name in declaration
             .declared_callable_order
             .iter()
-            .filter(|name| declaration.declared_callables.contains_key(*name))
+            .filter(|name| declaration.declared_callables.contains_key(name))
             .cloned()
         {
             if !names.contains(&name) {
@@ -487,20 +487,22 @@ pub(super) fn delegated_function_declaration(
             && function.flags.infix,
         declaration_owner: classifier_owner(function.callable.declaration_owner),
         platform: platform_member(&function.callable),
-        // An annotation whose class or retention a provider cannot report leaves the whole plan
-        // unresolved; signature finalization then fails the class declaration with a diagnostic
-        // rather than emitting a forwarder that quietly lacks the annotation.
+        // A compile-only annotation on a dependency declaration whose class is absent from the
+        // consumer's symbol source is omitted from the forwarder, matching kotlinc. When the
+        // annotation class is present, an unknown retention policy still leaves the plan
+        // unresolved rather than dropping it silently.
         annotations: match target {
             ResolvedFunctionOverrideTarget::Module(_) => Box::new([]),
             ResolvedFunctionOverrideTarget::External(_) => function
                 .callable
                 .annotation_applications
                 .iter()
-                .map(|application| {
+                .filter_map(|application| {
                     let classifier = source.classifier(application.annotation)?;
-                    let retention =
-                        super::annotation_applications::annotation_retention(None, &classifier)?;
-                    Some((application.clone(), retention))
+                    Some(
+                        super::annotation_applications::annotation_retention(None, &classifier)
+                            .map(|retention| (application.clone(), retention)),
+                    )
                 })
                 .collect::<Option<Vec<_>>>()?
                 .into(),

@@ -475,7 +475,16 @@ impl Checker<'_> {
             }
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation { expected, declared },
+                ParameterTypeExpectation {
+                    expected,
+                    declared,
+                    enhanced: !vararg_element
+                        && call_sig
+                            .java_declared_nonnull_params
+                            .get(parameter)
+                            .copied()
+                            .unwrap_or(false),
+                },
                 argument,
                 self.captured_call_argument(
                     scope,

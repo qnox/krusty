@@ -114,6 +114,38 @@ impl Checker<'_> {
                 && self.written_lambda_parameters_fit(argument, signature, sam_function))
     }
 
+    /// Whether `argument` is a callable reference that fits the `Unit`-returning SAM method of
+    /// `expected` only by discarding its own non-`Unit` result. kotlinc ranks a candidate that
+    /// needs this Unit adaptation below one that takes the reference as it is. A `Unit?` result
+    /// is never coerced, so the reference fits it exactly when its own result is `Unit`.
+    pub(super) fn sam_discards_reference_result(
+        &self,
+        scope: &CheckerScope<'_>,
+        expected: Ty,
+        argument: ExprId,
+    ) -> bool {
+        if !matches!(self.file.expr(argument), Expr::CallableRef { .. }) {
+            return false;
+        }
+        let Some(sam) = self.semantic_sam_signature(expected) else {
+            return false;
+        };
+        if sam.ret != Ty::Unit {
+            return false;
+        }
+        let shape = |result| {
+            Ty::fun_with_shape(
+                sam.params.clone(),
+                result,
+                sam.context_count,
+                sam.has_receiver,
+                sam.suspend,
+            )
+        };
+        self.callable_reference_adapts_to(scope, argument, shape(Ty::Unit))
+            && !self.callable_reference_adapts_to(scope, argument, shape(Ty::nullable(Ty::Unit)))
+    }
+
     /// A lambda's written parameter types take the SAM method's parameters as a function type's
     /// do: each must be a supertype of the parameter it receives, so `{ i: Int -> i }` does not
     /// convert to `Function<Any?, Any?>` (or to `Function<*, *>`, whose method takes `Any?`).

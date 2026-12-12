@@ -861,6 +861,9 @@ pub(crate) fn property_realization(
     if let Some(indices) = indices(&facts) {
         return Some(indices);
     }
+    if crate::libraries::intrinsic_const_character::is_character_code(&facts) {
+        return Some(CompilerIntrinsic::CharCode);
+    }
     if facts.context_count != 0 || facts.type_parameter_count != 0 || facts.mutable {
         return None;
     }
@@ -871,11 +874,6 @@ pub(crate) fn property_realization(
         facts.receiver,
         facts.ty,
     ) {
-        (package, "code", PropKind::Extension, Some(Ty::Char), Ty::Int)
-            if package.matches("kotlin") =>
-        {
-            Some(CompilerIntrinsic::CharCode)
-        }
         (package, "COROUTINE_SUSPENDED", PropKind::TopLevel, None, ty)
             if package.matches("kotlin/coroutines/intrinsics") && ty == Ty::obj("kotlin/Any") =>
         {
