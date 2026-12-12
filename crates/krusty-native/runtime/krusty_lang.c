@@ -1211,6 +1211,42 @@ static kt_int kt_utf8_sequence_length(const unsigned char *bytes) {
     return length;
 }
 
+/* `kotlinx.cinterop.malloc` and `cfree`, which the standard library declares `external` with
+   `@GCUnsafeCall("Kotlin_interop_malloc")` and `@GCUnsafeCall("Kotlin_interop_free")`: native
+   memory outside the collector's heap, as `nativeHeap` and `memScoped` allocate it. Each block is its
+   own anonymous mapping, zero-filled. The mapping's base and length sit in the 16 bytes before the
+   address handed out, which is aligned to `align` (a power of two, at least 16). */
+typedef struct KInteropBlock {
+    void *base;
+    size_t length;
+} KInteropBlock;
+
+void *Kotlin_interop_malloc(long size, int align) {
+    if (size < 0) {
+        return NULL;
+    }
+    size_t alignment = align < 16 ? 16u : (size_t)align;
+    /* A request the address space cannot hold has no block; the caller raises OutOfMemoryError. */
+    if ((size_t)size > ((size_t)1 << 46)) {
+        return NULL;
+    }
+    size_t length = alignment + (size_t)size;
+    char *base = (char *)kt_map(length);
+    char *address = base + alignment;
+    KInteropBlock *block = (KInteropBlock *)(address - sizeof(KInteropBlock));
+    block->base = base;
+    block->length = length;
+    return address;
+}
+
+void Kotlin_interop_free(void *address) {
+    if (address == NULL) {
+        return;
+    }
+    KInteropBlock *block = (KInteropBlock *)((char *)address - sizeof(KInteropBlock));
+    kt_unmap(block->base, block->length);
+}
+
 /* `CPointer<ByteVar>.toKStringFromUtf8Impl()`, which the standard library declares `external` with
    `@GCUnsafeCall("Kotlin_CString_toKStringFromUtf8Impl")`: the zero-terminated UTF-8 text at an
    address, as a `String` of its own. The bytes are copied, because the C string is not the
