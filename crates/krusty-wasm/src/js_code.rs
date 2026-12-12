@@ -37,9 +37,14 @@ pub(super) enum JsResult {
     Reference { nullable: bool },
 }
 
+pub(super) enum JsSource {
+    Inline(String),
+    GlobalBinding(String),
+}
+
 /// One imported JavaScript function: its source and how each parameter reaches it.
 pub(super) struct JsFunction {
-    pub(super) code: String,
+    pub(super) source: JsSource,
     pub(super) crossings: Vec<Crossing>,
     pub(super) result: JsResult,
 }
@@ -79,7 +84,7 @@ impl JsFunctions {
             index,
             ty,
             JsFunction {
-                code,
+                source: JsSource::Inline(code),
                 crossings,
                 result: JsResult::Direct,
             },
@@ -109,9 +114,35 @@ impl JsFunctions {
         self.functions.push(function);
     }
 
+    /// An alias for a loader binding at module scope which shadows no requested global.
+    pub(super) fn module_binding(&self, base: &str) -> String {
+        let mut name = base.to_owned();
+        while self.functions.iter().any(|function| {
+            matches!(&function.source, JsSource::GlobalBinding(binding) if *binding == name)
+        }) {
+            name.push('$');
+        }
+        name
+    }
+
+    /// The global reads are ordinary lexical identifier expressions. Declare them outside
+    /// the loader's scope, so a host binding such as `memory` names the requested host value.
+    pub(super) fn loader_globals(&self, table: &str) -> String {
+        let mut declarations = String::new();
+        for (index, function) in self.functions.iter().enumerate() {
+            if let JsSource::GlobalBinding(binding) = &function.source {
+                declarations.push_str(&format!("  '{index}': () => {binding},\n"));
+            }
+        }
+        if declarations.is_empty() {
+            return declarations;
+        }
+        format!("const {table} = {{\n{declarations}}};\n")
+    }
+
     /// The loader's `js_code` import object, and what it declares to read strings with.
     /// `exports` names the variable that holds the instance's exports once it exists.
-    pub(super) fn loader_imports(&self, exports: &str) -> String {
+    pub(super) fn loader_imports(&self, exports: &str, table: &str) -> String {
         if self.functions.is_empty() {
             return String::new();
         }
@@ -132,7 +163,7 @@ impl JsFunctions {
         {
             source.push_str(&format!(
                 "const kotlinStringFromJs = (text, nullable) => {{\n  \
-                 if (text == null && nullable) return null;\n  \
+                 if ((text === null || text === undefined) && nullable) return null;\n  \
                  if (typeof text !== 'string') throw new TypeError('Expected a JavaScript string');\n  \
                  const string = {exports}.{NEW_STRING}(text.length);\n  \
                  for (let index = 0; index < text.length; index++) {{\n    \
@@ -149,7 +180,7 @@ impl JsFunctions {
             source.push_str(&format!(
                 "const kotlinJsReferences = new WeakMap();\n\
                  const kotlinJsReference = (value, nullable) => {{\n  \
-                 if (value == null) {{\n    \
+                 if (value === null || value === undefined) {{\n    \
                  if (nullable) return null;\n    \
                  throw new TypeError('Expected a non-null JavaScript reference');\n  }}\n  \
                  if (typeof value !== 'object' && typeof value !== 'function') {{\n    \
@@ -176,7 +207,10 @@ impl JsFunctions {
                     Crossing::String => format!("kotlinString({parameter})"),
                 })
                 .collect::<Vec<_>>();
-            let call = format!("({})({})", function.code, arguments.join(", "));
+            let call = match &function.source {
+                JsSource::Inline(code) => format!("({code})({})", arguments.join(", ")),
+                JsSource::GlobalBinding(_) => format!("{table}['{name}']()"),
+            };
             let result = match function.result {
                 JsResult::Direct => call,
                 JsResult::String { nullable } => format!("kotlinStringFromJs({call}, {nullable})"),
@@ -272,7 +306,7 @@ mod tests {
             vec![Crossing::String],
         );
         assert_eq!(
-            functions.loader_imports("exports"),
+            functions.loader_imports("exports", "globals"),
             "const kotlinString = (string) => {\n  if (string === null) return null;\n  \
              const length = exports.krusty_string_length(string);\n  let text = '';\n  \
              for (let index = 0; index < length; index++) {\n    \
@@ -296,17 +330,41 @@ mod tests {
             index,
             ty,
             JsFunction {
-                code: "(receiver, flag) => receiver[\"method\"](flag)".to_string(),
+                source: JsSource::Inline(
+                    "(receiver, flag) => receiver[\"method\"](flag)".to_string(),
+                ),
                 crossings: vec![Crossing::Reference, Crossing::Boolean],
                 result: JsResult::String { nullable: true },
             },
         );
-        let source = functions.loader_imports("exports");
+        let source = functions.loader_imports("exports", "globals");
         assert_eq!(
             source.lines().rev().nth(1),
             Some(
                 "  '0': (p0, p1) => kotlinStringFromJs(((receiver, flag) => receiver[\"method\"](flag))(p0, Boolean(p1)), true),"
             )
+        );
+    }
+
+    #[test]
+    fn global_getters_read_outside_the_loader_and_reserve_their_binding_names() {
+        let mut functions = JsFunctions::default();
+        for binding in ["globals", "globals$", "exports"] {
+            functions.functions.push(JsFunction {
+                source: JsSource::GlobalBinding(binding.to_string()),
+                crossings: Vec::new(),
+                result: JsResult::Direct,
+            });
+        }
+        let table = functions.module_binding("globals");
+        assert_eq!(table, "globals$$");
+        assert_eq!(
+            functions.loader_globals(&table),
+            "const globals$$ = {\n  '0': () => globals,\n  '1': () => globals$,\n  '2': () => exports,\n};\n"
+        );
+        assert_eq!(
+            functions.loader_imports("exports", &table),
+            "const js_code = {\n  '0': () => globals$$['0'](),\n  '1': () => globals$$['1'](),\n  '2': () => globals$$['2'](),\n};\n"
         );
     }
 }

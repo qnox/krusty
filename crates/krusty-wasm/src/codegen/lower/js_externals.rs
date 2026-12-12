@@ -4,7 +4,7 @@ use krusty::ir::{IrFunction, IrJsExternal, IrJsExternalOperation, IrJsExternalTy
 use krusty::types::Ty;
 
 use super::{Code, Function, Module, REFERENCE, Runtime, Unsupported, ValType, carrier};
-use crate::js_code::{Crossing, JsFunction, JsResult};
+use crate::js_code::{Crossing, JsFunction, JsResult, JsSource};
 use crate::js_external_reference::EXTERN_REF;
 use crate::target::WasmTarget;
 
@@ -72,7 +72,7 @@ pub(super) fn define(
         import,
         ty,
         JsFunction {
-            code: source,
+            source,
             crossings,
             result,
         },
@@ -120,16 +120,13 @@ fn crossing_type(ty: Ty, crossing: IrJsExternalType) -> Result<Option<ValType>, 
 fn source(
     operation: &IrJsExternalOperation,
     parameters: &[IrJsExternalType],
-) -> Result<String, Unsupported> {
+) -> Result<JsSource, Unsupported> {
     match operation {
         IrJsExternalOperation::GlobalGet { name } if parameters.is_empty() => {
-            let mut chars = name.bytes();
-            let start = |ch: u8| ch.is_ascii_alphabetic() || matches!(ch, b'_' | b'$');
-            if !chars.next().is_some_and(start) || !chars.all(|ch| start(ch) || ch.is_ascii_digit())
-            {
+            if !global_binding(name) {
                 return Err(format!("the global JavaScript binding `{name}`"));
             }
-            Ok(format!("() => {name}"))
+            Ok(JsSource::GlobalBinding(name.clone()))
         }
         IrJsExternalOperation::Method { name }
             if matches!(
@@ -138,12 +135,70 @@ fn source(
             ) =>
         {
             let name = name.escape_default();
-            Ok(format!(
+            Ok(JsSource::Inline(format!(
                 "(receiver, ...args) => receiver[\"{name}\"](...args)"
-            ))
+            )))
         }
         _ => Err("a JavaScript external with invalid operation operands".into()),
     }
+}
+
+/// A checked global name must be an IdentifierReference in an ECMAScript module. A property
+/// access takes an ordinary quoted string and does not have this lexical requirement.
+fn global_binding(name: &str) -> bool {
+    let start = |ch: u8| ch.is_ascii_alphabetic() || matches!(ch, b'_' | b'$');
+    let mut chars = name.bytes();
+    chars.next().is_some_and(start)
+        && chars.all(|ch| start(ch) || ch.is_ascii_digit())
+        && !matches!(
+            name,
+            "await"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "debugger"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "enum"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "function"
+                | "if"
+                | "implements"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "interface"
+                | "let"
+                | "new"
+                | "null"
+                | "package"
+                | "private"
+                | "protected"
+                | "public"
+                | "return"
+                | "static"
+                | "super"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "typeof"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+                | "yield"
+        )
 }
 
 #[cfg(test)]
@@ -155,13 +210,32 @@ mod tests {
         let method = IrJsExternalOperation::Method {
             name: "quotes\"\\\né".into(),
         };
+        let Ok(JsSource::Inline(method_code)) =
+            source(&method, &[IrJsExternalType::Reference { nullable: false }])
+        else {
+            panic!("the external must read the quoted receiver property");
+        };
         assert_eq!(
-            source(&method, &[IrJsExternalType::Reference { nullable: false }]),
-            Ok(r#"(receiver, ...args) => receiver["quotes\"\\\n\u{e9}"](...args)"#.to_string()),
+            method_code,
+            r#"(receiver, ...args) => receiver["quotes\"\\\n\u{e9}"](...args)"#
         );
         assert_eq!(
-            source(&method, &[IrJsExternalType::Reference { nullable: true }]),
-            Err("a JavaScript external with invalid operation operands".to_string()),
+            source(&method, &[IrJsExternalType::Reference { nullable: true }]).err(),
+            Some("a JavaScript external with invalid operation operands".to_string()),
         );
+    }
+
+    #[test]
+    fn a_global_requires_a_module_identifier() {
+        for name in ["this", "await", "interface", "x.y", "first value"] {
+            assert_eq!(
+                source(&IrJsExternalOperation::GlobalGet { name: name.into() }, &[]).err(),
+                Some(format!("the global JavaScript binding `{name}`")),
+            );
+        }
+        assert!(matches!(
+            source(&IrJsExternalOperation::GlobalGet { name: "$host0".into() }, &[]),
+            Ok(JsSource::GlobalBinding(name)) if name == "$host0"
+        ));
     }
 }
