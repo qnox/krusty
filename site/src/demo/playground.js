@@ -1,6 +1,8 @@
 import Prism from "prismjs";
 import "prismjs/components/prism-kotlin";
 
+const compilationTimeout = 120_000;
+
 const source = document.querySelector("#demo-source");
 const highlight = document.querySelector("#demo-highlight");
 const code = highlight.querySelector("code");
@@ -77,8 +79,8 @@ function startCompilation() {
         id: job.id,
         timeout: setTimeout(() => compilationFinished({
             id: job.id,
-            error: "Compilation exceeded 30 seconds.",
-        }), 30_000),
+            error: `Compilation exceeded ${compilationTimeout / 1000} seconds.`,
+        }), compilationTimeout),
     };
     compiler.postMessage(job);
 }
