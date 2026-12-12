@@ -566,6 +566,14 @@ pub fn read_declaration_trees_where(
 fn read_declaration_trees_from(
     archive: &KlibArchive,
     inlinable: bool,
+    keep: impl FnMut(&KlibIrSignature) -> bool,
+) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
+    crate::wide_stack::on_wide_stack(|| decode_declaration_trees(archive, inlinable, keep))
+}
+
+fn decode_declaration_trees(
+    archive: &KlibArchive,
+    inlinable: bool,
     mut keep: impl FnMut(&KlibIrSignature) -> bool,
 ) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
     let super::wire::DeclarationTreeTables {
