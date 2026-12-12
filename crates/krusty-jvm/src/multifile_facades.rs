@@ -117,6 +117,13 @@ impl MultifileParts {
             });
     }
 
+    /// Add the parts a later file recorded, after the ones already here.
+    pub(crate) fn append(&mut self, later: MultifileParts) {
+        for (facade, parts) in later.facades {
+            self.facades.entry(facade).or_default().extend(parts);
+        }
+    }
+
     /// The platform declaration clashes between the parts of each facade, which kotlinc reports
     /// for the module before writing any class.
     pub(crate) fn clashes(&self) -> Vec<String> {

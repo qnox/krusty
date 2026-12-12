@@ -170,9 +170,9 @@ fn function_generic_signature_canonicalizes_bottom_and_unit_returns() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
     let unit = libraries.semanticize_jvm_generic_sig(
         parse_method_gsig("(Lkotlin/jvm/functions/Function0<Lkotlin/Unit;>;)V")
             .expect("Unit function signature"),
@@ -191,9 +191,9 @@ fn function_generic_signature_consumes_function_interface_variance() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
     let signature = libraries.semanticize_jvm_generic_sig(
         parse_method_gsig(
             "<T:Ljava/lang/Object;>(Lkotlin/jvm/functions/Function1<\
@@ -215,9 +215,9 @@ fn java_function_signature_keeps_boxed_slot_flexibility_when_semanticized() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
     let signature = libraries
         .publish_java_member_generic_signature(
             Some(
@@ -307,9 +307,9 @@ fn field_generic_signature_recurses_through_function_types() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
     let raw = parse_concrete_field_gsig(
         "Lkotlin/jvm/functions/Function1<\
              Ljava/util/List<Ljava/lang/Integer;>;\
@@ -367,9 +367,9 @@ fn field_function_shape_comes_from_the_classifier_declaration() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
     let valid = parse_concrete_field_gsig(
         "Lkotlin/jvm/functions/Function2<\
                  Ljava/lang/Integer;\

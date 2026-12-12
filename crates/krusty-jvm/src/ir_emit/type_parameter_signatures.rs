@@ -69,7 +69,7 @@ pub(super) fn jvm_type_parameter_declarations<'p>(
             .into_iter()
             .chain((0..declared_bounds.len()).filter(|&index| Some(index) != class_bound))
             .map(|index| &declared_bounds[index]);
-        if bounds.clone().all(|(_, is_interface)| *is_interface) {
+        if class_bound.is_none() {
             s.push(':');
         }
         for (bound, _) in bounds {
@@ -88,7 +88,8 @@ fn jvm_bound_descriptor(formatter: &JvmSignatureFormatter<'_>, bound: &Ty) -> Op
     if *bound == Ty::obj("kotlin/Any") {
         return Some("Ljava/lang/Object;".to_string());
     }
-    if bound.is_jvm_scalar() {
+    // A type variable remains a reference to its formal even if its own bound is scalar.
+    if bound.is_jvm_scalar() && !bound.is_ty_param() {
         return bound.nullable_boxed().map(type_descriptor);
     }
     formatter.ty_at(bound, Wildcards::Generic)

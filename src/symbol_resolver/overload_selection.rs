@@ -3,6 +3,7 @@
 //! Ordinary calls normally need only selected/none/ambiguous. Diagnostics for conventions need
 //! the exact tied maximal declarations, in provider order, without repeating candidate lookup.
 
+use super::declaration_specificity::fixed_arity_then_fewer_omitted_defaults;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
 use super::separately_mapped_selection::{select_separately_mapped, SeparatelyMapped};
 use super::*;
@@ -340,15 +341,19 @@ fn prefer_non_vararg(
     let CandidateSelectionWithTies::Ambiguous(candidates) = selection else {
         return selection;
     };
-    let fixed = candidates
+    let fixed = |candidate: &FunctionInfo| candidate.call_sig.vararg_index.is_none();
+    let preferred = candidates
         .iter()
         .copied()
-        .filter(|candidate| candidate.call_sig.vararg_index.is_none())
+        .filter(|&candidate| {
+            !candidates.iter().any(|&other| {
+                fixed_arity_then_fewer_omitted_defaults(fixed(other), 0, fixed(candidate), 0)
+            })
+        })
         .collect::<Vec<_>>();
-    match fixed.len() {
-        0 => CandidateSelectionWithTies::Ambiguous(candidates),
-        1 => CandidateSelectionWithTies::Selected(fixed[0]),
-        _ => CandidateSelectionWithTies::Ambiguous(fixed),
+    match preferred.as_slice() {
+        [only] => CandidateSelectionWithTies::Selected(only),
+        _ => CandidateSelectionWithTies::Ambiguous(preferred),
     }
 }
 
@@ -774,7 +779,14 @@ fn select_separately_mapped_among(
             .position(|candidate| std::ptr::eq(candidate, o))
             .expect("a ranked receiver candidate is one of the family's declarations");
         let args = &calls[index].args;
-        if !generic_function_call_admits(src, o, binding_receiver, args, type_args) {
+        if !generic_function_call_admits(
+            src,
+            o,
+            binding_receiver,
+            args,
+            type_args,
+            ext.type_variables,
+        ) {
             continue;
         }
         let arg_tys = args.iter().map(CallArgKind::ty).collect::<Vec<_>>();
@@ -956,7 +968,14 @@ fn select_among_overloads(
             };
             params
         } else {
-            if !generic_function_call_admits(src, o, binding_receiver, args, type_args) {
+            if !generic_function_call_admits(
+                src,
+                o,
+                binding_receiver,
+                args,
+                type_args,
+                ext.type_variables,
+            ) {
                 crate::trace_compiler!(
                     "resolve",
                     "  drop {name} because inferred type arguments violate declared bounds"
@@ -1156,6 +1175,7 @@ pub(super) fn generic_function_call_admits(
     receiver: Ty,
     arguments: &[CallArgKind],
     type_args: &[Ty],
+    enclosing: &[crate::types::TyParamName],
 ) -> bool {
     let signature = overload.semantic_signature();
     if !signature.admits_explicit_type_arguments(type_args.len()) {
@@ -1227,9 +1247,11 @@ pub(super) fn generic_function_call_admits(
         &overload.call_sig.only_input_type_formals,
         type_args,
         &mut bindings,
-    ) && generic_bindings_satisfy_bounds(&signature, &bindings, |actual, bound| {
-        resolution_subtype(src, actual, bound)
-    })
+    ) && {
+        let subtype = |actual: Ty, bound: Ty| resolution_subtype(src, actual, bound);
+        generic_bindings_satisfy_bounds(&signature, &bindings, subtype)
+            || generic_bound_failures_wait_on(&signature, &bindings, enclosing, subtype)
+    }
 }
 
 pub(super) fn generic_bounds_admit_slots(
@@ -1594,6 +1616,7 @@ pub(crate) fn parameter_at_least_as_specific(
         || (left == arg.ty() && arg.adapts_integer_literal_to(right))
         || semantic_arg_assignable(src, &right, &left)
         || numeric_parameter_at_least_as_specific(left, right)
+        || crate::numeric_class::is_more_specific(src, left, right)
 }
 
 /// kotlinc's non-subtype numeric specificity. `specific` and `general` are parameter types.
@@ -1601,7 +1624,7 @@ pub(crate) fn parameter_at_least_as_specific(
 /// `Long?`, when both parameters are applicable.
 /// `nullable_numeric_specificity_matches_kotlinc_diagnostics` records kotlinc 2.4.21's complete
 /// diagnostic list for both directions.
-fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
+pub(super) fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
     let specific = specific.non_null();
     let general = general.non_null();
     if signed_integer(specific) && unsigned_integer(general) {
@@ -1891,9 +1914,7 @@ fn receiver_argument_fits(
     if arg.is_omitted_default() || arg.constructible_as(*p) {
         return true;
     }
-    let sam = p.non_null().fun_arity().is_none()
-        && (arg.is_lambda_literal() || arg.function_type().is_some())
-        && sam_arg_matches(lib, src, *p, arg.function_type().unwrap_or(arg.ty()));
+    let sam = p.non_null().fun_arity().is_none() && sam_arg_matches(src, *p, arg);
     if arg.is_lambda_literal() && arg.ty() == Ty::Error {
         return untyped_lambda_pertinent(lib, src, *p);
     }

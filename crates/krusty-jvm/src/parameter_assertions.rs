@@ -169,6 +169,12 @@ pub(super) fn realize(ir: &mut IrFile) {
         .values()
         .copied()
         .collect::<HashSet<_>>();
+    functions.extend(
+        ir.operator_fns
+            .iter()
+            .copied()
+            .filter(|function| ir.lifted_functions.contains_key(function)),
+    );
     // Property accessors are source declarations materialized after ordinary callable lowering.
     // Consume their exact common-IR identity edges rather than recovering accessor shape from a
     // JVM method name. This also covers context and extension-receiver parameters.

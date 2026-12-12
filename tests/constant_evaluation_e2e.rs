@@ -73,6 +73,160 @@ const val stringLength = "abc".length
 }
 
 #[test]
+fn reading_a_constant_through_a_value_receiver_requires_runtime_evaluation() {
+    let source = r#"object Owner { const val value = "OK" }
+val alias = Owner
+fun receiver() = Owner
+
+const val qualified = Owner.value
+const val fromAlias = alias.value
+const val fromCall = receiver().value
+annotation class Mark(val text: String = Owner.value)
+@Mark(Owner.value) fun accepted() {}
+@Mark("text: ${alias.value}") fun rejected() {}
+annotation class Default(val text: String = alias.value + "!")
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ValueQualifiedConstant.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 4);
+    common::expect_identical_rejection(&result, "value-qualified constant reads");
+}
+
+#[test]
+fn const_initializers_require_a_value_from_java_final_fields() {
+    let fields = r#"public interface Fields {
+    long LITERAL = 42L;
+    long COMPUTED = System.currentTimeMillis();
+}"#;
+    let cycle = r#"public class Cycle {
+    public static final int VALUE = First.VALUE + 1;
+}"#;
+    let source = r#"const val accepted = Fields.LITERAL
+const val rejected = Fields.COMPUTED
+
+class First {
+    companion object { const val VALUE = Second.VALUE + 1 }
+}
+class Second {
+    companion object { const val VALUE = Cycle.VALUE + 1 }
+}
+annotation class Mark(val value: Int)
+@Mark(First.VALUE) fun rejectedAnnotation() {}
+annotation class Default(val value: Int = Second.VALUE)
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[
+            ("Fields.java", fields),
+            ("Cycle.java", cycle),
+            ("Constants.kt", source),
+        ],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 5);
+    common::expect_identical_rejection(&result, "Java field constant initializers");
+}
+
+#[test]
+fn a_suppressed_value_receiver_annotation_default_is_accepted() {
+    let source = r#"object Owner { const val value = "OK" }
+val alias = Owner
+@Suppress("ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT")
+annotation class Suppressed(val text: String = alias.value + "!")
+annotation class Reported(val text: String = alias.value + "!")
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("SuppressedValueReceiverDefault.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 1);
+    common::expect_identical_rejection(&result, "suppressed value-receiver annotation default");
+}
+
+#[test]
+fn a_character_code_constant_is_an_int_that_never_adapts_to_a_narrower_or_wider_type() {
+    let source = r#"const val p1: Int = '\n'.code
+const val p2: Long = '\n'.code.toLong()
+const val e2: Long = '\n'.code
+const val e3: Byte = '\n'.code
+const val e4: Short = '\n'.code
+const val e5: Byte = '\n'.code + 1
+const val e6: Long = '\n'.code + 1
+const val e7: Short = -'\n'.code
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("CharacterCodeConstantTypes.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 6);
+    common::expect_identical_rejection(&result, "character code constant initializer types");
+}
+
+#[test]
+fn package_kotlin_source_character_factory_matches_kotlinc() {
+    let source = r#"package kotlin
+
+fun Char(code: Int): Char = 'b'
+
+const val CH = Char(65)
+
+fun runtimeChar(): Char = Char(65)
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("PackageKotlinCharFactory.kt", source)],
+        &[common::stdlib_jar()],
+        &[
+            "-Xallow-kotlin-package".into(),
+            "-XXLanguage:+IntrinsicConstEvaluation".into(),
+        ],
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+}
+
+#[test]
+fn no_stdlib_character_code_matches_kotlinc() {
+    let valid = r#"const val CODE = 'a'.code
+
+annotation class A(val x: Int = 'a'.code)
+"#;
+    let valid_result =
+        common::compiler_diagnostics_with_shared_args(&[("NoStdlibCharCode.kt", valid)], &[], &[]);
+    assert_eq!(
+        valid_result.reference_code, 0,
+        "{}",
+        valid_result.reference_stderr
+    );
+    assert_eq!(
+        valid_result.krusty_code, 0,
+        "{}",
+        valid_result.krusty_stderr
+    );
+
+    let invalid = r#"val runtime = 'a'
+annotation class B(val x: Int = runtime.code)
+
+@B(runtime.code)
+fun f() {}
+"#;
+    let invalid_result = common::compiler_diagnostics_with_shared_args(
+        &[("NoStdlibCharCodeErrors.kt", invalid)],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        common::compiler_errors(&invalid_result.reference_stderr).len(),
+        2
+    );
+    common::expect_identical_rejection(&invalid_result, "no-stdlib Char.code constant errors");
+}
+
+#[test]
 fn nonconstant_property_reads_in_constant_initializers() {
     let source = r#"
 val code = 65
@@ -377,6 +531,22 @@ fn builtin_operations_over_constants_fold() {
          \x20   sink('a' == 'a')\n\
          \x20   sink(0.0 == -0.0)\n\
          }\n",
+    );
+}
+
+#[test]
+fn numeric_step_folding_follows_the_reference_release() {
+    assert_matches_kotlinc(
+        "ConstantNumericStepParity",
+        r#"fun narrow() = Byte.MAX_VALUE.inc()
+fun intStep() = Int.MAX_VALUE.inc()
+fun character() = Char.MAX_VALUE.inc()
+fun doubleStep() = 0.5.inc()
+fun unsigned() = 0u.dec().toLong()
+fun unsignedLong() = ULong.MAX_VALUE.inc()
+fun unsignedByte() = UByte.MAX_VALUE.inc()
+fun unsignedShort() = 0u.toUShort().dec()
+"#,
     );
 }
 
@@ -743,4 +913,105 @@ fun box(): String {
 }
 "#;
     common::expect_box_same_as_kotlinc(SRC, "BuiltinToStringAnnotationConstant");
+}
+
+#[test]
+fn numeric_step_constant_contexts_follow_the_intrinsic_evaluation_feature() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let source = r#"
+const val narrow: Byte = Byte.MAX_VALUE.inc()
+const val char = Char.MIN_VALUE.dec()
+const val big = Long.MAX_VALUE.inc()
+const val floats = Float.NaN.inc()
+const val unsigned = UInt.MAX_VALUE.inc()
+const val smallUnsigned = UByte.MIN_VALUE.dec()
+const val narrowUnsigned = 255u.toUByte().inc()
+const val narrowShortUnsigned = 1u.toUShort().dec().dec()
+const val unsignedToLong = UInt.MAX_VALUE.toLong()
+const val unsignedToULong = UInt.MAX_VALUE.toULong()
+const val unsignedToDouble = ULong.MAX_VALUE.toDouble()
+const val floatingToUnsigned = Double.POSITIVE_INFINITY.toUInt()
+annotation class StepAnn(val value: Int)
+@StepAnn(2.dec()) class Annotated
+"#;
+    let enabled_by_default = environment_release() >= KotlinVersion::V2_5_0;
+    for (feature, enabled) in [
+        (None, enabled_by_default),
+        (Some("+"), true),
+        (Some("-"), false),
+    ] {
+        let mut flags = vec!["-Xrender-internal-diagnostic-names".to_owned()];
+        if let Some(feature) = feature {
+            flags.push(format!("-XXLanguage:{feature}IntrinsicConstEvaluation"));
+        }
+        let result = common::compiler_diagnostics_with_shared_args(
+            &[("ConstantNumericStepContexts.kt", source)],
+            &[common::stdlib_jar()],
+            &flags,
+        );
+        let reference = common::compiler_errors(&result.reference_stderr);
+        let actual = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+        assert_eq!(
+            reference.len(),
+            if enabled { 0 } else { 13 },
+            "{}",
+            result.reference_stderr,
+        );
+        assert_eq!(common::compiler_errors(&actual), reference);
+    }
+    if enabled_by_default {
+        assert_matches_kotlinc("ConstantNumericStepContexts", source);
+    }
+}
+
+#[test]
+fn numeric_step_annotation_defaults_use_the_checked_constant_context() {
+    let source = r#"
+annotation class StepAnn(val value: Int = 1.inc().dec())
+@StepAnn class UsesDefault
+@StepAnn(2.dec()) class UsesExplicit
+
+fun box(): String {
+    val constructed = StepAnn()
+    return if (constructed.value == 1) "OK" else "unexpected default"
+}
+"#;
+    common::expect_box_same_as_kotlinc_with_args(
+        source,
+        "NumericStepAnnotationDefaults",
+        &["-XXLanguage:+IntrinsicConstEvaluation"],
+    );
+}
+
+#[test]
+fn numeric_steps_preserve_non_constant_annotation_receiver_diagnostics() {
+    let source = r#"
+val runtime = 3
+annotation class StepAnn(val value: Int)
+@StepAnn(runtime.inc()) class Direct
+@StepAnn(runtime.inc().dec()) class Nested
+"#;
+    let flags = [
+        "-Xrender-internal-diagnostic-names",
+        "-XXLanguage:+IntrinsicConstEvaluation",
+    ]
+    .map(str::to_owned);
+    let diagnostics = common::compiler_diagnostics_with_shared_args(
+        &[("NumericStepAnnotationReceivers.kt", source)],
+        &[common::stdlib_jar()],
+        &flags,
+    );
+    let expected = [4, 5].map(|line| common::CompilerError {
+        file: "NumericStepAnnotationReceivers.kt".to_owned(),
+        line,
+        column: 10,
+        message: "[NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION] Only 'const val' can be used in constant expressions.".to_owned(),
+    });
+    let actual = format!("{}{}", diagnostics.krusty_stderr, diagnostics.krusty_stdout);
+    assert_eq!(
+        common::compiler_errors(&diagnostics.reference_stderr),
+        expected
+    );
+    assert_eq!(common::compiler_errors(&actual), expected);
 }

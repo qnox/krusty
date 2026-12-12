@@ -189,7 +189,7 @@ fn range_loop_commits_a_platform_integer_bound_to_its_checked_lower_bound() {
     let mut classpath = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
     classpath.push(jdk);
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),

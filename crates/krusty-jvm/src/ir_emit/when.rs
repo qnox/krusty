@@ -185,6 +185,11 @@ impl Emitter<'_> {
             self.unassigned_values.extend(temporaries);
         }
         code.set_stack(emission.entry_height);
+        if self.ir.elvis_safe_call_guards.contains(&expression) {
+            // kotlinc emits the folded Elvis condition before the fallback's line. Keep that
+            // boundary so folding the null test puts its pop before the fallback line mark.
+            code.nop();
+        }
         let _ = emit_arm(self, null_result, selector_diverges, code);
         self.bind(emission.end, code);
         land_joined_value(
@@ -340,6 +345,7 @@ impl Emitter<'_> {
                         code.set_stack(entry_height);
                         continue;
                     }
+                    self.mark_line_before_converted_arm(*body, code);
                     if !self.emit_when_arm(*body, is_stmt, result_ty, code) {
                         // Fall through only across empty ELSE branches. An empty conditional branch
                         // still evaluates its condition, which the selected arm must skip.

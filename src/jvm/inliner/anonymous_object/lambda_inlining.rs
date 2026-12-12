@@ -14,7 +14,7 @@ use crate::jvm::bytecode_passes::fix_stack::fix_stack;
 use crate::jvm::bytecode_passes::insn_list::EditableMethod;
 use crate::jvm::class_node::ClassNode;
 use crate::jvm::method_node::{Category, Insn, MethodNode, Node};
-use crate::jvm::source_map::SourceMap;
+use crate::jvm::source_map::{LineCopier, SourceMap};
 
 use super::super::class_roles::RegeneratedClass;
 use super::super::lambda_expansion::{self, Lambda, SourceLines};
@@ -189,7 +189,7 @@ pub(super) fn inline_into(
         lines,
         caller,
         own: HashMap::default(),
-        lambda: HashMap::default(),
+        lambda: LineCopier::default(),
         failed: None,
     };
     let lambda_expansion::Expanded {
@@ -355,7 +355,7 @@ struct MethodLines<'a> {
     lines: &'a mut CopiedLines,
     caller: &'a SourceMap,
     own: HashMap<u16, u16>,
-    lambda: HashMap<u16, u16>,
+    lambda: LineCopier,
     failed: Option<RegenerationError>,
 }
 
@@ -385,22 +385,12 @@ impl SourceLines for MethodLines<'_> {
     }
 
     fn lambda(&mut self, line: u16) -> Option<u16> {
-        if let Some(&known) = self.lambda.get(&line) {
-            return Some(known);
-        }
         let mapped = self
-            .caller
-            .resolve(line)
-            .and_then(|(name, path, source, call_site)| {
-                self.lines
-                    .map
-                    .map_copied_line(name, path, source, call_site)
-            });
+            .lambda
+            .map(&mut self.lines.map, self.caller, line)
+            .and_then(|to| u16::try_from(to).ok());
         match mapped {
-            Some(to) => {
-                self.lambda.insert(line, to);
-                Some(to)
-            }
+            Some(to) => Some(to),
             None => {
                 self.failed.get_or_insert(RegenerationError::Unsupported(
                     "a lambda line the caller's source map does not cover",

@@ -524,7 +524,7 @@ impl Checker<'_> {
                     } else {
                         crate::symbol_source::SymbolNamespace::Package(owner)
                     };
-                    let record = source.symbols(namespace, root_name);
+                    let record = source.classifier_symbols(namespace, root_name);
                     let root = record
                         .classifier_name
                         .filter(|root| candidates.contains(root))?;
@@ -737,7 +737,7 @@ impl Checker<'_> {
         name: &str,
     ) -> Option<(TypeName, SelectedAliasProvenance)> {
         let namespace = crate::symbol_source::SymbolNamespace::Package(self.source_package_name());
-        let record = self.fed_source().symbols(namespace, name);
+        let record = self.fed_source().classifier_symbols(namespace, name);
         let classifier = self
             .libraries
             .canonical_source_type_name(record.classifier_name?);
@@ -758,7 +758,7 @@ impl Checker<'_> {
                 .packages
                 .iter()
                 .filter_map(|&package| {
-                    let record = source.symbols(
+                    let record = source.classifier_symbols(
                         crate::symbol_source::SymbolNamespace::Package(package),
                         name,
                     );

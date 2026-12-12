@@ -982,9 +982,13 @@ mod tests {
     }
 
     impl SymbolSource for RoleSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let requested = namespace.existing_classifier(name);
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: (requested == Some(self.identity)).then_some(self.identity),
                 classifier: (requested == Some(self.identity)).then(|| self.classifier.clone()),
                 ..ResolvedSymbols::default()
@@ -997,14 +1001,18 @@ mod tests {
     }
 
     impl SymbolSource for NestedRoleSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let requested = namespace.existing_classifier(name);
             let classifier = requested.and_then(|requested| {
                 self.classifiers
                     .iter()
                     .find(|(identity, _)| *identity == requested)
             });
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: classifier.map(|(identity, _)| *identity),
                 classifier: classifier.map(|(_, classifier)| classifier.clone()),
                 ..ResolvedSymbols::default()

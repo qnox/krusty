@@ -159,7 +159,7 @@ fn lower_parameter_defaults_reading(
     for (default, &declared) in header.defaults().iter().zip(header.params()) {
         defaults.push(match *default {
             Some(default) => {
-                let lowering = BodyLowering::new(arena, function, header, builtins, ir, linker);
+                let lowering = BodyLowering::new(arena, function, header, builtins, ir, linker)?;
                 let lowering = match fields {
                     Some(fields) => lowering.reading_local_fields(fields),
                     None => lowering,

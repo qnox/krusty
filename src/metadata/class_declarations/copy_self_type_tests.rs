@@ -17,7 +17,8 @@ fn copy_application(source: &str, own: usize, captured: usize) -> Vec<Ty> {
     };
     assert_eq!(class.type_params.len(), own);
     assert_eq!(class.captured_type_params.len(), captured);
-    let record = build(&ir, class).expect("complete generated member declarations");
+    let record = build(&ir, class, &super::NestedClassifierInventory::new(&ir))
+        .expect("complete generated member declarations");
     let copies = record
         .methods
         .iter()

@@ -19,6 +19,10 @@ pub(super) enum NativePointerOperation {
     /// `kotlinx.cinterop.interpretCPointer<T>(rawValue: NativePtr): CPointer<T>?`: the address
     /// reinterpreted as the pointer, the zero address being `null`.
     Reinterpret,
+    /// `kotlinx.cinterop.interpretNullablePointed<T : NativePointed>(ptr: NativePtr): T?`: the
+    /// address reinterpreted as the pointed value it is (a C struct), the zero address being
+    /// `null`. A pointed value is carried as the address it stands for.
+    ReinterpretPointed,
     /// `NativePtr.plus(offset: Long): NativePtr`: the address advanced by a byte offset.
     PlusLong,
     /// `NativePtr.toLong(): Long`: the address as a `Long`.
@@ -61,6 +65,14 @@ pub(super) fn pointer_operation(
         {
             Some(NativePointerOperation::Null)
         }
+        (SemanticCallableOwner::Package(package), "interpretNullablePointed", [raw])
+            if package.matches("kotlinx/cinterop")
+                && exactly(*raw, NATIVE_PTR)
+                && ret.is_nullable()
+                && ret.non_null().is_ty_param() =>
+        {
+            Some(NativePointerOperation::ReinterpretPointed)
+        }
         (SemanticCallableOwner::Package(package), "interpretCPointer", [raw])
             if package.matches("kotlinx/cinterop")
                 && exactly(*raw, NATIVE_PTR)
@@ -88,7 +100,11 @@ impl BodyLowering<'_, '_, '_> {
                 let zero = self.builder.ins().iconst(types::I64, 0);
                 self.address_answer(zero, ret)
             }
-            (NativePointerOperation::Reinterpret, None, [operand]) => {
+            (
+                NativePointerOperation::Reinterpret | NativePointerOperation::ReinterpretPointed,
+                None,
+                [operand],
+            ) => {
                 let Some(value) = self.address_operand(*operand)? else {
                     return Ok(None);
                 };
@@ -214,6 +230,46 @@ mod tests {
                 c_pointer()
             ),
             Some(NativePointerOperation::Reinterpret)
+        );
+    }
+
+    #[test]
+    fn interpreting_a_pointed_value_is_the_complete_declaration_signature() {
+        let cinterop = SemanticCallableOwner::Package(type_name("kotlinx/cinterop"));
+        let pointed = Ty::nullable(Ty::ty_param(
+            "T",
+            Ty::obj_name(type_name("kotlinx/cinterop/NativePointed")),
+        ));
+        assert_eq!(
+            pointer_operation(
+                Some(cinterop),
+                "interpretNullablePointed",
+                None,
+                &[native_ptr()],
+                pointed
+            ),
+            Some(NativePointerOperation::ReinterpretPointed)
+        );
+        // A non-null result, or a concrete class, is not the stdlib's declaration.
+        assert_eq!(
+            pointer_operation(
+                Some(cinterop),
+                "interpretNullablePointed",
+                None,
+                &[native_ptr()],
+                pointed.non_null()
+            ),
+            None
+        );
+        assert_eq!(
+            pointer_operation(
+                Some(cinterop),
+                "interpretNullablePointed",
+                None,
+                &[native_ptr()],
+                c_pointer()
+            ),
+            None
         );
     }
 
