@@ -258,7 +258,6 @@ secondaryConstructors/localClasses.kt
 specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
-specialBuiltins/throwableImpl.kt
 stringTrim/stringTrim.kt
 strings/charSequenceGet.kt
 strings/charSequenceSubSequence.kt

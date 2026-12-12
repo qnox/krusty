@@ -128,15 +128,11 @@ jvmRecordWrongTarget.args
 k2SimpleMultiplatformGenericClass.args
 kmpDifferentAnnotationsSuppressed.args
 kotlinHomeWithoutStdlib.args
-kt51846_backendThreadsValidation1.args
-kt51846_backendThreadsValidation2.args
-kt51846_backendThreadsValidation3.args
 languageVersion/deprecatedLanguageVersion.args
 languageVersion/languageVersion.args
 localTypeAliasesEnabled.args
 localTypeAliasesError.args
 modulesWithDependencyCycle.args
-multipleBackendThreads.args
 noStdlibK2.args
 nonLocalDisabled.args
 nullabilityAnnotations.args
@@ -162,7 +158,6 @@ progressiveModeOff.args
 progressiveModeOn.args
 replLaunchError.args
 reportAllWarnings.args
-reportInternalDiagnosticNames.args
 reportPerf.args
 reportPerfJson.args
 reportPerfJson_detailedPerf.args

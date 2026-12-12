@@ -766,12 +766,6 @@ pub(super) fn float_predicate(owner: DeclarationOwner, name: &str) -> Option<Flo
     }
 }
 
-/// Whether a declaration's owner is the file facade `lazy` and `Lazy.getValue` live in. Both are
-/// top-level declarations of `kotlin`, so they reach a backend as members of `kotlin/LazyKt`.
-pub(super) fn is_lazy_facade(owner: DeclarationOwner) -> bool {
-    owner.package_is(krusty::types::wk::kotlin_package())
-}
-
 /// Whether a declaration's owner is the file facade `to` lives in. `kotlin.to` is a top-level
 /// extension, so it reaches a backend as a member of `kotlin/TuplesKt` — the `kotlin/io/ConsoleKt`
 /// situation again, normalized in the same place.
@@ -1895,22 +1889,6 @@ pub(super) fn is_non_string_text_length(owner: krusty::types::TypeName, name: &s
     name == "length"
         && (classifier_matches(owner, "kotlin/CharSequence")
             || classifier_matches(owner, "kotlin/text/StringBuilder"))
-}
-
-/// The runtime reader for one of `Throwable`'s two fields, or `None` for any other accessor.
-///
-/// Both are read by the runtime rather than by an offset here, because the class is the runtime's
-/// and so is its layout. A SUBCLASS of it declared in this file is read the same way: its storage
-/// begins with the base's, which is exactly what makes one reader answer for both.
-pub(super) fn throwable_field(owner: krusty::types::TypeName, name: &str) -> Option<&'static str> {
-    if !classifier_matches(owner, "kotlin/Throwable") {
-        return None;
-    }
-    match name {
-        "message" => Some("kt_throwable_message"),
-        "cause" => Some("kt_throwable_cause"),
-        _ => None,
-    }
 }
 
 /// The runtime entry point answering the companion object of a BUILT-IN type, if this names one.

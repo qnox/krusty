@@ -49,7 +49,11 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests outcome-set-merge-tests
+lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests outcome-set-merge-tests kotlinc-cache-tests
+
+# The incremental kotlinc output cache delta extractor and merger tests.
+kotlinc-cache-tests:
+    python3 scripts/test-kotlinc-cache-delta.py
 
 # The CI step that drops kotlinc reference inventories no recent run read, before master saves them.
 reference-cache-tests:

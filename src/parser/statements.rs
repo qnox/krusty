@@ -314,6 +314,7 @@ impl Parser<'_> {
                                 start,
                                 target_span,
                             );
+                            self.record_assignment_member_name(statement, e);
                             self.record_assignment_overload_call(statement, e, value);
                             return statement;
                         }
@@ -341,7 +342,7 @@ impl Parser<'_> {
                             self.skip_semicolons();
                             let value = self.parse_unlabelled_expr();
                             self.file.value_operator_spans.insert(value.0, operator);
-                            return self.finish_assignment_stmt(
+                            let statement = self.finish_assignment_stmt(
                                 Stmt::AssignMember {
                                     receiver,
                                     name,
@@ -351,6 +352,8 @@ impl Parser<'_> {
                                 start,
                                 target_span,
                             );
+                            self.record_assignment_member_name(statement, e);
+                            return statement;
                         }
                         Expr::SafeIndex { .. } => {
                             return self.finish_safe_index_assignment(e, start, target_span);
@@ -606,5 +609,15 @@ impl Parser<'_> {
         self.file
             .assignment_overload_calls
             .insert(statement.0, call);
+    }
+
+    /// Keeps where the written member is named in assignment `statement`, which a backticked
+    /// name makes longer than its decoded spelling.
+    fn record_assignment_member_name(&mut self, statement: StmtId, member: ExprId) {
+        if let Some(span) = self.file.exact_member_name_spans.get(&member.0).copied() {
+            self.file
+                .assignment_member_name_spans
+                .insert(statement.0, span);
+        }
     }
 }

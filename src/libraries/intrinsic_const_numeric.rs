@@ -70,6 +70,26 @@ pub(crate) fn selected_member_unary(
     })
 }
 
+/// The builtin scalar operation the selected member is, read from its complete declaration: the
+/// one match the provider's realization also uses.
+pub(crate) fn selected_member_scalar(
+    member: &crate::libraries::LibraryMember,
+) -> Option<super::builtin_member_realization::ScalarMemberOperation> {
+    let crate::types::SemanticCallableOwner::Classifier(owner) = member.declaration_owner? else {
+        return None;
+    };
+    super::builtin_member_realization::scalar_member_operation(&BuiltinMemberDeclaration {
+        owner,
+        name: &member.name,
+        params: &member.params,
+        ret: member.ret,
+        is_property: false,
+        is_operator: member.is_operator(),
+        is_infix: member.is_infix(),
+        annotations: &member.annotations,
+    })
+}
+
 /// The conversion the selected package extension is, read from its complete declaration. The
 /// receiver is the first parameter of an extension callable.
 pub(crate) fn selected_callable_unary(

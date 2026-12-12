@@ -65,6 +65,15 @@ impl<'t> BodyEncoder<'t> {
         }
     }
 
+    /// The constructor call `call` of `body`, written as the annotation application a declaration
+    /// records: the call itself, with no expression around it.
+    pub(super) fn annotation(&mut self, body: &FunctionBody, call: BodyExprId) -> Pb {
+        let call = body.expr(call);
+        debug_assert!(matches!(call.kind, BodyKind::ConstructorCall { .. }));
+        let ty = self.ty(call.ty);
+        self.operation(body, &call.kind, ty).1
+    }
+
     /// The block body `body`, as an entry of the body table.
     pub(super) fn block_body(&mut self, body: &FunctionBody) -> u32 {
         self.statements_body(body, &body.statements)
@@ -248,6 +257,12 @@ impl<'t> BodyEncoder<'t> {
             BodyKind::GetObject(class) => {
                 operation.field_varint(1, self.tables.class_symbol(*class));
                 17
+            }
+            BodyKind::ClassReference { class, class_type } => {
+                operation.field_varint(1, self.tables.class_symbol(*class));
+                let class_type = self.ty(*class_type);
+                operation.field_varint(2, u64::from(class_type));
+                19
             }
             BodyKind::GetEnumValue { classifier, name } => {
                 operation.field_varint(1, self.tables.enum_entry_symbol(*classifier, name));

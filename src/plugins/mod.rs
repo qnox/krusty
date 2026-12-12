@@ -250,6 +250,8 @@ pub struct FrontendDeclaredFunction {
 pub struct FrontendClassCheckContext<'a> {
     pub kind: crate::libraries::TypeKind,
     pub annotations: &'a [TypeName],
+    /// The span of the class's name.
+    pub name_span: crate::diag::Span,
     /// Explicit class-literal arguments grouped by the ordinal of the annotation occurrence, as in
     /// [`FrontendClassifierHeader::annotation_class_arguments`].
     pub annotation_class_arguments: &'a [(u32, TypeName)],
@@ -756,7 +758,7 @@ fn no_target_type_descriptor(_ty: Ty) -> Option<String> {
 
 /// A native IR plugin with explicit hooks for supertype generation, declaration generation, and IR
 /// body transformation.
-pub trait IrPlugin {
+pub trait IrPlugin: Send + Sync {
     fn name(&self) -> &str;
 
     /// Contribute declarations that source code may reference. These declarations are published
