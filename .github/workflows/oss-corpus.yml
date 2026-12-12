@@ -180,7 +180,7 @@ jobs:
       - name: drop sudo and docker socket before third-party corpus builds
         run: |
           set -euo pipefail
-          sudo sh -c 'systemctl stop docker.socket docker.service 2>/dev/null || true; rm -f /var/run/docker.sock; find /etc/sudoers.d -mindepth 1 -maxdepth 1 ! -name README -delete; sed -i "/^runner[[:space:]]/d; /NOPASSWD/d" /etc/sudoers; (gpasswd -d runner sudo 2>/dev/null || true); (gpasswd -d runner docker 2>/dev/null || true)'
+          sudo sh -ec 'systemctl stop docker.socket docker.service 2>/dev/null || true; rm -f /var/run/docker.sock; find /etc/sudoers.d -mindepth 1 -maxdepth 1 ! -name README -delete; sed -i "/^runner[[:space:]]/d; /NOPASSWD/d" /etc/sudoers; (gpasswd -d runner sudo 2>/dev/null || true); (gpasswd -d runner docker 2>/dev/null || true)'
           sudo -k
           if sudo -n true 2>/dev/null; then
             echo "passwordless sudo still active" >&2
