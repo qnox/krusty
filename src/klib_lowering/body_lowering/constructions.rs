@@ -303,27 +303,17 @@ impl BodyLowering<'_> {
                     size: *size,
                 }));
             }
-            Some(crate::types::SemanticCallRole::KotlinArrayInitialization) => {
-                if !(declaration.classifier == crate::types::wk::array()
-                    && ty.is_reference_array()
-                    && ty.type_args().len() == 1)
-                    || params.len() != 2
-                    || params[0] != Ty::Int
-                    || !defaults.is_empty()
-                {
-                    return Err(mismatch(
-                        "an array initialization has another constructor shape",
-                    ));
-                }
-                let [size, initializer] = args.as_slice() else {
-                    return Err(mismatch(
-                        "an array initialization does not supply its size and initializer",
-                    ));
-                };
-                return self.array_initialization(ty, *size, *initializer, params[1]);
-            }
             Some(_) => return unsupported("an unmodelled constructor semantic role"),
             None => {}
+        }
+        if declaration.is_reference_array_initializer() {
+            let ([_, initializer_type], [size, initializer]) = (params.as_slice(), args.as_slice())
+            else {
+                return Err(mismatch(
+                    "an array initialization does not supply its size and initializer",
+                ));
+            };
+            return self.array_initialization(ty, *size, *initializer, *initializer_type);
         }
         // A class the target lays out runs its constructor's own statements in this unit.
         if let Some(function) = body {
