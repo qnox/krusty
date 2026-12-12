@@ -1,4 +1,4 @@
-// TARGET_BACKEND: JVM
+// TARGET_BACKEND: JVM, NATIVE, WASM_JS
 // WITH_STDLIB
 // WITH_COMPOSE
 package screens
@@ -18,11 +18,16 @@ fun Evaluate(block: @Composable () -> String): String = block()
 fun EvaluateSized(block: @Composable (Int) -> String): String = block(7)
 
 @Composable
+fun EvaluateMaybe(block: @Composable (Boolean) -> Int?): Int? = block(true)
+
+@Composable
 private fun Screen(prefix: String) {
     val first = Evaluate { "constant" }
     val second = EvaluateSized { size -> "$prefix:$size" }
+    val third = EvaluateMaybe { present -> if (present) null else 9 }
     results.add(first)
     results.add(second)
+    results.add(if (third == null) "absent" else "unexpected:$third")
 }
 
 private object NoApplier : AbstractApplier<Unit>(Unit) {
@@ -39,5 +44,5 @@ fun box(): String {
     composition.setContent { Screen("result") }
     composition.dispose()
     recomposer.cancel()
-    return if (results == listOf("constant", "result:7")) "OK" else results.toString()
+    return if (results == listOf("constant", "result:7", "absent")) "OK" else results.toString()
 }

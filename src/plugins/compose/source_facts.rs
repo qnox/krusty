@@ -2304,13 +2304,14 @@ impl BodyScope<'_> {
         } else {
             None
         };
-        let mut direct = roots
+        let leading = &roots[..roots.len() - usize::from(result.is_some())];
+        let mut direct = leading
             .iter()
             .copied()
             .map(|statement| initializing_call(ir, statement, self.calls))
             .filter(|call| self.calls.contains_key(call))
             .collect::<Vec<_>>();
-        if let Some(value) = result.filter(|value| !direct.contains(value)) {
+        if let Some(value) = result {
             value_calls(ir, value, self.calls, &mut direct);
         }
         direct_calls.extend(direct.iter().copied());
