@@ -450,7 +450,6 @@ fn companion_extension_receiver_conflicts_are_exact_errors() {
 #[test]
 fn function_type_annotations_reach_the_published_dependency() {
     use crate::klib_libraries::KlibLibraries;
-    use crate::libraries::SemanticPlatform;
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::{type_name, TyKind};
 
@@ -532,7 +531,6 @@ fn function_type_annotations_reach_the_published_dependency() {
 fn published_function_types_keep_parameter_and_result_annotation_sites() {
     use crate::klib::KlibArchive;
     use crate::klib_libraries::KlibLibraries;
-    use crate::libraries::SemanticPlatform;
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::{type_name, FnAnnotation, FnAnnotationSite, TyKind};
 
