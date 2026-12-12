@@ -51,6 +51,21 @@ fn intersection_bounds_keep_their_written_order_in_metadata() {
     }
 }
 
+/// The metadata abbreviation follows its written bound while JVM erasure takes the class bound.
+#[test]
+fn aliased_intersection_bounds_keep_their_spelling_paired_with_the_written_type() {
+    const SOURCE: &str = r#"
+interface Marker
+open class Base
+typealias MarkerAlias = Marker
+typealias BaseAlias = Base
+fun <T> interfaceFirst(value: T): T where T : MarkerAlias, T : BaseAlias = value
+fun <T> classFirst(value: T): T where T : BaseAlias, T : MarkerAlias = value
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("AliasBoundOrder.kt", SOURCE)]);
+    assert_eq!(classes.differences(), Vec::<String>::new());
+}
+
 #[test]
 fn intersection_bound_declarations_run() {
     assert_eq!(
