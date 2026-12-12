@@ -78,27 +78,33 @@ pub(in crate::codegen) fn library_member_owner(fact: &BackendCallableFact) -> Op
     }
 }
 
-/// The signature the member `fact` declares is carried as in `role`, from its declared parameter
-/// and result types (a type parameter's value is a reference); a setter's from its property's
-/// getter, which `fact` is then.
+/// The Wasm signature of the declared member. A serialized accessor supplies its own parameters
+/// and result. A checked property override can name a setter through the property's getter.
 pub(in crate::codegen) fn library_member_signature(
     fact: &BackendCallableFact,
     role: MemberRole,
 ) -> Result<Signature, Unsupported> {
     let params = fact.declared_params.as_deref().unwrap_or(&fact.params);
     let result = fact.declared_ret.unwrap_or(fact.ret);
-    match role {
-        MemberRole::Function => {
+    let setter = fact
+        .klib_body_accessor
+        .as_ref()
+        .map(|accessor| accessor.is_setter());
+    match (role, setter) {
+        (MemberRole::Function, _) => {
             let (params, result) = carried(params, result, is_suspend_member(fact));
             member_signature(&params, result)
         }
-        MemberRole::Getter => member_signature(params, result),
-        MemberRole::Setter => {
-            // The getter's declared parameters are its extension receiver, if it has one, which
-            // the setter takes before the value.
+        (MemberRole::Getter, Some(false)) | (MemberRole::Setter, Some(true)) => {
+            member_signature(params, result)
+        }
+        (MemberRole::Setter, Some(false)) => {
+            // A property override's getter supplies its declared context and extension operands
+            // and the property value type. The setter takes those operands and the value.
             let (value, result) = accessor_types(result, true);
             member_signature(&[params, value.as_slice()].concat(), result)
         }
+        _ => Err("a library property member without the matching accessor declaration".into()),
     }
 }
 
@@ -147,9 +153,6 @@ pub(in crate::codegen) fn has_library_member_receiver(
 /// Kotlin name of the declaration its overrides share.
 struct LibraryMember {
     identity: Vec<u8>,
-    /// The declaration the member's signature is read from: the called function, or for a setter
-    /// its property's getter.
-    declaration: BackendCallableFact,
     role: MemberRole,
     name: String,
     /// Whether the member is `KCallable.name`, which every callable-reference object answers.
@@ -315,15 +318,6 @@ impl Body<'_> {
             Some(property) => property.name.to_string(),
             None => fact.name.clone(),
         };
-        // A setter's member is named, and carried, as its property's getter declares it: the
-        // getter's declared parameters (its context and extension receivers) lead the value, the
-        // way an implementing class records it (`super::super::interface_members`).
-        let declaration = match (role, property) {
-            (MemberRole::Setter, Some(property)) => {
-                self.callables.callable(property.getter)?.clone()
-            }
-            _ => fact.clone(),
-        };
         let frame = match node {
             IrExpr::Call { callee, .. } if is_suspend_member(fact) => {
                 match published_dependency_member_frame(self.ir, id, fact, callee) {
@@ -338,7 +332,6 @@ impl Body<'_> {
             fact.clone(),
             LibraryMember {
                 identity,
-                declaration,
                 role,
                 name,
                 reference_name: property.is_some_and(is_reference_name),
@@ -413,7 +406,6 @@ impl Body<'_> {
     ) -> Result<(), Unsupported> {
         let LibraryMember {
             identity,
-            declaration,
             role,
             name,
             reference_name,
@@ -436,7 +428,7 @@ impl Body<'_> {
         }) {
             self.record_char_sequence_reads(false)?;
         }
-        let member = self.library_member_of(&declaration, identity, role, &name)?;
+        let member = self.library_member_of(&fact, identity, role, &name)?;
         if let Some(function) = interface_default {
             self.runtime
                 .objects
