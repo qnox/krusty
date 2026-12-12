@@ -344,6 +344,7 @@ pub(super) fn shared_box_member(member: SharedBoxMember) -> Option<CallTarget> {
         name: "T".to_owned(),
         id,
         nullable: false,
+        type_annotations: Box::default(),
     };
     let package = ["kotlin".to_owned(), "internal".to_owned()];
     let classes = [ClassScope {

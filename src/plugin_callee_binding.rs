@@ -416,7 +416,7 @@ fn substitute(ty: &KotlinType, substitution: &[(KotlinTypeParameterId, KotlinTyp
                 .map(|arg| substitute(arg, substitution))
                 .collect(),
             nullable: *nullable,
-            shape: *shape,
+            shape: shape.clone(),
         },
         KotlinType::InProjection(inner) => {
             KotlinType::InProjection(Box::new(substitute(inner, substitution)))

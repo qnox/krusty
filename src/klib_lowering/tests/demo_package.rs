@@ -265,6 +265,7 @@ impl T {
                 name: formal.name.to_owned(),
                 id: KotlinTypeParameterId(formal.id),
                 nullable: false,
+                type_annotations: Box::default(),
             };
         }
         KotlinType::Class {
