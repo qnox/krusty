@@ -2012,6 +2012,7 @@ impl BodyLowering<'_> {
                 })
             };
             self.ir.inline_regions.insert(expanded);
+            self.ir.record_inline_expansion(expanded, target);
             return Some(Ok(expanded));
         }
         let physical_function =

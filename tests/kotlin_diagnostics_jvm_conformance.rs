@@ -243,10 +243,76 @@ const DIRECTORY_CHECKER_MODES: [(&str, &str); 3] = [
     ),
 ];
 
+/// Whether JetBrains' runner puts the Kotlin standard library on a case's classpath. The runner
+/// compiles every other case against the JDK and the compiler's own built-ins only
+/// (`ConfigurationKind.JDK_ONLY`), so its markers record what kotlinc reports without the stdlib's
+/// extensions. `BaseDiagnosticConfiguration.kt` selects `+WITH_STDLIB` by directory (`testsWithJava17` and
+/// `testsWithJava21` too, with a modern JDK); a case's own
+/// `// WITH_STDLIB`, `// WITH_RUNTIME` or `// WITH_REFLECT` selects it too.
+pub(super) fn runner_has_stdlib(key: &str, source: &str) -> bool {
+    const DIRECTORIES: [&str; 6] = [
+        "compiler/testData/diagnostics/testsWithStdLib/",
+        "compiler/testData/diagnostics/tests/unsignedTypes/",
+        "compiler/testData/diagnostics/tests/collectionLiterals/stdlibTypes/",
+        "compiler/testData/diagnostics/tests/jvm/",
+        "compiler/testData/diagnostics/tests/testsWithJava17/",
+        "compiler/testData/diagnostics/tests/testsWithJava21/",
+    ];
+    DIRECTORIES
+        .iter()
+        .any(|directory| key.starts_with(directory))
+        || ["WITH_STDLIB", "WITH_RUNTIME", "WITH_REFLECT"]
+            .iter()
+            .any(|name| krusty::conformance::directive(source, name))
+}
+
+/// The classpath javac compiles a case's Java sources against: `classpath` with the mock runtime
+/// directory put back to the stdlib jar it was extracted from. kotlinc reads a case's Java sources
+/// itself and resolves their references through the mock runtime's builtins (a Java file naming
+/// `kotlin.Deprecated` or `kotlin.jvm.functions.Function0` compiles there although the mock has no
+/// class for either), so the harness's javac, which stands in for that reading, needs the whole
+/// runtime. krusty's own frontend keeps the mock classpath.
+pub(super) fn javac_runtime_classpath(classpath: &[PathBuf]) -> Vec<PathBuf> {
+    classpath
+        .iter()
+        .map(|entry| {
+            if entry.extension().is_some_and(|ext| ext == "mock-runtime") {
+                entry.with_extension("jar")
+            } else if let Some(parent) = entry
+                .parent()
+                .filter(|parent| parent.extension().is_some_and(|ext| ext == "mock-runtime"))
+            {
+                parent.with_extension("jar")
+            } else {
+                entry.clone()
+            }
+        })
+        .collect()
+}
+
 /// Kotlin's BaseDiagnosticConfiguration.kt enables these features by directory. Feed the same
 /// ordinary directives to both compilers, before settings supplied by the test case itself.
 fn with_directory_defaults(key: &str, mut source: Assembled, release: KotlinVersion) -> Assembled {
     const TESTS: &str = "compiler/testData/diagnostics/tests/";
+    // A case's `// LANGUAGE_FEATURE_TOGGLED: Name` markers describe the runner's compilation with
+    // that feature enabled, so both compilers receive it as an ordinary `// LANGUAGE: +Name`.
+    let table = krusty::features::FeatureTable::for_version(release);
+    let toggled: Vec<String> = source
+        .chunks
+        .iter()
+        .filter_map(|(line, _)| line.trim().strip_prefix("// LANGUAGE_FEATURE_TOGGLED:"))
+        .map(|name| name.trim().to_string())
+        .filter(|name| {
+            table
+                .as_ref()
+                .is_some_and(|table| table.get(name).is_some())
+        })
+        .collect();
+    for name in toggled {
+        source
+            .chunks
+            .splice(0..0, Assembled::added(&format!("// LANGUAGE: +{name}\n")));
+    }
     if let Some(path) = key.strip_prefix(TESTS) {
         if path.starts_with("strictEquals/enabled/") {
             source
@@ -1138,6 +1204,22 @@ mod tests {
             vec![
                 (FALSE_ACCEPTS, BTreeSet::from([other.to_string()])),
                 (NOT_SCORED, BTreeSet::from([LISTED.to_string()])),
+            ]
+        );
+    }
+
+    #[test]
+    fn javac_runtime_classpath_restores_mock_runtime_directories_to_stdlib_jar() {
+        let legacy = PathBuf::from("/tmp/kotlinc/lib/kotlin-stdlib.mock-runtime");
+        let versioned =
+            PathBuf::from("/tmp/kotlinc/lib/kotlin-stdlib.mock-runtime/v-0123456789abcdef");
+        let other = PathBuf::from("/tmp/kotlinc/lib/annotations.jar");
+        assert_eq!(
+            javac_runtime_classpath(&[legacy, versioned, other.clone()]),
+            vec![
+                PathBuf::from("/tmp/kotlinc/lib/kotlin-stdlib.jar"),
+                PathBuf::from("/tmp/kotlinc/lib/kotlin-stdlib.jar"),
+                other,
             ]
         );
     }

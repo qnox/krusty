@@ -363,6 +363,13 @@ __attribute__((noinline)) static void kt_scan_registers_and_stack(uintptr_t stac
                        "=m"(saved[4]), "=m"(saved[5])
                      :
                      : "memory");
+#if defined(_WIN32)
+    /* Win64 also preserves these general-purpose registers across calls. */
+    __asm__ volatile("movq %%rdi, %0\n\tmovq %%rsi, %1"
+                     : "=m"(saved[6]), "=m"(saved[7])
+                     :
+                     : "memory");
+#endif
 #elif defined(__aarch64__)
     __asm__ volatile("str x19, %0\n\tstr x20, %1\n\tstr x21, %2\n\tstr x22, %3\n\tstr x23, %4\n\t"
                      "str x24, %5\n\tstr x25, %6\n\tstr x26, %7\n\tstr x27, %8\n\tstr x28, %9"
@@ -450,6 +457,7 @@ struct KCollectionStats {
 };
 static struct KCollectionStats kt_last_collection;
 
+#if defined(__linux__)
 int clock_gettime(int clock, void *time);
 
 static int64_t kt_monotonic_ns(void) {
@@ -457,6 +465,9 @@ static int64_t kt_monotonic_ns(void) {
     clock_gettime(1 /* CLOCK_MONOTONIC */, now);
     return (int64_t)now[0] * 1000000000 + (int64_t)now[1];
 }
+#else
+static int64_t kt_monotonic_ns(void) { return kt_os_monotonic_ns(); }
+#endif
 
 void kt_gc_collect(void) {
     /* Without the stack bottom there are no roots, and "no roots" would free everything the

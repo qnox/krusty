@@ -25,7 +25,7 @@ pub fn compile_in_process_with_friend_paths(
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let mut paths = cp_jars.to_vec();
     paths.extend(jdk_modules.map(std::path::Path::to_path_buf));
-    let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new_with_friend_paths(
+    let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new_with_friend_paths(
         paths,
         friend_paths.to_vec(),
     ));
@@ -109,7 +109,7 @@ pub fn capture_common_ir(
     platform: Box<dyn krusty::libraries::SemanticPlatform>,
 ) -> (Vec<krusty::ir::IrFile>, Vec<String>) {
     #[derive(Clone)]
-    struct CaptureBackend(std::rc::Rc<std::cell::RefCell<Vec<krusty::ir::IrFile>>>);
+    struct CaptureBackend(std::sync::Arc<std::sync::Mutex<Vec<krusty::ir::IrFile>>>);
 
     impl krusty::compiler::Backend for CaptureBackend {
         type State = ();
@@ -124,7 +124,7 @@ pub fn capture_common_ir(
             _state: &mut Self::State,
             _diags: &mut krusty::diag::DiagSink,
         ) -> Vec<krusty::compiler::Artifact> {
-            self.0.borrow_mut().push(file.ir);
+            self.0.lock().unwrap().push(file.ir);
             Vec::new()
         }
 
@@ -137,10 +137,10 @@ pub fn capture_common_ir(
         }
     }
 
-    let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let backend = CaptureBackend(captured.clone());
     let report = common::emit_in_process(src, stem, platform, &backend);
-    let files = std::mem::take(&mut *captured.borrow_mut());
+    let files = std::mem::take(&mut *captured.lock().unwrap());
     (files, report.diagnostics)
 }
 
@@ -590,7 +590,7 @@ fn krusty_cli_diagnostics_in_process(
         } else {
             let mut paths = jars.clone();
             paths.extend(jdk_arg.map(std::path::Path::to_path_buf));
-            std::rc::Rc::new(Classpath::new_with_friend_paths(
+            std::sync::Arc::new(Classpath::new_with_friend_paths(
                 paths,
                 friend_paths.to_vec(),
             ))

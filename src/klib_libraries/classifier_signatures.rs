@@ -20,6 +20,7 @@ use crate::types::{type_name, TypeName, Visibility};
 
 /// A constructor joined with the identity its library serialized it under and its validated
 /// parameter identities.
+#[derive(Clone)]
 pub(super) struct SignedConstructor {
     pub(super) declaration: KotlinConstructor,
     pub(super) signature: KlibPublicIdSignature,
@@ -29,6 +30,7 @@ pub(super) struct SignedConstructor {
 }
 
 /// A class joined with its identity, its validated shape, and its signed members.
+#[derive(Clone)]
 pub(super) struct SignedClassifier {
     /// Authenticated serialization container facts, retained for inherited reference signing.
     pub(super) signature: KlibPublicIdSignature,

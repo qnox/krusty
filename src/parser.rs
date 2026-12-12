@@ -58,7 +58,7 @@ use declaration_modifiers::{
 pub(crate) use declaration_stream::visit_declaration_units_with_features;
 use file_features::apply_file_features;
 use lexical_type_parameters::LexicalTypeParameters;
-use superclass_references::fixup_parenless_base_classes;
+use superclass_references::{fixup_parenless_base_classes, ParsedSupertypes};
 
 /// Parse with the default language feature set.
 pub fn parse(src: &str, tokens: &[Token], diags: &mut DiagSink) -> File {
@@ -1726,14 +1726,14 @@ impl<'a> Parser<'a> {
         };
         let name = format!("{outer}.{simple_name}");
         let lexical_scope = self.cut_lexical_type_parameter_scope();
-        let (
+        let ParsedSupertypes {
             supertypes,
             base_class,
             base_class_span,
             base_type_args,
             base_args,
             interface_delegations,
-        ) = self.parse_supertypes();
+        } = self.parse_supertypes();
         let mut methods = Vec::new();
         let mut props = Vec::new();
         let mut init_order = Vec::new();
@@ -1882,8 +1882,7 @@ impl<'a> Parser<'a> {
         // Always enter the shared optional parser. Besides avoiding a declaration-specific colon
         // branch, this lets enum headers honor the same `NL* ':'` grammar as class, interface, object,
         // companion-object, and anonymous-object headers.
-        let (enum_supertypes, _base, _base_span, _base_targs, _args, _delegations) =
-            self.parse_supertypes();
+        let enum_supertypes = self.parse_supertypes().supertypes;
         let mut entries: Vec<AstEnumEntry> = Vec::new();
         let mut methods = Vec::new();
         // Enum body member properties (`enum class C { A; val x = … }`) and their initializer order.
@@ -2509,14 +2508,14 @@ impl<'a> Parser<'a> {
             });
         // Optional supertype list: `: Iface1, Base(args), Iface2`. Supertypes with `()` are the
         // base class (v0: unsupported → flagged); the rest are implemented interfaces.
-        let (
+        let ParsedSupertypes {
             supertypes,
             base_class,
             base_class_span,
             base_type_args,
             base_args,
             interface_delegations,
-        ) = self.parse_supertypes();
+        } = self.parse_supertypes();
         // `class Derived<T> : Base<T>() where T : I1, T : I2` — generic constraints after the
         // supertype list, before the body. Same constraint as the inline form; one joined list.
         let mut type_param_bounds = type_param_bounds;
@@ -2651,198 +2650,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse an optional `: Base(args), Iface1, Iface2` supertype list. A supertype with `()` is the
-    /// base class (returns its name + ctor-arg expressions); the rest are implemented interfaces.
-    #[allow(clippy::type_complexity)]
-    fn parse_supertypes(
-        &mut self,
-    ) -> (
-        Vec<TypeRef>,
-        Option<String>,
-        Option<Span>,
-        Vec<TypeRef>,
-        Vec<ExprId>,
-        Vec<InterfaceDelegation>,
-    ) {
-        let mut ifaces: Vec<TypeRef> = Vec::new();
-        let mut base: Option<String> = None;
-        let mut base_span = None;
-        let mut base_type_args = Vec::new();
-        let mut base_args = Vec::new();
-        let mut interface_delegations = Vec::new();
-        // Kotlin declaration headers permit physical line breaks before the supertype-list colon.
-        // The shared lookahead deliberately stops at `;`, which terminates the declaration even though
-        // the lexer represents it with the same token kind as a line break.
-        if self.eat(TokenKind::Colon) {
-            loop {
-                self.skip_semicolons();
-                let sup_span = self.tok().span;
-                let mut supertype_annotations = Vec::new();
-                while self.at(TokenKind::At) {
-                    let (annotation, arguments) = self.parse_annotation();
-                    if let Some(annotation) = annotation {
-                        self.record_type_annotation_arguments(annotation.span, arguments);
-                        supertype_annotations.push(annotation);
-                    }
-                }
-                // Keyed by the annotated reference's span start, which for a supertype is `sup_span`.
-                if !supertype_annotations.is_empty() {
-                    let annotated = sup_span.lo;
-                    self.file
-                        .type_annotations
-                        .insert(annotated, supertype_annotations);
-                }
-                // A FUNCTION-TYPE supertype (`class C : () -> R`, `(A) -> R`, `Recv.() -> R`): retain
-                // Kotlin's semantic `kotlin/FunctionN` classifier (arity N = value parameters, with an
-                // extension receiver folded in as the first). The JVM backend alone maps that identity
-                // to `kotlin/jvm/functions/FunctionN`. A suspend function-type supertype maps to a
-                // different (`SuspendFunctionN`) shape krusty doesn't model — preserve it for a later
-                // semantic rejection instead of encoding a target representation here.
-                if self.at_function_type_supertype() {
-                    let ft = self.parse_type();
-                    let arity = ft.fun_params.len();
-                    if ft.fun_suspend() || arity > 22 {
-                        // Preserve source-valid suspend and big-arity function supertypes in their
-                        // semantic Kotlin shape. Signature collection may reject an unsupported
-                        // representation later; parsing must not erase the declared supertype.
-                        ifaces.push(ft);
-                    } else {
-                        let mut targs = ft.fun_params.to_vec();
-                        if let Some(ret) = ft.arg.as_deref() {
-                            targs.push(ret.clone());
-                        }
-                        ifaces.push(TypeRef {
-                            name: format!("kotlin/Function{arity}"),
-                            // Keep the exact semantic function shape beside its classifier. Receiver/
-                            // context flags cannot be reconstructed from arity or the classifier name
-                            // after parsing.
-                            flags: ft
-                                .flags
-                                .with_nullable(false)
-                                .with_definitely_non_null(false),
-                            arg: ft.arg.clone(),
-                            targs,
-                            span: sup_span,
-                            fun_params: ft.fun_params.clone(),
-                            fun_context_count: ft.fun_context_count,
-                            qualifier_arguments: Default::default(),
-                        });
-                    }
-                    if let Some(delegation) = self.parse_interface_delegation(
-                        u32::try_from(ifaces.len() - 1).ok(),
-                        ifaces[ifaces.len() - 1].name.clone(),
-                        false,
-                    ) {
-                        interface_delegations.push(delegation);
-                    }
-                    if !self.eat(TokenKind::Comma) {
-                        break;
-                    }
-                    continue;
-                }
-                let segments = self.parse_qualified_name_segments();
-                let callee_span = segments.last().map(|(_, span)| *span);
-                let name = segments
-                    .into_iter()
-                    .map(|(segment, _)| segment)
-                    .collect::<Vec<_>>()
-                    .join(".");
-                let simple = name.rsplit('.').next().unwrap_or(&name).to_string();
-                // Fully-qualified name (e.g. java.util.RandomAccess) → JVM internal format.
-                let effective = if name.contains('.') {
-                    name.replace('.', "/")
-                } else {
-                    simple.clone()
-                };
-                // Type arguments (`A<Int, Number>`) are erased in JVM DESCRIPTORS, but kotlinc records them
-                // in the class `Signature` attribute (`LOperation<Lkotlin/Result<..>;>;`) so a reader
-                // recovers a member's concrete generic return — kept on the interface `TypeRef`. Also note
-                // whether any is a non-nullable primitive (`A<Long>` delegation needs substituted bridges).
-                let targs: Vec<TypeRef> = if self.at(TokenKind::Lt) {
-                    let (targs, list) = self.parse_type_argument_list();
-                    if !targs.is_empty() {
-                        self.file.type_argument_list_spans.insert(sup_span, list);
-                    }
-                    targs
-                } else {
-                    Vec::new()
-                };
-                self.record_written_type_span(sup_span, sup_span.lo);
-                let has_primitive_targ = targs.iter().any(|ta| {
-                    !ta.nullable()
-                        && matches!(
-                            ta.name.as_str(),
-                            "Int"
-                                | "Long"
-                                | "Short"
-                                | "Byte"
-                                | "Char"
-                                | "Boolean"
-                                | "Double"
-                                | "Float"
-                        )
-                });
-                let mut delegation_supertype = None;
-                if self.eat(TokenKind::LParen) {
-                    // constructor call → base class. Arguments may be NAMED (`Base(name = …, addr = …)`);
-                    // the per-arg name is recorded so the checker/lowerer reorder to the base ctor order.
-                    let (args, arg_names, _) = self.parse_call_argument_list();
-                    self.expect(TokenKind::RParen, "')'");
-                    let mut reference = simple_type_ref(&name, sup_span);
-                    reference.targs = targs.clone();
-                    reference.flags = reference.flags.with_superclass(true);
-                    self.file.detached_type_refs.push(reference);
-                    if let Some(callee) = callee_span {
-                        self.file
-                            .base_class_callee_spans
-                            .insert(sup_span.lo, callee);
-                    }
-                    base = Some(effective.clone());
-                    base_span = Some(sup_span);
-                    base_type_args = targs;
-                    if arg_names.iter().any(|n| n.is_some()) {
-                        if let Some(first) = args.first() {
-                            self.file.base_arg_names.insert(first.0, arg_names);
-                        }
-                    }
-                    base_args = args;
-                } else if !effective.is_empty() {
-                    ifaces.push(TypeRef {
-                        name: effective.clone(),
-                        flags: TrFlags::default()
-                            .with_nullable(false)
-                            .with_definitely_non_null(false),
-                        arg: None,
-                        targs,
-                        span: sup_span,
-                        fun_params: Box::new([]),
-                        fun_context_count: 0,
-                        qualifier_arguments: Default::default(),
-                    });
-                    delegation_supertype = u32::try_from(ifaces.len() - 1).ok();
-                }
-                if let Some(delegation) = self.parse_interface_delegation(
-                    delegation_supertype,
-                    effective.clone(),
-                    has_primitive_targ,
-                ) {
-                    interface_delegations.push(delegation);
-                }
-                if !self.eat(TokenKind::Comma) {
-                    break;
-                }
-            }
-        }
-        (
-            ifaces,
-            base,
-            base_span,
-            base_type_args,
-            base_args,
-            interface_delegations,
-        )
-    }
-
     /// `interface Name { fun sig(): T }` — abstract member functions only (v0).
     fn parse_interface_inner(&mut self) -> ClassDecl {
         let annotations = self.take_pending_annotations();
@@ -2866,8 +2673,7 @@ impl<'a> Parser<'a> {
         };
         let lexical_type_param_lens =
             self.push_lexical_type_params(&type_params, &type_param_bounds);
-        let (supertypes, _base, _base_span, _base_type_args, _base_args, _) =
-            self.parse_supertypes();
+        let supertypes = self.parse_supertypes().supertypes;
         // `interface I<T> where T : Bound` — generic constraints after the supertype list, before the
         // body. Same constraint as the inline form; one joined list.
         let mut type_param_bounds = type_param_bounds;
@@ -3057,14 +2863,14 @@ impl<'a> Parser<'a> {
     fn parse_anon_object(&mut self, span: Span) -> ExprId {
         self.bump(); // 'object'
         let name = format!("Anon$anon${}", span.lo);
-        let (
+        let ParsedSupertypes {
             supertypes,
             base_class,
             base_class_span,
             base_type_args,
             base_args,
             interface_delegations,
-        ) = self.parse_supertypes();
+        } = self.parse_supertypes();
         let hoisted_from = self.file.decls.len();
         let (methods, body_props, init_order, type_aliases) = self.parse_object_body(&name);
         let end = self.t[self.i.saturating_sub(1)].span;
@@ -3138,14 +2944,14 @@ impl<'a> Parser<'a> {
         let name_span = self.declaration_name_span;
         // Capture the object's implemented INTERFACES (`object X : KSerializer<C>`) AND a base class
         // (`object A : Sealed()`): the general class lowering/emit handles the `extends` + `super(args)`.
-        let (
+        let ParsedSupertypes {
             supertypes,
             base_class,
             base_class_span,
             base_type_args,
             base_args,
             interface_delegations,
-        ) = self.parse_supertypes();
+        } = self.parse_supertypes();
         let mut methods = Vec::new();
         let mut body_props: Vec<PropDecl> = Vec::new();
         let mut init_order: Vec<ClassInit> = Vec::new();

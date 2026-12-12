@@ -80,6 +80,84 @@ pub trait Representation {
     /// Whether a class may extend `superclass` although no class of the file declares it: a base
     /// whose storage and `kotlin.Any` members the target's runtime owns.
     fn owns_base(&self, superclass: TypeName) -> bool;
+    /// Whether `superclass`, a base [`Self::owns_base`] says the runtime owns, is a runtime
+    /// exception class: one whose tables begin with `kotlin.Any`'s slots followed by
+    /// [`ThrowableMember`]'s, so a program class can override `message` and `cause` and a read
+    /// through a `Throwable` dispatches to the override.
+    fn runtime_exception_base(&self, _superclass: TypeName) -> bool {
+        false
+    }
+    /// The frozen declaration fact of the dependency callable `callable`, which is what the tables
+    /// recognize a runtime exception's `message` and `cause` accessors by.
+    fn dependency_callable(
+        &self,
+        _callable: crate::fir::ExternalCallableId,
+    ) -> Option<&super::BackendCallableFact> {
+        None
+    }
+}
+
+/// The two open members of `kotlin.Throwable` a runtime exception class's table holds after
+/// `kotlin.Any`'s three, at slots every such table shares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThrowableMember {
+    /// The getter of `message`.
+    Message,
+    /// The getter of `cause`.
+    Cause,
+}
+
+impl ThrowableMember {
+    /// Which of these the dependency declaration `fact` is: the getter `kotlin.Throwable` itself
+    /// declares for `message` (`String?`) or `cause` (`Throwable?`), by its exact declared
+    /// signature rather than by a role a target tagged it with.
+    pub fn of_declaration(fact: &super::BackendCallableFact) -> Option<Self> {
+        let throwable = crate::types::wk::kotlin_throwable();
+        if fact.declaration_owner
+            != Some(crate::types::SemanticCallableOwner::Classifier(throwable))
+            || fact.source_receiver.is_some()
+            || fact.context_count != 0
+            || !fact
+                .declared_params
+                .as_deref()
+                .unwrap_or(&fact.params)
+                .is_empty()
+        {
+            return None;
+        }
+        let ret = fact.declared_ret.unwrap_or(fact.ret);
+        let name = fact.reflection_name.as_deref().unwrap_or(&fact.name);
+        // The property a getter reads: a Kotlin library spells its getter `<get-message>`, a
+        // classfile one by the property's own name.
+        let property = name
+            .strip_prefix("<get-")
+            .and_then(|rest| rest.strip_suffix('>'))
+            .unwrap_or(name);
+        match property {
+            "message" if ret == Ty::String || ret == Ty::nullable(Ty::String) => {
+                Some(Self::Message)
+            }
+            "cause"
+                if ret == Ty::obj_name(throwable)
+                    || ret == Ty::nullable(Ty::obj_name(throwable)) =>
+            {
+                Some(Self::Cause)
+            }
+            _ => None,
+        }
+    }
+
+    /// The two, in slot order.
+    pub const ALL: [Self; 2] = [Self::Message, Self::Cause];
+
+    /// The slot every runtime exception table holds this member in.
+    pub fn slot(self) -> u32 {
+        ANY_SLOTS
+            + match self {
+                Self::Message => 0,
+                Self::Cause => 1,
+            }
+    }
 }
 
 pub use crate::types::any_member::{AnyMember, ANY_SLOTS};
@@ -127,6 +205,9 @@ pub enum Slot {
     /// `kotlin.Any`'s own member, which no class of the hierarchy overrides. The target decides
     /// what realizes it: the base the root class extends may own a rendering of its own.
     AnyMember(AnyMember),
+    /// `kotlin.Throwable`'s own member, which no class of the hierarchy overrides. The runtime
+    /// realizes it by reading the storage it owns.
+    ThrowableMember(ThrowableMember),
     /// A method of the file.
     Function(FunId),
     /// An abstract member: a loud failure if reached, never a jump through nothing.
@@ -291,6 +372,18 @@ pub struct FunctionInvoke {
     pub operands: usize,
     /// The slot of the [`Slot::FunctionBridge`] answering a call with that many operands.
     pub slot: u32,
+}
+
+/// How many slots a runtime exception class's table has before any member of the program's own:
+/// `kotlin.Any`'s, then [`ThrowableMember`]'s.
+pub const THROWABLE_SLOTS: u32 = ANY_SLOTS + 2;
+
+/// The table of a runtime exception class, the prefix of every class extending one: `kotlin.Any`'s
+/// slots, then `message` and `cause`.
+fn throwable_vtable() -> (Vec<Slot>, HashMap<SlotKey, u32>) {
+    let (mut vtable, slots) = any_vtable();
+    vtable.extend(ThrowableMember::ALL.map(Slot::ThrowableMember));
+    (vtable, slots)
 }
 
 /// `kotlin.Any`'s table, the prefix of every class's.

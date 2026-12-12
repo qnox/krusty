@@ -613,7 +613,7 @@ pub(super) fn request_transform(
         name,
         desc,
         CoroutineRequest {
-            continuation_class: machine.continuation_class.clone(),
+            continuation_class: Some(machine.continuation_class.clone()),
             // kotlinc's transformer opens the machine on the declaration's own line, which an
             // expression body on a later line does not move.
             line_number: ir

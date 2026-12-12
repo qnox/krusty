@@ -537,7 +537,10 @@ impl CallInferenceConstraints {
             && actual.mentions_capture()
             && !actual.non_null().is_captured()
         {
-            actual.approximate_captures()
+            let oracle = crate::symbol_resolver::SourceOracle(source);
+            actual.approximate_published_captures(&|classifier, index| {
+                crate::assignable::TypeOracle::type_param_variance(&oracle, classifier, index)
+            })
         } else {
             actual
         };

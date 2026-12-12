@@ -449,7 +449,7 @@ mod tests {
 
     fn libraries() -> Option<JvmLibraries> {
         crate::toolchain::stdlib_jar()?;
-        JvmLibraries::new(std::rc::Rc::new(
+        JvmLibraries::new(std::sync::Arc::new(
             crate::toolchain::stdlib_and_jdk_classpath(),
         ))
         .ok()

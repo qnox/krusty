@@ -5,10 +5,10 @@ use super::*;
 /// a small per-file `user` overlay (the file's own classes + type aliases). Lookups check `user` first
 /// (a user class shadows a classpath type of the same name), then the shared `base`. This avoids
 /// cloning the whole base map per compilation — the dominant `collect_signatures` cost before — by
-/// sharing it via `Rc`.
+/// sharing it via `Arc`.
 #[derive(Clone, Default)]
 pub struct ClassNames {
-    base: std::rc::Rc<HashMap<String, TypeName>>,
+    base: std::sync::Arc<HashMap<String, TypeName>>,
     user: HashMap<String, TypeName>,
     ambiguous: crate::fx_hash::HashSet<String>,
     /// Resolution binding from source lookup spelling to a qualified alias declaration identity.
@@ -55,7 +55,7 @@ impl ClassNames {
             .map_or(&[], Vec::as_slice)
     }
 
-    pub fn new(base: std::rc::Rc<HashMap<String, TypeName>>) -> ClassNames {
+    pub fn new(base: std::sync::Arc<HashMap<String, TypeName>>) -> ClassNames {
         ClassNames {
             base,
             user: HashMap::default(),
@@ -199,7 +199,7 @@ impl ClassNames {
             merged
         };
         ClassNames {
-            base: std::rc::Rc::new(merged),
+            base: std::sync::Arc::new(merged),
             user: HashMap::default(),
             ambiguous,
             alias_bindings,

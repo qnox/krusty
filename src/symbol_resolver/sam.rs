@@ -58,6 +58,9 @@ pub struct SamSignature {
     pub(crate) default_methods: Vec<SamMethodFrame>,
     /// The interface is a Kotlin declaration, not a Java one.
     pub(crate) kotlin_interface: bool,
+    /// The converted type applies an intersection type as an argument. Recorded when the call
+    /// containing the conversion completes, once its type variables are solved.
+    pub(crate) intersection_argument: bool,
     /// The specializable Java result was a flexible variable before method enhancement.
     pub(crate) java_result_variable_enhanced: bool,
     /// Provider-normalized semantic identities parallel to `declared_params`.
@@ -456,6 +459,7 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
         dispatch_methods,
         default_methods,
         kotlin_interface,
+        intersection_argument: false,
         java_result_variable_enhanced: !kotlin_interface
             && matches!(declared_result(&sam).kind(), TyKind::TyParam(_, bound) if bound.is_platform_nullable())
             && !ret.admits_null(),

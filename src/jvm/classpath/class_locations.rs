@@ -24,8 +24,7 @@ impl Classpath {
             return None;
         }
         self.ensure_jimage_index();
-        let image = self.jimage.borrow();
-        let (_, index) = image.as_ref()?;
+        let index = self.jimage.borrow().as_ref()?.1.clone();
         index.unexported_class_module(spelling).map(str::to_string)
     }
 
@@ -41,7 +40,7 @@ impl Classpath {
             .and_then(|file| {
                 self.source_friend_entries
                     .get(&file)
-                    .map(std::rc::Rc::as_ref)
+                    .map(std::sync::Arc::as_ref)
             })
             .unwrap_or(&self.friend_entries);
         let spelling = crate::jvm::names::classfile_internal_name_of(internal);
@@ -74,7 +73,7 @@ impl Classpath {
         // Per-source friend scopes change what a record's accessibility facts mean, so this
         // classpath stops sharing records with other compilations.
         self.detach_records();
-        let mut scopes = std::collections::HashMap::<_, std::rc::Rc<[bool]>>::new();
+        let mut scopes = std::collections::HashMap::<_, std::sync::Arc<[bool]>>::new();
         let indexed = std::cell::OnceCell::new();
         self.source_friend_entries = paths
             .into_iter()

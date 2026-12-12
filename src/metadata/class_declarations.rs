@@ -86,6 +86,8 @@ pub struct ClassDeclarationRecord {
     flags: u64,
     companion: Option<String>,
     nested: Vec<String>,
+    /// The source order of each `nested` name; `None` for a name no source declaration spells.
+    nested_source_orders: Vec<Option<u32>>,
     member_order: Vec<ClassMemberOrder>,
     /// How many entries close `member_order` describing interface-delegation members: the
     /// functions and properties kotlinc lists after every other member.
@@ -453,6 +455,7 @@ impl ClassDeclarationRecord {
             secondary_ctors,
             ctor_vararg_index: self.ctor_vararg_index,
             nested,
+            nested_source_orders: &self.nested_source_orders,
             member_order: &self.member_order,
             type_aliases: &self.type_aliases,
             sealed_subclasses: &self.sealed_subclasses,
@@ -1096,7 +1099,6 @@ pub(crate) fn build(
             delegation_properties,
         },
         generated_publication,
-        &type_aliases,
     );
     let enum_entries = c
         .enum_entries
@@ -1161,6 +1163,7 @@ pub(crate) fn build(
                 .to_string()
         }),
         nested: nested.names(c).into_iter().map(str::to_owned).collect(),
+        nested_source_orders: nested.source_orders(c),
         member_order,
         delegation_members,
         has_source_file: c.is_source_declared && !c.is_compiler_generated,

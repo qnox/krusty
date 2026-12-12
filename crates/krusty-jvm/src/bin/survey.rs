@@ -5,7 +5,6 @@ use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_libraries::JvmLibraries;
 use krusty::lexer::lex;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -59,7 +58,7 @@ fn first_diagnostic(stage: &str, diagnostics: &DiagSink, sources: &[(&str, &str)
 /// match the conformance harness instead of a stdlib-less approximation. Returns the first error
 /// with a stage prefix for the
 /// silent lower/emit bailouts that carry no diagnostic).
-fn first_error(src: &str, cp: &Rc<Classpath>, stem: &str, frontend_only: bool) -> Option<String> {
+fn first_error(src: &str, cp: &Arc<Classpath>, stem: &str, frontend_only: bool) -> Option<String> {
     let features = krusty::features::LangFeatures::from_source_in_environment(src);
     first_error_blocks(
         &[(stem.to_string(), src.to_string())],
@@ -109,7 +108,7 @@ fn frontend_census_error(
     blocks: &[(String, String)],
     java_blocks: &[(String, String)],
     common_file_count: usize,
-    cp: &Rc<Classpath>,
+    cp: &Arc<Classpath>,
     features: &krusty::features::LangFeatures,
 ) -> Option<String> {
     let mut diagnostics = DiagSink::new();
@@ -175,7 +174,7 @@ fn common_lowering_error(
     blocks: &[(String, String)],
     java_blocks: &[(String, String)],
     common_file_count: usize,
-    cp: &Rc<Classpath>,
+    cp: &Arc<Classpath>,
     features: &krusty::features::LangFeatures,
 ) -> Option<String> {
     let mut diagnostics = DiagSink::new();
@@ -225,7 +224,7 @@ fn emit_frontend_dependency(
     blocks: &[(String, String)],
     java_blocks: &[(String, String)],
     common_file_count: usize,
-    cp: &Rc<Classpath>,
+    cp: &Arc<Classpath>,
     features: &krusty::features::LangFeatures,
     module_name: &str,
     retain_java_headers: bool,
@@ -314,7 +313,7 @@ fn first_error_blocks(
     blocks: &[(String, String)],
     java_blocks: &[(String, String)],
     common_file_count: usize,
-    cp: &Rc<Classpath>,
+    cp: &Arc<Classpath>,
     features: &krusty::features::LangFeatures,
     frontend_only: bool,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
@@ -396,7 +395,7 @@ fn first_error_module(
                 cp_paths.push(j.to_path_buf());
             }
             // Dependency-class dirs are unique per test — a fresh Classpath, not the shared cache.
-            let cp = Rc::new(Classpath::new_with_friend_paths(cp_paths, friend_paths));
+            let cp = Arc::new(Classpath::new_with_friend_paths(cp_paths, friend_paths));
             // A later module resolves this unit through its emitted classpath. Only those dependency
             // units need backend output during a frontend survey; the terminal unit stops after
             // checking. If a dependency cannot be emitted, the frontend survey cannot inspect its
@@ -713,7 +712,7 @@ fn survey_file(
     jdk_roots: &krusty::conformance::BoxJdkRoots,
     frontend_only: bool,
     common_lowering_only: bool,
-    cp_cache: &mut HashMap<Vec<PathBuf>, Rc<Classpath>>,
+    cp_cache: &mut HashMap<Vec<PathBuf>, Arc<Classpath>>,
 ) -> SurveyOutcome {
     krusty::trace_compiler!("survey", "checking {}", file.display());
     let src = match std::fs::read_to_string(file) {
@@ -763,7 +762,7 @@ fn survey_file(
             }
             let cp = cp_cache
                 .entry(cp_paths.clone())
-                .or_insert_with(|| Rc::new(Classpath::new(cp_paths)))
+                .or_insert_with(|| Arc::new(Classpath::new(cp_paths)))
                 .clone();
             if krusty::conformance::contains_directive(&src, "FILE")
                 || krusty::conformance::directive(&src, "WITH_COROUTINES")
@@ -1219,13 +1218,13 @@ mod tests {
     use super::*;
 
     /// Stdlib + JDK `lib/modules` compile classpath, or `None` → skip (toolchain unprovisioned).
-    fn test_cp() -> Option<Rc<Classpath>> {
+    fn test_cp() -> Option<Arc<Classpath>> {
         let stdlib = krusty::toolchain::stdlib_jar()?;
         let mut paths = vec![stdlib];
         if let Some(j) = krusty::toolchain::jdk_modules() {
             paths.push(j);
         }
-        Some(Rc::new(Classpath::new(paths)))
+        Some(Arc::new(Classpath::new(paths)))
     }
 
     /// An all-`expect` common FILE legitimately emits ZERO classes after stable header
@@ -1391,7 +1390,7 @@ mod tests {
         if let Some(jdk) = krusty::toolchain::jdk_modules() {
             classpath.push(jdk);
         }
-        let cp = Rc::new(Classpath::new_with_jdk_release(classpath, 8));
+        let cp = Arc::new(Classpath::new_with_jdk_release(classpath, 8));
         let source = "import helpers.*\n\
                       suspend fun recorded() = TailCallOptimizationChecker.saveStackTrace()\n\
                       fun box(): String {\n\

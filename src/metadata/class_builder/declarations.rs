@@ -201,7 +201,6 @@ pub struct CtorMeta<'a> {
 pub enum ClassMemberOrder {
     Property(usize),
     Function(usize),
-    TypeAlias(usize),
     EnumEntry(usize),
 }
 
@@ -240,9 +239,11 @@ pub struct ClassTail<'a> {
     pub flags: u64,
     pub companion: Option<&'a str>,
     pub nested: &'a [&'a str],
+    /// The source order of each `nested` name, when known; a typealias interns among them by it.
+    pub nested_source_orders: &'a [Option<u32>],
     pub member_order: &'a [ClassMemberOrder],
-    /// Type aliases declared directly in this classifier. Their records are visited after every
-    /// other member, then serialize as `Class.type_alias` (field 11).
+    /// Type aliases declared directly in this classifier. Their records are visited with the nested
+    /// classifiers in declaration order, then serialize as `Class.type_alias` (field 11).
     pub type_aliases: &'a [crate::metadata::builder::TypeAliasMeta],
     /// Secondary constructors (after the primary), each `Class.constructor` (f8). They intern their
     /// strings right after the primary ctor, before properties/functions.
@@ -338,6 +339,7 @@ impl Default for ClassTail<'_> {
             flags: DEFAULT_CLASS_FLAGS,
             companion: None,
             nested: &[],
+            nested_source_orders: &[],
             member_order: &[],
             type_aliases: &[],
             secondary_ctors: &[],

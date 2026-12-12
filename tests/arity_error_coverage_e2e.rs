@@ -38,3 +38,75 @@ fn nested_constructor_arity_mismatch_rejected() {
         "class Outer {\n    class Inner(val x: Int)\n}\nfun f() { Outer.Inner(1, 2) }\n",
     );
 }
+
+#[test]
+fn rejected_overloads_report_each_unfilled_required_argument() {
+    let source = r#"fun result(block: () -> String, x: Int = 0) = 1
+fun result(block: () -> Unit) = "unit"
+fun reversed(block: () -> String) = 1
+fun reversed(block: () -> Unit, x: Int = 0) = "unit"
+fun test() {
+    result(x = 1) { "" }
+    reversed(x = 1) { "" }
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("CompetingMappings.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    common::expect_identical_rejection(&result, "competing argument mappings");
+    let reference = common::reference_error_blocks_from(&result.reference_stderr);
+    assert_eq!(
+        common::reference_error_blocks_from(&result.krusty_stderr),
+        reference
+    );
+    assert_eq!(
+        reference
+            .iter()
+            .filter(|line| line.contains("No value passed for parameter 'block'."))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn reordered_receiver_overloads_report_their_shared_argument_errors() {
+    let source = r#"class Receiver {
+    fun f(a: Int, b: String = "") = a to b
+    fun f(b: String = "", a: Int) = a to b
+}
+
+class Required {
+    fun f(a: Int, b: String) = a to b
+    fun f(b: String, a: Int) = a to b
+}
+
+class Reverse {
+    fun f(b: String = "", a: Int) = a to b
+    fun f(a: Int, b: String = "") = a to b
+}
+
+fun String.extension(a: Int, b: String = "") = a to b
+fun String.extension(b: String = "", a: Int) = a to b
+
+fun reject(receiver: Receiver, required: Required, reverse: Reverse, text: String) {
+    receiver.f(a = 1, a = 2)
+    receiver.f(a = 1, z = 2)
+    required.f(a = 1)
+    reverse.f(a = 1, a = 2)
+    receiver.f(a = 1, a = 2, z = 3)
+    text.extension(a = 1, a = 2, z = 3)
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ReorderedOverloads.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    common::expect_identical_rejection(&result, "reordered receiver overload arguments");
+    assert_eq!(
+        common::reference_error_blocks_from(&result.krusty_stderr),
+        common::reference_error_blocks_from(&result.reference_stderr)
+    );
+}

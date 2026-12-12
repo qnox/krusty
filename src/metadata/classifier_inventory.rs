@@ -77,6 +77,20 @@ impl<'ir> NestedClassifierInventory<'ir> {
         }
         names
     }
+
+    /// The source order of each [`Self::names`] entry, in the same order: `None` for a name a
+    /// plugin published or a companion no source declaration spells.
+    pub fn source_orders(&self, class: &IrClass) -> Vec<Option<u32>> {
+        let mut orders = self
+            .children
+            .get(&class.fq_name)
+            .into_iter()
+            .flatten()
+            .map(|&(order, _)| order)
+            .collect::<Vec<_>>();
+        orders.resize(self.names(class).len(), None);
+        orders
+    }
 }
 
 #[cfg(test)]

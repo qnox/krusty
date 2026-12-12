@@ -212,6 +212,19 @@ impl Emitter<'_> {
         }
     }
 
+    /// The expression under any implicit coercions wrapped around it.
+    fn without_implicit_coercions(&self, mut expression: u32) -> u32 {
+        while let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(expression)
+        {
+            expression = *arg;
+        }
+        expression
+    }
+
     /// A discarded typed try still materializes its branches at the try's result type before
     /// dropping the result. A function invocation or generic call can require a checkcast or an
     /// unbox inside the protected region, even though its result never reaches a local slot.
@@ -233,6 +246,9 @@ impl Emitter<'_> {
                     self.ir.expr(tail),
                     IrExpr::InvokeFunction { ret, .. } if !matches!(*ret, Ty::Unit | Ty::Nothing)
                 ) || self.erased_reference_result(tail).is_some()
+                    || self
+                        .transformed_result(self.without_implicit_coercions(tail))
+                        .is_some()
             }) {
                 let physical = self.emit_consumed_operand(branch, code);
                 if !code.is_dead() {
@@ -241,6 +257,9 @@ impl Emitter<'_> {
                 }
                 return;
             }
+        }
+        if !diverges && self.emit_try_statement_block(branch, code) {
+            return;
         }
         self.emit(branch, code);
     }
@@ -329,17 +348,23 @@ impl Emitter<'_> {
         // parameters sit above it. A `Nothing` one's is a `java/lang/Void` nothing stores. The
         // store after a diverging body is dead and is not emitted; when that index was never
         // written, the unused-slot pass closes the gap and the catch reuses it. A local the body
-        // left, or a return spill stored into the same index, keeps the slot. An inline-return
-        // result that is still live already occupies the saved-value slot, and another temporary
-        // would sit above it. A `Unit` `try` does not enter one.
-        let result_temp = (rt != Ty::Unit && self.frame.size() <= frame_at_body).then(|| {
-            let temp_ty = if rt == Ty::Nothing {
-                Ty::obj("java/lang/Void")
-            } else {
-                rt
-            };
-            self.frame.enter_temp(TempRole::TryResult, temp_ty)
-        });
+        // left, or a return spill stored into the same index, keeps the slot. A value-producing
+        // `try` whose body or any catch completes normally always enters its `TryResult` temporary;
+        // only a discarded or all-diverging `try` skips the phantom slot reservation when an
+        // inline-return result already occupies the slot above `frame_at_body`. A `Unit` `try`
+        // does not enter one.
+        let stores_any_branch =
+            stores_body || (!is_stmt && catches.iter().any(|c| !self.diverges(c.body)));
+        let result_temp = (stores_any_branch
+            || (rt != Ty::Unit && self.frame.size() <= frame_at_body))
+            .then(|| {
+                let temp_ty = if rt == Ty::Nothing {
+                    Ty::obj("java/lang/Void")
+                } else {
+                    rt
+                };
+                self.frame.enter_temp(TempRole::TryResult, temp_ty)
+            });
         let result_slot = result_temp
             .as_ref()
             .filter(|_| !is_stmt)

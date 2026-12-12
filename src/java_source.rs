@@ -1,10 +1,12 @@
 //! Java source syntax shared by compiler stubs and editor analysis.
 
+mod const_expr;
 mod constants;
 
 use crate::diag::Span;
 use crate::fx_hash::HashSet;
 
+pub(crate) use const_expr::{JavaConstExpr, JavaConstName};
 pub(crate) use constants::JavaConstant;
 
 const ACC_PUBLIC: u16 = 0x0001;
@@ -141,6 +143,7 @@ pub(crate) fn lex_java(src: &str) -> LexedJava {
 // --- Parsed shapes ----------------------------------------------------------
 
 /// Per-file context: package (internal form, `""` = root) and imports.
+#[derive(Clone, Debug)]
 pub(crate) struct FileCtx {
     pub(crate) package: String,
     pub(crate) imports: Vec<JavaImport>,
@@ -296,7 +299,7 @@ pub(crate) struct RawDecl {
     pub(crate) permits: Vec<SrcType>,
     pub(crate) ctors: Vec<Member>,
     pub(crate) methods: Vec<Member>,
-    pub(crate) fields: Vec<(String, SrcType, u16, Option<JavaConstant>)>,
+    pub(crate) fields: Vec<(String, SrcType, u16, Option<JavaFieldInitializer>)>,
     pub(crate) enum_constants: Vec<String>,
     /// Whether any enum constant declares an anonymous class body. Such an enum is not `final` even
     /// when it has no abstract member; the classfile and `InnerClasses` flags must agree on that fact.
@@ -304,6 +307,11 @@ pub(crate) struct RawDecl {
     pub(crate) record_components: Vec<(String, SrcType)>,
     pub(crate) record_is_varargs: bool,
 }
+
+/// The complete initializer of a Java source field, when it has the shape of a constant
+/// expression (JLS §15.29). Its names are bound later, against Java and Kotlin constant fields.
+#[derive(Clone, Debug)]
+pub(crate) struct JavaFieldInitializer(pub(crate) JavaConstExpr);
 
 impl RawDecl {
     pub(crate) fn is_interface(&self) -> bool {
@@ -694,10 +702,10 @@ impl P<'_> {
             }
         }
     }
-    /// Consume one field initializer without consuming its following comma/semicolon. A constant is
-    /// returned only when the complete expression is one literal, a numeric one optionally signed;
-    /// compound Java constant evaluation remains outside this bounded source-header parser.
-    fn field_initializer(&mut self) -> Option<Option<JavaConstant>> {
+    /// Consume one field initializer without consuming its following comma/semicolon. The
+    /// initializer is retained when it is wholly a constant expression: literals, names, operators,
+    /// casts and conditionals.
+    fn field_initializer(&mut self) -> Option<Option<JavaFieldInitializer>> {
         if !self.eat_punct('=') {
             return Some(None);
         }
@@ -725,7 +733,10 @@ impl P<'_> {
             }
             self.i += 1;
         }
-        Some(literal_constant(&self.t[start..self.i]))
+        Some(
+            const_expr::parse(&self.t[start..self.i], &self.spans[start..self.i])
+                .map(JavaFieldInitializer),
+        )
     }
 }
 
@@ -747,17 +758,9 @@ fn class_literal_type(tokens: &[Tok], spans: &[Span]) -> Option<SrcType> {
         .then_some(ty)
 }
 
-fn literal_constant(tokens: &[Tok]) -> Option<JavaConstant> {
-    match tokens {
-        [Tok::StringLiteral(raw)] => decode_java_string(raw).map(JavaConstant::String),
-        [Tok::CharLiteral(raw)] => decode_java_char(raw).map(JavaConstant::Char),
-        [Tok::Ident(word)] if word == "true" => Some(JavaConstant::Boolean(true)),
-        [Tok::Ident(word)] if word == "false" => Some(JavaConstant::Boolean(false)),
-        [Tok::Number(literal)] => constants::number_literal(literal, false),
-        [Tok::Punct('+'), Tok::Number(literal)] => constants::number_literal(literal, false),
-        [Tok::Punct('-'), Tok::Number(literal)] => constants::number_literal(literal, true),
-        _ => None,
-    }
+/// The value of an initializer that is a constant expression without names.
+fn constant_value(tokens: &[Tok], spans: &[Span]) -> Option<JavaConstant> {
+    const_expr::parse(tokens, spans)?.evaluate(&mut |_| None)
 }
 
 fn decode_java_string(raw: &str) -> Option<String> {
@@ -1394,7 +1397,7 @@ fn annotation_type_decl(
             let default = if let Some(ty) = class_literal_type(tokens, &p.spans[start..p.i]) {
                 JavaAnnotationDefault::ClassLiteral(Box::new(ty))
             } else {
-                literal_constant(tokens).map_or(
+                constant_value(tokens, &p.spans[start..p.i]).map_or(
                     JavaAnnotationDefault::Unevaluated,
                     JavaAnnotationDefault::Literal,
                 )
@@ -1630,6 +1633,10 @@ pub(crate) fn resolve_internal_name_with_depth(
     if !package.is_empty() {
         let candidate = format!("{package}/{name}");
         if let Some(candidate) = classifier_path(&candidate, exists) {
+            return Some(candidate);
+        }
+    } else if tail.is_none() {
+        if let Some(candidate) = classifier_path(name, exists) {
             return Some(candidate);
         }
     }

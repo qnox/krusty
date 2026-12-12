@@ -28,6 +28,7 @@ fn a_local_call_with_a_mismatched_checked_parameter_count_is_rejected() {
             declaration,
             callable,
             suspend: false,
+            operator: false,
             tailrec: false,
             body: Box::new(nested),
         },
