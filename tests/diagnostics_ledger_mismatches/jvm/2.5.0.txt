@@ -535,7 +535,6 @@ compiler/testData/diagnostics/tests/callableReference/resolve/withGenericFun.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/withPlaceholderTypes.kt
 compiler/testData/diagnostics/tests/callableReference/subtypeArgumentFromRHSForReference.kt
 compiler/testData/diagnostics/tests/callableReference/suspendCallableReference.kt
-compiler/testData/diagnostics/tests/callableReference/typealiases.kt
 compiler/testData/diagnostics/tests/callableReference/unsupported/callableReferenceToLocalVariable.kt
 compiler/testData/diagnostics/tests/callableReference/unsupported/classLiteralsWithEmptyLHS.kt
 compiler/testData/diagnostics/tests/callableReference/unsupported/localVariable.kt
@@ -1480,7 +1479,6 @@ compiler/testData/diagnostics/tests/dataFlow/EmptyIf.kt
 compiler/testData/diagnostics/tests/dataFlow/IsExpression.kt
 compiler/testData/diagnostics/tests/dataFlow/assignment/assignToNewVal.kt
 compiler/testData/diagnostics/tests/dataFlow/assignment/kt6118.kt
-compiler/testData/diagnostics/tests/dataFlow/assignment/uninitializedValNullability.kt
 compiler/testData/diagnostics/tests/dataFlow/desugaredAssignment.kt
 compiler/testData/diagnostics/tests/dataFlow/smartCastWithLambdaAndCallableReference.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/ArrayAccess.kt
@@ -2383,13 +2381,11 @@ compiler/testData/diagnostics/tests/imports/WrongImport.kt
 compiler/testData/diagnostics/tests/imports/brokenImport.kt
 compiler/testData/diagnostics/tests/imports/importFunctionWithAllUnderImportAfterNamedImport.kt
 compiler/testData/diagnostics/tests/imports/invisibleFakeReferenceInImport.kt
-compiler/testData/diagnostics/tests/imports/kt13112.kt
 compiler/testData/diagnostics/tests/imports/twoImportLists.kt
 compiler/testData/diagnostics/tests/impossibleIsCheckMessage.kt
 compiler/testData/diagnostics/tests/inapplicableTargetPropertyImmutableInPrimaryConstructor.kt
 compiler/testData/diagnostics/tests/incompleteCode/checkNothingIsSubtype.kt
 compiler/testData/diagnostics/tests/incompleteCode/classesAndPropertiesAsExpressions.kt
-compiler/testData/diagnostics/tests/incompleteCode/controlStructuresErrors.kt
 compiler/testData/diagnostics/tests/incompleteCode/diagnosticWithSyntaxError/arrayExpression.kt
 compiler/testData/diagnostics/tests/incompleteCode/diagnosticWithSyntaxError/checkBackingFieldException.kt
 compiler/testData/diagnostics/tests/incompleteCode/diagnosticWithSyntaxError/completeFunctionArgumentsOfNestedCalls.kt
@@ -4871,7 +4867,6 @@ compiler/testData/diagnostics/tests/smartCasts/controlStructures/simpleIf.kt
 compiler/testData/diagnostics/tests/smartCasts/controlStructures/when.kt
 compiler/testData/diagnostics/tests/smartCasts/elvis/basicOff.kt
 compiler/testData/diagnostics/tests/smartCasts/elvis/elvisResultSavedInVal.kt
-compiler/testData/diagnostics/tests/smartCasts/elvisExclExcl.kt
 compiler/testData/diagnostics/tests/smartCasts/elvisExprNotNull.kt
 compiler/testData/diagnostics/tests/smartCasts/enumEntryMembers.kt
 compiler/testData/diagnostics/tests/smartCasts/equalitySmartcast.kt
@@ -4880,7 +4875,6 @@ compiler/testData/diagnostics/tests/smartCasts/exclUnderAnd.kt
 compiler/testData/diagnostics/tests/smartCasts/explicitTypeArguments.kt
 compiler/testData/diagnostics/tests/smartCasts/extensionSafeCall.kt
 compiler/testData/diagnostics/tests/smartCasts/fakeSmartCastOnEquality.kt
-compiler/testData/diagnostics/tests/smartCasts/fieldExclExcl.kt
 compiler/testData/diagnostics/tests/smartCasts/implicitReceiver.kt
 compiler/testData/diagnostics/tests/smartCasts/implicitThisOrLocalVar.kt
 compiler/testData/diagnostics/tests/smartCasts/incDecToNull.kt
