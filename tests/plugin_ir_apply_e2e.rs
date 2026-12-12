@@ -2587,3 +2587,152 @@ fun box(): String = eval(11, 5, 3, 4, 9L, 1.5f, 2.5, 'a', "R:", null, false)
         .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
     assert_eq!(wasm_actual, expected);
 }
+
+#[test]
+fn plugin_preserves_reordered_named_args_and_ieee754_equality_on_jvm_and_wasm() {
+    let sources = [(
+        "Main",
+        r#"package test
+object Box {
+    fun m(a: Int, b: Int): String = "m:$a:$b"
+}
+
+fun f(a: Int, b: Int): String = "f:$a:$b"
+
+fun record(log: MutableList<String>, label: String, value: Int): Int {
+    log.add(label)
+    return value
+}
+
+fun makeBox(log: MutableList<String>, label: String): Box {
+    log.add(label)
+    return Box
+}
+
+fun evalOrder(log: MutableList<String>): String {
+    val top = f(b = record(log, "topB", 2), a = record(log, "topA", 1))
+    val mem = makeBox(log, "recv").m(b = record(log, "memB", 4), a = record(log, "memA", 3))
+    val mut = f(b = log.size, a = record(log, "mutA", 9))
+    return "$top|$mem|$mut|${log.toString()}"
+}
+
+fun ieee(posF: Float, negF: Float, nanF: Float, posD: Double, negD: Double, nanD: Double): String {
+    val fz = posF == negF
+    val fnan = nanF == nanF
+    val fneq = nanF != nanF
+    val dz = posD == negD
+    val dnan = nanD == nanD
+    val dneq = nanD != nanD
+    return "$fz:$fnan:$fneq:$dz:$dnan:$dneq"
+}
+
+fun box(): String {
+    val log = mutableListOf<String>()
+    val order = evalOrder(log)
+    val zeroF = 0.0f
+    val negZeroF = -0.0f
+    val nanF = 0.0f / 0.0f
+    val zeroD = 0.0
+    val negZeroD = -0.0
+    val nanD = 0.0 / 0.0
+    val floats = ieee(zeroF, negZeroF, nanF, zeroD, negZeroD, nanD)
+    return "$order||$floats"
+}
+"#,
+    )];
+    let paths = vec!["Main.kt".to_string()];
+    let expected =
+        "f:1:2|m:3:4|f:9:5|[topB, topA, recv, memB, memA, mutA]||true:false:true:true:false:true";
+
+    // Mark evalOrder and ieee bodies changed with a no-op constant expression so plugin_ir_apply
+    // decodes and lowers their full bodies rather than reusing the unchecked originals.
+    let int_zero = expr(ExpressionKind::Constant(Constant::Int(0)));
+    let mark_body = |input: &ModuleIr| -> ModuleIr {
+        let mut out = input.clone();
+        for fn_ir in &mut out.files[0].functions {
+            if fn_ir.name == "evalOrder" || fn_ir.name == "ieee" {
+                fn_ir
+                    .body
+                    .statements
+                    .insert(0, StatementIr::Expression(int_zero.clone()));
+            }
+        }
+        out
+    };
+
+    let mut jvm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(mark_body(input)));
+    let jvm_report = compile_with_plugin(&sources, &paths, &mut jvm_plugin);
+    assert!(
+        jvm_report.diagnostics.is_empty(),
+        "{:#?}",
+        jvm_report.diagnostics
+    );
+    assert_eq!(
+        run_box(&jvm_report.classes, "test.MainKt", &[stdlib_jar()]).as_deref(),
+        Some(expected)
+    );
+
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let stems = vec!["Main".to_string()];
+    let inputs = sources
+        .iter()
+        .map(|(stem, text)| SourceInput::kotlin(text).with_file_stem(stem))
+        .collect::<Vec<_>>();
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    let mut artifacts = Vec::new();
+    let mut wasm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(mark_body(input)));
+    emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut wasm_plugin,
+        &mut diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("plugin-reordered-ieee");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, expected);
+}

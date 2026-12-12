@@ -48,3 +48,6 @@ fun explicit(a: Int, b: Int, flag: Boolean): Int {
 }
 
 fun bools(a: Boolean, b: Boolean): Boolean = (!a and (a or b)) xor b
+
+fun floatEquality(f1: Float, f2: Float, d1: Double, d2: Double): Boolean =
+    (f1 == f2) || (f1 != f2) || (d1 == d2) || (d1 != d2)

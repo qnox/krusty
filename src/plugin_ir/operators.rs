@@ -11,7 +11,7 @@ use crate::fir::{
     FirBinaryOperation, FirCall, FirCallArgument, FirCallTarget, FirConversion, FirConversionKind,
     FirExprId, FirExprKind, FirIntrinsic, FirUnaryOperation,
 };
-use crate::types::Ty;
+use crate::types::{EqualityMode, Ty};
 
 use super::function::{plugin_span, BodyEncoder};
 use super::Refusal;
@@ -79,6 +79,86 @@ impl BodyEncoder<'_, '_> {
         })
     }
 
+    pub(super) fn equality_operator(
+        &mut self,
+        operation: FirBinaryOperation,
+        mode: EqualityMode,
+        lhs: FirExprId,
+        rhs: FirExprId,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
+        let (origin, wrap_not) = match operation {
+            FirBinaryOperation::Equal => (CallOrigin::Eqeq, false),
+            FirBinaryOperation::NotEqual => (CallOrigin::Excleq, true),
+            other => return Err(self.refuse(span, format!("the equality operation {other:?}"))),
+        };
+        let (fn_name, value_parameters) = match mode {
+            EqualityMode::Ieee754 => {
+                let operand_scalar = |expr: FirExprId| -> Result<Ty, Refusal> {
+                    let ty = self
+                        .observed
+                        .body
+                        .expr(expr)
+                        .and_then(|node| {
+                            self.actualized_scalar_ty(node.ty.get()).scalar_value_repr()
+                        })
+                        .ok_or_else(|| self.refuse(span, "missing floating equality operand"))?;
+                    if !matches!(ty, Ty::Float | Ty::Double) {
+                        return Err(self.refuse(
+                            span,
+                            format!("IEEE-754 equality on non-floating operand {ty:?}"),
+                        ));
+                    }
+                    Ok(ty)
+                };
+                let lhs_scalar = operand_scalar(lhs)?;
+                let rhs_scalar = operand_scalar(rhs)?;
+                if lhs_scalar != rhs_scalar {
+                    return Err(
+                        self.refuse(span, "IEEE-754 equality between differing operand types")
+                    );
+                }
+                let mut param_ty = self.ty(lhs_scalar, span)?;
+                param_ty.nullable = true;
+                ("ieee754equals", vec![param_ty.clone(), param_ty])
+            }
+            EqualityMode::Structural | EqualityMode::Primitive => {
+                ("EQEQ", vec![any_nullable_type(), any_nullable_type()])
+            }
+        };
+        let lhs_ir = self.expression(lhs)?;
+        let rhs_ir = self.expression(rhs)?;
+        let ir_span = plugin_span(self.offsets, self.calls.expanded_span(span));
+        let eq_call = ExpressionIr {
+            span: ir_span,
+            kind: ExpressionKind::Call(Box::new(CallIr {
+                callee: Callee::External(Box::new(CallableIdentity {
+                    kind: CallableKind::Function {
+                        name: fn_name.into(),
+                    },
+                    package: "kotlin.internal.ir".into(),
+                    classes: Vec::new(),
+                    type_parameters: 0,
+                    context_parameters: Vec::new(),
+                    extension_receiver: None,
+                    value_parameters,
+                })),
+                origin,
+                ty: bool_type(),
+                type_arguments: Vec::new(),
+                arguments: vec![Some(lhs_ir), Some(rhs_ir)],
+            })),
+        };
+        Ok(if wrap_not {
+            ExpressionIr {
+                span: ir_span,
+                kind: ExpressionKind::Call(Box::new(boolean_not_call(eq_call, origin))),
+            }
+        } else {
+            eq_call
+        })
+    }
+
     pub(super) fn binary_operator(
         &mut self,
         operation: FirBinaryOperation,
@@ -89,19 +169,12 @@ impl BodyEncoder<'_, '_> {
     ) -> Result<ExpressionIr, Refusal> {
         let ir_span = plugin_span(self.offsets, self.calls.expanded_span(span));
         match operation {
-            FirBinaryOperation::Equal
-            | FirBinaryOperation::NotEqual
-            | FirBinaryOperation::ReferentialEqual
-            | FirBinaryOperation::ReferentialNotEqual => {
+            FirBinaryOperation::ReferentialEqual | FirBinaryOperation::ReferentialNotEqual => {
                 let lhs_ir = self.expression(lhs)?;
                 let rhs_ir = self.expression(rhs)?;
-                let (fn_name, origin, wrap_not) = match operation {
-                    FirBinaryOperation::Equal => ("EQEQ", CallOrigin::Eqeq, false),
-                    FirBinaryOperation::NotEqual => ("EQEQ", CallOrigin::Excleq, true),
-                    FirBinaryOperation::ReferentialEqual => ("EQEQEQ", CallOrigin::Eqeqeq, false),
-                    FirBinaryOperation::ReferentialNotEqual => {
-                        ("EQEQEQ", CallOrigin::Excleqeq, true)
-                    }
+                let (origin, wrap_not) = match operation {
+                    FirBinaryOperation::ReferentialEqual => (CallOrigin::Eqeqeq, false),
+                    FirBinaryOperation::ReferentialNotEqual => (CallOrigin::Excleqeq, true),
                     _ => unreachable!(),
                 };
                 let eq_call = ExpressionIr {
@@ -109,7 +182,7 @@ impl BodyEncoder<'_, '_> {
                     kind: ExpressionKind::Call(Box::new(CallIr {
                         callee: Callee::External(Box::new(CallableIdentity {
                             kind: CallableKind::Function {
-                                name: fn_name.into(),
+                                name: "EQEQEQ".into(),
                             },
                             package: "kotlin.internal.ir".into(),
                             classes: Vec::new(),
@@ -132,6 +205,9 @@ impl BodyEncoder<'_, '_> {
                 } else {
                     eq_call
                 })
+            }
+            FirBinaryOperation::Equal | FirBinaryOperation::NotEqual => {
+                Err(self.refuse(span, "structural equality without a checked equality mode"))
             }
             FirBinaryOperation::Less
             | FirBinaryOperation::LessOrEqual
