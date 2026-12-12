@@ -124,31 +124,88 @@ pub(super) fn selected(source: &dyn SymbolSource) -> Option<IrCoroutineRuntime> 
     })
 }
 
-/// The internal `kotlin.coroutines.CoroutineImpl` a Wasm machine extends, when the stdlib has it.
+/// How one target's stdlib spells the abstract class its coroutine machines extend.
+struct BaseShape {
+    /// The class a machine extends.
+    class: &'static str,
+    /// The class declaring the abstract resume entry.
+    entry_owner: &'static str,
+    entry: &'static str,
+    /// Whether the constructor taking the completion also takes the context.
+    constructor_takes_context: bool,
+    /// Whether the entry takes the resumed `Result<Any?>` as its only parameter.
+    takes_result: bool,
+}
+
+/// Wasm's `CoroutineImpl.doResume()` and Native's `BaseContinuationImpl.invokeSuspend(result)`.
+const BASE_SHAPES: [BaseShape; 2] = [
+    BaseShape {
+        class: "kotlin/coroutines/CoroutineImpl",
+        entry_owner: "kotlin/coroutines/CoroutineImpl",
+        entry: "doResume",
+        constructor_takes_context: false,
+        takes_result: false,
+    },
+    BaseShape {
+        class: "kotlin/coroutines/native/internal/ContinuationImpl",
+        entry_owner: "kotlin/coroutines/native/internal/BaseContinuationImpl",
+        entry: "invokeSuspend",
+        constructor_takes_context: true,
+        takes_result: true,
+    },
+];
+
+/// The internal coroutine base class the target's stdlib declares, when it has one.
 fn selected_base(
     source: &dyn SymbolSource,
     continuation: crate::types::TypeName,
 ) -> Option<IrCoroutineBase> {
-    let name = type_name("kotlin/coroutines/CoroutineImpl");
+    let mut bases = BASE_SHAPES
+        .iter()
+        .filter_map(|shape| selected_shape(source, continuation, shape));
+    let (Some(base), None) = (bases.next(), bases.next()) else {
+        return None;
+    };
+    Some(base)
+}
+
+fn selected_shape(
+    source: &dyn SymbolSource,
+    continuation: crate::types::TypeName,
+    shape: &BaseShape,
+) -> Option<IrCoroutineBase> {
+    let name = type_name(shape.class);
     let class = source.classifier(name)?;
     if !class.is_abstract() {
         return None;
     }
-    let completion = Ty::nullable(Ty::obj_name(continuation));
+    let context = type_name("kotlin/coroutines/CoroutineContext");
+    let parameters = 1 + usize::from(shape.constructor_takes_context);
     let mut constructors = class.constructors.iter().filter(|constructor| {
-        constructor.params.len() == 1
-            && constructor.params[0].non_null().obj_internal()
-                == completion.non_null().obj_internal()
+        constructor.params.len() == parameters
+            && constructor.params[0].non_null().obj_internal() == Some(continuation)
+            && constructor
+                .params
+                .get(1)
+                .is_none_or(|parameter| parameter.non_null().obj_internal() == Some(context))
     });
     let (Some(constructor), None) = (constructors.next(), constructors.next()) else {
         return None;
     };
-    let entries = class.declared_callables.get("doResume")?;
+    let entry_owner = type_name(shape.entry_owner);
+    let owner = source.classifier(entry_owner)?;
+    let entries = owner.declared_callables.get(shape.entry)?;
+    let result = type_name("kotlin/Result");
     let mut entries = entries.functions().iter().filter(|function| {
         function.kind == FnKind::Member
             && function.semantic_receiver().is_none()
-            && function.semantic_params().is_empty()
-            && function.callable.declaration_owner == Some(SemanticCallableOwner::Classifier(name))
+            && function.callable.declaration_owner
+                == Some(SemanticCallableOwner::Classifier(entry_owner))
+            && match function.semantic_params().as_ref() {
+                [] => !shape.takes_result,
+                [parameter] => shape.takes_result && is_result_application(*parameter, result),
+                _ => false,
+            }
     });
     let (Some(entry), None) = (entries.next(), entries.next()) else {
         return None;
@@ -156,7 +213,14 @@ fn selected_base(
     Some(IrCoroutineBase {
         class: name,
         constructor: constructor.external_identity?,
+        constructor_takes_context: shape.constructor_takes_context,
         resume_entry: entry.callable.external_identity?,
+        resume_entry_owner: entry_owner,
+        resume_entry_parameter: if shape.takes_result {
+            Some(*entry.semantic_params().first()?)
+        } else {
+            None
+        },
     })
 }
 
