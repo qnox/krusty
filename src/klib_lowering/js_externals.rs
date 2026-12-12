@@ -14,7 +14,7 @@ use crate::types::{Ty, TyKind};
 
 use super::decline::KlibBodyDeclineReason;
 use super::function_lowering::{
-    HeaderPurpose, raw_function_header, raw_function_header_with_class,
+    raw_function_header, raw_function_header_with_class, HeaderPurpose,
 };
 
 #[derive(Clone, Debug)]
@@ -138,7 +138,9 @@ pub(crate) fn authenticate(
     };
 
     let (params, ret, context_count, extension, receiver) = header.linked_signature();
-    if context_count != 0
+    if params.len() != function.regular_parameters.len()
+        || receiver.is_some() != function.dispatch_receiver.is_some()
+        || context_count != 0
         || extension
         || header.suspends()
         || !function.type_parameters.is_empty()
@@ -180,7 +182,12 @@ fn crossing(
     ty: Ty,
 ) -> Result<IrJsExternalType, KlibBodyDeclineReason> {
     let value = ty.non_null();
-    if value == Ty::String || ty == Ty::Unit || ty.is_builtin_scalar() {
+    if value == Ty::String
+        || matches!(
+            ty,
+            Ty::Unit | Ty::Boolean | Ty::Byte | Ty::Short | Ty::Int | Ty::Float | Ty::Double
+        )
+    {
         return Ok(IrJsExternalType::Kotlin(ty));
     }
     let class = match value.kind() {

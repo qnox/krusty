@@ -242,6 +242,10 @@ impl Backend for WasmBackend {
         true
     }
 
+    fn imports_js_externals(&self) -> bool {
+        self.target == WasmTarget::Js
+    }
+
     /// An unsigned array's runtime object is the record of its library class, so its `Collection`
     /// and `Iterable` members are the class's own overrides.
     fn boxes_array_value_classes_by_overrides(&self) -> bool {
