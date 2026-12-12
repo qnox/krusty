@@ -1128,7 +1128,7 @@ impl<'a> Body<'a> {
     /// Evaluate `id` and convert its value to the carrier of `target`.
     fn value(&mut self, id: u32, target: Ty) -> Result<(), Unsupported> {
         let reference = |ty: Ty| matches!(carrier(ty), Ok(Some(ValType::Ref { .. })));
-        let id = if reference(target) {
+        let id = if target.non_null().is_ty_param() {
             self.smart_cast_ref_operand(id)?
                 .map_or(id, |(operand, _)| operand)
         } else {

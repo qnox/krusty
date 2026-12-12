@@ -1478,6 +1478,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         .file
                         .ir
                         .erased_inline_declaration_type(id)
+                        .or_else(|| self.inline_lambda_boxed_primitive_type(id, ty, init))
                         .unwrap_or(ty),
                 };
                 if self.carrier(ty) == Carrier::Void {

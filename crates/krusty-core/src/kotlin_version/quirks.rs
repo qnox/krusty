@@ -948,10 +948,11 @@ quirks! {
         kind: Defect,
         platforms: [Native],
     }
-    /// When a safe-call receiver is narrowed by a smart cast to a primitive and then consumed in a
-    /// reference slot (`val boxed: Any = it`), kotlinc-native reuses the guarded receiver's object
-    /// box (`boxed === original` is `true`). kotlinc on the JVM and kotlinc-wasm unbox and box
-    /// again (`false`). `-Xjvm-platform-behavior` gives the JVM's answer on Native.
+    /// When an inlined lambda parameter receives a safe-call primitive smart cast and is then
+    /// stored in a reference slot (`value?.let { val boxed: Any = it; boxed === original }`),
+    /// kotlinc-native keeps the guarded receiver's object box (`true`). kotlinc on the JVM and
+    /// kotlinc-wasm unbox the lambda parameter and box again (`false`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Native.
     NativeSmartCastReusesGuardedPrimitiveBox {
         since: None,
         fixed_in: None,
