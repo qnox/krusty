@@ -1896,7 +1896,9 @@ fn update_scope(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableFu
     let null_result = ir.add_expr(IrExpr::UnitInstance);
     let guarded = ir.add_expr(IrExpr::When {
         branches: vec![(Some(condition), null_result), (None, update)],
-        origin: crate::ir::IrWhenOrigin::Synthesized,
+        origin: crate::ir::IrWhenOrigin::SafeCallGuard {
+            guarded_local: temporary,
+        },
     });
     ir.whens.exhaustive.insert(guarded, Ty::Unit);
     ir.set_logical_type(guarded, Ty::Unit);

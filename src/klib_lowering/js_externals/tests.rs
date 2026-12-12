@@ -1,30 +1,23 @@
 use super::*;
 use crate::klib_libraries::{KlibLibraries, KlibLibraryInput};
-use crate::libraries::KlibDeclarationSignature;
+use crate::libraries::{ExternalCallableRealization, KlibDeclarationSignature};
 use crate::symbol_source::SymbolNamespace;
 use crate::types::type_name;
 
 #[test]
 fn a_serialized_caller_authenticates_the_external_getter_and_method_it_names() {
     let libraries = host_fixture();
-    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), "send");
-    let [send] = symbols.callables.functions() else {
-        panic!("one checked caller");
-    };
-    let send = libraries
-        .external_callable(send.callable.external_identity.unwrap())
-        .unwrap();
+    let send = host_send(&libraries);
     let send = send.klib_body_callable().unwrap();
     let bodies = libraries.declaration_bodies();
-    let callees = crate::klib_lowering::emitted_body(bodies, send.identity()).callables;
+    let emitted = crate::klib_lowering::emitted_body(bodies, send.identity());
+    let callees = &emitted.callables;
     assert_eq!(callees.len(), 2);
     let mut getter = None;
     let mut method = None;
     for identity in callees {
         assert_eq!(identity.module, "host");
-        let (_, realization) = libraries
-            .external_callable_by_dependency(&identity)
-            .unwrap();
+        let (_, realization) = libraries.external_callable_by_dependency(identity).unwrap();
         let declaration = authenticate(
             &libraries,
             bodies,
@@ -32,7 +25,7 @@ fn a_serialized_caller_authenticates_the_external_getter_and_method_it_names() {
         )
         .unwrap()
         .expect("an exact external JavaScript declaration");
-        match identity.declaration {
+        match &identity.declaration {
             KlibDeclarationSignature::Accessor(signature) => {
                 assert!(signature.property().matches_exact(
                     &["fixture", "host"],
@@ -88,30 +81,36 @@ fn host_fixture() -> KlibLibraries {
     KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap()
 }
 
+fn host_send(libraries: &KlibLibraries) -> ExternalCallableRealization {
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), "send");
+    let [send] = symbols.callables.functions() else {
+        panic!("one checked caller");
+    };
+    libraries
+        .external_callable(send.callable.external_identity.unwrap())
+        .unwrap()
+}
+
 #[test]
 fn an_external_class_supplies_only_its_bodyless_methods_external_status() {
-    use crate::libraries::KlibDependencyCallable;
     use crate::metadata::function_flags;
 
     let libraries = host_fixture();
     let bodies = libraries.declaration_bodies();
-    let (module, declaration) = bodies
-        .callable_references()
-        .into_iter()
-        .find(|(module, identity)| {
-            matches!(identity, KlibDeclarationSignature::Public(signature)
-            if module == "host" && signature.matches_exact(
+    let send = host_send(&libraries);
+    let send = send.klib_body_callable().unwrap();
+    let emitted = crate::klib_lowering::emitted_body(bodies, send.identity());
+    let identity = emitted
+        .callables
+        .iter()
+        .find(|identity| {
+            matches!(&identity.declaration, KlibDeclarationSignature::Public(signature)
+            if identity.module == "host" && signature.matches_exact(
                 &["fixture", "host"], &["BrowserBeacon", "record"], 0x670122429bdd0261, 0,
             ))
         })
         .expect("the fixture caller references the exact external method");
-    let identity = KlibDependencyCallable {
-        module,
-        declaration,
-    };
-    let (_, realization) = libraries
-        .external_callable_by_dependency(&identity)
-        .unwrap();
+    let (_, realization) = libraries.external_callable_by_dependency(identity).unwrap();
     let selected = realization.klib_body_callable().unwrap();
     let member = super::super::class_headers::authenticate(selected, bodies).unwrap();
     let mismatch = KlibBodyDeclineReason::SignatureMismatch(
