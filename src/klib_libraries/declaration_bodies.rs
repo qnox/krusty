@@ -486,7 +486,7 @@ impl KlibDeclarationBodies {
         Self::from_body_libraries(
             libraries
                 .into_iter()
-                .map(|(module, trees)| KlibBodyLibrary::over(module, Vec::new(), trees))
+                .map(|(module, trees)| KlibBodyLibrary::new(module, [], trees))
                 .collect(),
         )
     }
@@ -2623,11 +2623,11 @@ mod tests {
     fn duplicated_enum(link: KlibSignatureLink) -> KlibDeclarationBodies {
         // `m2` was compiled against `m1`; the program links `m12`, `m2` and the transitive `m1`.
         KlibDeclarationBodies::from_body_libraries(vec![
-            KlibBodyLibrary::over("m1".to_owned(), Vec::new(), enum_tree()),
-            KlibBodyLibrary::over("m12".to_owned(), Vec::new(), enum_tree()),
-            KlibBodyLibrary::over(
+            KlibBodyLibrary::new("m1".to_owned(), [], enum_tree()),
+            KlibBodyLibrary::new("m12".to_owned(), [], enum_tree()),
+            KlibBodyLibrary::new(
                 "m2".to_owned(),
-                vec!["m1".to_owned()],
+                ["m1".to_owned()],
                 KlibIrModuleTrees::default(),
             ),
         ])
