@@ -60,8 +60,20 @@ fn initializer_lambdas_capture_the_constructor_operand() {
         else {
             panic!("the initializer constructs the outer lambda");
         };
-        let FirExprKind::Lambda { body: inner, .. } =
-            &outer.expr(root_expression(outer)).unwrap().kind
+        let outer_result = outer
+            .expr(root_expression(outer))
+            .expect("the outer lambda body");
+        let FirExprKind::Block {
+            result: Some(returned),
+            ..
+        } = outer_result.kind
+        else {
+            panic!("the outer lambda returns its checked block result: {outer_result:?}");
+        };
+        let FirExprKind::Lambda { body: inner, .. } = &outer
+            .expr(returned)
+            .expect("the outer lambda's returned expression")
+            .kind
         else {
             panic!("the outer lambda constructs the inner lambda");
         };
