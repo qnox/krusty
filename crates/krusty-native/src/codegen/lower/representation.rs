@@ -565,6 +565,10 @@ mod tests {
     use object::read::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
 
     fn emits_int_box(source: &str, fixes: QuirkFixes) -> bool {
+        emits_symbol(source, fixes, "kt_box_int")
+    }
+
+    fn emits_symbol(source: &str, fixes: QuirkFixes, symbol_name: &str) -> bool {
         let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
         let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
             .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
@@ -605,7 +609,7 @@ mod tests {
                             reloc.target(),
                             RelocationTarget::Symbol(symbol)
                                 if elf.symbol_by_index(symbol).ok().and_then(|s| s.name().ok())
-                                    == Some("kt_box_int")
+                                    == Some(symbol_name)
                         )
                     })
                 })
@@ -695,6 +699,35 @@ fun main() { nonCallOperandUnboxesBeforeInline(null) }
         assert!(
             emits_int_box(non_call_operand, QuirkFixes::NONE),
             "ordinary local variable unboxes before entering inline lambda so subsequent boxing allocates"
+        );
+
+        let bool_when = r#"
+fun branchGuarded(value: Boolean?): String = value?.let { if (it) "bad" else "OK" } ?: "null"
+fun main() { branchGuarded(null) }
+"#;
+        assert!(
+            emits_symbol(bool_when, QuirkFixes::NONE, "kt_unbox_boolean"),
+            "branch condition on guarded inline Boolean must unbox before brif"
+        );
+        assert!(
+            !emits_symbol(bool_when, QuirkFixes::NONE, "kt_box_boolean"),
+            "branch condition on guarded inline Boolean must not re-box"
+        );
+
+        let bool_loop = r#"
+fun loopGuarded(value: Boolean?): Int = value?.let {
+    var count = 0
+    while (it) {
+        count += 1
+        break
+    }
+    count
+} ?: -1
+fun main() { loopGuarded(null) }
+"#;
+        assert!(
+            emits_symbol(bool_loop, QuirkFixes::NONE, "kt_unbox_boolean"),
+            "loop condition on guarded inline Boolean must unbox before brif"
         );
     }
 }

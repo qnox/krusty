@@ -1681,7 +1681,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.expression(cond)?;
+        let condition = self.coerce(cond, Ty::Boolean)?;
         if self.terminated {
             return Ok(());
         }
@@ -1793,7 +1793,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.expression(*condition)?;
+                    let condition = self.coerce(*condition, Ty::Boolean)?;
                     if self.terminated {
                         break;
                     }
