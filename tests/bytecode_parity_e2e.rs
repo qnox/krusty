@@ -1807,3 +1807,29 @@ fun box() {
         "expected non-empty vararg adapter to mark line 17 at array creation pc 6:\n{nonempty_vararg}"
     );
 }
+
+#[test]
+fn private_vararg_access_bridge_keeps_varargs_flag() {
+    let source = "var result = \"\"\n\n\
+         fun id(f: (String) -> Unit): (String) -> Unit = f\n\n\
+         class Derived {\n\
+             init {\n\
+                 id { derived1(it) }.invoke(\"5\")\n\
+                 id(::derived1).invoke(\"6\")\n\
+             }\n\
+             private fun derived1(vararg s: String) {\n\
+                 result += s[0]\n\
+             }\n\
+         }\n\n\
+         fun box(): String {\n\
+             Derived()\n\
+             return if (result == \"56\") \"OK\" else \"F\"\n\
+         }\n";
+    for class in ["Derived", "PrivateVarargAccessBridgeKt"] {
+        match common::byte_diff_against_kotlinc("PrivateVarargAccessBridge", source, class) {
+            None => panic!("PrivateVarargAccessBridge/{class}: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("PrivateVarargAccessBridge/{class}: {error}"),
+        }
+    }
+}

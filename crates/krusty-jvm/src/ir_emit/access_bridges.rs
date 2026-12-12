@@ -66,8 +66,9 @@ pub(super) fn emit_function_reference_access_bridge(
     emit_return(result, &mut code);
     code.ensure_locals(slot);
     code.link();
+    let flags = 0x1019 | super::method_access::varargs_access(ir, fid);
     cw.add_method(
-        0x1019, /* PUBLIC | STATIC | FINAL | SYNTHETIC */
+        flags, /* PUBLIC | STATIC | FINAL | SYNTHETIC | VARARGS? */
         &name,
         &bridge_descriptor,
         &code,
@@ -203,6 +204,8 @@ pub(super) struct ProtectedMemberAccessBridge {
     /// class, as kotlinc's accessor inlines the default accessor it stands for. The use site still
     /// calls the accessor-named bridge.
     backing_field: Option<String>,
+    /// `ACC_VARARGS` when the bridged target function ends in a non-suspend `vararg`.
+    varargs: u16,
 }
 
 impl ProtectedMemberAccessBridge {
@@ -223,6 +226,7 @@ impl ProtectedMemberAccessBridge {
             result: ir_ty_to_jvm(&result),
             field: None,
             backing_field: None,
+            varargs: 0,
         }
     }
 
@@ -401,6 +405,7 @@ fn exported_source_property_bridge(
         },
         field: None,
         backing_field,
+        varargs: 0,
     })
 }
 
@@ -735,6 +740,7 @@ pub(super) fn cross_owner_member_calls(
                                 .expect(
                                     "an access bridge target carries exact parameter identities",
                                 );
+                        let varargs = super::method_access::varargs_access(ir, target);
                         protected.insert(
                             expression,
                             ProtectedMemberAccessBridge {
@@ -746,6 +752,7 @@ pub(super) fn cross_owner_member_calls(
                                 parameter_names,
                                 field: None,
                                 backing_field: None,
+                                varargs,
                             },
                         );
                     }
@@ -832,6 +839,7 @@ pub(super) fn cross_owner_member_calls(
                                         .collect(),
                                     field: None,
                                     backing_field: None,
+                                    varargs: 0,
                                 },
                             );
                         }
@@ -920,6 +928,7 @@ pub(super) fn cross_owner_member_calls(
                                 result: jvm_declared_ty(&result),
                                 parameter_names,
                                 backing_field: None,
+                                varargs: 0,
                             },
                         );
                     }
@@ -971,6 +980,7 @@ pub(super) fn cross_owner_member_calls(
                                     parameter_names: dependency.parameter_names.into_vec(),
                                     field: None,
                                     backing_field: None,
+                                    varargs: 0,
                                 });
                             }
                         }
@@ -1072,7 +1082,7 @@ pub(super) fn emit_protected_member_access_bridge(
     code.ensure_locals(slot);
     code.link();
     cw.add_method(
-        0x1019, /* PUBLIC | STATIC | FINAL | SYNTHETIC */
+        0x1019 | bridge.varargs, /* PUBLIC | STATIC | FINAL | SYNTHETIC | VARARGS? */
         &bridge_name,
         &bridge_descriptor,
         &code,
@@ -1490,12 +1500,13 @@ pub(super) fn emit_private_member_access_bridge(
     emit_return(result, &mut code);
     code.ensure_locals(slot);
     code.link();
+    let base_flags = if owner_is_interface {
+        0x1009 // PUBLIC | STATIC | SYNTHETIC (FINAL is illegal on an interface method)
+    } else {
+        0x1019 // PUBLIC | STATIC | FINAL | SYNTHETIC
+    };
     cw.add_method(
-        if owner_is_interface {
-            0x1009 // PUBLIC | STATIC | SYNTHETIC (FINAL is illegal on an interface method)
-        } else {
-            0x1019 // PUBLIC | STATIC | FINAL | SYNTHETIC
-        },
+        base_flags | super::method_access::varargs_access(ir, fid),
         &bridge_name,
         &bridge_descriptor,
         &code,
