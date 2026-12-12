@@ -130,10 +130,7 @@ fn link_windows(compiler: &Path, scratch: &Path, objects: &[PathBuf], output: &P
         let definition = scratch.join(format!("{dll}.def"));
         let lib = scratch.join(format!("{dll}.lib"));
         let mut contents = format!("LIBRARY {dll}.dll\nEXPORTS\n");
-        for symbol in imports
-            .iter()
-            .filter(|&&name| import_library(name) == dll)
-        {
+        for symbol in imports.iter().filter(|&&name| import_library(name) == dll) {
             contents.push_str(symbol);
             contents.push('\n');
         }
