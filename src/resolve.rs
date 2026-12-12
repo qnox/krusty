@@ -10343,85 +10343,23 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .map(|(_, _, constraints)| constraints.clone())
                     .unwrap_or_default();
-                let mut known_generic_bindings = if let Some((_, bindings, _)) = adapted_outer {
-                    bindings
-                } else if let Some(generic) =
-                    known_sig.as_ref().and_then(|sig| sig.generic_sig.as_ref())
-                {
-                    let mut bindings = crate::symbol_resolver::GSigBinds::default();
-                    if let Some(type_arguments) = self
-                        .file
-                        .call_type_args
-                        .get(&call.0)
-                        .map(|syntax| syntax.arguments.clone())
-                    {
-                        for (formal, argument) in generic.formals.iter().zip(type_arguments) {
-                            if argument.is_inference_placeholder() {
-                                continue;
-                            }
-                            bindings.insert(
-                                crate::types::TyParamName::new(formal),
-                                self.type_ref_ty(scope, &argument),
-                            );
-                        }
-                    }
-                    let argument_inferred = toplevel_partial.as_ref().map(|partial| {
-                        self.known_signature_argument_bindings(
-                            generic,
-                            partial,
-                            known_sig
-                                .as_ref()
-                                .and_then(|signature| signature.vararg_index),
-                            (known_argument_parameters.as_deref(), args),
-                        )
-                    });
-                    if let Some(expected) = expected {
-                        let result_bindings =
-                            match self.contextual_lambda_result_bindings(generic, expected) {
-                                Ok(bindings) => bindings,
-                                Err(formal) => {
-                                    self.report_contextual_result_inference_failure(
-                                        scope,
-                                        call,
-                                        args,
-                                        known_argument_parameters.as_deref(),
-                                        call_diagnostics::ContextualFormal {
-                                            signature: generic,
-                                            formal: &formal,
-                                        },
-                                        call_fn_name.as_deref(),
-                                    );
-                                    return self.set(call, Ty::Error);
-                                }
-                            };
-                        for (formal, actual) in self.expected_result_bindings(
-                            generic,
-                            argument_inferred.clone().unwrap_or_default(),
-                            (known_argument_parameters.as_deref(), args),
-                            result_bindings,
-                        ) {
-                            bindings.entry(formal).or_insert(actual);
-                        }
-                    }
-                    if let Some(shape) = &known_call_shape {
-                        for (parameter, actual) in
-                            shape.context_actual_types.iter().enumerate().filter_map(
-                                |(parameter, actual)| actual.map(|actual| (parameter, actual)),
-                            )
-                        {
-                            crate::symbol_resolver::unify_ty(
-                                generic.params[parameter],
-                                actual,
-                                &mut bindings,
-                            );
-                        }
-                    }
-                    for (formal, actual) in argument_inferred.into_iter().flatten() {
-                        bindings.entry(formal).or_insert(actual);
-                    }
-                    bindings
-                } else {
-                    crate::symbol_resolver::GSigBinds::default()
+                let Ok((mut known_generic_bindings, projected_result_formals)) = self
+                    .known_call_generic_bindings(
+                        scope,
+                        lambda_call_shapes::KnownCallGenericInputs {
+                            call,
+                            args,
+                            call_fn_name: call_fn_name.as_deref(),
+                            expected,
+                            adapted_outer: adapted_outer.map(|(_, bindings, _)| bindings),
+                            known_sig: known_sig.as_ref(),
+                            known_call_shape: known_call_shape.as_ref(),
+                            known_argument_parameters: known_argument_parameters.as_deref(),
+                            toplevel_partial: toplevel_partial.as_deref(),
+                        },
+                    )
+                else {
+                    return self.set(call, Ty::Error);
                 };
                 // The aggregate is over the callee's formals; arguments speak about `call_site`'s.
                 let (mut postponed_constraints, call_site) =
@@ -11578,12 +11516,21 @@ impl<'a> Checker<'a> {
                                 // results after those bindings have specialized the parameter.
                                 let has_open_callee_formal =
                                     sig.generic_sig.as_ref().is_some_and(|generic| {
-                                        generic.formals.iter().any(|formal| {
-                                            !known_generic_bindings.contains_key(formal.as_str())
-                                                && ty_mentions_param(
-                                                    expected,
-                                                    std::slice::from_ref(formal),
-                                                )
+                                        generic.params.get(pi).is_some_and(|&declared| {
+                                            let declared = if packed_vararg {
+                                                declared.array_read_elem().unwrap_or(Ty::Error)
+                                            } else {
+                                                declared
+                                            };
+                                            generic.formals.iter().any(|formal| {
+                                                (!known_generic_bindings
+                                                    .contains_key(formal.as_str())
+                                                    || projected_result_formals.contains(formal))
+                                                    && ty_mentions_param(
+                                                        declared,
+                                                        std::slice::from_ref(formal),
+                                                    )
+                                            })
                                         })
                                     });
                                 if has_open_callee_formal
