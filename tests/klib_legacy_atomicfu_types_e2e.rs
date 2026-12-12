@@ -92,6 +92,20 @@ fun main() {
 }
 "#;
 
+const POOL: &str = r#"@file:OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+
+import kotlinx.coroutines.internal.OnDemandAllocatingPool
+
+fun box(): String {
+    val pool = OnDemandAllocatingPool<String>(2) { "item$it" }
+    return if (pool.stateRepresentation().isNotEmpty()) "OK" else "fail: empty"
+}
+
+fun main() {
+    print(box())
+}
+"#;
+
 #[test]
 fn a_legacy_atomic_array_constructor_reads_its_type_parameters_as_their_erasure() {
     let Some(compilation) = Compilation::against_coroutines(QUEUE) else {
@@ -282,4 +296,12 @@ fn a_legacy_atomicfu_read_of_a_reference_field_is_the_receiver_of_a_generic_memb
             load("LockFreeTaskQueueCore", "_state$volatile"),
         ]
     );
+}
+
+#[test]
+fn a_legacy_atomicfu_read_mapped_to_its_type_parameter_is_a_value_of_the_erased_list() {
+    let Some(compilation) = Compilation::against_coroutines(POOL) else {
+        return;
+    };
+    compilation.expect_ok("LegacyAtomicPool");
 }
