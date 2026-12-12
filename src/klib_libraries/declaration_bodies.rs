@@ -665,12 +665,9 @@ impl KlibDeclarationBodies {
         {
             return identity;
         }
-        let linked_module = self
-            .single_program_signature_module(&signature)
-            .or_else(|| self.signature_links.get(&signature).map(String::as_str));
-        match linked_module {
+        match self.signature_links.get(&signature) {
             Some(module) => KlibDependencyCallable {
-                module: module.to_owned(),
+                module: module.clone(),
                 declaration: identity.declaration,
             },
             None => identity,

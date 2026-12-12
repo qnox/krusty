@@ -70,6 +70,11 @@ fn whole_program_links_unique_accessor_signatures_without_manifest_edges() {
                 module: "exact_owner".to_owned(),
                 declaration: KlibDeclarationSignature::Accessor(accessor),
             };
+            let bound = KlibDependencyCallable {
+                module: "caller".to_owned(),
+                declaration: expected.declaration.clone(),
+            };
+            assert_eq!(bodies.linked(bound.clone()), bound);
             match bodies.linked_origin("caller", &expected.declaration) {
                 KlibCalleeOrigin::Exact(target) if links_accessors => {
                     assert_eq!(target, expected);
