@@ -1539,3 +1539,59 @@ fn extension_guard_fixture_is_byte_identical_to_kotlinc() {
         }
     }
 }
+
+#[test]
+fn immediate_lambda_inlining_flattens_lifted_names_and_ordinals() {
+    let source = r#"
+inline fun myRun(f: () -> String): String = f()
+fun take(f: () -> String): String = f()
+
+fun box(): String {
+    var x = 0
+    val a = ({
+        fun loc() = "a"
+        loc() + take { "b" }
+    })()
+    val b = take { "c" }
+    val c = myRun { "d" }
+    val d = ({
+        fun loc() = "e"
+        loc()
+    })()
+    val e = ({
+        val g = { "f" }
+        g() + take { "g" }
+    })()
+    return a + b + c + d + e
+}
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("immediate_lambda_lifted_names", source) else {
+        return;
+    };
+    let text = common::javap(&["-p", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for expected in [
+        "box$loc()",
+        "box$loc$3()",
+        "box$lambda$0()",
+        "box$lambda$1()",
+        "box$lambda$4()",
+        "box$lambda$5()",
+    ] {
+        assert!(
+            text.contains(expected),
+            "expected lifted method `{expected}` in:\n{text}"
+        );
+    }
+    assert!(
+        !text.contains("box$lambda$2("),
+        "expected inline-function lambda `myRun {{ \"d\" }}` to consume ordinal 2 without emitting `box$lambda$2`:\n{text}"
+    );
+    assert!(
+        !text.contains("box$lambda$6("),
+        "expected immediately-invoked lambdas not to shift later ordinals to `box$lambda$6`:\n{text}"
+    );
+}

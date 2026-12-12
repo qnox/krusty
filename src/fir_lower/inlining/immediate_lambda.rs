@@ -63,5 +63,8 @@ pub(in super::super) fn splice_immediate_lambda(
             },
         )
         .ok_or(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin })?;
+    if literal.is_some() {
+        lowering.ir.flatten_inlined_immediate_lambda(implementation);
+    }
     Ok(())
 }
