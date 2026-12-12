@@ -1,6 +1,6 @@
 //! Flow facts and semantic comparison plans carried between `when` conditions.
 
-use super::scope::{NarrowPath, PathRoot};
+use super::scope::NarrowPath;
 use super::{Checker, CheckerScope, DeclinedFlowNarrowing, ReceiverNarrowing};
 use crate::ast::{Expr, ExprId, WhenCondition};
 use crate::fx_hash::HashMap;
@@ -293,25 +293,13 @@ impl Checker<'_> {
             };
             if truth {
                 // The arm's value is compared with the subject, exactly as `subject == value`.
-                let (mut equal_casts, mut equal_declined) = (Vec::new(), Vec::new());
                 self.equality_holds_narrowings(
                     scope,
                     subject,
                     candidate,
-                    &mut equal_casts,
-                    &mut equal_declined,
+                    &mut casts,
+                    &mut declined,
                 );
-                // The comparison uses the saved subject. A condition can write to a local after
-                // the subject was read, so this proof applies only to immutable paths.
-                casts.extend(equal_casts.into_iter().filter(|(path, _)| {
-                    match path.root {
-                        PathRoot::Value(identity) => self
-                            .visible_flow_value(scope, identity)
-                            .is_some_and(|(_, local)| !local.is_var),
-                        _ => true,
-                    }
-                }));
-                declined.extend(equal_declined);
             }
             return (casts, declined);
         }

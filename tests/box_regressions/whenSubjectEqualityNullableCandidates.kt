@@ -21,6 +21,22 @@ private fun boolean(value: Boolean?): Boolean = when (value) {
     null -> false
 }
 
+private class Flagged(val enabled: Boolean, val value: String)
+
+private fun safeBoolean(input: Flagged?): String = when (input?.enabled) {
+    true -> input.value
+    false -> input.value.lowercase()
+    null -> "-"
+}
+
+private fun stableVar(value: String?): String {
+    var current: String? = value
+    return when (current) {
+        "a" -> accept(current)
+        else -> "-"
+    }
+}
+
 private fun afterCandidateWrite(value: String?): String {
     var current = value
     fun clear(): String {
@@ -39,5 +55,9 @@ fun box(): String {
     if (nullableAlternative(null, null) != "null") return "nullable alternative"
     if (afterCandidateWrite("yes") != "cleared") return "saved subject"
     if (!boolean(true) || boolean(false) || boolean(null)) return "boolean candidate"
+    if (safeBoolean(Flagged(true, "O")) != "O" || safeBoolean(Flagged(false, "K")) != "k" || safeBoolean(null) != "-") {
+        return "safe boolean candidate"
+    }
+    if (stableVar("a") != "a" || stableVar("b") != "-" || stableVar(null) != "-") return "stable var"
     return "OK"
 }
