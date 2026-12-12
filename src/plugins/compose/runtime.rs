@@ -34,9 +34,15 @@ pub(super) fn composable_lambda() -> Ty {
 /// The type `ComposerParamTransformer` gives a composable function value that takes `parameters`
 /// (its receiver first): the same function of them, then the caller's composer and `$changed`.
 pub(super) fn composable_function(parameters: &[Ty]) -> Ty {
+    composable_callback(parameters, Ty::Unit)
+}
+
+/// The composer and change mask extend the callback's parameter list. Its result keeps the
+/// checked type at the `invoke` boundary.
+pub(super) fn composable_callback(parameters: &[Ty], result: Ty) -> Ty {
     let mut physical = parameters.to_vec();
     physical.extend([composer(), Ty::Int]);
-    Ty::fun(physical, Ty::Unit)
+    Ty::fun(physical, result)
 }
 
 /// The runtime functions a restartable function calls.
