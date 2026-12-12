@@ -290,6 +290,7 @@ fn mode_contract() -> KlibBodyClassContract {
         is_inner: false,
         is_expect: false,
         primary_constructor: Some(mode_constructor()),
+        primary_constructor_visibility: Some(crate::types::Visibility::Private),
         compiled_constructors: Default::default(),
     }
 }

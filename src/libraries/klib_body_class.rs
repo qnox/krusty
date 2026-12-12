@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::semantic::KotlinModality;
-use crate::types::{Ty, TypeName, TypeVariance};
+use crate::types::{Ty, TypeName, TypeVariance, Visibility};
 
 #[cfg(test)]
 pub(crate) mod test_fixture;
@@ -31,6 +31,8 @@ pub struct KlibBodyClassContract {
     pub(crate) is_expect: bool,
     /// Exact primary declaration, including a private primary that is not a public candidate.
     pub(crate) primary_constructor: Option<KlibPublicIdSignature>,
+    /// Visibility recorded by the producer for that exact primary declaration.
+    pub(crate) primary_constructor_visibility: Option<Visibility>,
     /// Entries the provider paired after authenticating the plugin's parameter changes.
     pub(crate) compiled_constructors: Arc<[CompiledConstructorEntry]>,
 }
@@ -147,7 +149,7 @@ impl KlibBodyClassContract {
             ) && !self.is_expect)
     }
 
-    /// Whether the class's own declaration creates every instance of it, through its private
+    /// Whether the class's own declaration creates every instance through its
     /// primary constructor: an object its one instance, an enum class each of its entries.
     pub(crate) fn declares_instances(&self) -> bool {
         matches!(self.kind, super::TypeKind::Object | super::TypeKind::Enum)

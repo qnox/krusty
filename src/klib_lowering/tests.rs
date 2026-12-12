@@ -38,6 +38,7 @@ mod sam_conversions;
 mod sam_dispatch;
 mod same_library_class;
 mod serialized_classes;
+mod singleton_constructors;
 mod super_call_roots;
 mod superclass_delegations;
 mod support;
