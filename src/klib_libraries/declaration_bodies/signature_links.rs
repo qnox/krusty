@@ -11,8 +11,7 @@
 //! (`LinkBindsASignatureToTheFirstLibraryDeclaringIt`). From Kotlin 2.5 both platforms expand inline
 //! calls from the declaration they were bound to. Native's first-library linker only considers
 //! non-inline winners and uses its dependency order; Wasm's still considers every declaration.
-//! Each backend decides which link its
-//! program uses; the provider names no target and no release.
+//! Each backend decides which link its program uses. The provider names no target or release.
 
 use crate::fx_hash::{HashMap, HashSet};
 use crate::metadata::klib_ir::KlibIrSignature;
@@ -26,8 +25,8 @@ pub enum KlibSignatureLink {
     /// The declaration of the last library, in kotlinc's library order, that serializes the
     /// signature, whatever module the reference was bound to.
     LastLibrary,
-    /// The declaration of the first library, in the order the program lists its inputs, that
-    /// serializes the signature, whatever module the reference was bound to.
+    /// The first library in program input order that serializes an exact signature, including
+    /// when a single library owns it outside the producer's manifest dependencies.
     FirstLibrary,
     /// Like `FirstLibrary`, but inline references keep the declaration they were bound to. An
     /// ordinary reference can still link to a declaration that happens to be inline.
@@ -44,6 +43,41 @@ impl KlibSignatureLink {
             self,
             Self::FirstLibraryAfterInlineExpansion | Self::FirstLibraryExceptInline
         )
+    }
+
+    pub(in crate::klib_libraries) fn uses_whole_program_owners(self) -> bool {
+        matches!(
+            self,
+            Self::FirstLibrary | Self::FirstLibraryAfterInlineExpansion
+        )
+    }
+}
+
+/// Indices of the libraries that serialize one signature. The usual single-owner case needs no
+/// separate allocation, and all link policies share the same ownership inventory.
+pub(super) struct SignatureOwners {
+    first: usize,
+    others: Vec<usize>,
+}
+
+impl SignatureOwners {
+    pub(super) fn new(first: usize) -> Self {
+        Self {
+            first,
+            others: Vec::new(),
+        }
+    }
+
+    pub(super) fn add(&mut self, library: usize) {
+        self.others.push(library);
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.first).chain(self.others.iter().copied())
+    }
+
+    pub(super) fn unique(&self) -> Option<usize> {
+        self.others.is_empty().then_some(self.first)
     }
 }
 
