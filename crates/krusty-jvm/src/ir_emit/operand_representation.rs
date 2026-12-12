@@ -686,18 +686,19 @@ impl Emitter<'_> {
             source_jvm.non_null().obj_internal() == Some(*classifier)
                 && self.is_value_class_ty(&semantic)
         });
-        let underlying = boxed_value_class.and_then(|classifier| {
-            crate::value_classes::boxed_value_class_underlying(self.ir, classifier)
+        let carrier_ty = boxed_value_class.and_then(|classifier| {
+            crate::value_classes::boxed_value_class_carrier(self.ir, classifier)
         });
-        if let (Some(classifier), Some(underlying)) = (boxed_value_class, underlying) {
-            let carrier = jvm_declared_ty(&underlying);
+        if let (Some(classifier), Some(carrier_ty)) = (boxed_value_class, carrier_ty) {
+            let carrier = jvm_declared_ty(&carrier_ty);
             // A reference supertype/generic descriptor consumes the BOX itself. Unbox only when the
             // selected descriptor consumes this value class's actual carrier.
-            // A nullable destination over a carrier that has a null of its own is the box too.
+            // A nullable destination over a carrier that has a null of its own or a scalar carrier is the box too.
             let destination_is_concrete_value_class =
                 destination_semantic.is_none_or(|destination| {
                     destination.non_null().obj_internal() == Some(classifier)
-                        && !(destination.is_nullable() && underlying.is_nullable())
+                        && !(destination.is_nullable()
+                            && (carrier_ty.is_nullable() || carrier_ty.is_jvm_scalar()))
                 });
             // The box and the carrier of a primitive-array value class share a descriptor.
             // A physical stamp that still names the value class is the box; unboxing it deletes

@@ -1645,3 +1645,57 @@ fun dispatch(p: KProperty1<Holder, Int>, mp: KMutableProperty1<Holder, Int>, h: 
         "expected (Holder::m)(h) and mp(h) to dispatch KMutableProperty1.invoke:\n{dispatch}"
     );
 }
+
+#[test]
+fn inlined_let_callable_reference_matches_value_class_representation() {
+    let source = r#"
+@JvmInline value class IntVal(val x: Int)
+@JvmInline value class RefVal(val value: Any)
+@JvmInline value class AnyGeneric<T>(val value: T)
+
+object Foo {
+    fun fooInt(value: IntVal) {}
+    fun barInt(value: IntVal?) {}
+    fun barRef(value: RefVal?) {}
+    fun fooGeneric(value: AnyGeneric<String?>) {}
+    fun barGeneric(value: AnyGeneric<String?>?) {}
+}
+
+fun exercise() {
+    IntVal(42).let(Foo::fooInt)
+    IntVal(42).let(Foo::barInt)
+    null.let(Foo::barRef)
+    AnyGeneric<String?>("OK").let(Foo::fooGeneric)
+    AnyGeneric<String?>("OK").let(Foo::barGeneric)
+}
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("let_callable_ref_vc", source) else {
+        return;
+    };
+    let text = common::javap(&["-c", "-p", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+    let exercise = &text[text.find(" exercise(").expect("exercise method")..];
+    assert!(
+        exercise.contains("Method IntVal.\"box-impl\":(I)LIntVal;"),
+        "expected nullable IntVal.let(Foo::barInt) to box before storing:\n{exercise}"
+    );
+    assert!(
+        exercise.contains("Method AnyGeneric.\"box-impl\":(Ljava/lang/Object;)LAnyGeneric;"),
+        "expected nullable AnyGeneric.let(Foo::barGeneric) to box before storing:\n{exercise}"
+    );
+    assert!(
+        !exercise.contains("unbox-impl"),
+        "expected no checkcast+unbox-impl round-trip in let callable references:\n{exercise}"
+    );
+    assert!(
+        exercise.contains("Method Foo.\"fooInt-u6Q704M\":(I)V")
+            || exercise.contains("Method Foo.\"fooInt-"),
+        "expected IntVal.let(Foo::fooInt) to keep unboxed I:\n{exercise}"
+    );
+    assert!(
+        !exercise.contains("ifnull") && !exercise.contains("ifnonnull"),
+        "expected null.let(Foo::barRef) to fold to aconst_null without null check:\n{exercise}"
+    );
+}

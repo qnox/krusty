@@ -562,14 +562,6 @@ pub(crate) fn lower_value_classes(
 
     // Members of a value class: their bodies operate on the BOXED object (only signatures erase).
     let vc_methods = value_members::value_class_members(ir, &under);
-    // Exprs reachable from a value-class member body reference the BOXED class (`other is X`, `this.field`
-    // in the synthesized `equals`) and must NOT be erased — those methods run on the boxed object.
-    let mut vc_body_exprs: HashSet<ExprId> = HashSet::default();
-    for &mid in &vc_methods {
-        if let Some(Some(root)) = ir.functions.get(mid as usize).map(|f| f.body) {
-            collect_reachable(&ir.exprs, root, &mut vc_body_exprs);
-        }
-    }
 
     // Per-function value-slot types (parameters + local `Variable`s) and return types, captured BEFORE
     // erasure so the box/unbox analysis sees `Class{X}` (non-null = unboxed, nullable = boxed).
@@ -645,7 +637,9 @@ pub(crate) fn lower_value_classes(
                 collect_reachable_scoped(&ir.exprs, root, &mut reach);
                 for id in reach {
                     if let IrExpr::Variable { index, ty, .. } = &ir.exprs[id as usize] {
-                        m.insert(*index, *ty);
+                        let slot_ty =
+                            inline_body_slots::erased_type_parameter_slot_ty(ir, id, *ty, &under);
+                        m.insert(*index, slot_ty);
                     }
                 }
             }
@@ -1341,11 +1335,14 @@ pub(crate) fn lower_value_classes(
     let mut value_class_parameter_constructions = serialization_constructor_accessor_calls;
     let primary_constructor_selection =
         hidden_constructors::PrimaryConstructorSelection::record(ir);
+    let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
-        let keep_box = vc_body_exprs.contains(&(i as u32));
         match e {
             IrExpr::Variable { ty, init, .. } => {
-                let erased = erase(ty, &under);
+                let erased = inline_boxed_vars
+                    .get(&(i as ExprId))
+                    .copied()
+                    .unwrap_or_else(|| erase(ty, &under));
                 if is_ref(ty) && erased.is_jvm_scalar() {
                     if let Some(init) = init {
                         erased_variable_defaults.push((*init, erased));
@@ -1369,7 +1366,6 @@ pub(crate) fn lower_value_classes(
                 if !is_vc_ty && !unbox_receiver_casts.contains(&(i as u32)) {
                     *type_operand = erase(type_operand, &under);
                 }
-                let _ = keep_box;
             }
             // The serialization plugin's deserialization constructor declares its parameters as
             // the representation its arguments already have, so a call to it only erases them.
