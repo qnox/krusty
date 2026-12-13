@@ -16,6 +16,68 @@ use crate::types::{type_name, Ty, TypeName};
 const OBJECT_SERIALIZER_FQ: &str = "kotlinx/serialization/internal/ObjectSerializer";
 const CACHED_SERIALIZER_DELEGATE: &str = "$cachedSerializer$delegate";
 
+fn companion_or_self(ir: &IrFile, class_id: ClassId) -> ClassId {
+    ir.classes[class_id as usize]
+        .companion_class
+        .and_then(|fq| ir.class_id_by_name(fq))
+        .unwrap_or(class_id)
+}
+
+fn next_unnamed_class_ordinal(ir: &IrFile, naming_owner: ClassId, segments: &[String]) -> u32 {
+    let owner = Some(crate::ir::IrLocalClassOwner::Class(naming_owner));
+    ir.local_class_name_provenance
+        .values()
+        .chain(ir.callable_reference_provenance.values())
+        .chain(
+            ir.lambda_origins
+                .values()
+                .filter_map(|origin| origin.class_provenance.as_ref()),
+        )
+        .filter(|provenance| {
+            provenance.lexical_owner == owner && provenance.segments.as_ref() == segments
+        })
+        .filter_map(|provenance| provenance.ordinal)
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
+/// Attach naming provenance, enclosure, parameter inventory, and function type to a
+/// plugin-synthesized `Lazy` factory (`Function0<KSerializer<*>>`) so class-lambda backends can name
+/// and realize it alongside source lambdas.
+pub(super) fn record_lazy_factory_lambda(
+    ir: &mut IrFile,
+    class_id: ClassId,
+    fun_id: FunId,
+    expr_id: ExprId,
+    segment: Option<&str>,
+    result_ty: Ty,
+) {
+    let naming_owner = companion_or_self(ir, class_id);
+    let segments: Box<[String]> = segment.into_iter().map(str::to_owned).collect();
+    let ordinal = next_unnamed_class_ordinal(ir, naming_owner, &segments);
+    let mut top = ir.classes[naming_owner as usize].fq_name;
+    while let Some(owner) = top.nested_owner() {
+        top = owner;
+    }
+    let package = top.namespace();
+    ir.lambda_own_params_from.insert(fun_id, 0);
+    ir.facts_mut(fun_id).params = Some(Default::default());
+    ir.set_logical_type(expr_id, Ty::fun(vec![], result_ty));
+    ir.callable_reference_enclosures
+        .insert(expr_id, crate::ir::IrEnclosure::Classifier(class_id));
+    ir.callable_reference_provenance.insert(
+        expr_id,
+        crate::ir::IrLocalClassNameProvenance {
+            source: crate::ir::IrLocalClassNameRoot::Dependency { package },
+            lexical_owner: Some(crate::ir::IrLocalClassOwner::Class(naming_owner)),
+            segments,
+            ordinal: Some(ordinal),
+            parents: Box::new([]),
+        },
+    );
+}
+
 /// `$cachedSerializer$delegate = LazyKt.lazy(PUBLICATION, ::_init_$_anonymous_)` on `class_id`,
 /// where `_init_$_anonymous_()` returns `serializer`. Returns that initializer function.
 pub(super) fn add_cached_serializer_delegate(
@@ -81,6 +143,14 @@ pub(super) fn add_cached_serializer_delegate(
         inline_body: None,
     });
     ir.note_synthesized_lambda(block);
+    record_lazy_factory_lambda(
+        ir,
+        class_id,
+        anonymous,
+        block,
+        None,
+        Ty::obj_args(super::KSERIALIZER_FQ, &[class_ty("kotlin/Any")]),
+    );
     let mode = ir.add_expr(IrExpr::EnumEntry {
         classifier: type_name("kotlin/LazyThreadSafetyMode"),
         name: "PUBLICATION".into(),
@@ -385,11 +455,7 @@ pub(super) fn object_serializer(
     name: ExprId,
     serial_info_unsupported: bool,
 ) -> ExprId {
-    let instance = ir.add_expr(IrExpr::ExternalStaticInstance {
-        owner: object,
-        ty: object,
-        field: "INSTANCE".to_string(),
-    });
+    let instance = ir.add_expr(IrExpr::SingletonValue { classifier: object });
     let annotations = serial_info_annotations(ir, object, serial_info_unsupported);
     ir.new_external(
         OBJECT_SERIALIZER_FQ,
