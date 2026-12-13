@@ -497,7 +497,9 @@ impl Checker<'_> {
             && !self.file.anon_fun_ret.contains_key(&lambda.0)
             && matches!(
                 self.file
-                    .expr(super::conditional_branch::branch_value_expression(self.file, body)),
+                    .expr(super::conditional_branch::branch_value_expression(
+                        self.file, body
+                    )),
                 Expr::Return { .. }
             )
     }
