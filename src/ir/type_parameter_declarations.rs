@@ -50,25 +50,26 @@ impl IrFile {
         };
         let declares = |parameters: &[super::IrCallableTypeParameter],
                         owner: &[super::IrCallableTypeParameter]| {
-            parameters
-                .iter()
-                .chain(owner)
-                .any(|parameter| parameter.semantic_name == identity.as_str())
+            parameters.iter().chain(owner).any(|parameter| {
+                !parameter.captured_from_enclosing && parameter.semantic_name == identity.as_str()
+            })
         };
         for callable in self.referenced_module_callables.values() {
             if declares(&callable.type_parameters, &callable.owner_type_parameters) {
-                let scope = module_callable_type_parameters(callable)?;
-                return Ok(
-                    scope.and_then(|scope| scope.container(identity.as_str()).map(str::to_owned))
-                );
+                if let Some(container) = module_callable_type_parameters(callable)?
+                    .and_then(|scope| scope.container(identity.as_str()).map(str::to_owned))
+                {
+                    return Ok(Some(container));
+                }
             }
         }
         for property in self.referenced_module_properties.values() {
             if declares(&property.type_parameters, &property.owner_type_parameters) {
-                let scope = module_property_type_parameters(property)?;
-                return Ok(
-                    scope.and_then(|scope| scope.container(identity.as_str()).map(str::to_owned))
-                );
+                if let Some(container) = module_property_type_parameters(property)?
+                    .and_then(|scope| scope.container(identity.as_str()).map(str::to_owned))
+                {
+                    return Ok(Some(container));
+                }
             }
         }
         Ok(None)
@@ -174,5 +175,96 @@ impl IrFile {
             &mut HashSet::default(),
             &mut HashSet::default(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{
+        IrCallableTypeParameter, IrClassifierKind, IrModuleCallable, IrModuleSource,
+        IrStaticPlacement,
+    };
+    use crate::types::{type_name, TyParamName, TypeVariance, Visibility};
+
+    fn callable_with_owner_parameter(
+        name: &str,
+        owner: &str,
+        captured_from_enclosing: bool,
+        placement: IrStaticPlacement,
+    ) -> IrModuleCallable {
+        let param = IrCallableTypeParameter {
+            name: "E".into(),
+            semantic_name: "fixture/Outer#E".into(),
+            bounds: Box::default(),
+            variance: TypeVariance::Invariant,
+            reified: false,
+            captured_from_enclosing,
+        };
+        IrModuleCallable {
+            source: IrModuleSource {
+                source: crate::fir::SourceFileId::from_raw(0),
+                package: type_name("fixture"),
+            },
+            name: name.into(),
+            owner: Some(type_name(owner)),
+            owner_kind: Some(IrClassifierKind::Class),
+            visibility: Visibility::Public,
+            flags: crate::fir::DeclarationFlags::default(),
+            parameters: Box::default(),
+            vararg_parameter: None,
+            default_parameters: Box::default(),
+            type_parameters: Box::default(),
+            owner_type_parameters: Box::new([param]),
+            parameter_identities: Box::default(),
+            result: Ty::Unit,
+            annotations: Box::default(),
+            placement,
+            overridden_results: Box::default(),
+            overridden_declarations: Box::default(),
+        }
+    }
+
+    #[test]
+    fn type_parameter_container_ignores_captured_parameters_and_unavailable_containers() {
+        let e = TyParamName::new("fixture/Outer#E");
+        let mut ir = IrFile::default();
+        // Companion block placement yields Ok(None), and inner-class captured parameter is skipped,
+        // so neither preempts the owning outer class declaration regardless of HashMap order.
+        ir.referenced_module_callables.insert(
+            crate::fir::CallableId::from_raw(1),
+            callable_with_owner_parameter(
+                "blockGet",
+                "fixture/Outer",
+                false,
+                IrStaticPlacement::CompanionBlock {
+                    declaring_class: type_name("fixture/Outer"),
+                },
+            ),
+        );
+        ir.referenced_module_callables.insert(
+            crate::fir::CallableId::from_raw(2),
+            callable_with_owner_parameter(
+                "innerGet",
+                "fixture/Outer.Inner",
+                true,
+                IrStaticPlacement::Package,
+            ),
+        );
+        assert_eq!(ir.type_parameter_container(e), Ok(None));
+
+        ir.referenced_module_callables.insert(
+            crate::fir::CallableId::from_raw(3),
+            callable_with_owner_parameter(
+                "outerGet",
+                "fixture/Outer",
+                false,
+                IrStaticPlacement::Package,
+            ),
+        );
+        assert_eq!(
+            ir.type_parameter_container(e),
+            Ok(Some("fixture.Outer".to_owned()))
+        );
     }
 }

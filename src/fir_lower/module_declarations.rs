@@ -869,4 +869,56 @@ mod tests {
             &[(Ty::UInt, false)]
         );
     }
+
+    #[test]
+    fn inner_class_member_reference_marks_captured_enclosing_parameters() {
+        let only_inner = crate::fir_lower::tests::lower_single_source(
+            "class Outer<E> {\n\
+                 inner class Inner {\n\
+                     fun innerGet(): E? = null\n\
+                 }\n\
+             }\n\
+             fun refInner() = Outer<Int>.Inner::innerGet\n",
+            "InnerOnlyCapturedTypeParam",
+        );
+        let inner_only = only_inner
+            .referenced_module_callables
+            .values()
+            .find(|callable| &*callable.name == "innerGet")
+            .expect("Inner::innerGet record");
+        assert_eq!(inner_only.owner_type_parameters.len(), 1);
+        assert!(inner_only.owner_type_parameters[0].captured_from_enclosing);
+        let captured_param = crate::types::TyParamName::new(
+            inner_only.owner_type_parameters[0].semantic_name.as_str(),
+        );
+        assert_eq!(
+            only_inner.type_parameter_container(captured_param),
+            Ok(None)
+        );
+
+        let both = crate::fir_lower::tests::lower_single_source(
+            "class Outer<E> {\n\
+                 fun outerGet(): E? = null\n\
+                 inner class Inner {\n\
+                     fun innerGet(): E? = null\n\
+                 }\n\
+             }\n\
+             fun refInner() = Outer<Int>.Inner::innerGet\n\
+             fun refOuter() = Outer<Int>::outerGet\n",
+            "InnerAndOuterCapturedTypeParam",
+        );
+        let outer_get = both
+            .referenced_module_callables
+            .values()
+            .find(|callable| &*callable.name == "outerGet")
+            .expect("Outer::outerGet record");
+        assert!(!outer_get.owner_type_parameters[0].captured_from_enclosing);
+        let outer_param = crate::types::TyParamName::new(
+            outer_get.owner_type_parameters[0].semantic_name.as_str(),
+        );
+        assert_eq!(
+            both.type_parameter_container(outer_param),
+            Ok(Some("Outer".to_owned()))
+        );
+    }
 }
