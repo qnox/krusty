@@ -6,7 +6,7 @@
 
 use super::body_tree::{BodyExprId, BodyKind, CallTarget, FunctionBody};
 use super::inline_ir::BodyFacts;
-use crate::ir::{AnnoValue, AppliedAnnotation, DeclarationAnnotations, IrConst, IrFile};
+use crate::ir::{AnnoValue, AppliedAnnotation, DeclarationAnnotations, IrConst};
 use crate::metadata::semantic::KotlinType;
 use crate::types::Ty;
 
@@ -21,13 +21,12 @@ pub(super) struct PreparedAnnotation {
 /// writer records exactly: the declaration is then left unserialized.
 pub(super) fn prepare(
     annotations: &DeclarationAnnotations,
-    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedAnnotation>> {
     annotations
         .declared_applications()
         .iter()
-        .map(|application| prepare_application(application, ir, facts))
+        .map(|application| prepare_application(application, facts))
         .collect()
 }
 
@@ -43,7 +42,6 @@ pub(super) fn prepare_property(
     // The applications `declared` counts that land on the accessors and the field, which are
     // written there.
     elsewhere: usize,
-    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedAnnotation>> {
     if other_sites
@@ -54,7 +52,7 @@ pub(super) fn prepare_property(
         return None;
     }
     match property {
-        Some(property) => prepare(property, ir, facts),
+        Some(property) => prepare(property, facts),
         None => (declared.len() == elsewhere).then(Vec::new),
     }
 }
@@ -72,7 +70,6 @@ pub(super) struct PreparedAccessorAnnotations {
 pub(super) fn prepare_accessors(
     accessors: Option<&crate::ir::AccessorAnnotations>,
     has_setter: bool,
-    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<PreparedAccessorAnnotations> {
     let Some(accessors) = accessors else {
@@ -89,28 +86,26 @@ pub(super) fn prepare_accessors(
         return None;
     }
     Some(PreparedAccessorAnnotations {
-        getter: prepare(&accessors.getter, ir, facts)?,
-        setter: prepare(&accessors.setter, ir, facts)?,
-        setter_parameter: prepare(&accessors.setter_parameter, ir, facts)?,
+        getter: prepare(&accessors.getter, facts)?,
+        setter: prepare(&accessors.setter, facts)?,
+        setter_parameter: prepare(&accessors.setter_parameter, facts)?,
     })
 }
 
 /// The applications a property's backing field states.
 pub(super) fn prepare_field(
     field: Option<&DeclarationAnnotations>,
-    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedAnnotation>> {
-    field.map_or_else(|| Some(Vec::new()), |field| prepare(field, ir, facts))
+    field.map_or_else(|| Some(Vec::new()), |field| prepare(field, facts))
 }
 
 fn prepare_application(
     application: &AppliedAnnotation,
-    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<PreparedAnnotation> {
     let mut body = FunctionBody::default();
-    let call = application_call(&mut body, application, ir, facts)?;
+    let call = application_call(&mut body, application, facts)?;
     Some(PreparedAnnotation { body, call })
 }
 
@@ -118,21 +113,11 @@ fn prepare_application(
 fn application_call(
     body: &mut FunctionBody,
     application: &AppliedAnnotation,
-    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<BodyExprId> {
     let classifiers = facts.classifiers;
     let fact = classifiers.classifier(application.internal)?;
     let constructor = fact.annotation_constructor.as_ref()?;
-    // A dependency's annotation class carries the identity its provider published; one this
-    // producer declares is exported with its own file's classifiers.
-    let class = match fact.klib_identity.as_ref() {
-        Some(identity) => &identity.signature,
-        None => {
-            let declared = ir.class_id_by_name(application.internal)?;
-            &facts.exports.classifier(declared)?.signature
-        }
-    };
     // Without a written form there is no telling which elements the application states.
     let written = application.written_order.as_ref()?;
     let parameters = constructor
@@ -140,8 +125,20 @@ fn application_call(
         .iter()
         .map(|(_, ty)| element_type(*ty))
         .collect::<Option<Vec<_>>>()?;
-    let signature =
-        super::class_ir::constructor_signature_with_vararg(class, &parameters, constructor.vararg);
+    // A dependency's annotation class carries the identity its provider published. One this module
+    // declares is signed by the file that declares it, which may be a file written later.
+    let target = match fact.klib_identity.as_ref() {
+        Some(identity) => CallTarget::Public(super::class_ir::constructor_signature_with_vararg(
+            &identity.signature,
+            &parameters,
+            constructor.vararg,
+        )),
+        None => CallTarget::ModuleConstructor {
+            class: application.internal,
+            parameters,
+            vararg: constructor.vararg,
+        },
+    };
     let mut arguments = Vec::with_capacity(constructor.elements.len());
     for (index, (name, ty)) in constructor.elements.iter().enumerate() {
         let stated = application
@@ -150,8 +147,8 @@ fn application_call(
             .position(|(element, _)| element == &**name)
             .filter(|position| written.iter().any(|at| usize::from(*at) == *position));
         let argument = match (stated, constructor.vararg == Some(index)) {
-            (Some(position), _) => value(body, *ty, &application.values[position].1, ir, facts)?,
-            (None, true) => vararg(body, *ty, &[], ir, facts)?,
+            (Some(position), _) => value(body, *ty, &application.values[position].1, facts)?,
+            (None, true) => vararg(body, *ty, &[], facts)?,
             (None, false) => body.push(*ty, BodyKind::Absent),
         };
         arguments.push(argument);
@@ -159,7 +156,7 @@ fn application_call(
     Some(body.push(
         Ty::obj_args_name(application.internal, &[]),
         BodyKind::ConstructorCall {
-            target: CallTarget::Public(signature),
+            target,
             constructor_type_arguments: 0,
             type_arguments: Vec::new(),
             arguments,
@@ -173,7 +170,6 @@ fn value(
     body: &mut FunctionBody,
     ty: Ty,
     argument: &AnnoValue,
-    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<BodyExprId> {
     let declared = ty.non_null();
@@ -211,9 +207,9 @@ fn value(
         AnnoValue::Annotation(nested)
             if declared.kotlin_class_internal() == Some(nested.internal) =>
         {
-            application_call(body, nested, ir, facts)
+            application_call(body, nested, facts)
         }
-        AnnoValue::Array(elements) => vararg(body, declared, elements, ir, facts),
+        AnnoValue::Array(elements) => vararg(body, declared, elements, facts),
         _ => None,
     }
 }
@@ -223,13 +219,12 @@ fn vararg(
     body: &mut FunctionBody,
     ty: Ty,
     elements: &[AnnoValue],
-    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<BodyExprId> {
     let element = reference_array_element(ty)?;
     let elements = elements
         .iter()
-        .map(|argument| Some((value(body, element, argument, ir, facts)?, false)))
+        .map(|argument| Some((value(body, element, argument, facts)?, false)))
         .collect::<Option<Vec<_>>>()?;
     Some(body.push(ty, BodyKind::Vararg { element, elements }))
 }

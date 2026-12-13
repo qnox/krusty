@@ -367,6 +367,17 @@ impl KlibBackend {
             .iter()
             .map(|segment| (*segment).to_owned())
             .collect();
+        // What another file of the module names this file's classes by.
+        for (index, class) in ir.classes.iter().enumerate() {
+            if let Some(identity) = package_exports
+                .executables
+                .classifier(index as crate::ir::ClassId)
+            {
+                state
+                    .module_functions
+                    .insert_class(class.fq_name, identity.signature.clone());
+            }
+        }
         // What another file of the module calls this file's functions by. A generic function is
         // left out: a call of it passes type arguments common IR does not record yet.
         for (callable, function) in &ir.checked_callable_functions {

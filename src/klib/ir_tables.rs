@@ -237,6 +237,17 @@ impl IrTables {
                     .expect("only a body whose module calls link is written");
                 self.public_signature(signature)
             }
+            super::body_tree::CallTarget::ModuleConstructor {
+                class,
+                parameters,
+                vararg,
+            } => {
+                let module = std::rc::Rc::clone(&self.module);
+                let signature = module
+                    .constructor_signature(*class, parameters, *vararg)
+                    .expect("only a body whose module calls link is written");
+                self.public_signature(&signature)
+            }
         }
     }
 

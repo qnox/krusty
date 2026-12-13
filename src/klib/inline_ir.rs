@@ -461,7 +461,7 @@ pub(super) fn prepared_function(
     } else {
         // Any other application is recorded exactly, or the declaration is not written.
         match function_annotations {
-            Some(annotations) => super::annotation_ir::prepare(annotations, ir, facts)?,
+            Some(annotations) => super::annotation_ir::prepare(annotations, facts)?,
             None => Vec::new(),
         }
     };

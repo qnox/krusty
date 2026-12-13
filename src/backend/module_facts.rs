@@ -243,10 +243,16 @@ fn source_annotation_constructor(
     for (ordinal, parameter) in signature.parameters.iter().enumerate() {
         let header = index.callable_parameter(callable.id, ordinal as u32)?;
         let name = index.callable_parameter_name(callable.id, ordinal as u32)?;
+        let mut ty = parameter.get();
         if header.flags().is_vararg() {
             vararg = Some(ordinal);
+            // Kotlin declares a `vararg` of a reference element `Array<out E>`, which the checker
+            // records as the invariant array the body reads.
+            if let Some(element) = ty.is_reference_array().then(|| ty.array_elem()).flatten() {
+                ty = Ty::obj_args_name(crate::types::wk::array(), &[Ty::out_projection(element)]);
+            }
         }
-        elements.push((Box::from(name), parameter.get()));
+        elements.push((Box::from(name), ty));
     }
     Some(AnnotationConstructorFact {
         elements: elements.into_boxed_slice(),

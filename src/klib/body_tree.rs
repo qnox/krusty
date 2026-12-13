@@ -102,6 +102,17 @@ impl FunctionBody {
                 target: CallTarget::Module { function, receiver },
                 ..
             } => module_signature(module, *function, *receiver).is_some(),
+            BodyKind::ConstructorCall {
+                target:
+                    CallTarget::ModuleConstructor {
+                        class,
+                        parameters,
+                        vararg,
+                    },
+                ..
+            } => module
+                .constructor_signature(*class, parameters, *vararg)
+                .is_some(),
             _ => true,
         })
     }
@@ -140,10 +151,55 @@ pub(super) enum ValueRef {
 /// The signatures the files of a module publish for their non-generic functions, each with the
 /// class declaring a member, by checked identity: what a call from another file of the module
 /// links to.
-pub(super) type ModuleFunctions = crate::fx_hash::HashMap<
-    crate::fir::CallableId,
-    (KlibPublicIdSignature, Option<crate::types::TypeName>),
->;
+#[derive(Debug, Default)]
+pub(super) struct ModuleFunctions {
+    functions: crate::fx_hash::HashMap<
+        crate::fir::CallableId,
+        (KlibPublicIdSignature, Option<crate::types::TypeName>),
+    >,
+    /// The signature each file of the module publishes for a class it declares, by the class.
+    classes: crate::fx_hash::HashMap<crate::types::TypeName, KlibPublicIdSignature>,
+}
+
+impl ModuleFunctions {
+    pub(super) fn insert(
+        &mut self,
+        function: crate::fir::CallableId,
+        declared: (KlibPublicIdSignature, Option<crate::types::TypeName>),
+    ) {
+        self.functions.insert(function, declared);
+    }
+
+    pub(super) fn insert_class(
+        &mut self,
+        class: crate::types::TypeName,
+        signature: KlibPublicIdSignature,
+    ) {
+        self.classes.insert(class, signature);
+    }
+
+    fn get(
+        &self,
+        function: &crate::fir::CallableId,
+    ) -> Option<&(KlibPublicIdSignature, Option<crate::types::TypeName>)> {
+        self.functions.get(function)
+    }
+
+    /// The signature of the primary constructor of `class`, a class of this module, over
+    /// `parameters`.
+    pub(super) fn constructor_signature(
+        &self,
+        class: crate::types::TypeName,
+        parameters: &[crate::metadata::semantic::KotlinType],
+        vararg: Option<usize>,
+    ) -> Option<KlibPublicIdSignature> {
+        Some(super::class_ir::constructor_signature_with_vararg(
+            self.classes.get(&class)?,
+            parameters,
+            vararg,
+        ))
+    }
+}
 
 /// The signature the file declaring `function` publishes for it, called on a `receiver` of the
 /// given class or on none. A member call links only to a member its receiver's own class
@@ -172,6 +228,13 @@ pub(super) enum CallTarget {
     Module {
         function: crate::fir::CallableId,
         receiver: Option<crate::types::TypeName>,
+    },
+    /// The constructor of a class another file of this module may declare, over the given
+    /// parameters, written as the signature that file publishes for the class.
+    ModuleConstructor {
+        class: crate::types::TypeName,
+        parameters: Vec<crate::metadata::semantic::KotlinType>,
+        vararg: Option<usize>,
     },
 }
 
@@ -757,12 +820,14 @@ impl Translation<'_> {
                         _ => Ty::Unit,
                     },
                 };
-                // The first local of a safe call or Elvis block holds the value its
+                // The first local of a safe call, Elvis or subject `when` block holds the value its
                 // conditional tests. This role survives a dependency round-trip without lines.
                 let null_check = if ir.safe_calls.contains(&expression) {
                     Some(("SAFE_CALL", "safe_receiver"))
                 } else if value.is_some_and(|value| ir.whens.elvises.contains_key(&value)) {
                     Some(("ELVIS", "elvis_lhs"))
+                } else if value.is_some_and(|value| ir.whens.temporary_subjects.contains(&value)) {
+                    Some(("WHEN", "subject"))
                 } else {
                     None
                 };
@@ -1825,7 +1890,9 @@ impl Translation<'_> {
         let owner = match &target {
             CallTarget::Public(signature) => signature,
             CallTarget::Accessor(signature) => signature.property(),
-            CallTarget::FilePrivate(_) | CallTarget::Module { .. } => return None,
+            CallTarget::FilePrivate(_)
+            | CallTarget::Module { .. }
+            | CallTarget::ModuleConstructor { .. } => return None,
         };
         let declared_here = owner.package() == class.package()
             && owner.declaration().segments().split_last()?.1 == class.declaration().segments();
@@ -1835,7 +1902,9 @@ impl Translation<'_> {
         Some(match target {
             CallTarget::Public(signature) => CallTarget::Public(signature.as_member_of(class)?),
             CallTarget::Accessor(signature) => CallTarget::Accessor(signature.as_member_of(class)?),
-            CallTarget::FilePrivate(_) | CallTarget::Module { .. } => return None,
+            CallTarget::FilePrivate(_)
+            | CallTarget::Module { .. }
+            | CallTarget::ModuleConstructor { .. } => return None,
         })
     }
 
