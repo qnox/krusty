@@ -51,6 +51,7 @@ mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
 mod postponed_lambda_selection;
+pub(crate) use postponed_lambda_selection::refines_by_lambda_result;
 mod property_candidates;
 mod property_references;
 mod receiver_function_shapes;

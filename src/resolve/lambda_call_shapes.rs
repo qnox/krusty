@@ -1663,7 +1663,7 @@ impl Checker<'_> {
     /// inputs for it, kotlinc cannot analyze the lambda before choosing, and the call is ambiguous
     /// between those candidates (`Err`).
     pub(super) fn receiverless_lambda_shape(
-        &self,
+        &mut self,
         lexical_scope: &CheckerScope<'_>,
         overloads: &[crate::libraries::FunctionInfo],
         name: &str,
@@ -1716,6 +1716,50 @@ impl Checker<'_> {
                 .into_iter()
                 .map(|(overload, _)| overload.clone())
                 .collect());
+        }
+        // A tie the lambda's result refines (`@OverloadResolutionByLambdaReturnType`, one lambda,
+        // equal inputs) is decided by what the lambda produces: the lambda is checked once as a
+        // probe and the first tied candidate whose result accepts it shapes the call.
+        let lambdas = call
+            .args
+            .iter()
+            .enumerate()
+            .filter(|(_, &argument)| matches!(self.file.expr(argument), Expr::Lambda { .. }))
+            .map(|(position, _)| position)
+            .collect::<Vec<_>>();
+        let refinable = shaped.len() > 1
+            && shaped
+                .iter()
+                .any(|(overload, _)| crate::symbol_resolver::refines_by_lambda_result(overload));
+        if let (true, &[position]) = (refinable, lambdas.as_slice()) {
+            let expectations = shaped
+                .iter()
+                .map(|(_, shape)| {
+                    let expected = shape.expected_types.as_ref()?.get(position).copied()??;
+                    match expected.non_null().kind() {
+                        TyKind::Fun(signature) => Some(signature),
+                        _ => None,
+                    }
+                })
+                .collect::<Option<Vec<_>>>();
+            let inputs = shaped[0]
+                .1
+                .param_types
+                .as_ref()
+                .and_then(|inputs| inputs.get(position))
+                .cloned()
+                .unwrap_or_default();
+            let chosen = expectations.and_then(|expectations| {
+                self.refine_tie_by_lambda_results(
+                    lexical_scope,
+                    (call.args[position], &inputs),
+                    &expectations,
+                    Some(name),
+                )
+            });
+            if let Some(chosen) = chosen {
+                return Ok(Some(shaped.swap_remove(chosen).1));
+            }
         }
         Ok(shaped.into_iter().next().map(|(_, shape)| shape))
     }

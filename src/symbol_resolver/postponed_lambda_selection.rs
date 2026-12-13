@@ -80,7 +80,7 @@ pub(super) fn select_with_postponed_lambda_results(
     }
 }
 
-fn refines_by_lambda_result(candidate: &FunctionInfo) -> bool {
+pub(crate) fn refines_by_lambda_result(candidate: &FunctionInfo) -> bool {
     candidate
         .callable
         .annotations
