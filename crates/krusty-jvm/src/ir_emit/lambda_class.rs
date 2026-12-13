@@ -691,9 +691,19 @@ fn emit_sam_bridge(
                     slot_ty,
                     semantic_scalar_adapter(semantic, parameter),
                 );
-            } else if let Some(internal) = checkcast_internal(parameter) {
-                let class_ref = cw.class_ref(&internal);
-                code.checkcast(class_ref);
+            } else {
+                let boxed_internal = if slot_ty.is_jvm_scalar() {
+                    box_prim_free(cw, &mut code, slot_ty);
+                    slot_ty.jvm_boxed_ref().and_then(Ty::obj_internal)
+                } else {
+                    None
+                };
+                if let Some(internal) = checkcast_internal(parameter) {
+                    if boxed_internal.is_none_or(|boxed| !boxed.matches(&internal)) {
+                        let class_ref = cw.class_ref(&internal);
+                        code.checkcast(class_ref);
+                    }
+                }
             }
         }
     }
