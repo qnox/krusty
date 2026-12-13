@@ -545,7 +545,15 @@ impl<'t> BodyEncoder<'t> {
             self.lambda_parameters.insert((lambda.id, index), parameter);
             let mut base = Pb::new();
             base.field_varint(1, parameter);
-            base.field_varint(2, u64::from(self.tables.string("DEFINED")));
+            // Kotlin 2.5 marks the parameters of a callable reference's adapter.
+            let origin = if lambda.reflection_target.is_some()
+                && self.tables.marks_reference_adapter_parameters
+            {
+                "ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE"
+            } else {
+                "DEFINED"
+            };
+            base.field_varint(2, u64::from(self.tables.string(origin)));
             let ty = self.ty(*ty);
             let name = self.tables.string(name);
             let mut encoded = Pb::new();
