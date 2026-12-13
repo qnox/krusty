@@ -71,6 +71,7 @@ impl ClassWriter {
             handlers: &handlers,
             lines: &lines,
             locals: &locals,
+            jump_labels_after_line: &[],
         };
         let mut node =
             MethodNode::read_code(source.access, &source.name, &source.desc, &code, pool).ok()?;

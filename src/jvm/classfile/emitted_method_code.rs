@@ -76,6 +76,11 @@ impl ClassWriter {
             defining_class: self.internal_name.clone(),
             dependency_source_map,
             bootstrap_methods: self.bootstrap_methods.clone(),
+            jump_labels_after_line: method
+                .rewrite_source
+                .as_ref()
+                .map(|source| source.builder.jump_labels_after_line())
+                .unwrap_or_default(),
         };
         Some(EmittedMethod {
             name: self.cp.utf8_at(method.name)?.to_string(),
@@ -168,6 +173,7 @@ impl ClassWriter {
         } else {
             None
         };
+        let same_length = assembled.code.len() == origin.code.len();
         Some(MethodCode {
             max_stack: assembled.max_stack,
             max_locals: assembled.max_locals,
@@ -200,6 +206,12 @@ impl ClassWriter {
             defining_class: origin.defining_class.clone(),
             dependency_source_map: origin.dependency_source_map.clone(),
             bootstrap_methods: self.bootstrap_methods.clone(),
+            // The offsets hold while the code keeps its length.
+            jump_labels_after_line: if same_length {
+                origin.jump_labels_after_line.clone()
+            } else {
+                Vec::new()
+            },
         })
     }
 }
