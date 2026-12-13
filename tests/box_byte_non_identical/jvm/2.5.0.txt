@@ -672,7 +672,6 @@ delegation/smartCastedDelegation.kt
 destructuringDeclInLambdaParam/extensionComponents.kt
 destructuringDeclInLambdaParam/withIndexed.kt
 devirtualization/anonymousObject.kt
-devirtualization/lateinitInterface.kt
 diagnostics/functions/tailRecursion/checkStackDepth.kt
 diagnostics/functions/tailRecursion/infixRecursiveCall.kt
 diagnostics/functions/tailRecursion/kt47084_lambdaInDefaultArgument.kt
@@ -1164,8 +1163,6 @@ lambda/lambda_kt49360_wrapBlock.kt
 lambda/lambda_kt80285.kt
 lateinit/innerIsInitialized.kt
 lateinit/isInitialized.kt
-lateinit/localCapturedInitialized.kt
-lateinit/localCapturedNotInitialized.kt
 lateinit/localNotInitialized.kt
 lazyCodegen/safeAssignComplex.kt
 lazyCodegen/tryCatchExpression.kt
@@ -1291,12 +1288,6 @@ properties/const/intermoduleInlineConst.kt
 properties/kt1159.kt
 properties/kt4373.kt
 properties/lateinit/accessorExceptionPublic.kt
-properties/lateinit/local/capturedLocalLateinit.kt
-properties/lateinit/local/kt23260.kt
-properties/lateinit/local/uninitializedCapturedMemberAccess.kt
-properties/lateinit/local/uninitializedCapturedRead.kt
-properties/lateinit/local/uninitializedMemberAccess.kt
-properties/lateinit/local/uninitializedRead.kt
 properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
 ranges/contains/evaluationOrderForCollection.kt
