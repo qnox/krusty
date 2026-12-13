@@ -587,7 +587,7 @@ fn jvm_plugin_type_descriptor(ty: Ty) -> Option<String> {
     Some(type_descriptor(ty))
 }
 
-/// The JVM backend holds the shared classpath (`Rc`, same instance as `JvmLibraries`) so the emitter
+/// The JVM backend holds the shared classpath (`Arc`, same instance as `JvmLibraries`) so the emitter
 /// can read inline-function bodies for the bytecode inliner.
 pub struct JvmBackend {
     cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
@@ -1084,6 +1084,7 @@ impl JvmBackend {
             mut callables,
             native_plugins,
             module_name,
+            program_module_name: _,
             stems,
             ..
         } = file;

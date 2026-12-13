@@ -600,7 +600,7 @@ impl BodyFirChecker<'_> {
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
-            substitutions: Box::new([]),
+            substitutions: convention.substitutions.clone(),
         }))
     }
 

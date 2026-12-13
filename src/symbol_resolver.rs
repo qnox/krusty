@@ -20,6 +20,8 @@ mod call_argument;
 mod callable_shapes;
 mod candidate_access;
 mod classifier_associated;
+mod classifier_reference;
+pub(crate) use classifier_reference::ClassifierReferenceStep;
 mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
@@ -56,7 +58,9 @@ pub use property_references::ResolvedPropertyRef;
 use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
 };
+mod argument_parameter_mapping;
 mod qualified_classifiers;
+pub(crate) use argument_parameter_mapping::{argument_constraints, value_parameter_of_argument};
 mod raw_member_view;
 pub(crate) use qualified_classifiers::{ClassifierMiss, CompletedClassifierPath};
 mod receiver_mro;
@@ -84,7 +88,7 @@ use argument_compatibility::arg_fits;
 use argument_compatibility::{arg_fits_platform, arg_fits_source, untyped_lambda_pertinent};
 pub(crate) use argument_compatibility::{
     function_input_types, lambda_input_types, resolution_subtype, sam_arg_matches,
-    sam_parameters_admit, sam_return_matches,
+    sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
@@ -105,10 +109,10 @@ pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
     applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
     classifier_companion_instance, classifier_value_receiver, direct_supertypes,
-    inherited_classifier_shape, member_scope_receiver, supports_member_lookup,
-    ClassifierCompanionInstance, SupertypeProjectionCache,
+    inherited_classifier_shape, member_scope_receiver, projected_supertypes,
+    supports_member_lookup, ClassifierCompanionInstance,
 };
-use hierarchy_projection::{projected_supertypes, receiver_hierarchy, supertype_with_classifier};
+use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
 pub(crate) use member_hierarchy::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
@@ -125,9 +129,9 @@ pub(crate) use member_hierarchy::{
     InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
 };
 pub(crate) use member_specialization::{
-    apply_property_bindings, compose_position as compose_type_position, instantiate_input_slot,
-    instantiate_signature_parameters, instantiate_signature_result, instantiate_slot,
-    instantiate_vararg_element, specialize_inline_collection_transform,
+    apply_property_bindings, callback_parameter_type, compose_position as compose_type_position,
+    instantiate_input_slot, instantiate_signature_parameters, instantiate_signature_result,
+    instantiate_slot, instantiate_vararg_element, specialize_inline_collection_transform,
     specialize_inline_iteration_traversal, specialize_signature_input_type,
     specialize_signature_output_type, specialize_signature_receiver_type,
     specialized_function_params, specialized_member_params, InputProjection, TypePosition,
@@ -534,7 +538,7 @@ fn best_callable_member_overload<'a>(
             if param.non_null().fun_arity().is_some() {
                 arg_fits_source(lib, src, param, &arg.ty())
             } else {
-                sam_arg_matches(lib, src, *param, arg.ty())
+                sam_arg_matches(src, *param, arg)
             }
         } else {
             arg_fits_source(lib, src, param, &arg.ty())
@@ -1190,25 +1194,19 @@ impl<'a> SymbolResolver<'a> {
         internal: TypeName,
         name: &str,
     ) -> Option<(Ty, Vec<FunctionInfo>)> {
-        let receiver = classifier_value_receiver(&self.src, internal);
-        let candidates = match receiver {
-            Some(receiver) => {
-                let mut candidates = self
-                    .resolve_symbol(SymRecv::Value(receiver), name, &[], &[])
-                    .map(Symbol::overloads)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|candidate| candidate.kind == FnKind::Member)
-                    .collect::<Vec<_>>();
-                candidates.extend(self.implicit_classifier_callable_candidates(internal, name));
-                candidates
-            }
-            None => self.classifier_static_call_candidates(internal, name)?,
+        let Some((receiver, facets)) = self.classifier_value_member_facets(internal, name) else {
+            return Some((
+                Ty::obj_name(internal),
+                self.classifier_static_call_candidates(internal, name)?,
+            ));
         };
-        Some((
-            receiver.unwrap_or_else(|| Ty::obj_name(internal)),
-            candidates,
-        ))
+        let mut candidates = facets
+            .into_iter()
+            .flat_map(|facets| facets.overloads)
+            .filter(|candidate| candidate.kind == FnKind::Member)
+            .collect::<Vec<_>>();
+        candidates.extend(self.implicit_classifier_callable_candidates(internal, name));
+        Some((receiver, candidates))
     }
 
     /// Select the callable denoted by `Classifier.name(...)` from the provider-normalized

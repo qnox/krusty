@@ -17,6 +17,9 @@ pub struct IrExternalFrameLine {
     pub path: Box<str>,
     pub line: u32,
     pub call_line: u32,
+    /// A line of the same body its table opens again where this declaration stores its value
+    /// (kotlinc restated it there after an inlined call), copied as the inliner copies it.
+    pub store_line: Option<u32>,
 }
 
 /// Where the `return` a `Unit` body is completed with takes its source line.

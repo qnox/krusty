@@ -170,6 +170,7 @@ pub(super) fn emit_function_adapter(
     let kotlin_function = cw.class_ref("kotlin/Function");
     code.checkcast(kotlin_function);
     code.areturn();
+    code.link();
     cw.reserve_method_lvt(&this);
     cw.add_method_sig(
         0x0011,

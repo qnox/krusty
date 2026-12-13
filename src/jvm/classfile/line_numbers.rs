@@ -336,6 +336,16 @@ impl CodeBuilder {
         }
     }
 
+    /// Keep the caller's dead line after an inlined bottom-valued call. A short-circuit condition
+    /// registers its line inside `line_after_inline`, before the ordinary mapper can deduplicate it.
+    pub fn line_after_inlined_bottom(&mut self, register: bool, line: u32) {
+        debug_assert!(self.dead);
+        let previous = std::mem::replace(&mut self.dead_line.kept, true);
+        self.line_after_inline(register);
+        self.mark_line(line);
+        self.dead_line.kept = previous;
+    }
+
     /// Record `line` at an offset BEHIND the current one — a spliced body's own line marks, whose
     /// positions the splice fixes and which are added once its bytes are already in place.
     ///

@@ -45,6 +45,8 @@ pub(crate) struct KlibTypeParameters {
     classifiers: HashMap<KlibIrSignature, TypeName>,
     /// A named bound's exact classifier from the serialized declaration's type table.
     bound_classifiers: HashMap<TypeName, KlibIrSignature>,
+    /// The type parameters of another declaration a body names, each bound to its erasure.
+    erasures: HashSet<KlibIrSymbol>,
 }
 
 impl KlibTypeParameters {
@@ -52,6 +54,24 @@ impl KlibTypeParameters {
     /// declaration.
     pub(crate) fn bind(&mut self, symbol: &KlibIrSymbol, semantic: Ty) -> bool {
         self.bindings.insert(symbol.clone(), semantic).is_none()
+    }
+
+    /// Bind the type parameter `symbol` of another declaration to its `erasure`, which every use
+    /// of a value of it is adapted from. A repeated symbol is a malformed declaration.
+    pub(crate) fn bind_erasure(&mut self, symbol: &KlibIrSymbol, erasure: Ty) -> bool {
+        self.erasures.insert(symbol.clone());
+        self.bind(symbol, erasure)
+    }
+
+    /// Whether the serialized type parameter `symbol` is another declaration's, bound to its
+    /// erasure.
+    pub(crate) fn binds_erasure(&self, symbol: &KlibIrSymbol) -> bool {
+        self.erasures.contains(symbol)
+    }
+
+    /// Whether any type parameter of another declaration is bound to its erasure.
+    pub(crate) fn binds_any_erasure(&self) -> bool {
+        !self.erasures.is_empty()
     }
 
     /// Record the bound formal `semantic` as declared `reified`.

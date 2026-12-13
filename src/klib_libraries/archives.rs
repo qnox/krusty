@@ -16,6 +16,7 @@ use super::{
     KlibLibraryError,
 };
 use crate::metadata::klib_ir::KlibIrDecodeError;
+use crate::metadata::klib_ir::KlibIrSignature;
 
 /// One compiler input KLIB and the authority the compilation assigned to it.
 #[derive(Clone)]
@@ -447,7 +448,13 @@ impl<'a> OpenedKlibLibraries<'a> {
                     body_library.declaring_metadata_functions(
                         inventory
                             .direct_c_function_signatures(&record.module)
-                            .cloned(),
+                            .cloned()
+                            .map(KlibIrSignature::Public)
+                            .chain(
+                                inventory
+                                    .struct_member_accessor_signatures(&record.module)
+                                    .map(KlibIrSignature::Accessor),
+                            ),
                     )
                 } else {
                     body_library

@@ -419,22 +419,14 @@ impl SymbolResolver<'_> {
                     if argument.is_omitted_default() {
                         return None;
                     }
-                    // Arguments after the vararg's elements fill the parameters declared after
-                    // it (`vararg keys, calculation`), counted from the end.
-                    let trailing = |vararg: usize| value_count.saturating_sub(vararg + 1);
-                    let value_parameter = match o.call_sig.vararg_index {
-                        Some(vararg)
-                            if argument_index >= vararg.saturating_sub(o.context_count) =>
-                        {
-                            let vararg = vararg.saturating_sub(o.context_count);
-                            match args.len().saturating_sub(argument_index) {
-                                from_end if from_end <= trailing(vararg) => value_count - from_end,
-                                _ => vararg,
-                            }
-                        }
-                        _ if argument_index < value_count => argument_index,
-                        _ => return None,
-                    };
+                    let value_parameter = value_parameter_of_argument(
+                        o.call_sig
+                            .vararg_index
+                            .map(|vararg| vararg.saturating_sub(o.context_count)),
+                        value_count,
+                        args.len(),
+                        argument_index,
+                    )?;
                     let parameter = o.context_count + value_parameter;
                     let declared = *semantic.params.get(parameter)?;
                     let whole_array = argument.is_spread();

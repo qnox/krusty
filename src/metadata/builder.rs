@@ -468,12 +468,17 @@ pub(super) fn annotation_value_pb(st: &mut StringTable<'_>, value: &crate::ir::A
         AnnoValue::Class(ty) => {
             let mut represented = *ty;
             let mut dimensions = 0_u64;
-            while represented.obj_internal() == Some(crate::types::wk::array()) {
-                let element = represented
+            // Unsigned array value classes and boxed arrays both carry a metadata dimension.
+            // Signed specialized arrays keep their own classifier.
+            while represented.is_reference_array() || represented.is_unsigned_array() {
+                let Some(element) = represented
                     .array_elem()
-                    .expect("kotlin.Array class literal retains its element type");
+                    .filter(|ty| !ty.is_star_projection())
+                else {
+                    break;
+                };
                 dimensions += 1;
-                represented = element;
+                represented = element.projection_inner().unwrap_or(element);
             }
             // `Unit::class` names the class `kotlin.Unit`.
             let internal = crate::types::stored_value_ty(represented)
@@ -485,10 +490,17 @@ pub(super) fn annotation_value_pb(st: &mut StringTable<'_>, value: &crate::ir::A
                 out.field_varint(11, dimensions);
             }
         }
-        AnnoValue::Enum(internal, constant) => {
+        AnnoValue::Enum {
+            classifier,
+            name,
+            metadata_classifier,
+        } => {
             out.field_varint(1, 10);
-            out.field_varint(6, u64::from(st.class_id(*internal)));
-            out.field_varint(7, u64::from(st.local(constant)));
+            out.field_varint(
+                6,
+                u64::from(st.class_id(metadata_classifier.unwrap_or(*classifier))),
+            );
+            out.field_varint(7, u64::from(st.local(name)));
         }
         AnnoValue::Annotation(annotation) => {
             out.field_varint(1, 11);
