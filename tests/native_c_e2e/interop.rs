@@ -799,15 +799,17 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
         "every sysroot header krusty records is one the stock library records"
     );
     // The builtin-valued macros bind as the stock library binds them.
+    // 2.5 renamed the tool's signature dump; its output opens each section with a `//` line.
+    let dump = if release >= krusty::kotlin_version::KotlinVersion::V2_5_0 {
+        "dump-signatures"
+    } else {
+        "dump-metadata-signatures"
+    };
     let signatures = |library: &Path| -> Vec<String> {
-        let output = Command::new(distribution.join("bin/klib"))
-            .arg("dump-metadata-signatures")
-            .arg(library)
-            .output()
-            .expect("run the klib tool");
-        assert!(output.status.success(), "klib dump-metadata-signatures");
-        String::from_utf8_lossy(&output.stdout)
+        common::klib_tool_output(dump, library)
             .lines()
+            .filter(|line| !line.starts_with("Picked up ") && !line.starts_with("//"))
+            .filter(|line| !line.is_empty())
             .map(str::to_owned)
             .collect()
     };
