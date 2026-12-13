@@ -633,13 +633,27 @@ pub(super) fn publish_referenced(
             } if let Callee::Virtual {
                 module_target: Some(target),
                 ..
-            }
-            | Callee::Super {
-                declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::Module(target)),
-                ..
             } = &**call_callee =>
             {
                 callables.insert(*target);
+            }
+            IrExpr::Call {
+                callee: call_callee,
+                ..
+            } if let Callee::Super {
+                declaration, kind, ..
+            } = &**call_callee =>
+            {
+                if let Some(crate::fir::ResolvedFunctionOverrideTarget::Module(target)) =
+                    declaration
+                {
+                    callables.insert(*target);
+                }
+                if let crate::ir::IrSuperCallKind::PropertyGetter(property)
+                | crate::ir::IrSuperCallKind::PropertySetter(property) = kind
+                {
+                    properties.insert(*property);
+                }
             }
             IrExpr::Checked(checked_op)
                 if let IrCheckedOperation::PropertyRead { target, .. }
