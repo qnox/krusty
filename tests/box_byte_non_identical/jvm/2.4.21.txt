@@ -103,17 +103,14 @@ bridges/special.kt
 bridges/substitutionInSuperClass/delegation.kt
 bridges/test6.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
-callableReference/adaptedReferences/adaptedSecondArgArray.kt
 callableReference/adaptedReferences/bothWithCoercionToUnit.kt
 callableReference/adaptedReferences/boundReferences.kt
 callableReference/adaptedReferences/contextFunctionAdaptedReferences.kt
-callableReference/adaptedReferences/contextFunctionWithPassedSuperType.kt
 callableReference/adaptedReferences/contextPropertyWithSam.kt
 callableReference/adaptedReferences/contextTypeWithSam.kt
 callableReference/adaptedReferences/defaultAfterVararg.kt
 callableReference/adaptedReferences/emptyVarargAndDefault.kt
 callableReference/adaptedReferences/extensionFunctionAdaptedReferences.kt
-callableReference/adaptedReferences/extensionFunctionWithPassedSupertype.kt
 callableReference/adaptedReferences/extensionInSamWithPassedSupertype.kt
 callableReference/adaptedReferences/inlineBound.kt
 callableReference/adaptedReferences/inlineVarargAndDefault.kt
@@ -173,7 +170,6 @@ callableReference/function/topLevelFromTopLevelUnitManyArgs.kt
 callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
 callableReference/kt47988.kt
-callableReference/kt49526.kt
 callableReference/kt49526a.kt
 callableReference/property/extensionPropertyInDelegatedSam.kt
 callableReference/property/extensionPropertyInSamInterface.kt
@@ -187,7 +183,6 @@ callableReference/property/privateSetterInsideClass.kt
 callableReference/serializability/referenceToCompanionFunction.kt
 casts/asForConstants.kt
 casts/asSafeForConstants.kt
-casts/asToNothing.kt
 casts/asUnit.kt
 casts/castToDefinitelyNotNullType.kt
 casts/dontCreateInconsistentTypeDuringStarProjectionSubstitution.kt
@@ -236,14 +231,10 @@ closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLam
 closures/captureInSuperConstructorCall/kt4174a.kt
 closures/captureInSuperConstructorCall/localCapturedInAnonymousObjectInLocalClass2.kt
 closures/captureInSuperConstructorCall/localCapturedInLambdaInInnerClassInLocalClass.kt
-closures/captureInSuperConstructorCall/localCapturedInLambdaInLocalClass.kt
 closures/captureInSuperConstructorCall/localFunctionCapturedInLambda.kt
-closures/captureInSuperConstructorCall/outerAndLocalCapturedInLocalClass.kt
 closures/captureInSuperConstructorCall/outerCapturedInInlineLambda.kt
 closures/captureInSuperConstructorCall/outerCapturedInInlineLambda2.kt
 closures/captureInSuperConstructorCall/outerEnumEntryCapturedInLambdaInInnerClass.kt
-closures/captureInSuperConstructorCall/properValueCapturedByClosure1.kt
-closures/captureInSuperConstructorCall/referenceToCapturedVariablesInMultipleLambdas.kt
 closures/captureOuterProperty/captureFunctionInProperty.kt
 closures/captureOuterProperty/inProperty.kt
 closures/captureOuterProperty/inPropertyDeepObjectChain.kt
@@ -476,7 +467,6 @@ coroutines/inlineClasses/resumeWithException/genericOverrideSuspendFun_Any_Nulla
 coroutines/inlineClasses/resumeWithException/invokeOperator.kt
 coroutines/inlineClasses/resumeWithException/overrideSuspendFun_Int.kt
 coroutines/inlineClasses/resumeWithException/returnResult.kt
-coroutines/inlineFunInGenericClass.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlineSuspendFunction.kt
 coroutines/inlineSuspendLambdaNonLocalReturn.kt
@@ -532,7 +522,6 @@ coroutines/stackUnwinding/exception.kt
 coroutines/stackUnwinding/inlineSuspendFunction.kt
 coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
 coroutines/stackUnwinding/suspendInCycle.kt
-coroutines/stopAfter.kt
 coroutines/suspendConversion/onInlineArgument.kt
 coroutines/suspendConversion/suspendConversionBetweenFunInterfaces.kt
 coroutines/suspendCoroutineFromStateMachine.kt
@@ -610,7 +599,6 @@ delegatedProperty/extensionPropertyAndExtensionGetValue.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/kt35707.kt
 delegatedProperty/kt4138.kt
-delegatedProperty/kt6722.kt
 delegatedProperty/kt9712.kt
 delegatedProperty/local/kt16864.kt
 delegatedProperty/local/kt21085.kt
@@ -1104,8 +1092,6 @@ innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt
 innerNested/superConstructorCall/objectExtendsLocalWithClosure.kt
 innerNested/superConstructorCall/objectOuterDiffersFromInnerOuter.kt
 interfaceCallsNCasts/finalMethod.kt
-intrinsics/kt10131.kt
-intrinsics/kt10131a.kt
 intrinsics/kt12125_inc_2.kt
 intrinsics/kt8666.kt
 ir/anonymousClassLeak.kt
@@ -1485,7 +1471,6 @@ regressions/nullabilityForCommonCapturedSupertypes.kt
 regressions/objectCaptureOuterConstructorProperty.kt
 regressions/ordinaryAndSecondaryConstructorRoles.kt
 regressions/ordinaryClassCompanionBlockValueResult.kt
-regressions/overloadedExtensionReferenceArgument.kt
 regressions/primitiveArrayStorage.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt

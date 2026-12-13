@@ -1344,27 +1344,6 @@ impl<'a> SymbolResolver<'a> {
         }
     }
 
-    /// Normalize a Kotlin function type or SAM classifier to the callable shape used to check a
-    /// postponed lambda. Candidate selection still retains the nominal SAM target separately; this
-    /// operation exposes only its semantic input/result contract.
-    pub(crate) fn functional_expectation(&self, target: Ty) -> Option<Ty> {
-        let target = target.non_null();
-        if target.is_fun() {
-            return Some(target);
-        }
-        if let Some(function) = declared_function_type(&self.src, target) {
-            return Some(function);
-        }
-        let sam = semantic_sam_signature(&self.src, target)?;
-        Some(Ty::fun_with_shape(
-            sam.params,
-            sam.ret,
-            sam.context_count,
-            sam.has_receiver,
-            sam.suspend,
-        ))
-    }
-
     pub(crate) fn select_symbol(
         &self,
         recv: SymRecv,
