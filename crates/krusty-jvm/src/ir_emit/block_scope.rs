@@ -146,7 +146,8 @@ impl Emitter<'_> {
                 .and_then(|value| self.discarded_copied_frame_tail(block, stmts, value)),
         };
         let brace_join_depth = self.unit_lambda_brace_depth();
-        let frame_depth = copied_caller.is_some().then(|| self.block_depth + 1);
+        let frame_depth = (copied_caller.is_some() && self.opens_plain_function_frame(block))
+            .then(|| self.block_depth + 1);
         if let Some(depth) = frame_depth {
             self.function_frame_depths.push(depth);
         }
@@ -1197,6 +1198,19 @@ impl Emitter<'_> {
     /// Whether `block` is a same-module inline function's expansion.
     pub(super) fn opens_same_module_function_frame(&self, block: u32) -> bool {
         !self.ir.external_inline_expansions.contains(&block) && self.opens_function_frame(block)
+    }
+
+    /// Whether `block` opens the frame of an inline function proper, not of an inline accessor.
+    fn opens_plain_function_frame(&self, block: u32) -> bool {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return false;
+        };
+        stmts.iter().any(|&statement| {
+            matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+            )
+        })
     }
 
     /// Whether `block` opens an inline function's frame: it is that call's expansion.
