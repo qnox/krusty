@@ -9,7 +9,26 @@ fun <T, C : MutableCollection<in T>> List<T>.collectInto(destination: C): C {
     return destination
 }
 
+fun <T, C : MutableCollection<in T>> List<T>.collectOpt(destination: C?): C? {
+    destination?.addAll(this)
+    return destination
+}
+
+class BoundedHolder<T>(private val value: T) {
+    fun put(x: T): T = x
+    fun take(): T = value
+}
+
+fun <R> produce(seed: R): R = seed
+
+fun <A : MutableCollection<String>> putCallerOwned(box: BoundedHolder<A>, seed: A) =
+    box.put(produce(seed))
+
+fun <T : MutableCollection<String>> putShadowedOwned(box: BoundedHolder<T>, seed: T) =
+    box.put(produce(seed))
+
 private val INTO = WORDS.collectInto(mutableSetOf())
+private val INTO_OPT = WORDS.collectOpt(mutableSetOf())
 
 fun box(): String {
     if (FIRST_CHARS != setOf('a', 'c')) return "mapTo"
@@ -17,5 +36,11 @@ fun box(): String {
     if (COLLECTED != WORDS) return "toCollection"
     if (LENGTHS["cd"] != 2) return "associateTo"
     if (INTO.size != 3) return "collectInto"
+    if (INTO_OPT?.size != 3) return "collectOpt"
+    val callerSeed = mutableSetOf("x")
+    val ownedResult: MutableSet<String> = putCallerOwned(BoundedHolder(callerSeed), callerSeed)
+    if (ownedResult.size != 1) return "callerOwned"
+    val shadowedResult: MutableSet<String> = putShadowedOwned(BoundedHolder(callerSeed), callerSeed)
+    if (shadowedResult.size != 1) return "shadowedOwned"
     return "OK"
 }

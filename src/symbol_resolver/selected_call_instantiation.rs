@@ -101,26 +101,56 @@ impl<'a> SymbolResolver<'a> {
         }
     }
 
-    /// The parameter shapes a nested generic call is typed against. A parameter that is still a
-    /// bare type-parameter formal (`destination: C` with `C : MutableCollection<in T>`) shapes it
-    /// through the formal's bound under the solved bindings (`MutableCollection<in String>` once
-    /// the receiver fixed `T`); the formal is then solved to the nested call's result.
+    /// The parameter shapes a nested generic call is typed against. An unbound callee-owned bare
+    /// type-parameter formal (`destination: C` with `C : MutableCollection<in T>`, possibly nullable
+    /// or multi-hop bounded) shapes it through the formal's bound under the solved bindings
+    /// (`MutableCollection<in String>` once the receiver fixed `T`); the formal is then solved to
+    /// the nested call's result. Caller-owned type parameters substituted via `selected.bindings`
+    /// remain untouched.
     pub(crate) fn nested_call_expectations(&self, selected: &SelectedReceiverFunction) -> Vec<Ty> {
+        let semantic = selected.function.semantic_signature();
+        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
         selected
             .params
             .iter()
-            .map(|parameter| match parameter.kind() {
-                TyKind::TyParam(_, bound) if bound != Ty::nullable(Ty::obj("kotlin/Any")) => {
-                    instantiate_slot(
+            .map(|parameter| {
+                let mut current = *parameter;
+                for _ in 0..semantic.formals.len() {
+                    let TyKind::TyParam(name, inline_bound) = current.non_null().kind() else {
+                        break;
+                    };
+                    let formal_index = semantic.formals.iter().position(|formal| *formal == name);
+                    let unbound_callee_formal =
+                        !selected.bindings.contains_key(name.as_str()) && formal_index.is_some();
+                    if !unbound_callee_formal {
+                        break;
+                    }
+                    let bound = (inline_bound != any_nullable)
+                        .then_some(inline_bound)
+                        .or_else(|| {
+                            formal_index
+                                .and_then(|index| semantic.formal_bounds.get(index))
+                                .and_then(|bounds| bounds.first().copied())
+                                .filter(|&bound| bound != any_nullable)
+                        });
+                    let Some(bound) = bound else {
+                        break;
+                    };
+                    let next = instantiate_slot(
                         &self.src,
-                        None,
+                        Some(&semantic),
                         bound,
                         &selected.bindings,
                         TypePosition::In,
                         UnboundSpecialization::Preserve,
-                    )
+                    );
+                    let next = current.rewrap_nullability(next);
+                    if next == current {
+                        break;
+                    }
+                    current = next;
                 }
-                _ => *parameter,
+                current
             })
             .collect()
     }
@@ -366,5 +396,238 @@ impl<'a> SymbolResolver<'a> {
             applied_receiver,
             bindings,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::libraries::{
+        Callables, FnKind, GenericReturnPolicy, GenericSig, LibraryCallable, LibraryType,
+        ResolvedSymbols,
+    };
+    use crate::symbol_source::{SymbolNamespace, SymbolSource};
+    use crate::types::{type_name, TyParamName, TypeParameters, TypeVariance};
+
+    struct ExpectationSource {
+        classifiers: Vec<(TypeName, std::sync::Arc<LibraryType>)>,
+    }
+
+    impl crate::libraries::SemanticPlatform for ExpectationSource {}
+
+    impl SymbolSource for ExpectationSource {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
+            let identity = namespace.existing_classifier(name);
+            let classifier = identity.and_then(|identity| {
+                self.classifiers
+                    .iter()
+                    .find(|(candidate, _)| *candidate == identity)
+                    .map(|(_, declaration)| declaration.clone())
+            });
+            std::sync::Arc::new(ResolvedSymbols {
+                companion_extensions: Callables::None,
+                builtin_classifier: false,
+                classifier_name: classifier.as_ref().and(identity),
+                classifier_declaration: classifier
+                    .as_ref()
+                    .and(identity)
+                    .map(crate::libraries::ClassifierDeclaration::Ordinary),
+                classifier,
+                callables: Callables::None,
+                importable_declaration: false,
+            })
+        }
+    }
+
+    fn selected_call_with_generic_sig(
+        generic_sig: GenericSig,
+        params: Vec<Ty>,
+        bindings: &[(&str, Ty)],
+    ) -> SelectedReceiverFunction {
+        let mut info = FunctionInfo::plain(
+            FnKind::Extension,
+            Some(generic_sig.receiver.unwrap_or(Ty::obj("kotlin/Any"))),
+            LibraryCallable::library("test/Kt", "call", vec![], Ty::Unit, Ty::Unit, "()V"),
+        );
+        info.generic_sig = Some(generic_sig);
+        let mut map = GSigBinds::default();
+        for &(formal, ty) in bindings {
+            map.insert(TyParamName::new(formal), ty);
+        }
+        SelectedReceiverFunction {
+            function: Box::new(info),
+            params,
+            ret: Ty::Unit,
+            applied_receiver: Ty::obj("kotlin/Any"),
+            bindings: map,
+        }
+    }
+
+    #[test]
+    fn nested_call_expectations_preserve_caller_owned_bounded_formals() {
+        let source = ExpectationSource {
+            classifiers: Vec::new(),
+        };
+        let resolver = SymbolResolver::new(&source);
+        let collection_string = Ty::obj_args("kotlin/collections/MutableCollection", &[Ty::String]);
+        let caller_a = Ty::ty_param("A", collection_string);
+        let caller_shadowed_t = Ty::ty_param("T", collection_string);
+        let any_obj = Ty::obj("kotlin/Any");
+        let sig = GenericSig {
+            formals: vec![TyParamName::new("T")],
+            formal_bounds: vec![Vec::new()],
+            receiver: Some(Ty::obj_args("test/Holder", &[Ty::ty_param("T", any_obj)])),
+            params: vec![Ty::ty_param("T", any_obj)],
+            ret: Ty::ty_param("T", any_obj),
+            return_policy: GenericReturnPolicy::Exact,
+        };
+
+        let distinct = resolver.nested_call_expectations(&selected_call_with_generic_sig(
+            sig.clone(),
+            vec![caller_a],
+            &[("T", caller_a)],
+        ));
+        assert_eq!(distinct, vec![caller_a]);
+
+        let shadowed = resolver.nested_call_expectations(&selected_call_with_generic_sig(
+            sig,
+            vec![caller_shadowed_t],
+            &[("T", caller_shadowed_t)],
+        ));
+        assert_eq!(shadowed, vec![caller_shadowed_t]);
+    }
+
+    #[test]
+    fn nested_call_expectations_unwrap_nullable_multihop_and_stop_on_cycles() {
+        let source = ExpectationSource {
+            classifiers: Vec::new(),
+        };
+        let resolver = SymbolResolver::new(&source);
+        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+        let collection_in_t = Ty::obj_args(
+            "kotlin/collections/MutableCollection",
+            &[Ty::in_projection(Ty::ty_param("T", any_nullable))],
+        );
+        let collection_in_string = Ty::obj_args(
+            "kotlin/collections/MutableCollection",
+            &[Ty::in_projection(Ty::String)],
+        );
+        let formal_d_placeholder = Ty::ty_param("D", any_nullable);
+        let formal_c = Ty::ty_param("C", formal_d_placeholder);
+        let chained_sig = GenericSig {
+            formals: vec![
+                TyParamName::new("T"),
+                TyParamName::new("D"),
+                TyParamName::new("C"),
+            ],
+            formal_bounds: vec![vec![], vec![collection_in_t], vec![formal_d_placeholder]],
+            receiver: Some(Ty::obj_args(
+                "kotlin/collections/List",
+                &[Ty::ty_param("T", any_nullable)],
+            )),
+            params: vec![Ty::nullable(formal_c)],
+            ret: Ty::nullable(formal_c),
+            return_policy: GenericReturnPolicy::Exact,
+        };
+        let nullable_multihop = resolver.nested_call_expectations(&selected_call_with_generic_sig(
+            chained_sig,
+            vec![Ty::nullable(formal_c)],
+            &[("T", Ty::String)],
+        ));
+        assert_eq!(nullable_multihop, vec![Ty::nullable(collection_in_string)]);
+
+        let cyclic_d = Ty::ty_param("D", Ty::ty_param("C", any_nullable));
+        let cyclic_c = Ty::ty_param("C", cyclic_d);
+        let cyclic_sig = GenericSig {
+            formals: vec![TyParamName::new("C"), TyParamName::new("D")],
+            formal_bounds: vec![vec![cyclic_d], vec![cyclic_c]],
+            receiver: None,
+            params: vec![cyclic_c],
+            ret: Ty::Unit,
+            return_policy: GenericReturnPolicy::Exact,
+        };
+        let cyclic = resolver.nested_call_expectations(&selected_call_with_generic_sig(
+            cyclic_sig,
+            vec![cyclic_c],
+            &[],
+        ));
+        assert_eq!(cyclic.len(), 1);
+        assert!(matches!(
+            cyclic[0].kind(),
+            TyKind::TyParam(name, _) if name == "C"
+        ));
+    }
+
+    #[test]
+    fn function1_bounded_formal_normalizes_for_lambda_and_nested_generic_return() {
+        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+        let function1_type = LibraryType {
+            supertypes: vec![type_name("kotlin/Function")].into(),
+            callable_signature: Some(Ty::fun(
+                vec![Ty::ty_param("P1", any_nullable)],
+                Ty::ty_param("R", any_nullable),
+            )),
+            type_parameters: TypeParameters::new(
+                vec!["P1".to_string(), "R".to_string()],
+                vec![vec![any_nullable], vec![any_nullable]],
+                vec![TypeVariance::In, TypeVariance::Out],
+            ),
+            ..LibraryType::declaration_header()
+        };
+        let source = ExpectationSource {
+            classifiers: vec![(
+                type_name("kotlin/Function1"),
+                std::sync::Arc::new(function1_type),
+            )],
+        };
+        let resolver = SymbolResolver::new(&source);
+        let bound = Ty::obj_args(
+            "kotlin/Function1",
+            &[Ty::ty_param("T", any_nullable), Ty::Int],
+        );
+        let formal_f = Ty::ty_param("F", bound);
+        let apply_sig = GenericSig {
+            formals: vec![TyParamName::new("T"), TyParamName::new("F")],
+            formal_bounds: vec![vec![], vec![bound]],
+            receiver: Some(Ty::obj_args(
+                "kotlin/collections/List",
+                &[Ty::ty_param("T", any_nullable)],
+            )),
+            params: vec![formal_f],
+            ret: Ty::Int,
+            return_policy: GenericReturnPolicy::Exact,
+        };
+        let expectations = resolver.nested_call_expectations(&selected_call_with_generic_sig(
+            apply_sig,
+            vec![formal_f],
+            &[("T", Ty::String)],
+        ));
+        let expected_nominal = Ty::obj_args("kotlin/Function1", &[Ty::String, Ty::Int]);
+        assert_eq!(expectations, vec![expected_nominal]);
+        assert_eq!(
+            resolver.functional_expectation(expectations[0]),
+            Some(Ty::fun(vec![Ty::String], Ty::Int))
+        );
+
+        let make_fn_sig = GenericSig {
+            formals: vec![TyParamName::new("A")],
+            formal_bounds: vec![Vec::new()],
+            receiver: None,
+            params: vec![Ty::Int],
+            ret: Ty::fun(vec![Ty::ty_param("A", any_nullable)], Ty::Int),
+            return_policy: GenericReturnPolicy::Exact,
+        };
+        let inferred = infer_generic_return_bindings_from_symbols(
+            &source,
+            &make_fn_sig,
+            expectations[0],
+            |actual, bound| resolution_subtype(&source, actual, bound),
+        )
+        .expect("return bindings for makeFn");
+        assert_eq!(inferred.get("A").copied(), Some(Ty::String));
     }
 }

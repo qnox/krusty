@@ -6,40 +6,39 @@
 //! ordinary selector, then exposes only the selected declaration's constraints for commitment.
 
 use super::*;
+use crate::fir::{SigCallArgumentProbe, SignatureScope};
+use crate::libraries::{Callables, FunctionInfo, FunctionSet};
+use crate::symbol_resolver::{
+    CallArgKind, FamilyArguments, GSigBinds, ReceiverFunctionSelection, SymbolResolver,
+};
 use crate::types::{collect_type_parameters, TyKind};
 
 pub(super) struct PostponedCallableFamily {
-    callables: crate::libraries::Callables,
-    arguments: Vec<crate::symbol_resolver::CallArgKind>,
-    bindings: Vec<(
-        crate::libraries::FunctionInfo,
-        crate::symbol_resolver::GSigBinds,
-    )>,
+    callables: Callables,
+    arguments: Vec<CallArgKind>,
+    bindings: Vec<(FunctionInfo, GSigBinds)>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct PostponedReceiverCall<'a, 'source> {
-    pub(super) scope: crate::fir::SignatureScope,
+    pub(super) scope: SignatureScope,
     pub(super) receiver: Ty,
     pub(super) spelling: &'a str,
-    pub(super) arguments: &'a [crate::fir::SigCallArgumentProbe<'source>],
+    pub(super) arguments: &'a [SigCallArgumentProbe<'source>],
     pub(super) type_arguments: &'a [Ty],
     pub(super) trailing_lambda: bool,
 }
 
 impl PostponedCallableFamily {
-    pub(super) fn callables(&self) -> &crate::libraries::Callables {
+    pub(super) fn callables(&self) -> &Callables {
         &self.callables
     }
 
-    pub(super) fn arguments(&self) -> &[crate::symbol_resolver::CallArgKind] {
+    pub(super) fn arguments(&self) -> &[CallArgKind] {
         &self.arguments
     }
 
-    pub(super) fn selected_bindings(
-        &self,
-        selected: &crate::libraries::FunctionInfo,
-    ) -> crate::symbol_resolver::GSigBinds {
+    pub(super) fn selected_bindings(&self, selected: &FunctionInfo) -> GSigBinds {
         self.bindings
             .iter()
             .find(|(candidate, _)| same_callable(candidate, selected))
@@ -48,10 +47,7 @@ impl PostponedCallableFamily {
     }
 }
 
-fn same_callable(
-    left: &crate::libraries::FunctionInfo,
-    right: &crate::libraries::FunctionInfo,
-) -> bool {
+fn same_callable(left: &FunctionInfo, right: &FunctionInfo) -> bool {
     left.stable_declaration == right.stable_declaration
         && left.source_member == right.source_member
         && left.source_key == right.source_key
@@ -62,7 +58,7 @@ fn same_callable(
 
 fn merge_active_constraints(
     source: &dyn crate::symbol_source::SymbolSource,
-    bindings: &mut crate::symbol_resolver::GSigBinds,
+    bindings: &mut GSigBinds,
     constraints: crate::symbol_resolver::AssignabilityConstraints,
     active: &crate::fx_hash::HashSet<&str>,
 ) {
@@ -94,26 +90,26 @@ fn merge_active_constraints(
 /// Ordinary typed arguments are complete and final selection owns their applicability; a typed
 /// contextual call is provisional and must receive the selected parameter before re-evaluation.
 pub(super) fn call_expectation_lookup_required(
-    arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+    arguments: &[SigCallArgumentProbe<'_>],
     refresh_typed_postponed: bool,
     allow_direct_contextual_call: bool,
 ) -> bool {
     refresh_typed_postponed
         || arguments.iter().any(|argument| match argument {
-            crate::fir::SigCallArgumentProbe::Typed(argument) => {
+            SigCallArgumentProbe::Typed(argument) => {
                 argument.wrapped_contextual_call
                     || (allow_direct_contextual_call && argument.contextual_call)
             }
-            crate::fir::SigCallArgumentProbe::PostponedLambda { .. }
-            | crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. } => true,
+            SigCallArgumentProbe::PostponedLambda { .. }
+            | SigCallArgumentProbe::PostponedCallableReference { .. } => true,
         })
 }
 
 impl ProductionSignatureSemantics<'_> {
     pub(super) fn common_postponed_parameters(
         &self,
-        resolver: &crate::symbol_resolver::SymbolResolver<'_>,
-        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+        resolver: &SymbolResolver<'_>,
+        arguments: &[SigCallArgumentProbe<'_>],
         shapes: Vec<Vec<Ty>>,
     ) -> Option<Vec<Ty>> {
         if shapes.is_empty() || shapes.iter().any(|shape| shape.len() != arguments.len()) {
@@ -184,8 +180,8 @@ impl ProductionSignatureSemantics<'_> {
     /// valid here: source order is an output of declaration-owned mapping, not a substitute for it.
     pub(super) fn receiver_family_postponed_parameters(
         &self,
-        resolver: &crate::symbol_resolver::SymbolResolver<'_>,
-        callables: crate::libraries::Callables,
+        resolver: &SymbolResolver<'_>,
+        callables: Callables,
         call: PostponedReceiverCall<'_, '_>,
     ) -> Option<(Vec<Ty>, Vec<Option<usize>>)> {
         let PostponedReceiverCall {
@@ -208,7 +204,7 @@ impl ProductionSignatureSemantics<'_> {
                 arguments.len(),
                 trailing_lambda,
             );
-            crate::libraries::Callables::from_parts(functions, properties)
+            Callables::from_parts(functions, properties)
         };
         let (parameters, slots) = if let Some((kinds, slots)) =
             Self::probe_call_arguments(callables.functions(), arguments, trailing_lambda)
@@ -217,16 +213,13 @@ impl ProductionSignatureSemantics<'_> {
                 scope,
                 receiver,
                 callables,
-                crate::symbol_resolver::FamilyArguments::Shared(&kinds),
+                FamilyArguments::Shared(&kinds),
             );
-            use crate::symbol_resolver::ReceiverFunctionSelection;
-            let all_typed = arguments
-                .iter()
-                .all(crate::fir::SigCallArgumentProbe::is_typed);
+            let all_typed = arguments.iter().all(SigCallArgumentProbe::is_typed);
             let parameters = match resolver.select_receiver_function_with_applied_receiver_tracking(
                 receiver,
                 spelling,
-                crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
+                FamilyArguments::Shared(projected.arguments()),
                 type_arguments,
                 projected.callables(),
                 None,
@@ -269,8 +262,8 @@ impl ProductionSignatureSemantics<'_> {
 
     fn common_candidate_mapped_parameters(
         &self,
-        resolver: &crate::symbol_resolver::SymbolResolver<'_>,
-        candidates: &[crate::libraries::FunctionInfo],
+        resolver: &SymbolResolver<'_>,
+        candidates: &[FunctionInfo],
         call: PostponedReceiverCall<'_, '_>,
     ) -> Option<Vec<Ty>> {
         let PostponedReceiverCall {
@@ -284,11 +277,8 @@ impl ProductionSignatureSemantics<'_> {
         if arguments.iter().any(|argument| {
             matches!(
                 argument,
-                crate::fir::SigCallArgumentProbe::PostponedLambda { spread: true, .. }
-                    | crate::fir::SigCallArgumentProbe::PostponedCallableReference {
-                        spread: true,
-                        ..
-                    }
+                SigCallArgumentProbe::PostponedLambda { spread: true, .. }
+                    | SigCallArgumentProbe::PostponedCallableReference { spread: true, .. }
             )
         }) {
             return None;
@@ -328,20 +318,18 @@ impl ProductionSignatureSemantics<'_> {
                         source
                             .and_then(|source| arguments.get(source))
                             .map(Self::probe_argument_kind)
-                            .unwrap_or(crate::symbol_resolver::CallArgKind::OmittedDefault)
+                            .unwrap_or(CallArgKind::OmittedDefault)
                     })
                     .collect::<Vec<_>>();
-                let callables =
-                    crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
-                        overloads: vec![candidate.clone()],
-                    });
-                let projected =
-                    self.project_postponed_callables(
-                        scope,
-                        receiver,
-                        callables,
-                        crate::symbol_resolver::FamilyArguments::Shared(&kinds),
-                    );
+                let callables = Callables::Functions(FunctionSet {
+                    overloads: vec![candidate.clone()],
+                });
+                let projected = self.project_postponed_callables(
+                    scope,
+                    receiver,
+                    callables,
+                    FamilyArguments::Shared(&kinds),
+                );
                 let parameters = match resolver.select_receiver_function_with_params(
                     receiver,
                     spelling,
