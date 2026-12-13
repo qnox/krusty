@@ -20,6 +20,11 @@ fn address_box_symbol(identity: &KlibClassIdentity) -> String {
     symbol
 }
 
+/// The symbol a carried pointed class's vtable is published under, derived from its descriptor's.
+pub(super) fn pointed_vtable_symbol(descriptor_symbol: &str) -> String {
+    format!("{descriptor_symbol}$vtable")
+}
+
 /// The bytes the runtime's address box occupies (`KAddressBox`): the object header and the address.
 const ADDRESS_BOX_SIZE: u32 = 16;
 
@@ -118,6 +123,29 @@ impl FileLowering<'_> {
         Ok(Some(descriptor))
     }
 
+    /// The symbol `class`'s vtable is published under when it is a carried pointed class, whose
+    /// box a subclass's descriptor inherits the vtable of.
+    pub(super) fn carried_pointed_vtable_symbol(&self, class: ClassId) -> Option<String> {
+        let name = self.ir.classes[class as usize].fq_name;
+        let (_, symbol) = self.classes[class as usize].published_descriptor.as_ref()?;
+        krusty::backend::address_carriers::native_pointed_carrier(self.classifiers, name)?;
+        Some(pointed_vtable_symbol(symbol))
+    }
+
+    /// The data a vtable is defined in: published under `symbol`, or local to this object.
+    pub(super) fn declare_vtable_data(
+        &mut self,
+        symbol: Option<&str>,
+        base: &str,
+    ) -> Result<DataId, Unsupported> {
+        let Some(symbol) = symbol else {
+            return self.declare_local_data(&format!("kt_vtable_{base}"), false);
+        };
+        self.module
+            .declare_data(symbol, Linkage::Hidden, false, false)
+            .map_err(|error| declined!("declaring `{symbol}` ({error})"))
+    }
+
     /// The type a box of the carried `kotlinx.cinterop.NativePointed` class `name` wears.
     ///
     /// Kotlin/Native allocates such an instance as an object of its own class holding the address.
@@ -138,7 +166,7 @@ impl FileLowering<'_> {
                 .published_descriptor
                 .clone()
                 .ok_or_else(|| declined!("a carried pointed class with no linkable descriptor"))?;
-            let vtable = self.import_data(&objects::pointed_vtable_symbol(&symbol))?;
+            let vtable = self.import_data(&pointed_vtable_symbol(&symbol))?;
             return Ok(AddressBoxType {
                 descriptor: self.classes[class as usize].descriptor,
                 vtable,
@@ -162,7 +190,7 @@ impl FileLowering<'_> {
             let vtable_length = laid_out.vtable.len() as u32;
             return Ok(AddressBoxType {
                 descriptor: self.import_data(&symbol)?,
-                vtable: self.import_data(&objects::pointed_vtable_symbol(&symbol))?,
+                vtable: self.import_data(&pointed_vtable_symbol(&symbol))?,
                 vtable_length,
             });
         }
