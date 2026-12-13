@@ -715,16 +715,6 @@ pub(crate) fn external_callable_identity(
         ExternalCallableKind::TopLevel => (false, false),
         ExternalCallableKind::Extension => (false, true),
         ExternalCallableKind::Member => (true, false),
-        ExternalCallableKind::StaticFieldRead | ExternalCallableKind::StaticFieldWrite
-            if callable.external_property_identity.is_some() =>
-        {
-            (false, false)
-        }
-        ExternalCallableKind::InstanceFieldRead | ExternalCallableKind::InstanceFieldWrite
-            if callable.external_property_identity.is_some() =>
-        {
-            (true, false)
-        }
         other => return Err(format!("a call realized as {other:?}")),
     };
     if callable.context_count != 0 {
@@ -795,7 +785,10 @@ pub(crate) fn external_callable_identity(
                 declared,
             )
         } else {
-            let declared = callable.declared_params.as_deref().unwrap_or(&[]);
+            let declared = callable
+                .declared_params
+                .as_deref()
+                .ok_or_else(|| "a property accessor without declared parameters".to_string())?;
             if !declared.is_empty() {
                 return Err("a getter with unexpected parameters".into());
             }
