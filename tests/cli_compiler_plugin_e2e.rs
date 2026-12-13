@@ -815,6 +815,22 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
          type yet",
         43,
     );
+    assert_compose_rejects(
+        "compose-plain-callback-after-argument",
+        "@Composable fun Field(value: String, onChange: (String) -> Unit) {}\n@Composable fun Screen(title: String) {\nField(title) { }\n}\n",
+        &[],
+        "5:14: error: krusty's Compose compiler plugin does not support a lambda the composition \
+         keeps, passed after another argument of its call yet",
+        3,
+    );
+    assert_compose_rejects(
+        "compose-plain-callback-captures-local",
+        "@Composable fun Field(onChange: () -> Unit) {}\n@Composable fun Screen(title: String) {\nval local = title\nField { local.length }\n}\n",
+        &[],
+        "6:7: error: krusty's Compose compiler plugin does not support a lambda that captures \
+         a local variable, passed from a composable body yet",
+        16,
+    );
     assert_compose_library_call_rejects(
         "compose-library-call-forwarded-lambda",
         "@Composable fun Frame(content: @Composable () -> Unit) { content() }\n",

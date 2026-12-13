@@ -152,6 +152,49 @@ impl super::IrFile {
             );
             entries.remove(&step.position);
         }
+        self.close_class_ordinal_gap(implementation);
         self.place_generated_lambda(sequence, source_order, container, implementation);
+    }
+
+    /// The classes of the lambdas written after `implementation` in its context are numbered as
+    /// though it had never been written there: each one's ordinal, or the ordinal of the lambda it
+    /// is nested in, moves down past the one `implementation` held.
+    fn close_class_ordinal_gap(&mut self, implementation: super::FunId) {
+        let Some(group) = self
+            .lambda_origins
+            .get(&implementation)
+            .and_then(|origin| origin.class_provenance.clone())
+        else {
+            return;
+        };
+        let Some(gap) = group.ordinal else {
+            return;
+        };
+        let key = group.segments.len();
+        for (&function, origin) in self.lambda_origins.iter_mut() {
+            let Some(provenance) = origin.class_provenance.as_mut() else {
+                continue;
+            };
+            if function == implementation
+                || provenance.source != group.source
+                || provenance.lexical_owner != group.lexical_owner
+                || !provenance.segments.starts_with(&group.segments)
+            {
+                continue;
+            }
+            if provenance.segments.len() == key {
+                if let Some(ordinal) = provenance.ordinal.filter(|&ordinal| ordinal > gap) {
+                    provenance.ordinal = Some(ordinal - 1);
+                }
+            } else if let Some(level) = provenance.segments[key]
+                .parse::<u32>()
+                .ok()
+                .filter(|&level| level > gap)
+            {
+                let mut segments = provenance.segments.to_vec();
+                segments[key] = (level - 1).to_string();
+                provenance.segments = segments.into_boxed_slice();
+            }
+        }
     }
 }

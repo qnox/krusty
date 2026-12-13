@@ -304,7 +304,7 @@ impl BodyScope<'_> {
             .filter(|statement| self.calls.contains_key(statement))
             .collect::<Vec<_>>();
         if let Some(what) =
-            unsupported_body_expression(ir, *template, &[], &[], &Default::default())
+            unsupported_body_expression(ir, *template, &[], &[], &Default::default(), &[])
         {
             reject(what);
             return None;
@@ -445,7 +445,18 @@ impl BodyScope<'_> {
             Some("a call to a library composable function with a receiver")
         } else if !(shape.inline && has_result(ir, call))
             && (0..params.len()).any(|index| {
+                // A plain callback is passed as a lambda the composition keeps, or as a value
+                // the caller already has.
+                let passed = supplied_arguments(callee, args)
+                    .find(|&(parameter, _)| parameter == index as u32)
+                    .is_some_and(|(_, argument)| {
+                        matches!(
+                            ir.exprs[argument as usize],
+                            IrExpr::Lambda { sam: None, .. } | IrExpr::GetValue(_)
+                        )
+                    });
                 matches!(params[index].kind(), TyKind::Fun(_))
+                    && !passed
                     && !composable_lambda_parameter(
                         ir,
                         self.source,
