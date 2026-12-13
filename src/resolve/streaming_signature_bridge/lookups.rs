@@ -958,6 +958,30 @@ impl ProductionSignatureSemantics<'_> {
         self.qualified_type_scoped_classifier_binding(scope, spelling, true)
     }
 
+    /// The classifier an expression qualifier `qualifier.member` roots at. A bare root that several
+    /// star imports supply is still a qualifier when exactly one of them has a companion object.
+    pub(super) fn expression_qualifier_classifier(
+        &self,
+        scope: crate::fir::SignatureScope,
+        qualifier: &str,
+    ) -> Option<crate::types::TypeName> {
+        self.qualified_classifier_or_source_alias(scope, qualifier)
+            .or_else(|| {
+                if qualifier.contains('.') {
+                    return None;
+                }
+                self.with_resolver(scope, |resolver| {
+                    match resolver.scoped_expression_qualifier_in_scope(qualifier) {
+                        crate::symbol_resolver::CandidateSelection::Selected(selected) => {
+                            Some(selected.classifier)
+                        }
+                        _ => None,
+                    }
+                })
+                .ok()
+            })
+    }
+
     pub(super) fn qualified_classifier_or_source_alias(
         &self,
         scope: crate::fir::SignatureScope,

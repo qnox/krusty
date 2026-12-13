@@ -230,6 +230,14 @@ impl super::SymbolResolver<'_> {
     ) -> CandidateSelection<ScopedClassifier> {
         select(&self.src, self.fn_scope, name)
     }
+
+    /// [`Self::scoped_classifier_in_scope`] for the root of an expression qualifier.
+    pub(crate) fn scoped_expression_qualifier_in_scope(
+        &self,
+        name: &str,
+    ) -> CandidateSelection<ScopedClassifier> {
+        select_expression_qualifier(&self.src, self.fn_scope, name)
+    }
 }
 
 /// One rung of classifier import precedence.
@@ -336,6 +344,42 @@ pub(super) fn select(
     source: &dyn SymbolSource,
     scope: Option<FunctionScopeRef<'_>>,
     name: &str,
+) -> CandidateSelection<ScopedClassifier> {
+    select_with(source, scope, name, choose)
+}
+
+/// [`select`] for the root of an expression qualifier (`Some.foo`). Where one rung holds several
+/// classifiers, kotlinc keeps those that also denote a value, a class with a companion object, and
+/// only the remaining tie is an ambiguity: a lone companion owner is the qualifier.
+pub(super) fn select_expression_qualifier(
+    source: &dyn SymbolSource,
+    scope: Option<FunctionScopeRef<'_>>,
+    name: &str,
+) -> CandidateSelection<ScopedClassifier> {
+    select_with(source, scope, name, |mut candidates| {
+        if candidates.len() > 1 {
+            let mut with_companion = candidates
+                .iter()
+                .filter(|candidate| {
+                    source
+                        .classifier(candidate.classifier)
+                        .is_some_and(|declaration| declaration.companion_object.is_some())
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if with_companion.len() == 1 {
+                candidates = std::mem::take(&mut with_companion);
+            }
+        }
+        choose(candidates)
+    })
+}
+
+fn select_with(
+    source: &dyn SymbolSource,
+    scope: Option<FunctionScopeRef<'_>>,
+    name: &str,
+    choose: impl Fn(Vec<ScopedClassifier>) -> CandidateSelection<ScopedClassifier>,
 ) -> CandidateSelection<ScopedClassifier> {
     match scope {
         None => CandidateSelection::None,
