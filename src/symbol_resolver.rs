@@ -1348,8 +1348,12 @@ impl<'a> SymbolResolver<'a> {
     /// postponed lambda. Candidate selection still retains the nominal SAM target separately; this
     /// operation exposes only its semantic input/result contract.
     pub(crate) fn functional_expectation(&self, target: Ty) -> Option<Ty> {
-        if target.non_null().is_fun() {
-            return Some(target.non_null());
+        let target = target.non_null();
+        if target.is_fun() {
+            return Some(target);
+        }
+        if let Some(function) = declared_function_type(&self.src, target) {
+            return Some(function);
         }
         let sam = semantic_sam_signature(&self.src, target)?;
         Some(Ty::fun_with_shape(

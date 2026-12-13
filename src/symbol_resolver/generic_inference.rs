@@ -576,10 +576,11 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             }
         }
         TyKind::Fun(fsig) => {
-            // A function parameter (`Function1<T, R>`) unifies against a lambda argument (`Ty::Fun`):
-            // the parameter nodes bind the lambda's parameters and the return node binds its return, so
-            // `map`'s `R` binds from the lambda body's type (`{ it * 2 }` → `Int`).
-            if let TyKind::Fun(afsig) = actual.non_null().kind() {
+            // A function parameter (`Function1<T, R>`) unifies against a lambda argument (`Ty::Fun`)
+            // or nominal function classifier (`kotlin/Function1<T, R>`): the parameter nodes bind
+            // the lambda's parameters and the return node binds its return, so `map`'s `R` binds
+            // from the lambda body's type (`{ it * 2 }` → `Int`).
+            if let TyKind::Fun(afsig) = normalized_function_actual(source, actual).kind() {
                 // A SUSPEND SAM parameter (`suspend CoroutineScope.() -> T`) erases to
                 // `Function2<CoroutineScope, Continuation<T>, Object>` — the RESULT type parameter `T`
                 // lives inside the trailing `Continuation<T>`, and the JVM return node is `Object`. The
@@ -1510,7 +1511,7 @@ pub(super) fn unify_inferred_ty_impl(
             }
         }
         TyKind::Fun(signature) => {
-            if let TyKind::Fun(actual) = actual.non_null().kind() {
+            if let TyKind::Fun(actual) = normalized_function_actual(source, actual).kind() {
                 for (parameter, actual) in signature.params.iter().zip(actual.params.iter()) {
                     unify_inferred_ty_impl(source, *parameter, *actual, binds);
                 }
@@ -1575,6 +1576,16 @@ pub(super) fn unify_inferred_ty_impl(
         }
         _ => {}
     }
+}
+
+fn normalized_function_actual(source: Option<&dyn SymbolSource>, actual: Ty) -> Ty {
+    let actual = actual.non_null();
+    if actual.is_fun() {
+        return actual;
+    }
+    source
+        .and_then(|source| super::declared_function_type(source, actual))
+        .unwrap_or(actual)
 }
 
 pub(crate) fn merge_inferred_ty_from_symbols(

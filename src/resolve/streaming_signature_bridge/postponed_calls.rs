@@ -30,18 +30,15 @@ pub(super) struct PostponedReceiverCall<'a, 'source> {
 }
 
 impl PostponedCallableFamily {
-    pub(super) fn callables(&self) -> &crate::libraries::Callables {
+    pub(super) fn callables(&self) -> &Callables {
         &self.callables
     }
 
-    pub(super) fn arguments(&self) -> &[crate::symbol_resolver::CallArgKind] {
+    pub(super) fn arguments(&self) -> &[CallArgKind] {
         &self.arguments
     }
 
-    pub(super) fn selected_bindings(
-        &self,
-        selected: &crate::libraries::FunctionInfo,
-    ) -> crate::symbol_resolver::GSigBinds {
+    pub(super) fn selected_bindings(&self, selected: &FunctionInfo) -> GSigBinds {
         self.bindings
             .iter()
             .find(|(candidate, _)| same_callable(candidate, selected))
@@ -50,10 +47,7 @@ impl PostponedCallableFamily {
     }
 }
 
-fn same_callable(
-    left: &crate::libraries::FunctionInfo,
-    right: &crate::libraries::FunctionInfo,
-) -> bool {
+fn same_callable(left: &FunctionInfo, right: &FunctionInfo) -> bool {
     left.stable_declaration == right.stable_declaration
         && left.source_member == right.source_member
         && left.source_key == right.source_key
@@ -64,7 +58,7 @@ fn same_callable(
 
 fn merge_active_constraints(
     source: &dyn crate::symbol_source::SymbolSource,
-    bindings: &mut crate::symbol_resolver::GSigBinds,
+    bindings: &mut GSigBinds,
     constraints: crate::symbol_resolver::AssignabilityConstraints,
     active: &crate::fx_hash::HashSet<&str>,
 ) {
@@ -96,26 +90,26 @@ fn merge_active_constraints(
 /// Ordinary typed arguments are complete and final selection owns their applicability; a typed
 /// contextual call is provisional and must receive the selected parameter before re-evaluation.
 pub(super) fn call_expectation_lookup_required(
-    arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+    arguments: &[SigCallArgumentProbe<'_>],
     refresh_typed_postponed: bool,
     allow_direct_contextual_call: bool,
 ) -> bool {
     refresh_typed_postponed
         || arguments.iter().any(|argument| match argument {
-            crate::fir::SigCallArgumentProbe::Typed(argument) => {
+            SigCallArgumentProbe::Typed(argument) => {
                 argument.wrapped_contextual_call
                     || (allow_direct_contextual_call && argument.contextual_call)
             }
-            crate::fir::SigCallArgumentProbe::PostponedLambda { .. }
-            | crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. } => true,
+            SigCallArgumentProbe::PostponedLambda { .. }
+            | SigCallArgumentProbe::PostponedCallableReference { .. } => true,
         })
 }
 
 impl ProductionSignatureSemantics<'_> {
     pub(super) fn common_postponed_parameters(
         &self,
-        resolver: &crate::symbol_resolver::SymbolResolver<'_>,
-        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+        resolver: &SymbolResolver<'_>,
+        arguments: &[SigCallArgumentProbe<'_>],
         shapes: Vec<Vec<Ty>>,
     ) -> Option<Vec<Ty>> {
         if shapes.is_empty() || shapes.iter().any(|shape| shape.len() != arguments.len()) {
@@ -186,8 +180,8 @@ impl ProductionSignatureSemantics<'_> {
     /// valid here: source order is an output of declaration-owned mapping, not a substitute for it.
     pub(super) fn receiver_family_postponed_parameters(
         &self,
-        resolver: &crate::symbol_resolver::SymbolResolver<'_>,
-        callables: crate::libraries::Callables,
+        resolver: &SymbolResolver<'_>,
+        callables: Callables,
         call: PostponedReceiverCall<'_, '_>,
     ) -> Option<(Vec<Ty>, Vec<Option<usize>>)> {
         let PostponedReceiverCall {
@@ -208,7 +202,7 @@ impl ProductionSignatureSemantics<'_> {
                 arguments.len(),
                 trailing_lambda,
             );
-            crate::libraries::Callables::from_parts(functions, properties)
+            Callables::from_parts(functions, properties)
         };
         let (parameters, slots) = if let Some((kinds, slots)) =
             Self::probe_call_arguments(callables.functions(), arguments, trailing_lambda)
@@ -259,11 +253,8 @@ impl ProductionSignatureSemantics<'_> {
         if arguments.iter().any(|argument| {
             matches!(
                 argument,
-                crate::fir::SigCallArgumentProbe::PostponedLambda { spread: true, .. }
-                    | crate::fir::SigCallArgumentProbe::PostponedCallableReference {
-                        spread: true,
-                        ..
-                    }
+                SigCallArgumentProbe::PostponedLambda { spread: true, .. }
+                    | SigCallArgumentProbe::PostponedCallableReference { spread: true, .. }
             )
         }) {
             return None;
@@ -303,7 +294,7 @@ impl ProductionSignatureSemantics<'_> {
                         source
                             .and_then(|source| arguments.get(source))
                             .map(Self::probe_argument_kind)
-                            .unwrap_or(crate::symbol_resolver::CallArgKind::OmittedDefault)
+                            .unwrap_or(CallArgKind::OmittedDefault)
                     })
                     .collect::<Vec<_>>();
                 let callables = Callables::Functions(FunctionSet {
