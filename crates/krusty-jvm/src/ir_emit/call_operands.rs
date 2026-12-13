@@ -269,10 +269,27 @@ impl Emitter<'_> {
                             .get(argument_index)
                             .copied()
                     });
-                if source.is_jvm_scalar() && ir_ty_to_jvm(&target).is_reference() {
-                    this.box_scalar_as_reference(source, source, target, code);
+                let target_jvm = ir_ty_to_jvm(&target);
+                let source_jvm = if source == Ty::Nothing {
+                    Ty::obj("java/lang/Void")
                 } else {
-                    this.coerce_declared_reference(source, declared, target, code);
+                    source
+                };
+                if source_jvm.is_jvm_scalar() && target_jvm.is_reference() {
+                    this.box_scalar_as_reference(source_jvm, source_jvm, target, code);
+                } else if source_jvm.is_reference()
+                    && target_jvm.is_jvm_scalar()
+                    && this.value_class_box(source_jvm).is_none()
+                    && !code.is_dead()
+                {
+                    unbox_prim_from(
+                        this.cw,
+                        code,
+                        source_jvm,
+                        semantic_scalar_adapter(declared.unwrap_or(target), target_jvm),
+                    );
+                } else {
+                    this.coerce_declared_reference(source_jvm, declared, target, code);
                 }
             }
         });

@@ -725,7 +725,7 @@ impl Emitter<'_> {
     }
 
     /// The value class whose box `source` is on the stack.
-    fn value_class_box(&self, source: Ty) -> Option<krusty::types::TypeName> {
+    pub(super) fn value_class_box(&self, source: Ty) -> Option<krusty::types::TypeName> {
         let source = source.non_null();
         source
             .obj_internal()

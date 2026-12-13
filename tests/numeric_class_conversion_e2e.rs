@@ -18,8 +18,7 @@ const ANNOTATIONS: &str = "package kotlin\n\
 const PLATFORM: &str = "actual typealias NSInteger = Long\n\
     actual fun getNSInteger(): NSInteger = 10L\n\
     actual typealias SizeT = Int\n\
-    actual fun getSize(): SizeT = 20\n\
-    fun box(): String = \"OK\"\n";
+    actual fun getSize(): SizeT = 20\n";
 
 /// The common declarations every program shares: a `Long`-backed and an `Int`-backed class.
 const DECLARATIONS: &str = "@kotlin.NumericClass(Long::class)\n\
@@ -150,6 +149,13 @@ fn a_numeric_class_converts_to_the_integers_its_actualization_fits_into() {
              val size: Int = getSize()\n\
              if (size != 20 || widened != 20L || holder.longProp != 20L || topLevelLong != 20L || sameBranch(true) != 20L || getNSInteger().over() != 1 || getSize().widen() != 21L) return 0L\n\
              return getNSInteger()\n\
+         }\n\
+         object Box { var longProp: Long = 0L }\n\
+         fun box(): String {\n\
+             Box.longProp = getSize()\n\
+             if (Box.longProp != 20L) return \"unexpected object: ${Box.longProp}\"\n\
+             val answer = use()\n\
+             return if (answer == 10L) \"OK\" else \"unexpected use: $answer\"\n\
          }\n";
     let (code, _) = assert_as_kotlinc(body);
     let release = krusty::kotlin_version::environment_release();
@@ -161,9 +167,19 @@ fn a_numeric_class_converts_to_the_integers_its_actualization_fits_into() {
     assert_eq!(code, expected);
 
     // Check the stable conversion through the compiler even when the CI matrix has only 2.4.21.
-    let classes = compile_2_5_0(body)
-        .expect("Kotlin 2.5.0 accepts the checked conversions and overload selection");
-    assert!(!classes.is_empty());
+    let classes: Vec<(String, Vec<u8>)> = compile_2_5_0(body)
+        .expect("Kotlin 2.5.0 accepts the checked conversions and overload selection")
+        .into_iter()
+        .filter_map(|(name, bytes)| {
+            name.strip_suffix(".class")
+                .map(|internal| (internal.to_owned(), bytes))
+        })
+        .collect();
+    let libs = common::kotlinc_server::kotlinc_lib_for_release("2.5.0")
+        .expect("pinned Kotlin 2.5.0 compiler");
+    let answer = common::run_box(&classes, "CommonKt", &[libs.join("kotlin-stdlib.jar")])
+        .expect("run compiled 2.5.0 NumericClass box");
+    assert_eq!(answer, "OK");
 }
 
 fn compile_2_5_0(common_body: &str) -> Result<Vec<(String, Vec<u8>)>, Vec<String>> {
