@@ -485,6 +485,42 @@ fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_is_expanded()
     );
 }
 
+/// kotlinc's `inline fun g(f: () -> Int = { 7 }): Int = f()` and `fun caller(): Int = g()`: an
+/// omitted spliced parameter whose default is a lambda literal is expanded like a literal argument.
+#[test]
+fn an_omitted_lambda_parameter_with_a_lambda_default_is_expanded_at_its_invocation() {
+    let demo = demo_inlining(
+        &[("g", &[T::Function0Int], T::Int), ("caller", &[], T::Int)],
+        &["g"],
+        |name, body| match name {
+            "g" => {
+                let seven = lambda(body, |body, target| {
+                    let value = body.int(7);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, value,
+                    ))]
+                });
+                body.default(0, seven);
+                let invocation = invoke(body, 0);
+                Some(vec![body.ret(invocation)])
+            }
+            _ => {
+                let call = body.call_omitting("g", vec![None], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let caller = demo
+        .lower(&mut unit, "caller", &["caller", "g"])
+        .expect("the defaulted call expands");
+    let ir = unit.ir();
+    validated(ir);
+    assert_no_function_value(ir, caller);
+    let g = function_named(ir, "g");
+    assert!(ir.inline_only_fns.contains(&g));
+}
+
 #[test]
 fn a_declined_inline_expansion_leaves_its_function_id_free_for_an_ordinary_callable() {
     let demo = demo_inlining(
