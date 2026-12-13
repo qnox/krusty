@@ -10,6 +10,23 @@
 use super::*;
 
 impl JvmLibraries {
+    /// Whether a static of Kotlin facade `owner` is not a Kotlin declaration of this compilation:
+    /// hidden by deprecation or version, or a bytecode-only bridge that no metadata declaration
+    /// describes (a Java-facing `@JvmOverloads` stub). Metadata is authoritative for a Kotlin
+    /// facade, so such a bridge must not shadow the real declaration's `$default` call.
+    pub(super) fn excludes_callable(
+        &self,
+        owner: TypeName,
+        meta: &crate::jvm::classpath::MetadataCallFacts,
+    ) -> bool {
+        let bridge = meta.source_name.is_none()
+            && self
+                .cp
+                .find_name(owner)
+                .is_some_and(|ci| ci.meta.is_present());
+        bridge || self.hides_callable(meta.deprecated_hidden, meta.hidden_since, meta.since_kotlin)
+    }
+
     /// The extension functions and properties `facade` declares under `name`. A facade is decoded
     /// only for a kind whose name scan lists `name`; functions and properties are asked separately
     /// because a multifile facade merges each kind from its parts on its own.
