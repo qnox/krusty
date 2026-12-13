@@ -1617,3 +1617,19 @@ fn callable_reference_keeps_target_supertype_parameters() {
         }
     }
 }
+
+const STEPPED_PROGRESSION_BYTE_PARITY_SOURCE: &str =
+    include_str!("box_regressions/steppedProgressionByteParity.kt");
+
+#[test]
+fn stepped_progression_byte_parity() {
+    match common::byte_diff_against_kotlinc(
+        "SteppedProgressionByteParity",
+        STEPPED_PROGRESSION_BYTE_PARITY_SOURCE,
+        "SteppedProgressionByteParityKt",
+    ) {
+        None => panic!("stepped progression parity: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("{error}"),
+    }
+}

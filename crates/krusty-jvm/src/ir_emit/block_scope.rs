@@ -1273,6 +1273,7 @@ impl Emitter<'_> {
                 IrDebugLocalProvenance::FunctionFrameMarker
                     | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                     | IrDebugLocalProvenance::DeadDefaultBranch
+                    | IrDebugLocalProvenance::DefaultLambdaBranch
                     | IrDebugLocalProvenance::InlineValue {
                         role: IrInlineLocalRole::DefaultedValue,
                         ..
@@ -1290,9 +1291,16 @@ impl Emitter<'_> {
             self.ir.debug_local_provenance(statement),
             Some(IrDebugLocalProvenance::DeadDefaultBranch)
         );
+        let lambda_branch = matches!(
+            self.ir.debug_local_provenance(statement),
+            Some(IrDebugLocalProvenance::DefaultLambdaBranch)
+        );
         if *frame_open {
             if dead_branch {
                 self.restate_dead_default_line(statement, code);
+            }
+            if lambda_branch {
+                self.mark_default_lambda_branch_line(statement, code);
             }
             return;
         }
@@ -1306,13 +1314,16 @@ impl Emitter<'_> {
             code.nop();
         }
         let default_call_line = code.current_line();
-        let default =
-            (dead_branch || is_defaulted_parameter(self.ir, statement)).then_some(statement);
+        let default = (dead_branch || lambda_branch || is_defaulted_parameter(self.ir, statement))
+            .then_some(statement);
         if default.is_some() {
             self.reserve_defaulted_parameter_slots(following);
         }
         if dead_branch {
             self.restate_dead_default_line(statement, code);
+        }
+        if lambda_branch {
+            self.mark_default_lambda_branch_line(statement, code);
         }
         let scopes_numbered = self.inline_scopes.map(|scopes| scopes.inlined);
         let default_body_scope = default.and_then(|_| self.reserve_default_body_scope(code));
@@ -1325,6 +1336,17 @@ impl Emitter<'_> {
             default_body_scope,
             default_call_line,
         });
+    }
+
+    /// The callee's line where the stub stored a default lambda that the expansion splices: the
+    /// frame the callee opens starts on it, once.
+    fn mark_default_lambda_branch_line(&mut self, branch: u32, code: &mut CodeBuilder) {
+        if code.is_dead() {
+            return;
+        }
+        if let Some(line) = self.ir.source_line(branch).filter(|line| *line != 0) {
+            self.mark_expression_line(branch, line, code);
+        }
     }
 
     /// The line a supplied parameter's removed default branch restated after its inline call. The

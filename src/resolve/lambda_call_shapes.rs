@@ -2266,6 +2266,27 @@ impl SelectedLambdaInputs {
     }
 }
 
+/// An empty slot without a function expectation carries no callable shape. In particular,
+/// shaping a neighboring function argument must leave nominal SAM arguments deferred, while an
+/// uncontextualized type-parameter slot (`x: T` beside `f: (T) -> T`) still runs through
+/// postponed lambda checking so its checked function type binds `T`.
+pub(super) fn postponed_lambda_inputs<'a>(
+    parameters: Option<&'a [Vec<Ty>]>,
+    expected: Option<&[Option<Ty>]>,
+    declared: Option<Ty>,
+    argument: usize,
+) -> Option<&'a [Ty]> {
+    let inputs = parameters?.get(argument)?;
+    let has_function_expectation = expected
+        .and_then(|types| types.get(argument))
+        .is_some_and(Option::is_some);
+    let is_uncontextualized_formal = matches!(
+        declared.map(|ty| ty.non_null().kind()),
+        Some(TyKind::TyParam(_, _) | TyKind::Var(_, _))
+    );
+    (!inputs.is_empty() || has_function_expectation || is_uncontextualized_formal).then_some(inputs)
+}
+
 /// Seed a call's known bindings with the formals the selected shape's explicit type arguments and
 /// receiver fixed before any argument was analyzed. An implicit receiver's extension (`runningFold`
 /// inside an extension of `List<E>`) proves `T = E` only through its shape, so its lambdas'
