@@ -1279,7 +1279,7 @@ impl<'a> BodyLowering<'a> {
     ) -> Lowered<ExprId> {
         // A producer can pass the guarded safe-call snapshot without writing an implicit cast.
         if let Some(narrowed) = self.null_proven_receiver(id, expected)? {
-            return Ok(self.typed(narrowed, expected));
+            return Ok(narrowed);
         }
         let lowered = self.expression(id)?;
         let actual = self.lowered_type(lowered);
