@@ -12,6 +12,8 @@ use crate::types::Ty;
 pub(super) enum NullProvenRead {
     /// A safe-call temporary, inside the selector its `null` test guards.
     Value(crate::metadata::klib_ir::KlibIrSymbol),
+    /// A mutable lexical slot in an evaluated region that cannot write it.
+    MutableLocal(crate::metadata::klib_ir::KlibIrSymbol),
     /// A field read on a value, in the `else` of a compiler-generated `when` testing the same read
     /// against `null`. A generated data or value class member reads the field it tested without
     /// the cast a source smart cast serializes.
@@ -244,7 +246,7 @@ impl BodyLowering<'_> {
     /// `lowered`, of the nullable `actual`, under the smart cast checked FIR lowering places to
     /// its definitely-non-null form, as a value of the non-null `expected`. `None` when `expected`
     /// is nullable or no supertype of that form.
-    fn definitely_non_null_view(
+    pub(super) fn definitely_non_null_view(
         &mut self,
         lowered: ExprId,
         actual: Ty,

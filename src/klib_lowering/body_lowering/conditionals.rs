@@ -7,7 +7,7 @@
 
 use super::{mismatch, unsupported, BodyLowering, Lowered};
 use crate::ir::{complete_bottom_value, ExprId, IrConst, IrExpr, IrShortCircuitKind};
-use crate::metadata::klib_ir::tree::{KlibIrBranch, KlibIrExprId, KlibIrExprKind};
+use crate::metadata::klib_ir::tree::{KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrStatement};
 use crate::metadata::klib_ir::KlibIrConstant;
 use crate::types::Ty;
 
@@ -68,7 +68,10 @@ impl BodyLowering<'_> {
             ));
         }
         let lhs = self.operand(first.condition, Ty::Boolean)?;
-        let rhs = self.operand(rhs, Ty::Boolean)?;
+        let mut guards =
+            self.mutable_condition_proofs(first.condition, kind == IrShortCircuitKind::And);
+        self.retain_unwritten_guards(&[KlibIrStatement::Expression(rhs)], &mut guards);
+        let rhs = self.with_mutable_guards(guards, |body| body.operand(rhs, Ty::Boolean))?;
         let constant = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(expected)));
         let branches = match kind {
             IrShortCircuitKind::And => vec![(Some(lhs), rhs), (None, constant)],

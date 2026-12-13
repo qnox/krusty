@@ -167,14 +167,14 @@ impl KlibIrArena {
 }
 
 impl KlibIrArena {
-    /// Value symbols the closures, local functions and local classes declared in `statements`
-    /// mention. A variable `statements` declare is captured by a nested declaration exactly when
-    /// it is among them: a serialized symbol names one declaration.
-    pub(crate) fn nested_lexical_value_symbols<'a>(
+    /// Value symbols mentioned by nested declarations, and writes evaluated in this frame.
+    /// A serialized symbol names one declaration, independently of its source spelling.
+    pub(crate) fn lexical_frame_value_uses<'a>(
         &'a self,
         statements: &'a [KlibIrStatement],
-    ) -> HashSet<&'a KlibIrSymbol> {
+    ) -> (HashSet<&'a KlibIrSymbol>, HashSet<&'a KlibIrSymbol>) {
         let mut nested = HashSet::default();
+        let mut writes = HashSet::default();
         let mut pending = Vec::new();
         self.push_frame_statements(statements, &mut nested, &mut pending);
         while let Some(id) = pending.pop() {
@@ -192,10 +192,14 @@ impl KlibIrArena {
                     nested.extend(self.lexical_value_symbols(self.function(*function)));
                     push_child_expressions(self, &self.expr(id).kind, &mut pending);
                 }
+                KlibIrExprKind::SetValue { symbol, value, .. } => {
+                    writes.insert(symbol);
+                    pending.push(*value);
+                }
                 kind => push_child_expressions(self, kind, &mut pending),
             }
         }
-        nested
+        (nested, writes)
     }
 
     /// Push the expressions `statements` evaluate in their own frame, and add the values their

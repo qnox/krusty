@@ -1681,6 +1681,10 @@ impl BodyLowering<'_> {
                     (Some(self.operand(argument, declared)?), Some(declared))
                 } else {
                     let lowered = self.expression(argument)?;
+                    let actual = self.lowered_type(lowered);
+                    let lowered = self
+                        .narrow_guarded_local(argument, lowered, actual, actual.non_null())
+                        .unwrap_or(lowered);
                     let applied = self.class_arguments(lowered, declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));

@@ -31,6 +31,7 @@ mod instance_storage;
 pub(super) use instance_storage::EnclosingStorage;
 mod local_functions;
 mod loops;
+mod mutable_null_guards;
 mod object_literals;
 mod property_references;
 mod safe_calls;
@@ -744,6 +745,7 @@ pub(super) struct BodyLowering<'a> {
     enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
+    frame_values_recorded: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -782,6 +784,7 @@ impl<'a> BodyLowering<'a> {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
+            frame_values_recorded: false,
         })
     }
 
@@ -1301,6 +1304,9 @@ impl<'a> BodyLowering<'a> {
             return Ok(widened);
         }
         if let Some(narrowed) = self.null_proven_field(id, lowered, actual, expected) {
+            return Ok(narrowed);
+        }
+        if let Some(narrowed) = self.narrow_guarded_local(id, lowered, actual, expected) {
             return Ok(narrowed);
         }
         if let Some(narrowed) = self.type_parameter_smart_cast(lowered, actual, expected) {

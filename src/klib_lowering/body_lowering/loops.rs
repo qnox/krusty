@@ -571,7 +571,15 @@ impl BodyLowering<'_> {
                 .and_then(|body| Ok((self.operand(serialized.condition, Ty::Boolean)?, body)))
         } else {
             self.operand(serialized.condition, Ty::Boolean)
-                .and_then(|cond| Ok((cond, self.loop_body(statements, temporary)?)))
+                .and_then(|cond| {
+                    let body = if temporary.is_none() {
+                        let guards = self.mutable_condition_proofs(serialized.condition, true);
+                        self.guarded_loop_block(statements, guards)?
+                    } else {
+                        self.loop_body(statements, temporary)?
+                    };
+                    Ok((cond, body))
+                })
         };
         self.loops.pop();
         let (cond, body) = lowered?;

@@ -208,8 +208,25 @@ impl BodyLowering<'_> {
     /// A source block after bindings the enclosing form has already lowered, in the same scope.
     pub(super) fn block_with_prefix(
         &mut self,
+        stmts: Vec<ExprId>,
+        statements: &[KlibIrStatement],
+    ) -> Lowered<ExprId> {
+        self.block_with_guards(stmts, statements, Vec::new())
+    }
+
+    pub(super) fn guarded_loop_block(
+        &mut self,
+        statements: &[KlibIrStatement],
+        guards: Vec<super::safe_calls::NullProvenRead>,
+    ) -> Lowered<ExprId> {
+        self.block_with_guards(Vec::new(), statements, guards)
+    }
+
+    fn block_with_guards(
+        &mut self,
         mut stmts: Vec<ExprId>,
         statements: &[KlibIrStatement],
+        mut guards: Vec<super::safe_calls::NullProvenRead>,
     ) -> Lowered<ExprId> {
         if let Some((_, leading)) = statements.split_last() {
             // The checker erases what follows a jump, so a block that keeps it has no source.
@@ -231,10 +248,17 @@ impl BodyLowering<'_> {
             None => statements,
         };
         for statement in leading {
-            stmts.push(self.statement(statement)?);
+            let proofs = self.mutable_proofs_before_statement(statement, &mut guards);
+            stmts.push(self.with_mutable_guards(proofs, |body| body.statement(statement))?);
         }
         let value = trailing
-            .map(|trailing| self.discarded(trailing))
+            .map(|trailing| {
+                let proofs = self.mutable_proofs_before_statement(
+                    &KlibIrStatement::Expression(trailing),
+                    &mut guards,
+                );
+                self.with_mutable_guards(proofs, |body| body.discarded(trailing))
+            })
             .transpose()?;
         let ty = match value {
             Some(value) => self.lowered_type(value),
