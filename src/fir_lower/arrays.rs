@@ -177,6 +177,7 @@ impl BodyLowering<'_> {
             args: vec![argument],
             params: vec![Ty::Int],
             ret: element_type.get(),
+            owner: None,
         });
         if inline {
             self.splice_inline_lambda(value, LambdaParameterBinding::Remapped)

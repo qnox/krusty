@@ -135,6 +135,7 @@ impl BodyLowering<'_> {
             args: arguments,
             params: source.params.clone(),
             ret: erased_result,
+            owner: None,
         });
         // An already-suspend value is invoked as a suspension point of the suspend adapter, which
         // hands it the adapter's continuation.

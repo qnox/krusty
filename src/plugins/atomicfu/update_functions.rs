@@ -264,6 +264,7 @@ pub(super) fn shape(
         args: vec![argument],
         params: vec![operand],
         ret: action_ret,
+        owner: None,
     });
     let statements = if function == UpdateFunction::Loop {
         vec![current, invoked]

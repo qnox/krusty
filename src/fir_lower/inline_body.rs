@@ -1884,6 +1884,7 @@ impl BodyLowering<'_> {
                 .collect(),
             params: signature.params.to_vec(),
             ret: signature.ret,
+            owner: None,
         });
         if let Some(line) = result_line {
             self.ir.mark_invocation_result_adaptation(invocation, line);

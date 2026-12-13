@@ -23,32 +23,6 @@ pub(super) fn jvm_function_invoke_descriptor(arity: u8) -> String {
     format!("({parameters})Ljava/lang/Object;")
 }
 
-fn kproperty_interface(arity: u8, mutable: bool) -> Option<&'static str> {
-    match (arity, mutable) {
-        (0, false) => Some("kotlin/reflect/KProperty0"),
-        (0, true) => Some("kotlin/reflect/KMutableProperty0"),
-        (1, false) => Some("kotlin/reflect/KProperty1"),
-        (1, true) => Some("kotlin/reflect/KMutableProperty1"),
-        (2, false) => Some("kotlin/reflect/KProperty2"),
-        (2, true) => Some("kotlin/reflect/KMutableProperty2"),
-        _ => None,
-    }
-}
-
-fn kproperty_interface_for_name(
-    arity: u8,
-    internal: krusty::types::TypeName,
-) -> Option<&'static str> {
-    for mutable in [false, true] {
-        if let Some(iface) = kproperty_interface(arity, mutable) {
-            if internal == krusty::types::type_name(iface) {
-                return Some(iface);
-            }
-        }
-    }
-    None
-}
-
 impl Emitter<'_> {
     /// Push the function value and its boxed arguments, then call `invoke`, leaving its erased
     /// `Object` result.
@@ -58,6 +32,7 @@ impl Emitter<'_> {
         func: u32,
         args: &[u32],
         params: &[Ty],
+        owner: Option<krusty::types::TypeName>,
         code: &mut CodeBuilder,
     ) {
         // Every argument crosses `invoke` as the `Object` it is; an inlined literal's body
@@ -76,7 +51,10 @@ impl Emitter<'_> {
             .collect::<Vec<_>>();
         let n = args.len();
         let high_arity = is_high_arity_function(n as u8);
-        let iface = self.invocation_interface(func, n as u8);
+        let iface = match owner {
+            Some(owner) => krusty::jvm::jvm_class_map::to_jvm_classfile_type_name(owner).render(),
+            None => jvm_function_interface(n as u8),
+        };
         let argument_array_type = Ty::array(Ty::nullable(Ty::obj("kotlin/Any")));
         if args.iter().any(|&a| self.spills_operand_prefix(a)) {
             // An argument that cannot carry the operand stack can't run with the function value
@@ -189,33 +167,8 @@ impl Emitter<'_> {
         self.value_ty(argument)
     }
 
-    /// The reflection/function interface whose `invoke` this invocation dispatches on.
-    fn invocation_interface(&self, func: u32, arity: u8) -> String {
-        let semantic = self
-            .ir
-            .logical_type(func)
-            .unwrap_or_else(|| self.value_ty(func));
-        if let Some(internal) = semantic.non_null().obj_internal() {
-            if let Some(property_interface) = kproperty_interface_for_name(arity, internal) {
-                return property_interface.to_string();
-            }
-        }
-        if let Some(internal) = self.value_ty(func).non_null().obj_internal() {
-            if let Some(property) = self
-                .ir
-                .class_id_by_name(internal)
-                .and_then(|class| self.ir.classes[class as usize].prop_ref.as_ref())
-            {
-                if let Some(property_interface) = kproperty_interface(arity, property.mutable) {
-                    return property_interface.to_string();
-                }
-            }
-        }
-        jvm_function_interface(arity)
-    }
-
-    /// `invokeinterface` dispatches on the selected `FunctionN` or `KPropertyN`. A receiver already
-    /// realized as that interface is invoked directly; every other realized representation is
+    /// `invokeinterface` dispatches on the selected `FunctionN` or reflection interface. A receiver
+    /// already realized as that interface is invoked directly; every other realized representation is
     /// `checkcast` to it first.
     fn cast_receiver_to_invocation_interface(
         &mut self,
@@ -307,11 +260,12 @@ impl Emitter<'_> {
             args,
             params,
             ret,
+            owner,
         } = self.ir.expr(expression).clone()
         else {
             return None;
         };
-        self.emit_function_invocation(expression, func, &args, &params, code);
+        self.emit_function_invocation(expression, func, &args, &params, owner, code);
         Some(ret)
     }
 
