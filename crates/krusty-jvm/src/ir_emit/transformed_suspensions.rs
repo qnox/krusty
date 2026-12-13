@@ -546,6 +546,40 @@ impl Emitter<'_> {
         code.pop();
     }
 
+    /// Whether `stmts` bind the continuation of a spliced suspend lambda, the lambda's own
+    /// parameter beside the operands of its invocation.
+    pub(super) fn binds_inlined_suspend_lambda(&self, stmts: &[ExprId]) -> bool {
+        stmts.iter().any(|&statement| {
+            matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. })
+            )
+        })
+    }
+
+    /// kotlinc's copy of a regenerated object's method keeps the `mark(AFTER_INLINE_SUSPEND)` its
+    /// `$$forInline` body wrote after the invoke of an inline suspend lambda returning `Unit`: the
+    /// lambda's body replaced the invoke, and the method needs no state machine to consume it.
+    pub(super) fn mark_after_inlined_suspend_lambda(
+        &mut self,
+        block: ExprId,
+        code: &mut CodeBuilder,
+    ) {
+        let returns_unit = self
+            .ir
+            .logical_type(block)
+            .or_else(|| Some(self.value_ty(block)))
+            == Some(Ty::Unit);
+        if !returns_unit
+            || code.is_dead()
+            || self.regenerated_inline_template().is_none()
+            || self.transformer_owns_method()
+        {
+            return;
+        }
+        self.written_suspend_marker(SuspendMarker::AfterInlineSuspend, code);
+    }
+
     /// `InlineMarker.mark(marker)` as the call the class file holds: no transformer runs over a
     /// body kept for inlining, so nothing else writes its markers out.
     fn written_suspend_marker(&mut self, marker: SuspendMarker, code: &mut CodeBuilder) {

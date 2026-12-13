@@ -137,6 +137,21 @@ impl<'a, T: SignatureType> DeclarationContainer<'a, T> {
         }
     }
 
+    /// The dotted package and class path a declaration's full name starts with, ending in a dot.
+    fn qualifier(&self) -> String {
+        let mut out = String::new();
+        for segment in self
+            .package
+            .iter()
+            .map(String::as_str)
+            .chain(self.classes.iter().map(|class| class.name))
+        {
+            out.push_str(segment);
+            out.push('.');
+        }
+        out
+    }
+
     /// The recursive flags: a declaration inside an `expect` class is itself expected.
     fn mask(&self, expect: bool) -> u64 {
         let mut mask = 0;
@@ -266,6 +281,43 @@ pub fn enclosing_callable_mangled<T: SignatureType>(
     let mut scopes = vec![none; outer_containers];
     scopes.push(callable.type_parameters.as_slice());
     mangle_callable(&scopes, callable)
+}
+
+/// The full name Kotlin/Native gives the declaration owning a type parameter (the
+/// `containerFqName` of its `KTypeParameter`): the declaration's package and enclosing classes,
+/// then its mangled signature, then its result type, all in one text. `result` is mangled in the
+/// declaration's own scope, so a type parameter it names reads `0:index`.
+pub fn callable_full_name<T: SignatureType>(
+    container: DeclarationContainer<'_, T>,
+    callable: &CallableShape<'_, T>,
+    result: &T,
+) -> Result<String, ManglingError> {
+    let scopes = container.scopes(&callable.type_parameters);
+    let mut out = container.qualifier();
+    out.push_str(&mangle_callable(&scopes, callable)?);
+    ty(result, &scopes, &mut out)?;
+    Ok(out)
+}
+
+/// The full name of a property's getter, which owns the type parameters a property declares: as
+/// [`callable_full_name`], for the function `<get-name>`.
+pub fn getter_full_name<T: SignatureType>(
+    container: DeclarationContainer<'_, T>,
+    property: &PropertyShape<'_, T>,
+    result: &T,
+) -> Result<String, ManglingError> {
+    let name = format!("<get-{}>", property.name);
+    let function = CallableShape {
+        name: &name,
+        contexts: property.contexts.clone(),
+        receiver: property.receiver,
+        params: Vec::new(),
+        vararg: None,
+        type_parameters: property.type_parameters.clone(),
+        expect: property.expect,
+        placement: property.placement,
+    };
+    callable_full_name(container, &function, result)
 }
 
 /// The hash a mangled signature is identified by.

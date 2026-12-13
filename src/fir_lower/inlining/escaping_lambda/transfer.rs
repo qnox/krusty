@@ -1235,6 +1235,7 @@ fn splice_captured_lambda_invocation(
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
             implementation: impl_fn,
             depth: 0,
+            default_entry: false,
         },
     );
     declarations.push(marker);
@@ -1798,6 +1799,7 @@ fn remap_provenance(
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth,
+            default_entry,
         } => replacements
             .get(&implementation)
             .copied()
@@ -1805,6 +1807,7 @@ fn remap_provenance(
                 |implementation| crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
                     implementation,
                     depth,
+                    default_entry,
                 },
             ),
         crate::ir::IrDebugLocalProvenance::DestructuredParameterComponent { .. }
@@ -1813,6 +1816,7 @@ fn remap_provenance(
         | crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | crate::ir::IrDebugLocalProvenance::DeadDefaultBranch
+        | crate::ir::IrDebugLocalProvenance::DefaultLambdaBranch
         | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker
         | crate::ir::IrDebugLocalProvenance::AccessorFrameMarker { .. } => None,
     }

@@ -411,6 +411,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// A JVM SAM lambda whose type parameter has several bounds instantiates the interface method at
+    /// the parameter's erasure, its first bound, so the metafactory cannot convert the slot to a
+    /// lambda parameter written as another bound, and the program dies at its first call. From 2.5
+    /// kotlinc links the call.
+    JvmSamLambdaBoundErasedSlotFailsToLink {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A JVM function reference constructor calls its bound receiver `receiver0` through 2.4.
     /// From 2.5 kotlinc names that parameter `receiver`.
     BoundFunctionReferenceNumbersReceiver {
@@ -946,6 +956,17 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: Defect,
+        platforms: [Native],
+    }
+    /// When an inlined lambda parameter receives a safe-call primitive smart cast and is then
+    /// stored in a reference slot (`value?.let { val boxed: Any = it; boxed === original }`),
+    /// kotlinc-native keeps the guarded receiver's object box (`true`). kotlinc on the JVM and
+    /// kotlinc-wasm unbox the lambda parameter and box again (`false`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Native.
+    NativeSmartCastReusesGuardedPrimitiveBox {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
         platforms: [Native],
     }
     /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and

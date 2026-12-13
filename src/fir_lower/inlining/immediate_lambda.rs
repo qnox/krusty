@@ -59,6 +59,8 @@ pub(in super::super) fn splice_immediate_lambda(
             invocation,
             LambdaParameterBinding::Declared {
                 callee: None,
+                default_entry: false,
+                default_lambda: None,
                 specialization: None,
             },
         )
