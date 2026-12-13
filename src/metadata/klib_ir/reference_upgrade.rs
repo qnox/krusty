@@ -41,11 +41,20 @@ pub(super) fn upgrade(
     }
     let (overridden, parameter_types, result) = reference_type(arena, ty?)?;
     let bound = match access.symbol.kind {
-        KlibIrSymbolKind::Function => bound_values(&access.arguments)?,
+        KlibIrSymbolKind::Function => {
+            if matches!(access.symbol.signature, KlibIrSignature::FileLocal { .. })
+                && !access.type_arguments.is_empty()
+                && (reflection_target != Some(&access.symbol)
+                    || !unbound_arguments(&access.arguments, parameter_types.len()))
+            {
+                return None;
+            }
+            bound_values(&access.arguments)?
+        }
         KlibIrSymbolKind::Constructor
             if reflection_target == Some(&access.symbol)
                 && access.type_arguments.is_empty()
-                && unbound_constructor_arguments(&access.arguments, parameter_types.len()) =>
+                && unbound_arguments(&access.arguments, parameter_types.len()) =>
         {
             Vec::new()
         }
@@ -147,7 +156,7 @@ fn bound_values(arguments: &KlibIrArguments) -> Option<Vec<KlibIrExprId>> {
     }
 }
 
-fn unbound_constructor_arguments(arguments: &KlibIrArguments, arity: usize) -> bool {
+fn unbound_arguments(arguments: &KlibIrArguments, arity: usize) -> bool {
     let values = match arguments {
         KlibIrArguments::Flat(values)
         | KlibIrArguments::Split {
