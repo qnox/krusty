@@ -362,6 +362,21 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::JvmSamLambdaBoundErasedSlotFailsToLink => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/samLambdaBoundErasedSlot.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "ERROR:BootstrapMethodError:bootstrap method initialization exception <- \
+                 LambdaConversionException:Type mismatch for lambda argument 0: interface Left is \
+                 not convertible to interface Right"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::ContextSensitiveResolutionStopsAtClassifierWithoutValue => Some(Defect {
             fixed_on: &[],
             source: include_str!("kotlinc_defects/contextSensitiveClassifierWithoutValue.kt"),
@@ -723,7 +738,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             otherwise: &[],
         }),
         Quirk::WasmFusedFunInterfaceReferenceIgnoresContexts => Some(Defect {
-            fixed_on: &[],
+            fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/funInterfaceContextConversionEquality.kt"),
             java: &[],
             separate_fragments: false,
@@ -753,6 +768,20 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             fixed: Outcome::Answer(
                 "fused/stored true, fused/fused true, stored/stored true".to_string(),
             ),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NativeSmartCastReusesGuardedPrimitiveBox => Some(Defect {
+            fixed_on: &[
+                KotlincPlatform::Jvm,
+                KotlincPlatform::WasmJs,
+                KotlincPlatform::WasmWasi,
+            ],
+            source: include_str!("kotlinc_defects/nativeSmartCastReusesGuardedPrimitiveBox.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("unexpected identity: true".to_string()),
+            fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -1932,16 +1961,14 @@ fn contextual_reference_hash_follows_the_native_and_jvm_profiles() {
     }
 }
 
-/// kotlinc on the JVM and Kotlin/Native compares the contexts a reference converted in place to a
-/// fun interface binds, so conversions over different contexts differ. krusty's own JVM and Native
-/// backends do not convert such a reference yet, so only kotlinc is asked.
+/// kotlinc on Kotlin/Native compares the contexts a reference converted in place to a fun interface
+/// binds, so conversions over different contexts differ. krusty's own Native backend does not
+/// convert such a reference yet, so only kotlinc is asked.
 #[test]
-fn kotlinc_jvm_and_native_compare_the_contexts_of_a_fused_conversion() {
+fn kotlinc_native_compares_the_contexts_of_a_fused_conversion() {
     let case = defect(Quirk::WasmFusedFunInterfaceReferenceIgnoresContexts)
         .expect("the fused conversion defect has a program");
-    for platform in [KotlincPlatform::Jvm, KotlincPlatform::Native] {
-        if let Some(outcome) = kotlinc_outcome(platform, &case) {
-            assert_eq!(outcome, case.fixed, "kotlinc on {platform:?}");
-        }
+    if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Native, &case) {
+        assert_eq!(outcome, case.fixed, "kotlinc on Native");
     }
 }

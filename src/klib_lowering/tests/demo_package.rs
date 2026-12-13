@@ -25,7 +25,8 @@ use crate::metadata::klib_ir::tree::{
     KlibIrTypeOperator, KlibIrTypeParameter, KlibIrVariable, KlibIrVariance,
 };
 use crate::metadata::klib_ir::{
-    KlibIrConstant, KlibIrDeclarationTree, KlibIrModuleTrees, KlibIrSymbol, KlibIrSymbolKind,
+    KlibIrConstant, KlibIrDeclarationTree, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbol,
+    KlibIrSymbolKind,
 };
 use crate::metadata::semantic::{
     semantic_ty, KotlinFunction, KotlinFunctionTypeShape, KotlinPackage, KotlinType,
@@ -502,6 +503,8 @@ pub(super) struct Body {
     pub(super) function: KlibIrSymbol,
     pub(super) params: Vec<(KlibIrSymbol, T)>,
     pub(super) signatures: HashMap<&'static str, KlibPublicIdSignature>,
+    /// The file-local symbol of each function the module serializes private to its file.
+    pub(super) private_symbols: HashMap<&'static str, KlibIrSymbol>,
     pub(super) next_slot: u32,
     /// The serialized default of each parameter that declares one, by parameter index.
     pub(super) defaults: HashMap<usize, KlibIrExprId>,
@@ -592,6 +595,20 @@ impl Body {
 
     /// A call of the `demo` function `name`.
     pub(super) fn call(&mut self, name: &str, arguments: Vec<KlibIrExprId>, ty: T) -> KlibIrExprId {
+        if let Some(symbol) = self.private_symbols.get(name).cloned() {
+            return self.expr(
+                ty,
+                KlibIrExprKind::Call {
+                    access: KlibIrMemberAccess {
+                        symbol,
+                        arguments: KlibIrArguments::Flat(arguments.into_iter().map(Some).collect()),
+                        type_arguments: Vec::new(),
+                        origin: None,
+                    },
+                    super_qualifier: None,
+                },
+            );
+        }
         let signature = self.signatures[name].clone();
         self.call_signature(signature, arguments, None, ty)
     }
@@ -935,7 +952,42 @@ pub(super) fn demo_inlining(
     inline: &[&str],
     build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
 ) -> Demo {
-    let (facts, trees) = demo_module("demo", shapes, Vec::new(), |_| true, inline, &[], build);
+    let (facts, trees) = demo_module(
+        "demo",
+        shapes,
+        Vec::new(),
+        |_| true,
+        Modifiers {
+            inline,
+            ..Modifiers::default()
+        },
+        build,
+    );
+    let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
+        .expect("one library");
+    Demo { facts, bodies }
+}
+
+/// [`demo_inlining`], serializing the functions `file_private` names private to their file, under
+/// file-local signatures, as a library serializes a top-level `private fun`.
+pub(super) fn demo_file_private_inlining(
+    shapes: &[Shape],
+    inline: &[&str],
+    file_private: &[&str],
+    build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
+) -> Demo {
+    let (facts, trees) = demo_module(
+        "demo",
+        shapes,
+        Vec::new(),
+        |_| true,
+        Modifiers {
+            inline,
+            file_private,
+            ..Modifiers::default()
+        },
+        build,
+    );
     let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
         .expect("one library");
     Demo { facts, bodies }
@@ -953,8 +1005,11 @@ pub(super) fn demo_suspend_inlining(
         shapes,
         Vec::new(),
         |_| true,
-        suspend_inline,
-        suspend_inline,
+        Modifiers {
+            inline: suspend_inline,
+            suspend: suspend_inline,
+            ..Modifiers::default()
+        },
         build,
     );
     let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
@@ -990,7 +1045,7 @@ pub(super) fn module_trees(
     HashMap<&'static str, BackendCallableFact>,
     KlibIrModuleTrees,
 ) {
-    demo_module(module, shapes, extra, |_| true, &[], &[], build)
+    demo_module(module, shapes, extra, |_| true, Modifiers::default(), build)
 }
 
 fn demo_with_module(
@@ -999,7 +1054,7 @@ fn demo_with_module(
     extra: Vec<KlibIrDeclarationTree>,
     build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
 ) -> Demo {
-    let (facts, trees) = demo_module(module, shapes, extra, |_| true, &[], &[], build);
+    let (facts, trees) = demo_module(module, shapes, extra, |_| true, Modifiers::default(), build);
     let bodies = KlibDeclarationBodies::from_libraries(vec![(module.to_owned(), trees)])
         .expect("one library");
     Demo { facts, bodies }
@@ -1021,10 +1076,17 @@ pub(super) fn selected_demo_module(
         shapes,
         Vec::new(),
         |name| declarations.contains(&name),
-        &[],
-        &[],
+        Modifiers::default(),
         build,
     )
+}
+
+/// The functions of a fixture module declared `inline`, `suspend`, or private to their file.
+#[derive(Default)]
+struct Modifiers<'a> {
+    inline: &'a [&'a str],
+    suspend: &'a [&'a str],
+    file_private: &'a [&'a str],
 }
 
 fn demo_module(
@@ -1032,13 +1094,17 @@ fn demo_module(
     shapes: &[Shape],
     extra: Vec<KlibIrDeclarationTree>,
     serialize: impl Fn(&str) -> bool,
-    inline: &[&str],
-    suspend: &[&str],
+    modifiers: Modifiers,
     build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
 ) -> (
     HashMap<&'static str, BackendCallableFact>,
     KlibIrModuleTrees,
 ) {
+    let Modifiers {
+        inline,
+        suspend,
+        file_private,
+    } = modifiers;
     let libraries = KlibLibraries::from_named_packages(
         module,
         vec![(
@@ -1090,13 +1156,30 @@ fn demo_module(
             _ => panic!("a top-level KLIB function freezes its public signature"),
         })
         .collect::<HashMap<_, _>>();
+    // A top-level function private to its file is serialized under a file-local signature.
+    let private_symbols = shapes
+        .iter()
+        .filter(|&&(name, _, _)| file_private.contains(&name))
+        .zip(1u32..)
+        .map(|(&(name, _, _), slot)| {
+            (
+                name,
+                KlibIrSymbol {
+                    kind: KlibIrSymbolKind::Function,
+                    signature: KlibIrSignature::FileLocal { file: 0, slot },
+                },
+            )
+        })
+        .collect::<HashMap<_, _>>();
     let mut slot = 0;
     let trees = shapes
         .iter()
         .filter(|&&(name, _, _)| serialize(name))
         .map(|&(name, params, ret)| {
             let params_shape = params;
-            let function = public_symbol(KlibIrSymbolKind::Function, signatures[name].clone());
+            let function = private_symbols.get(name).cloned().unwrap_or_else(|| {
+                public_symbol(KlibIrSymbolKind::Function, signatures[name].clone())
+            });
             let params = params
                 .iter()
                 .map(|param| {
@@ -1110,6 +1193,7 @@ fn demo_module(
                 function: function.clone(),
                 params: params.clone(),
                 signatures: signatures.clone(),
+                private_symbols: private_symbols.clone(),
                 next_slot: 1000 * slot,
                 defaults: HashMap::default(),
             };
