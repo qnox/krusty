@@ -388,7 +388,7 @@ pub(super) fn place_after_pops(
             .iter()
             .position(|&at| *body.list.node(at) == Node::Label(target.label))
             .expect("the folded jumps' label stands in front of its pop");
-        let held = held_at_pop(body, &run, own);
+        let held = held_at_pop(body, method, &run, own);
         // A line starting at a label the `pop` stands at still follows the `pop` in the list, as
         // kotlinc's line node follows the label it inserted the `pop` after.
         let mut late: Vec<Node> = Vec::new();
@@ -451,7 +451,7 @@ pub(super) fn place_after_pops(
 ///
 /// A label some branch reaches is not merged here: a jump to a label after the jump's own skips
 /// the `pop`, so that label still lands after it.
-fn held_at_pop(body: &Body, run: &[NodeId], own: usize) -> BTreeSet<LabelId> {
+fn held_at_pop(body: &Body, method: &MethodNode, run: &[NodeId], own: usize) -> BTreeSet<LabelId> {
     let reached: BTreeSet<LabelId> = body
         .instructions()
         .into_iter()
@@ -481,6 +481,7 @@ fn held_at_pop(body: &Body, run: &[NodeId], own: usize) -> BTreeSet<LabelId> {
         .filter_map(|&at| match body.list.node(at) {
             Node::Line { start, .. }
                 if adjacent.contains(start)
+                    && !method.marker_ends.contains(start)
                     && (*start == own_label || !reached.contains(start)) =>
             {
                 Some(*start)
