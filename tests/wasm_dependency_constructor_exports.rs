@@ -277,9 +277,18 @@ fn wasm_official_inherited_module_sam_members_reach_their_own_implementation() {
     );
 }
 
+// PLATFORM-SPECIFIC: both Wasm compilers link the shared consumer against the old archive.
 #[test]
 fn wasm_legacy_dependency_expands_an_inherited_inline_member() {
-    let source = include_str!("fixtures/klib_legacy_inherited_inline_member/Main.kt");
+    let program = include_str!("box_regressions/multimodule/dependencyInheritedInlineMember.kt");
+    let modules = krusty::conformance::split_modules(program).expect("a two-module regression");
+    let [_, consumer] = modules.as_slice() else {
+        panic!("one producer and one consumer");
+    };
+    let [(_, main)] = consumer.files.as_slice() else {
+        panic!("the complete consumer is in one file");
+    };
+    let source = &format!("{main}\nfun main() {{ println(box()) }}\n");
     let archive =
         include_bytes!("fixtures/klib_legacy_inherited_inline_member/inheritedInlineMember.klib");
     let lane = WasmLane {
