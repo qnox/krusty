@@ -7,7 +7,6 @@ use crate::ir::{
     IrSecondaryConstructorRole, IrSecondaryCtor, IrStatic,
 };
 use crate::kt_string::KtString;
-use crate::libraries::InlineKind;
 use crate::types::{type_name, Ty, TypeName, Visibility};
 
 /// Required-element masks in the serialization constructor's ABI shape. kotlinc keeps an extra
@@ -116,22 +115,24 @@ fn descriptor_access(
             "a generic serialization constructor requires its class-owned cached descriptor",
         )));
     }
-    let instance = ir.add_expr(IrExpr::StaticInstance {
-        owner: serializer_id,
-        ty: serializer_id,
-        field: "INSTANCE",
+    let instance = ir.add_expr(IrExpr::SingletonValue {
+        classifier: ir.classes[serializer_id as usize].fq_name_id(),
     });
-    ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::realized_virtual(
-            ir.classes[serializer_id as usize].fq_name_id(),
-            "getDescriptor".to_string(),
-            "()Lkotlinx/serialization/descriptors/SerialDescriptor;".to_string(),
-            None,
-            false,
-        )),
-        dispatch_receiver: Some(instance),
+    let owner = ir.classes[serializer_id as usize].fq_name_id();
+    let getter = ir
+        .generated_function(owner, super::roles::SerializationFunction::Descriptor)
+        .expect("a declared serializer has its descriptor getter");
+    let (class, index) = ir
+        .method_slot(getter)
+        .expect("the recorded descriptor getter belongs to its serializer class");
+    let call = ir.add_expr(IrExpr::MethodCall {
+        class,
+        index,
+        receiver: instance,
         args: vec![],
-    })
+    });
+    ir.set_logical_type(call, ir.functions[getter as usize].ret);
+    call
 }
 
 /// `if (required != (required and seen)) throwMissingFieldException(…)` over every seen mask,
@@ -162,24 +163,12 @@ fn missing_field_check(
         let seen_arg = ir.add_expr(IrExpr::GetValue(1));
         let required_arg = ir.add_expr(IrExpr::Const(IrConst::Int(required_mask)));
         let descriptor = descriptor_access(ir, serializer_id, cached_descriptor);
-        let report = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Static {
-                owner: type_name("kotlinx/serialization/internal/PluginExceptionsKt"),
-                name: "throwMissingFieldException".to_string(),
-                descriptor: "(IILkotlinx/serialization/descriptors/SerialDescriptor;)V".to_string(),
-                inline: InlineKind::None,
-            }),
-            dispatch_receiver: None,
-            args: vec![seen_arg, required_arg, descriptor],
-        });
-        declare_runtime_call(
+        let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+        let report = super::runtime_bindings::SerializationRuntime::call(
             ir,
-            report,
-            &[
-                Ty::Int,
-                Ty::Int,
-                class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
-            ],
+            &runtime.missing_field,
+            None,
+            vec![seen_arg, required_arg, descriptor],
         );
         let reported = ir.add_expr(IrExpr::Block {
             stmts: vec![report],
@@ -253,24 +242,12 @@ fn multi_mask_check(
         spreads_read_when_filled: Default::default(),
     });
     let descriptor = descriptor_access(ir, serializer_id, cached_descriptor);
-    let report = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlinx/serialization/internal/PluginExceptionsKt"),
-            name: "throwArrayMissingFieldException".to_string(),
-            descriptor: "([I[ILkotlinx/serialization/descriptors/SerialDescriptor;)V".to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![seen_array, required_array, descriptor],
-    });
-    declare_runtime_call(
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    let report = super::runtime_bindings::SerializationRuntime::call(
         ir,
-        report,
-        &[
-            array_ty,
-            array_ty,
-            class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
-        ],
+        &runtime.array_missing_field,
+        None,
+        vec![seen_array, required_array, descriptor],
     );
     let reported = ir.add_expr(IrExpr::Block {
         stmts: vec![report],
@@ -779,8 +756,37 @@ pub(crate) fn deserialization_parameter_ty(ty: Ty) -> Ty {
 
 #[cfg(test)]
 mod tests {
-    use super::{initializer_statements, required_masks};
-    use crate::ir::{IrConst, IrExpr, IrFile};
+    use super::{descriptor_access, initializer_statements, required_masks};
+    use crate::ir::{IrClass, IrConst, IrExpr, IrFile, IrFunction};
+
+    #[test]
+    fn a_missing_field_check_calls_its_recorded_descriptor_getter() {
+        let mut ir = IrFile::default();
+        let owner = crate::types::type_name("fixture/Serializer");
+        let mut class = IrClass::synthetic(owner);
+        class.is_object = true;
+        let class = ir.add_class(class);
+        let getter = ir.add_fun(IrFunction {
+            name: "getDescriptor".to_owned(),
+            params: Vec::new(),
+            ret: crate::types::Ty::obj("kotlinx/serialization/descriptors/SerialDescriptor"),
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(owner),
+            param_checks: Vec::new(),
+        });
+        ir.classes[class as usize].methods.push(getter);
+        ir.record_generated_function(
+            owner,
+            super::super::roles::SerializationFunction::Descriptor,
+            getter,
+        );
+        let call = descriptor_access(&mut ir, class, None);
+        let IrExpr::MethodCall { class, index, .. } = ir.expr(call) else {
+            panic!("a generated descriptor call");
+        };
+        assert_eq!(ir.classes[*class as usize].methods[*index as usize], getter);
+    }
 
     /// A copied `init` body gives the constructor the init block's own statements and its value,
     /// and a block nested in it (a scope, an inline call's region) as that block, identity intact.

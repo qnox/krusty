@@ -1,6 +1,126 @@
 use super::*;
 
 #[test]
+fn initializer_lambdas_capture_the_constructor_operand() {
+    for (modifier, parameter, result, stored) in [
+        ("inline ", "crossinline ", "callback()()", false),
+        ("inline ", "noinline ", "callback()()", false),
+        ("", "", "callback()() + text(9)", true),
+    ] {
+        let source = format!(
+            r#"
+            interface Reader {{ fun read(): String }}
+            {modifier}fun create({parameter}text: (Int) -> String): Reader = object : Reader {{
+                private val callback: () -> (() -> String) = {{ {{ text(5) }} }}
+                override fun read(): String = {result}
+            }}
+            "#
+        );
+        let (index, bodies) = if modifier.is_empty() {
+            checked_streamed_bodies(&source)
+        } else {
+            retained_initializer_bodies(&source)
+        };
+        let maker = bodies
+            .iter()
+            .find(|body| {
+                index.declaration_name(DeclarationId::from_raw(body.owner().raw()))
+                    == Some("create")
+            })
+            .expect("one object construction body");
+        let object = (0..maker.expression_count())
+            .find_map(
+                |raw| match &maker.expr(FirExprId::from_raw(raw as u32))?.kind {
+                    FirExprKind::AnonymousObject(object) => Some(object),
+                    _ => None,
+                },
+            )
+            .expect("the construction returns an anonymous object");
+        let [capture] = object.captures.as_ref() else {
+            panic!("the object constructor takes one lexical value");
+        };
+        assert_eq!(capture.stored, stored, "{source}");
+        assert_eq!(
+            capture.source,
+            FirLocalClassCaptureSource::Value(maker.parameters()[0].value)
+        );
+        let initializer = bodies
+            .iter()
+            .find(|body| {
+                let declaration = DeclarationId::from_raw(body.owner().raw());
+                index.declaration_name(declaration) == Some("callback")
+                    && index
+                        .declaration_anchor(declaration)
+                        .and_then(|anchor| anchor.owner)
+                        == Some(object.declaration)
+            })
+            .expect("the object's callback initializer");
+        let FirExprKind::Lambda { body: outer, .. } =
+            &initializer.expr(root_expression(initializer)).unwrap().kind
+        else {
+            panic!("the initializer constructs the outer lambda");
+        };
+        let outer_result = outer
+            .expr(root_expression(outer))
+            .expect("the outer lambda body");
+        let FirExprKind::Block {
+            result: Some(returned),
+            ..
+        } = outer_result.kind
+        else {
+            panic!("the outer lambda returns its checked block result: {outer_result:?}");
+        };
+        let FirExprKind::Lambda { body: inner, .. } = &outer
+            .expr(returned)
+            .expect("the outer lambda's returned expression")
+            .kind
+        else {
+            panic!("the outer lambda constructs the inner lambda");
+        };
+        for (enclosing_depth, body) in [(0, outer), (1, inner)] {
+            let [capture] = body.captures() else {
+                panic!("each lambda forwards one constructor capture");
+            };
+            assert_eq!(capture.enclosing_depth, enclosing_depth);
+            assert_eq!(
+                capture.source,
+                crate::fir::FirCaptureSource::ConstructorPrefix {
+                    owner: object.declaration,
+                    field: 0,
+                }
+            );
+            assert_eq!(body.implicit_receiver_captures(), []);
+        }
+    }
+}
+
+fn retained_initializer_bodies(source: &str) -> (ResolvedModuleIndex, Vec<FirBody>) {
+    let input = crate::source::SourceInput::kotlin(source).with_file_stem("FirLocalCapture");
+    let mut diagnostics = crate::diag::DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_streaming(
+        &[input],
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    let module = analysis
+        .streamed
+        .expect("Pass 1 retains the inline body")
+        .module;
+    let (index, inline_bodies, _, _) = module.into_parts();
+    let retained = inline_bodies
+        .retained_bodies_for_source(&index, crate::fir::SourceFileId::from_raw(0))
+        .collect::<Vec<_>>();
+    let [maker] = retained.as_slice() else {
+        panic!("one inline maker and its nested declarations are retained");
+    };
+    let mut bodies = maker.inline_nested_declaration_bodies().to_vec();
+    bodies.push((**maker).clone());
+    (index, bodies)
+}
+
+#[test]
 fn forwarded_nested_object_reads_the_actual_enclosing_capture_owner() {
     let source =
         include_str!("../../../../tests/box_regressions/captureStorageForwardedNestedObject.kt");
