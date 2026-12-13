@@ -40,6 +40,7 @@ mod pool_noting;
 mod record_attribute;
 mod source_map_annotation;
 mod stack_maps;
+mod stack_widths;
 mod type_annotations;
 use type_annotations::write_annotation_attr;
 mod utf8_pool;
@@ -56,6 +57,7 @@ pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec};
 pub use {
     copied_class::CopyError,
     inner_classes::{DeclarationPaths, TableOrders},
+    stack_widths::StackSnapshot,
 };
 
 pub const ACC_PUBLIC: u16 = 0x0001;
@@ -1981,6 +1983,7 @@ pub struct CodeBuilder {
     pub max_stack: u16,
     pub max_locals: u16,
     cur_stack: i32,
+    stack_widths: stack_widths::StackWidths,
     labels: Vec<usize>, // label id -> bound byte offset (usize::MAX until bound)
     fixups: Vec<(usize, Label)>, // (operand position, destination) to patch in link()
     /// Switch branch operands: `(operand position, opcode position, destination)`. A switch's offsets
@@ -2068,6 +2071,7 @@ impl CodeBuilder {
             max_stack: 0,
             max_locals: arg_locals,
             cur_stack: 0,
+            stack_widths: stack_widths::StackWidths::new(),
             labels: Vec::new(),
             fixups: Vec::new(),
             switch_fixups: Vec::new(),
@@ -2112,32 +2116,8 @@ impl CodeBuilder {
         &self.local_entries
     }
 
-    /// The current (linearly tracked) operand-stack height.
-    pub fn stack_height(&self) -> i32 {
-        self.cur_stack
-    }
-
-    /// Declare the operand-stack height at a block this builder cannot infer linearly.
-    ///
-    /// The tracker follows the instruction stream, so a block entered only by a branch inherits the
-    /// height left by whatever was emitted before it — which is not what reaches it. A coroutine
-    /// machine's dispatch is built of such blocks: each ends in a `goto` with the resumed value on
-    /// the stack, and the one that follows starts empty.
-    pub fn set_stack_height(&mut self, height: i32) {
-        self.cur_stack = height;
-    }
-
     pub fn can_fall_through(&self) -> bool {
         !self.dead
-    }
-
-    /// Force the current operand-stack height (e.g. an exception handler is entered with the caught
-    /// exception already on the stack). Keeps `max_stack` correct across non-linear control flow.
-    pub fn set_stack(&mut self, n: u16) {
-        self.cur_stack = n as i32;
-        if n > self.max_stack {
-            self.max_stack = n;
-        }
     }
 
     /// Ensure the local-variable table is at least `n` slots.
@@ -2147,21 +2127,17 @@ impl CodeBuilder {
         }
     }
 
-    fn adjust(&mut self, delta: i32) {
-        self.cur_stack += delta;
-        if self.cur_stack < 0 {
-            self.cur_stack = 0; // defensive; a real bug would surface in the verifier
-        }
-        if self.cur_stack as u16 > self.max_stack {
-            self.max_stack = self.cur_stack as u16;
-        }
-    }
-
     fn op(&mut self, byte: u8, stack_delta: i32) {
         if !self.dead {
             self.bytes.push(byte);
         }
         self.adjust(stack_delta);
+    }
+    fn op_pop_push(&mut self, byte: u8, pop_words: i32, push_width: u8) {
+        if !self.dead {
+            self.bytes.push(byte);
+        }
+        self.adjust_pop_push(pop_words, push_width);
     }
     fn op_u1(&mut self, byte: u8, arg: u8, stack_delta: i32) {
         if !self.dead {
@@ -2180,6 +2156,15 @@ impl CodeBuilder {
             self.dropped_constant |= byte != 0x11; // all but `sipush` name a constant
         }
         self.adjust(stack_delta);
+    }
+    fn op_u2_pop_push(&mut self, byte: u8, arg: u16, pop_words: i32, push_width: u8) {
+        if !self.dead {
+            self.bytes.push(byte);
+            self.bytes.extend_from_slice(&arg.to_be_bytes());
+        } else {
+            self.dropped_constant |= byte != 0x11;
+        }
+        self.adjust_pop_push(pop_words, push_width);
     }
 
     // loads (push) — `wide` slots (long/double) push 2 but JVM stack words; we count words.
@@ -2391,10 +2376,10 @@ impl CodeBuilder {
 
     // conversions
     pub fn i2l(&mut self) {
-        self.op(0x85, 1);
+        self.op_pop_push(0x85, 1, 2);
     }
     pub fn i2d(&mut self) {
-        self.op(0x87, 1);
+        self.op_pop_push(0x87, 1, 2);
     }
     pub fn l2d(&mut self) {
         self.op(0x8a, 0);
@@ -2403,28 +2388,28 @@ impl CodeBuilder {
         self.op(0x86, 0);
     }
     pub fn l2f(&mut self) {
-        self.op(0x89, -1);
+        self.op_pop_push(0x89, 2, 1);
     }
     pub fn f2d(&mut self) {
-        self.op(0x8d, 1);
+        self.op_pop_push(0x8d, 1, 2);
     }
     pub fn l2i(&mut self) {
-        self.op(0x88, -1);
+        self.op_pop_push(0x88, 2, 1);
     }
     pub fn f2i(&mut self) {
         self.op(0x8b, 0);
     }
     pub fn f2l(&mut self) {
-        self.op(0x8c, 1);
+        self.op_pop_push(0x8c, 1, 2);
     }
     pub fn d2i(&mut self) {
-        self.op(0x8e, -1);
+        self.op_pop_push(0x8e, 2, 1);
     }
     pub fn d2l(&mut self) {
         self.op(0x8f, 0);
     }
     pub fn d2f(&mut self) {
-        self.op(0x90, -1);
+        self.op_pop_push(0x90, 2, 1);
     }
     /// `iinc index, const` — increment a local int in place (no stack effect). A slot index >= 256
     /// needs the `wide` (0xc4) form (`wide iinc <u2 index> <s2 const>`).
@@ -2495,11 +2480,11 @@ impl CodeBuilder {
 
     // calls / fields. `arg_words`/`ret_words` describe the stack effect from the descriptor.
     pub fn invokestatic(&mut self, methodref: u16, arg_words: i32, ret_words: i32) {
-        self.op_u2(0xb8, methodref, ret_words - arg_words);
+        self.op_u2_pop_push(0xb8, methodref, arg_words, ret_words as u8);
     }
     pub fn invokevirtual(&mut self, methodref: u16, arg_words: i32, ret_words: i32) {
         // pops receiver + args, pushes return
-        self.op_u2(0xb6, methodref, ret_words - arg_words - 1);
+        self.op_u2_pop_push(0xb6, methodref, arg_words + 1, ret_words as u8);
     }
     /// `invokeinterface <iface-methodref> <count> 0` — `count` = receiver + arg words.
     pub fn invokeinterface(&mut self, iref: u16, arg_words: i32, ret_words: i32) {
@@ -2511,7 +2496,7 @@ impl CodeBuilder {
         } else {
             self.dropped_constant = true;
         }
-        self.adjust(ret_words - arg_words - 1);
+        self.adjust_pop_push(arg_words + 1, ret_words as u8);
     }
     /// `invokedynamic <indy-const> 0 0` — pops `arg_words`, pushes the call-site result (`ret_words`).
     pub fn invokedynamic(&mut self, indy_index: u16, arg_words: i32, ret_words: i32) {
@@ -2523,7 +2508,7 @@ impl CodeBuilder {
         } else {
             self.dropped_constant = true;
         }
-        self.adjust(ret_words - arg_words);
+        self.adjust_pop_push(arg_words, ret_words as u8);
     }
     pub fn getstatic(&mut self, fieldref: u16, words: i32) {
         self.op_u2(0xb2, fieldref, words);
@@ -2533,7 +2518,7 @@ impl CodeBuilder {
     }
     /// `getfield`: pops objectref, pushes the field value (`words` wide).
     pub fn getfield(&mut self, fieldref: u16, words: i32) {
-        self.op_u2(0xb4, fieldref, words - 1);
+        self.op_u2_pop_push(0xb4, fieldref, 1, words as u8);
     }
     /// `putfield`: pops objectref + value (`words` wide).
     pub fn putfield(&mut self, fieldref: u16, words: i32) {
@@ -2565,7 +2550,7 @@ impl CodeBuilder {
     }
     /// Array load `Xaload`: pops arrayref + index, pushes a value `words` wide.
     pub fn array_load(&mut self, opcode: u8, words: i32) {
-        self.op(opcode, words - 2);
+        self.op_pop_push(opcode, 2, words as u8);
     }
     /// Array store `Xastore`: pops arrayref + index + value (`words` wide).
     pub fn array_store(&mut self, opcode: u8, words: i32) {
@@ -2659,7 +2644,7 @@ impl CodeBuilder {
         self.op_u2(0xbb, class_index, 1);
     }
     pub fn invokespecial(&mut self, methodref: u16, arg_words: i32, ret_words: i32) {
-        self.op_u2(0xb7, methodref, ret_words - arg_words - 1);
+        self.op_u2_pop_push(0xb7, methodref, arg_words + 1, ret_words as u8);
     }
 }
 

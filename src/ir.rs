@@ -131,6 +131,7 @@ pub mod module_records;
 mod negations;
 mod node_positions;
 mod node_types;
+pub mod reflected_type_parameters;
 pub use node_positions::IrNodePosition;
 pub use node_types::IrNodeTypeColumn;
 pub use node_types::IrNodeTypes;

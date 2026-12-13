@@ -188,6 +188,7 @@ impl BodyLowering<'_> {
             crate::ir::IrCheckedOperation::RangeLoop {
                 variable: self.value_slot(variable),
                 variable_name: self.body.debug_value_name(variable).map(Into::into),
+                destructuring_container: self.body.is_destructuring_loop_container(variable),
                 counter: lp.counter.ty(),
                 source,
                 unsigned_compare: lp.unsigned_compare.map(runtime_function),
