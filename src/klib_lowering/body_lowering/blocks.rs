@@ -46,11 +46,13 @@ impl<'a> BodyLowering<'a> {
 
     /// The body of a constructor template: the instance the constructor's delegation builds, then
     /// the constructor's own statements run on it, then the instance as the result. The instance
-    /// is a local named by the class's own `this` symbol, which the statements read.
+    /// is a local named by the class's own `this` symbol, which the statements read. Any
+    /// storage for that local becomes available only after the delegation.
     pub(in super::super) fn constructor_template_body(
         mut self,
         this: &KlibIrSymbol,
         statements: &[KlibIrStatement],
+        with_instance_fields: impl FnOnce(Self, Ty) -> Self,
     ) -> Lowered<ExprId> {
         let Some((KlibIrStatement::Expression(delegate), rest)) = statements.split_first() else {
             return Err(mismatch("a secondary constructor does not delegate"));
@@ -70,6 +72,7 @@ impl<'a> BodyLowering<'a> {
             init: Some(construction),
             named: false,
         });
+        self = with_instance_fields(self, instance_type);
         let run = self.block_with_prefix(vec![instance], rest)?;
         let read = self.read(this)?;
         let returned = self.ir.add_expr(IrExpr::Return(Some(read)));

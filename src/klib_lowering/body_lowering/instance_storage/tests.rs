@@ -400,6 +400,7 @@ impl Fixture {
                 &[&self.fields[0]],
                 Vec::new(),
                 true,
+                None,
             );
             if no_declared_receiver {
                 lowering.instance_storage.as_mut().unwrap().receiver = None;
