@@ -1685,7 +1685,8 @@ expect class Reading {
 expect class Count {
     operator fun compareTo(other: Int): Int
 }
-fun commonReading(value: Reading): Boolean = value < 0.0
+fun commonReading(value: Reading, limit: Double): Boolean = value < limit
+fun commonReadingConstant(value: Reading): Boolean = value < 0.0
 fun commonCount(value: Count): Boolean = value <= 0
 "#,
             )
@@ -1797,6 +1798,13 @@ fun explicitCompare(a: Int, b: Int): Int = a.compareTo(b)
 
         assert_wrapped_compare_to(
             by_name("commonReading"),
+            "less",
+            CallOrigin::Lt,
+            "Float",
+            "Double",
+        );
+        assert_wrapped_compare_to(
+            by_name("commonReadingConstant"),
             "less",
             CallOrigin::Lt,
             "Float",
