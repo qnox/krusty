@@ -25,6 +25,8 @@ const ANNOTATED_DECLARATIONS: &str =
     include_str!("box_regressions/multimodule/libraryAnnotatedDeclarations.kt");
 const CONSTANT_MEMBER_PROPERTIES: &str =
     include_str!("box_regressions/multimodule/libraryConstantMemberProperties.kt");
+const ANNOTATION_CLASSES: &str =
+    include_str!("box_regressions/multimodule/libraryAnnotationClassDeclarations.kt");
 const ENUM_ENTRY_READS: &str = include_str!("box_regressions/multimodule/libraryEnumEntryReads.kt");
 const LOOPS: &str = include_str!("box_regressions/multimodule/libraryLoopBodies.kt");
 const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.kt");
@@ -836,6 +838,16 @@ fn kotlinc_reads_krusty_written_constant_member_properties_as_it_writes_them() {
 #[test]
 fn kotlinc_native_runs_a_program_against_krusty_written_constant_member_properties() {
     kotlinc_native_runs(CONSTANT_MEMBER_PROPERTIES, "constant-member-properties");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_annotation_classes_as_it_writes_them() {
+    assert_kotlinc_dump(ANNOTATION_CLASSES, "krusty-annotation-classes-dump");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_annotation_classes() {
+    kotlinc_native_runs(ANNOTATION_CLASSES, "annotation-classes");
 }
 
 /// PLATFORM-SPECIFIC: `@ObjCName` and its opt-in marker are Kotlin/Native-only, and kotlinc rejects

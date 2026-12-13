@@ -411,12 +411,14 @@ fn package_property(
                     + sites.setter.declared_applications().len()
                     + sites.setter_parameter.declared_applications().len()
             }),
+        ir,
         facts,
     )?;
-    let field_annotations = super::annotation_ir::prepare_field(field_site, facts)?;
+    let field_annotations = super::annotation_ir::prepare_field(field_site, ir, facts)?;
     let accessor_annotations = super::annotation_ir::prepare_accessors(
         ir.accessor_annotations.get(&property.property),
         property.mutable,
+        ir,
         facts,
     )?;
     let mut prepared = default_property(
