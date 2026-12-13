@@ -3,12 +3,21 @@
 use super::LinkedReferenceTarget;
 use super::*;
 use crate::ir::{IrCallableReference, IrCallableReferenceTarget};
+use crate::metadata::klib_ir::KlibIrSymbolKind;
 use crate::types::TyKind;
+
+use super::super::callable_references::DeclarationReference;
+use super::super::function_lowering::FunctionHeader;
+
+struct FunctionReferenceInvocation {
+    callee: LinkedCallee,
+    identity: IrCallableReferenceTarget,
+}
 
 impl BodyLowering<'_> {
     pub(super) fn callable_reference(
         &mut self,
-        reference: super::super::callable_references::DeclarationReference<'_>,
+        reference: DeclarationReference<'_>,
         nominal: Ty,
     ) -> Lowered<ExprId> {
         let TyKind::Obj(_, arguments) = nominal.kind() else {
@@ -29,6 +38,107 @@ impl BodyLowering<'_> {
         let bound_count = usize::from(reference.receiver.is_some());
         let header =
             super::super::function_lowering::reference_header(self.arena, &reference, self.header)?;
+        let (function_invocation, declaration_parameters) =
+            if reference.access.symbol.kind == KlibIrSymbolKind::Constructor {
+                (None, header.params().into())
+            } else {
+                let (invocation, parameters) =
+                    self.function_reference_invocation(&reference, &header)?;
+                (Some(invocation), parameters)
+            };
+        if header.params()[bound_count..] != arguments[..reference.arity]
+            || header.result() != arguments[reference.arity]
+        {
+            return unsupported("an adapted, generic or receiver-bearing declaration reference");
+        }
+        let declaration_result = header.result();
+        let bound_receiver = if let Some(receiver) = &reference.receiver {
+            let actual = self.ty(
+                self.arena.expr(receiver.operand),
+                "bound reference receiver",
+            )?;
+            let value = self.expression(receiver.operand)?;
+            let value = self
+                .upcast(value, actual, header.params()[0])
+                .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+            Some(self.typed(value, header.params()[0]))
+        } else {
+            None
+        };
+        let adapter = super::super::function_lowering::declare_function(self.ir, &header);
+        self.ir
+            .lambda_own_params_from
+            .insert(adapter, bound_count as u32);
+        self.ir
+            .set_method_visibility(adapter, crate::types::Visibility::Private);
+        // Admission proved this exact forwarding call, including the declared bound-receiver
+        // slot and every remaining invocation input in order.
+        // Use ordinary checked-call lowering directly, retaining the declaration edge even for
+        // a target whose implementation is a compiler-provided operation.
+        let (body, result, identity) = {
+            let mut lowering = BodyLowering::new(
+                self.arena,
+                LoweredFunction {
+                    symbol: &function.base.symbol,
+                    function: adapter,
+                },
+                &header,
+                self.builtins,
+                self.ir,
+                self.linker,
+            )?;
+            let (call, identity) = match function_invocation {
+                Some(FunctionReferenceInvocation { callee, identity }) => (
+                    lowering.linked_call(callee, reference.access, declaration_result)?,
+                    identity,
+                ),
+                None => lowering.constructor_reference_call(
+                    reference.access,
+                    &declaration_parameters,
+                    declaration_result,
+                )?,
+            };
+            let result = lowering.typed(call, declaration_result);
+            let returned = lowering.ir.add_expr(IrExpr::Return(Some(result)));
+            lowering.ir.checked_return_depths.insert(returned, 0);
+            let returned = lowering.typed(returned, Ty::Nothing);
+            let body = lowering.ir.add_expr(IrExpr::Block {
+                stmts: vec![returned],
+                value: None,
+            });
+            let body = lowering.typed(body, Ty::Nothing);
+            (body, result, identity)
+        };
+        self.ir.callable_scopes.insert(body);
+        self.ir
+            .callable_reference_adapter_results
+            .insert(body, result);
+        self.ir.functions[adapter as usize].body = Some(body);
+        Ok(self
+            .ir
+            .add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
+                target: identity,
+                adapter,
+                captures: Vec::new(),
+                bound_receiver,
+                bound_contexts: 0,
+                function_type,
+                declaration_parameters,
+                declaration_result,
+                declaration_suspend: false,
+                adaptation: None,
+                adapter_input_types: Box::default(),
+                reflection_owner: None,
+                reflective_classifiers: None,
+            }))))
+    }
+
+    fn function_reference_invocation(
+        &mut self,
+        reference: &DeclarationReference<'_>,
+        header: &FunctionHeader,
+    ) -> Lowered<(FunctionReferenceInvocation, Box<[Ty]>)> {
+        let bound_count = usize::from(reference.receiver.is_some());
         let linked = self.linker.link_reference(self.ir, reference.target)?;
         let declared = &linked.call;
         let member = linked.kind == crate::libraries::ExternalCallableKind::Member;
@@ -93,8 +203,6 @@ impl BodyLowering<'_> {
                 )
             };
         if !kind_matches
-            || header.params()[bound_count..] != arguments[..reference.arity]
-            || header.result() != arguments[reference.arity]
             || declared_params != header.params()[receiver_slot..]
             || declared_ret != header.result()
             || declared_receiver_type != declared_receiver
@@ -108,98 +216,28 @@ impl BodyLowering<'_> {
         let declaration_parameters = header.params()[receiver_slot.max(bound_count)..]
             .to_vec()
             .into_boxed_slice();
-        let declaration_result = declared_ret;
         let receiver_type = (member || reference.receiver.is_some()).then(|| header.params()[0]);
-        let bound_receiver = if let Some(receiver) = &reference.receiver {
-            let actual = self.ty(
-                self.arena.expr(receiver.operand),
-                "bound reference receiver",
-            )?;
-            let value = self.expression(receiver.operand)?;
-            let value = self
-                .upcast(value, actual, header.params()[0])
-                .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
-            Some(self.typed(value, header.params()[0]))
-        } else {
-            None
+        let identity = match linked.target {
+            LinkedReferenceTarget::External(declaration) => IrCallableReferenceTarget::External {
+                declaration,
+                receiver: receiver_type,
+            },
+            LinkedReferenceTarget::PrivateMember {
+                owner,
+                name,
+                function,
+            } => IrCallableReferenceTarget::Local {
+                owner: Some(owner),
+                name,
+                function,
+            },
         };
-        let adapter = super::super::function_lowering::declare_function(self.ir, &header);
-        self.ir
-            .lambda_own_params_from
-            .insert(adapter, bound_count as u32);
-        self.ir
-            .set_method_visibility(adapter, crate::types::Visibility::Private);
-        // Admission proved this exact forwarding call, including the declared bound-receiver
-        // slot and every remaining invocation input in order.
-        // Use ordinary checked-call lowering directly, retaining the declaration edge even for
-        // a target whose implementation is a compiler-provided operation.
-        let KlibIrExprKind::Return { value, .. } = &self.arena.expr(reference.returned).kind else {
-            unreachable!("the shared reference admission proved a return")
-        };
-        let KlibIrExprKind::Call { access, .. } = &self.arena.expr(*value).kind else {
-            unreachable!("the shared reference admission proved a forwarding call")
-        };
-        let (body, result) = {
-            let mut lowering = BodyLowering::new(
-                self.arena,
-                LoweredFunction {
-                    symbol: &function.base.symbol,
-                    function: adapter,
-                },
-                &header,
-                self.builtins,
-                self.ir,
-                self.linker,
-            )?;
-            let call = lowering.linked_call(linked.call, access, declaration_result)?;
-            let result = lowering.typed(call, declaration_result);
-            let returned = lowering.ir.add_expr(IrExpr::Return(Some(result)));
-            lowering.ir.checked_return_depths.insert(returned, 0);
-            let returned = lowering.typed(returned, Ty::Nothing);
-            let body = lowering.ir.add_expr(IrExpr::Block {
-                stmts: vec![returned],
-                value: None,
-            });
-            let body = lowering.typed(body, Ty::Nothing);
-            (body, result)
-        };
-        self.ir.callable_scopes.insert(body);
-        self.ir
-            .callable_reference_adapter_results
-            .insert(body, result);
-        self.ir.functions[adapter as usize].body = Some(body);
-        Ok(self
-            .ir
-            .add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
-                target: match linked.target {
-                    LinkedReferenceTarget::External(declaration) => {
-                        IrCallableReferenceTarget::External {
-                            declaration,
-                            receiver: receiver_type,
-                        }
-                    }
-                    LinkedReferenceTarget::PrivateMember {
-                        owner,
-                        name,
-                        function,
-                    } => IrCallableReferenceTarget::Local {
-                        owner: Some(owner),
-                        name,
-                        function,
-                    },
-                },
-                adapter,
-                captures: Vec::new(),
-                bound_receiver,
-                bound_contexts: 0,
-                function_type,
-                declaration_parameters,
-                declaration_result,
-                declaration_suspend: false,
-                adaptation: None,
-                adapter_input_types: Box::default(),
-                reflection_owner: None,
-                reflective_classifiers: None,
-            }))))
+        Ok((
+            FunctionReferenceInvocation {
+                callee: linked.call,
+                identity,
+            },
+            declaration_parameters,
+        ))
     }
 }
