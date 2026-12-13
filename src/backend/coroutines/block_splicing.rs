@@ -19,6 +19,22 @@ use super::control_flow::stmt_diverges;
 /// definitely diverges, in which case the consumer can never execute and is removed. Re-runs until
 /// settled, so nested blocks (safe-call inside elvis) fully unfold; lifted statements are reprocessed.
 pub fn splice_return_blocks(ir: &mut IrFile, b: ExprId) {
+    splice_blocks(ir, b, TailBlock::PromoteValue);
+}
+
+/// Normalize a CPS body whose earlier completion pass already converted its result into returns.
+/// The checked value of an expression block remains its explicit `value` at each lexical depth.
+pub(super) fn splice_cps_statements(ir: &mut IrFile, body: ExprId) {
+    splice_blocks(ir, body, TailBlock::DiscardValue);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TailBlock {
+    PromoteValue,
+    DiscardValue,
+}
+
+fn splice_blocks(ir: &mut IrFile, b: ExprId, tail: TailBlock) {
     // Normalize lexical child blocks before their parent. A return/value wrapper can sit inside an
     // `if`/`when` or catch body just as legitimately as at the function body's top level; making the
     // transform depend on that container was the source of a private conditional-tail regression.
@@ -52,7 +68,7 @@ pub fn splice_return_blocks(ir: &mut IrFile, b: ExprId) {
         for_each_child(&ir.exprs, node, &mut |child| pending.push(child));
     }
     for nested in nested_blocks {
-        splice_return_blocks(ir, nested);
+        splice_blocks(ir, nested, tail);
     }
 
     let IrExpr::Block { stmts, value } = ir.exprs[b as usize].clone() else {
@@ -65,11 +81,9 @@ pub fn splice_return_blocks(ir: &mut IrFile, b: ExprId) {
     for (i, s) in stmts.into_iter().enumerate() {
         // A bare `Block` STATEMENT is pure grouping (IR locals are flat-indexed) — lift its statements
         // into the parent so a labeled break/suspension buried in the nested block reaches the top-level
-        // flattening stream rather than surviving as a structured node. Its trailing VALUE: when the block
-        // is the parent's LAST statement and the parent has no value of its own (an `= withLock { … }`
-        // expression body lowers to `{ <withLock block> }`), the value IS the body's result — promote it
-        // to the parent value so `ensure_tail_return` returns it. Otherwise it sits in statement position
-        // and is run for effect.
+        // flattening stream rather than surviving as a structured node. The JVM's pre-CPS path can
+        // promote the last block's value for `ensure_tail_return` when the parent has no value.
+        // In CPS, a block listed under statements runs its trailing value only for effect.
         if let IrExpr::Block {
             stmts: bs,
             value: bv,
@@ -83,7 +97,7 @@ pub fn splice_return_blocks(ir: &mut IrFile, b: ExprId) {
             }
             new_stmts.extend(bs);
             if let Some(v) = bv {
-                if i + 1 == n && value.is_none() {
+                if tail == TailBlock::PromoteValue && i + 1 == n && value.is_none() {
                     value = Some(v);
                 } else {
                     new_stmts.push(v);
@@ -183,7 +197,7 @@ pub fn splice_return_blocks(ir: &mut IrFile, b: ExprId) {
             value,
         };
         // A lifted statement may itself carry a value-block (safe-call nested in elvis) — repeat.
-        splice_return_blocks(ir, b);
+        splice_blocks(ir, b, tail);
     }
 }
 
