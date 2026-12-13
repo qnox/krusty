@@ -328,12 +328,26 @@ impl BodyFirChecker<'_> {
     /// replaces a temporary whose initializer is a constant or a read of an immutable value with
     /// that value, so an access operand of this shape takes no slot.
     pub(super) fn is_foldable_operand(&self, expression: FirExprId) -> bool {
-        matches!(
-            self.body
-                .expr(expression)
-                .map(|expression| &expression.kind),
-            Some(FirExprKind::Constant(_))
-        ) || self.is_immutable_binding_read(expression)
+        self.is_foldable_constant(expression) || self.is_immutable_binding_read(expression)
+    }
+
+    fn is_foldable_constant(&self, expression: FirExprId) -> bool {
+        match self
+            .body
+            .expr(expression)
+            .map(|expression| &expression.kind)
+        {
+            Some(FirExprKind::Constant(_)) => true,
+            Some(FirExprKind::ImplicitConversion { value, conversion })
+                if matches!(
+                    conversion.kind,
+                    crate::fir::FirConversionKind::NumericConversion { .. }
+                ) =>
+            {
+                self.is_foldable_constant(*value)
+            }
+            _ => false,
+        }
     }
 
     /// Whether `expression` is a plain read of a lexical `val`, a parameter, or a `this` receiver

@@ -57,7 +57,6 @@ arrays/kt42932.kt
 arrays/kt47483.kt
 arrays/kt503.kt
 arrays/kt945.kt
-arrays/longAsIndex.kt
 arrays/multiArrayConstructors.kt
 arrays/primitiveArrays.kt
 arrays/stdlib.kt
@@ -308,22 +307,10 @@ contextParameters/suspendContextualWithExtension.kt
 contracts/contractOnContextParameter.kt
 contracts/kt45236.kt
 contracts/listAppend.kt
-controlStructures/breakContinueInExpressions/breakFromOuter.kt
-controlStructures/breakContinueInExpressions/breakInDoWhile.kt
-controlStructures/breakContinueInExpressions/breakInExpr.kt
-controlStructures/breakContinueInExpressions/continueInExpr.kt
 controlStructures/breakContinueInExpressions/inlineWithStack.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/continueInTryBlock.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/initializerBlock.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/lambdaPassedToInlineFunction.kt
-controlStructures/breakContinueInExpressions/innerLoopWithStack.kt
-controlStructures/breakContinueInExpressions/kt16713.kt
-controlStructures/breakContinueInExpressions/kt16713_2.kt
-controlStructures/breakContinueInExpressions/kt17384.kt
-controlStructures/breakContinueInExpressions/kt45704_elvisInInlineFun.kt
-controlStructures/breakContinueInExpressions/popSizes.kt
-controlStructures/breakContinueInExpressions/tryFinally1.kt
-controlStructures/continueInExpr.kt
 controlStructures/forArrayList.kt
 controlStructures/forArrayListMultiDecl.kt
 controlStructures/forInArray/forInArraySpecializedToUntil.kt
@@ -417,7 +404,6 @@ coroutines/dispatchResume.kt
 coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
 coroutines/emptyClosure.kt
 coroutines/emptyCommonConstraintSystemForCoroutineInferenceCall.kt
-coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/callableReference/bigArity.kt
 coroutines/featureIntersection/callableReference/bound/emptyLHS.kt
 coroutines/featureIntersection/callableReference/function/genericCallableReferencesWithNullableTypes.kt
@@ -558,7 +544,6 @@ coroutines/suspendFunctionAsCoroutine/inline.kt
 coroutines/suspendFunctionAsCoroutine/inlineTwoReceivers.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendFunctionAsSupertypeCall.kt
-coroutines/suspendInTheMiddleOfObjectConstructionWithJumpOut.kt
 coroutines/suspendInlineReference.kt
 coroutines/suspendLambdaInInterface.kt
 coroutines/suspendTwoProblematicExpressionsInOneCoroutine.kt
