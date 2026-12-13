@@ -414,8 +414,11 @@ pub(super) fn declarations(
             .authenticates_constructor(&identity, bodies)
             .map_err(|reason| format!("an invalid constructor declaration: {reason:?}"))?;
         if constructor {
-            if let Some(callees) = facts
-                .constructor_initialization_callees(&identity, bodies)
+            let initialization = facts
+                .constructor_initialization(&identity, bodies)
+                .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
+            if let Some(callees) = initialization
+                .callees()
                 .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?
             {
                 // The initialization reads the class's private members as its members do.
@@ -429,8 +432,8 @@ pub(super) fn declarations(
                         .map(|callee| (callee, member_class.clone())),
                 );
                 // And the objects it reads are materialized with the class.
-                let objects = facts
-                    .constructor_initialization_objects(&identity, bodies)
+                let objects = initialization
+                    .objects()
                     .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
                 read_values(platform, bodies, &facts, &objects, &mut state)?;
             } else if let Some(callees) = facts
@@ -443,8 +446,8 @@ pub(super) fn declarations(
                     .pending
                     .extend(callees.into_iter().map(|callee| (callee, None)));
             }
-            let dispatched = facts
-                .constructor_dispatched_members(&identity, bodies)
+            let dispatched = initialization
+                .dispatched_members()
                 .map_err(|reason| format!("an invalid class member: {reason:?}"))?;
             // Each is emitted with the class: a member the class inherits implements interface
             // declarations only dispatch reaches, and no body calls it.
@@ -455,15 +458,15 @@ pub(super) fn declarations(
             state.enqueue_dispatched(dispatched, member_class.as_ref());
             // Its inherited interface defaults wait, as an object's do, for a walked body to call
             // a declaration one implements.
-            for default in facts
-                .constructor_inherited_defaults(&identity, bodies)
+            for default in initialization
+                .inherited_defaults()
                 .map_err(|reason| format!("an invalid class member: {reason:?}"))?
             {
                 hold_inherited_default(&mut state, default, member_class.clone());
             }
             // The declarations the class's initialization names without emitting them.
-            for declaration in facts
-                .constructor_declaration_evidence(&identity, bodies)
+            for declaration in initialization
+                .declaration_evidence()
                 .map_err(|reason| format!("an invalid class declaration: {reason:?}"))?
             {
                 if state.declared.insert(declaration.clone()) {

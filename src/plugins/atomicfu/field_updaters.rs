@@ -353,20 +353,32 @@ fn lower_operation(
     // The backend realizes a plugin's runtime calls among the expressions the plugin adds, so the
     // operation becomes a block whose value is a new call.
     let updated = call(ir, &operation.function, Some(operation.read), args);
-    let updated = operation_result(ir, updated, &operation.function, updater.value);
+    let mut updated = operation_result(ir, updated, &operation.function, updater.value);
     let line = ir.statement_line(operation.expression);
-    // kotlinc reads a Boolean atomic's `value` as `(get() == 1) as Boolean`, which a condition
-    // materializes before it tests it. Any other operation's Boolean is the comparison itself,
+    // kotlinc reads a Boolean atomic's `value` as `(get() == 1) as Boolean`, crossing a box-unbox
+    // boundary that prevents 2.5's constant-condition pass from threading `goto` to `ifeq` before
+    // `RedundantBoxing` removes the pair. Any other operation's Boolean is the comparison itself,
     // which a condition jumps on.
-    let compared = updater.value == AtomicValue::Boolean
-        && !operation.value_read
-        && operation.function.ret == updater.value.storage();
-    if compared {
+    let boolean_storage_result =
+        updater.value == AtomicValue::Boolean && operation.function.ret == updater.value.storage();
+    if boolean_storage_result && !operation.value_read {
         ir.exprs[operation.expression as usize] = ir.exprs[updated as usize].clone();
         if let Some(line) = line {
             ir.set_statement_line(operation.expression, line);
         }
         return;
+    }
+    if boolean_storage_result && operation.value_read {
+        let boxed = ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            updated,
+            Ty::nullable(Ty::Boolean),
+        ));
+        updated = ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            boxed,
+            Ty::Boolean,
+        ));
     }
     if let Some(line) = line {
         ir.set_statement_line(updated, line);

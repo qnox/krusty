@@ -290,3 +290,239 @@ fn the_class_source_map_extends_past_unsigned_short_lines() {
     assert_eq!(reference[reference.len() - 2], "79#1:68633,902");
     assert_eq!(krusty, reference);
 }
+
+#[test]
+fn compiled_reified_calls_in_suspend_lambdas_preserve_source_map_ranges() {
+    const LIBRARY: &str = r#"package library
+
+import kotlin.reflect.typeOf
+
+abstract class Special
+class Tag(val classifier: Any, val type: Any?)
+
+inline fun <reified T> typeOrNull(): Any? = try {
+    typeOf<T>()
+} catch (_: Throwable) {
+    null
+}
+
+inline fun <reified T> tag() = Tag(T::class, typeOrNull<T>())
+class Builder {
+    var payload: Any? = null
+    var type: Any? = null
+}
+
+inline fun <reified T> Builder.store(value: T) {
+    when (value) {
+        null -> {
+            payload = null
+            type = tag<T>()
+        }
+        is Special -> {
+            payload = value
+            type = null
+        }
+        else -> {
+            payload = value
+            type = tag<T>()
+        }
+    }
+}
+
+suspend inline fun submit(block: Builder.() -> Unit): Builder {
+    val builder = Builder()
+    builder.block()
+    return builder
+}
+"#;
+    const CLIENT: &str = r#"import library.store
+import library.submit
+
+@JvmInline value class Payload(val carrier: String?)
+
+suspend fun special(value: Payload) = submit {
+    store(value)
+}
+
+suspend fun ordinary(value: String) = submit {
+    store(value)
+}
+"#;
+    let classes = common::classes_against_kotlinc_lib("Client", &[("Library.kt", LIBRARY)], CLIENT)
+        .expect("reference kotlinc is provisioned");
+    let source_map = |bytes: &[u8]| {
+        krusty::jvm::classreader::source_debug_extension(bytes)
+            .expect("read source map attribute")
+            .expect("source map attribute")
+    };
+    assert_eq!(
+        source_map(&classes.krusty["ClientKt"]),
+        source_map(&classes.reference["ClientKt"]),
+    );
+}
+
+#[test]
+fn repeated_scratch_lambdas_keep_continuation_lines_and_class_source_map() {
+    const TYPE: &str = r#"package library
+import kotlin.reflect.typeOf
+class Tag(val classifier: Any, val type: Any?)
+inline fun <reified T> typeOrNull(): Any? = try {
+    typeOf<T>()
+} catch (_: Throwable) {
+    null
+}
+inline fun <reified T> tag() = Tag(T::class, typeOrNull<T>())
+"#;
+    const STORE: &str = r#"package library
+abstract class Special
+class Builder {
+    var payload: Any? = null
+    var type: Any? = null
+}
+inline fun <reified T> Builder.store(value: T) {
+    when (value) {
+        null -> {
+            payload = null
+            type = tag<T>()
+        }
+        is Special -> {
+            payload = value
+            type = null
+        }
+        else -> {
+            payload = value
+            type = tag<T>()
+        }
+    }
+}
+"#;
+    const SUBMIT: &str = r#"package library
+suspend fun gate(): String = "gate"
+suspend inline fun submit(block: Builder.() -> Unit): String {
+    val builder = Builder()
+    builder.block()
+    return gate()
+}
+suspend inline fun submitAgain(block: Builder.() -> Unit): String {
+    val builder = Builder()
+    builder.block()
+    return gate()
+}
+"#;
+    const CLIENT: &str = r#"package sample
+import library.gate
+import library.store
+import library.submit
+import library.submitAgain
+
+suspend fun branched(mode: Int, value: String): String {
+    val head = gate()
+    val result = when (mode) {
+        0 -> submit { }
+        1 -> submit {
+            store(value)
+        }
+        2 -> submitAgain {
+            store(value)
+        }
+        else -> submitAgain { }
+    }
+    return head + result + gate()
+}
+
+suspend fun repeated(value: String): String {
+    val head = submit { store(value) }
+    val tail = submit { store(value) }
+    return head + tail + gate()
+}
+
+suspend fun single(value: String): String {
+    val head = submit { store(value) }
+    return head + gate()
+}
+"#;
+    let classes = common::classes_against_kotlinc_lib(
+        "Client",
+        &[
+            ("Type.kt", TYPE),
+            ("Store.kt", STORE),
+            ("Submit.kt", SUBMIT),
+        ],
+        CLIENT,
+    )
+    .expect("reference kotlinc is provisioned");
+    let source_map = |bytes: &[u8]| {
+        krusty::jvm::classreader::source_debug_extension(bytes)
+            .expect("read source map attribute")
+            .expect("source map attribute")
+    };
+    assert_eq!(
+        source_map(&classes.krusty["sample/ClientKt"]),
+        source_map(&classes.reference["sample/ClientKt"]),
+    );
+    for name in ["branched", "repeated", "single"] {
+        let class = format!("sample/ClientKt${name}$1");
+        assert!(
+            classes.krusty[&class] == classes.reference[&class],
+            "continuation class {class} differs from kotlinc",
+        );
+    }
+}
+
+#[test]
+fn a_lambda_inlined_into_a_regenerated_object_keeps_kotlincs_source_map() {
+    const LIBRARY: &str = r#"package library
+
+inline fun <T> supplier(crossinline produce: () -> T): () -> T = object : () -> T {
+    override fun invoke(): T {
+        return produce()
+    }
+}
+
+inline fun <T> twice(block: () -> T): List<T> {
+    val first = block()
+    val second = block()
+    return listOf(first, second)
+}
+"#;
+    const CLIENT: &str = r#"import library.supplier
+import library.twice
+
+fun pairs(value: Int): List<Int> {
+    val make = supplier {
+        twice {
+            value + 1
+        }.size
+    }
+    return twice { make() }
+}
+"#;
+    let classes = common::classes_against_kotlinc_lib("Client", &[("Library.kt", LIBRARY)], CLIENT)
+        .expect("reference kotlinc is provisioned");
+    // The `Kotlin` stratum holds the lines the copy maps, which this test pins. The `KotlinDebug`
+    // stratum that follows it names the inlined declarations' own debug source and is written by
+    // another path, so it is left out of this comparison.
+    let source_map = |bytes: &[u8]| {
+        let map = krusty::jvm::classreader::source_debug_extension(bytes)
+            .expect("read source map attribute")
+            .expect("source map attribute");
+        map.split("*S KotlinDebug").next().map(str::to_owned)
+    };
+    let mut names: Vec<_> = classes.reference.keys().cloned().collect();
+    names.sort();
+    assert!(
+        names.iter().any(|name| name.contains('$')),
+        "the reference compiles a regenerated object: {names:?}",
+    );
+    for name in names {
+        let krusty = classes
+            .krusty
+            .get(&name)
+            .unwrap_or_else(|| panic!("krusty emits {name}"));
+        assert_eq!(
+            source_map(krusty),
+            source_map(&classes.reference[&name]),
+            "{name}",
+        );
+    }
+}

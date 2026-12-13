@@ -761,6 +761,16 @@ impl IrFile {
                 .values()
                 .map(|point| point.result),
         )?;
+        for kept in self
+            .intrinsic_suspension_points
+            .values()
+            .filter_map(|point| point.kept_call.as_deref())
+        {
+            reject("kept suspension call result", kept.ret)?;
+            for substitution in &kept.substitutions {
+                validate_substitution(substitution)?;
+            }
+        }
         for signature in self
             .signatures
             .values()
@@ -945,6 +955,7 @@ mod tests {
             suspend: false,
             source_suspend: false,
             requires_object_dispatch: false,
+            class_realization: false,
             overridden_results: Vec::new(),
             dispatch_methods: Vec::new(),
             default_methods: Vec::new(),

@@ -78,6 +78,7 @@ pub(super) fn materialize(
                 module_name_bridge: false,
                 target_name: None,
                 property_implementation: None,
+                suspends: false,
             });
         }
         targets.insert(implementation, name);

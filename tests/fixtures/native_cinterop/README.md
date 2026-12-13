@@ -17,3 +17,11 @@ with its package and compiler options. A regression builds it with `krusty cinte
 platform library's unique name, `org.jetbrains.kotlin.native.platform.posix`, so that a library body
 kotlinc-native compiled against the stock `platform.posix` binds its calls by exact signature to
 krusty's direct-call declarations.
+
+# Platform library stand-in
+
+`platform_standin.def` and `platform_standin.h` stand in for a Kotlin/Native platform library in
+`tests/native_c_e2e/platform_posix.rs`. The regression builds Kotlin/Native's library from them
+with the distribution's `cinterop` under the module name `org.jetbrains.kotlin.native.platform.posix`,
+and krusty's replacement with `krusty cinterop` and `-DKRUSTY_PLATFORM_REPLACEMENT`, which hides the
+one declaration only the stock library makes.

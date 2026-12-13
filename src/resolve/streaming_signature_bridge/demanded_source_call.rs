@@ -6,7 +6,6 @@
 
 use crate::ast::DeclId;
 use crate::fx_hash::HashMap;
-use crate::libraries::GenericSig;
 use crate::symbol_resolver::{CallArgKind, GSigBinds};
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
@@ -25,16 +24,31 @@ pub(super) struct DemandedSourceCall<'a> {
     pub(super) expected: Option<Ty>,
 }
 
+impl<'a> DemandedSourceCall<'a> {
+    pub(super) fn with_mapped_arguments(
+        receiver: Option<Ty>,
+        signature: &'a crate::fir::ResolvedSignature,
+        arguments: &'a [Ty],
+        explicit_type_arguments: &'a [Ty],
+        expected: Option<Ty>,
+    ) -> Self {
+        Self {
+            receiver,
+            signature,
+            arguments,
+            argument_kinds: None,
+            explicit_type_arguments,
+            expected,
+        }
+    }
+}
+
 impl ProductionSignatureSemantics<'_> {
     pub(super) fn apply_demanded_source_callable(
         &self,
+        scope: crate::fir::SignatureScope,
         source: (u32, u32),
-        receiver: Option<Ty>,
-        signature: &crate::fir::ResolvedSignature,
-        arguments: &[Ty],
-        argument_kinds: Option<&[CallArgKind]>,
-        explicit_type_arguments: &[Ty],
-        expected: Option<Ty>,
+        call: DemandedSourceCall<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let declaration = DeclId(source.1);
         let Some(callable) = self
@@ -59,43 +73,32 @@ impl ProductionSignatureSemantics<'_> {
             );
             return Err(Self::failure());
         };
-        let call = DemandedSourceCall {
-            receiver,
-            signature,
-            arguments,
-            argument_kinds,
-            explicit_type_arguments,
-            expected,
-        };
-        self.apply_demanded_callable(source.0, callable, call)
+        self.apply_demanded_callable(scope, callable, call)
     }
 
     /// The same specialization for a selection that carries only its stable declaration identity
     /// and no top-level source key: a member extension imported from an object.
     pub(super) fn apply_demanded_declared_callable(
         &self,
+        scope: crate::fir::SignatureScope,
         declaration: crate::fir::DeclarationId,
         call: DemandedSourceCall<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        let callable = self.callable_signature(declaration);
-        let stub = self.headers.stub(declaration);
-        let (Some(callable), Some(stub)) = (callable, stub) else {
+        let Some(callable) = self.callable_signature(declaration) else {
             return Err(Self::failure());
         };
-        self.apply_demanded_callable(stub.source.raw(), callable, call)
+        self.apply_demanded_callable(scope, callable, call)
     }
 
     fn apply_demanded_callable(
         &self,
-        file: u32,
+        scope: crate::fir::SignatureScope,
         callable: &Signature,
         call: DemandedSourceCall<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let file = scope.source.raw();
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, file);
-        let semantic_source = crate::symbol_source::CompositeSource::new(vec![
-            &module as &dyn SymbolSource,
-            &*self.table.libraries as &dyn SymbolSource,
-        ]);
+        let semantic_source = self.source_over(&module);
         let result = demanded_source_result(&semantic_source, callable, &call);
         crate::trace_compiler!(
             "signature",
@@ -108,6 +111,7 @@ impl ProductionSignatureSemantics<'_> {
 
     pub(super) fn apply_demanded_member(
         &self,
+        scope: crate::fir::SignatureScope,
         receiver: Ty,
         member: &crate::libraries::LibraryMember,
         signature: &crate::fir::ResolvedSignature,
@@ -115,12 +119,15 @@ impl ProductionSignatureSemantics<'_> {
         explicit_type_arguments: &[Ty],
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         self.apply_demanded_member_expecting(
-            receiver,
+            scope,
             member,
-            signature,
-            arguments,
-            explicit_type_arguments,
-            None,
+            DemandedSourceCall::with_mapped_arguments(
+                Some(receiver),
+                signature,
+                arguments,
+                explicit_type_arguments,
+                None,
+            ),
         )
     }
 
@@ -129,27 +136,24 @@ impl ProductionSignatureSemantics<'_> {
     /// result, as the source-callable path already does.
     pub(super) fn apply_demanded_member_expecting(
         &self,
-        receiver: Ty,
+        scope: crate::fir::SignatureScope,
         member: &crate::libraries::LibraryMember,
-        signature: &crate::fir::ResolvedSignature,
-        arguments: &[Ty],
-        explicit_type_arguments: &[Ty],
-        expected: Option<Ty>,
+        call: DemandedSourceCall<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        let source_file = member
-            .source_member
-            .map(crate::libraries::SourceMember::file)
-            .or_else(|| {
-                member.stable_declaration.and_then(|declaration| {
-                    self.headers.stub(declaration).map(|stub| stub.source.raw())
-                })
-            })
-            .unwrap_or(0);
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, source_file);
-        let semantic_source = crate::symbol_source::CompositeSource::new(vec![
-            &module as &dyn crate::symbol_source::SymbolSource,
-            &*self.table.libraries as &dyn crate::symbol_source::SymbolSource,
-        ]);
+        let DemandedSourceCall {
+            receiver,
+            signature,
+            arguments,
+            explicit_type_arguments,
+            expected,
+            ..
+        } = call;
+        let receiver = receiver.expect("a demanded member has a receiver");
+        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let semantic_source = self.source_over(&module);
+        let captures =
+            super::super::receiver_capture::projection_capture::CallCaptures::new(&semantic_source);
+        let receiver = captures.operand(receiver);
         let mut bindings = crate::symbol_resolver::GSigBinds::default();
         if let Some(generic) = member.generic_sig.as_ref() {
             bindings.extend(
@@ -171,7 +175,7 @@ impl ProductionSignatureSemantics<'_> {
             crate::symbol_resolver::unify_inferred_ty_with_source(
                 &semantic_source,
                 parameter,
-                *argument,
+                captures.operand(*argument),
                 &mut bindings,
             );
         }
@@ -197,9 +201,9 @@ impl ProductionSignatureSemantics<'_> {
             member.owner,
             signature.result.get(),
         );
-        crate::fir::ResolvedTy::new(
+        crate::fir::ResolvedTy::new(captures.published_result(
             crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings).projection_read_ty(),
-        )
+        ))
         .map_err(|_| Self::failure())
     }
 }
@@ -217,6 +221,8 @@ fn demanded_source_result(
         explicit_type_arguments,
         expected,
     } = *call;
+    let captures = super::super::receiver_capture::projection_capture::CallCaptures::new(source);
+    let receiver = receiver.map(|receiver| captures.operand(receiver));
     let mut bindings = GSigBinds::default();
     if let Some(generic) = callable.generic_sig.as_ref() {
         bindings.extend(
@@ -263,7 +269,15 @@ fn demanded_source_result(
                 source,
                 generic,
                 receiver,
-                argument_constraints(source, callable, generic, arguments, argument_kinds),
+                crate::symbol_resolver::argument_constraints(
+                    source,
+                    (callable.context_count, callable.vararg_index),
+                    generic,
+                    arguments,
+                    argument_kinds,
+                )
+                .into_iter()
+                .map(|(index, actual, spread)| (index, captures.operand(actual), spread)),
                 callable.vararg_index,
             );
         let denotable = inferred.denotable_upper_bindings(source);
@@ -287,72 +301,17 @@ fn demanded_source_result(
             explicit_type_arguments,
         );
     }
-    crate::symbol_resolver::instantiate_slot(
+    captures.published_result(crate::symbol_resolver::instantiate_slot(
         source,
         callable.generic_sig.as_ref(),
         signature.result.get(),
         &bindings,
         crate::symbol_resolver::TypePosition::Out,
         crate::symbol_resolver::UnboundSpecialization::Preserve,
-    )
+    ))
 }
 
 fn admits(source: &dyn SymbolSource, actual: Ty, bound: Ty) -> bool {
     let oracle = crate::symbol_resolver::SourceOracle(source);
     crate::assignable::is_assignable(&crate::assignable::TyCtx::new(), &oracle, actual, bound)
-}
-
-fn argument_constraints(
-    source: &dyn SymbolSource,
-    callable: &Signature,
-    generic: &GenericSig,
-    arguments: &[Ty],
-    argument_kinds: Option<&[CallArgKind]>,
-) -> Vec<(usize, Ty, bool)> {
-    let context_count = callable.context_count.min(generic.params.len());
-    let visible_vararg = callable
-        .vararg_index
-        .and_then(|index| index.checked_sub(context_count));
-    let mut actuals = Vec::new();
-    for (argument_index, argument) in arguments.iter().enumerate() {
-        if *argument == Ty::Error {
-            continue;
-        }
-        let visible_parameter = visible_vararg
-            .filter(|vararg| argument_index >= *vararg)
-            .unwrap_or(argument_index);
-        let parameter_index = context_count + visible_parameter;
-        let Some(declared) = generic.params.get(parameter_index).copied() else {
-            continue;
-        };
-        let kind = argument_kinds.and_then(|kinds| kinds.get(argument_index));
-        if kind.is_some_and(CallArgKind::is_omitted_default) {
-            continue;
-        }
-        let spread = kind.is_some_and(CallArgKind::is_spread);
-        let is_vararg = callable.vararg_index == Some(parameter_index);
-        let actual = if spread {
-            // Spread arguments are already the element type. The spread kind still carries the
-            // source array, which would bind the element variable to that array.
-            *argument
-        } else if let Some(kind) = kind {
-            let shape = if is_vararg {
-                declared.array_elem().unwrap_or(declared)
-            } else {
-                declared
-            };
-            kind.inference_type(source, shape)
-        } else {
-            *argument
-        };
-        if actual == Ty::Error {
-            continue;
-        }
-        // The compact signature graph already maps every vararg input to the element slot.
-        // In particular, a positional array value is one element (`T = Array<String>`), while a
-        // spread's recorded `argument` is already its element type. Reclassifying either from the
-        // runtime array shape would lose that source mapping.
-        actuals.push((parameter_index, actual, false));
-    }
-    actuals
 }

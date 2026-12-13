@@ -576,9 +576,6 @@ impl BodyLowering<'_> {
             (BuiltinOperator::Identical, _) => {
                 Ok(self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs)))
             }
-            (BuiltinOperator::Equals, EqualityMode::Ieee754) => Err(mismatch(
-                "`EQEQ` compares two operands of one floating-point type",
-            )),
             (
                 BuiltinOperator::Ieee754Equals { .. },
                 EqualityMode::Primitive | EqualityMode::Structural,
@@ -589,6 +586,18 @@ impl BodyLowering<'_> {
                 Err(mismatch(
                     "`ieee754equals` compares operands of another type than its own",
                 ))
+            }
+            // A serialized `EQEQ` over two floating-point operands is kotlinc's total-order
+            // equality (`Double.equals`), which a source `==` on such operands never serializes
+            // as: that is `ieee754equals`. It is the generated value-class `equals`, so it keeps
+            // structural semantics instead of the IEEE mode the operand types would suggest.
+            (BuiltinOperator::Equals, EqualityMode::Ieee754) => {
+                Ok(self.ir.add_expr(IrExpr::Equality {
+                    op,
+                    mode: EqualityMode::Structural,
+                    lhs,
+                    rhs,
+                }))
             }
             (BuiltinOperator::Equals | BuiltinOperator::Ieee754Equals { .. }, mode) => {
                 Ok(self.ir.add_expr(IrExpr::Equality { op, mode, lhs, rhs }))
@@ -1259,7 +1268,7 @@ impl BodyLowering<'_> {
             ),
         )?;
         self.ir
-            .mark_unintercepted_suspension(invocation, logical_result);
+            .mark_unintercepted_suspension(invocation, logical_result, None);
         Ok(invocation)
     }
 
@@ -1309,7 +1318,8 @@ impl BodyLowering<'_> {
                 Ok(self.typed(continuation, operands.ret))
             }
             (ContinuationIntrinsic::ReturnIfSuspended, &[outcome]) => {
-                self.ir.mark_unintercepted_suspension(outcome, operands.ret);
+                self.ir
+                    .mark_unintercepted_suspension(outcome, operands.ret, None);
                 Ok(outcome)
             }
             _ => Err(mismatch(
@@ -1440,6 +1450,12 @@ impl BodyLowering<'_> {
             // An accessor the unit emits is called as any function of the unit is, binding its
             // own type parameters at the access's type arguments.
             LinkedAccessorCall::Function(linked) => return self.linked_call(linked, access, ty),
+            LinkedAccessorCall::Program {
+                property,
+                write,
+                owner,
+                ty: value,
+            } => return self.program_property_access(property, write, owner, value, access, ty),
         };
         if linked.type_parameters.len() != access.type_arguments.len() {
             return Err(mismatch(
@@ -1578,6 +1594,60 @@ impl BodyLowering<'_> {
         }))))
     }
 
+    /// An access of the property `property` of `owner`, a class the module being compiled
+    /// redeclares, typed `value`: a read, or a write when `write`, through the dispatch receiver
+    /// the library's accessor call passes, as another file of the module accesses the property.
+    fn program_property_access(
+        &mut self,
+        property: crate::fir::PropertyId,
+        write: bool,
+        owner: crate::types::TypeName,
+        value: Ty,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let written = [value];
+        let CallOperands { receiver, args, .. } = self.call_operands(
+            access,
+            ty,
+            CalleeShape {
+                receiver: Some(Ty::obj_name(owner)),
+                params: if write { &written } else { &[] },
+                ret: if write { Ty::Unit } else { value },
+                context_count: 0,
+                class_type_parameters: &[],
+                parameter_defaults: &[],
+                vararg: None,
+                declaration: None,
+            },
+        )?;
+        let operation = match (write, args.as_slice()) {
+            (false, []) => IrCheckedOperation::PropertyRead {
+                target: property,
+                dispatch_receiver: receiver,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                substitutions: Vec::new(),
+            },
+            (true, [value]) => IrCheckedOperation::PropertyWrite {
+                target: property,
+                dispatch_receiver: receiver,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                value: *value,
+                substitutions: Vec::new(),
+            },
+            _ => {
+                return Err(mismatch(
+                    "a property access passes another number of arguments",
+                ))
+            }
+        };
+        let expression = self.ir.add_expr(IrExpr::Checked(Box::new(operation)));
+        self.ir.dispatch_classes.insert(expression, owner);
+        Ok(self.typed(expression, if write { Ty::Unit } else { value }))
+    }
+
     /// A call's dispatch receiver and arguments, each read at the callee's declared type, after
     /// checking that the call has the callee's result type and passes every parameter. A member
     /// of a generic class is read at its class's type arguments, which the dispatch receiver's type
@@ -1647,7 +1717,9 @@ impl BodyLowering<'_> {
         {
             match argument {
                 Some(argument) => {
-                    let accepted = argument_expectation(declared, parameter, &bindings);
+                    let accepted = super::super::constructor_calls::argument_expectation(
+                        declared, parameter, &bindings,
+                    );
                     let site = callee.declaration.and_then(|(parameters, formals)| {
                         Some(super::CaptureSite {
                             declared: *parameters.get(index)?,
@@ -1689,7 +1761,7 @@ impl BodyLowering<'_> {
     /// The arguments a call through `applied` binds its class's formals to: a star reads as the
     /// star of its declared bound, specialized by the whole application, through the one operation
     /// source calls use.
-    fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
+    pub(super) fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
         let Some(owner) = applied.kotlin_class_internal() else {
             return applied.type_args().to_vec();
         };
@@ -2160,37 +2232,4 @@ fn binary_operands(access: &KlibIrMemberAccess, ty: Ty) -> Lowered<(KlibIrExprId
             "a built-in operator is called with another shape than its declaration's",
         )),
     }
-}
-
-/// The type an argument for the parameter `declared` is checked against, where `parameter` is
-/// `declared` at the call's receiver, which binds the class's type parameters to `bindings`. A
-/// class type parameter the receiver reads through an `in` or a star projection (`E` on a
-/// `MutableCollection<in T>`, `T` on a `Comparable<*>`) has a captured type. kotlinc approximates
-/// every occurrence of that captured type in the parameter to the type parameter's bound when it
-/// places the argument's implicit casts: at the top (`add(element: E)` takes an `Any?`) and
-/// inside the parameter type (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
-fn argument_expectation(
-    declared: Ty,
-    parameter: Ty,
-    bindings: &crate::fx_hash::HashMap<String, Ty>,
-) -> Ty {
-    let approximations = bindings
-        .iter()
-        .filter(|(_, binding)| {
-            matches!(
-                binding.kind(),
-                crate::types::TyKind::InProjection(_) | crate::types::TyKind::StarProjection(_)
-            )
-        })
-        .filter_map(|(name, _)| {
-            let bound = declared.type_parameter_occurrence_bound(name)?;
-            Some((name.clone(), bound.substitute_erased(bindings)))
-        })
-        .collect::<Vec<_>>();
-    if approximations.is_empty() {
-        return parameter;
-    }
-    let mut approximated = bindings.clone();
-    approximated.extend(approximations);
-    declared.substitute_erased(&approximated)
 }

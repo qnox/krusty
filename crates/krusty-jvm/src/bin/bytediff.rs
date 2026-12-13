@@ -18,11 +18,11 @@ use krusty::jvm::classpath::Classpath;
 use krusty::source::SourceInput;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Compile one source with krusty's full pipeline into `(internal_name, class_bytes)` entries, or `None` if
 /// krusty can't compile it (then there's nothing to diff).
-fn krusty_compile(src: &str, stem: &str, cp: &Rc<Classpath>) -> Option<Vec<(String, Vec<u8>)>> {
+fn krusty_compile(src: &str, stem: &str, cp: &Arc<Classpath>) -> Option<Vec<(String, Vec<u8>)>> {
     let mut d = DiagSink::new();
     let inputs = [SourceInput::kotlin(src).with_file_stem(stem)];
     let stems = [stem.to_string()];
@@ -151,7 +151,7 @@ fn main() {
     if let Some(m) = env("KRUSTY_SURVEY_JDK_MODULES") {
         cp_paths.push(PathBuf::from(m));
     }
-    let cp = Rc::new(Classpath::new(cp_paths));
+    let cp = Arc::new(Classpath::new(cp_paths));
 
     let tmp = std::env::temp_dir().join(format!("krusty_bytediff_{}", std::process::id()));
     let kdir = tmp.join("krusty");

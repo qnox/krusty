@@ -135,11 +135,7 @@ impl Checker<'_> {
             }
             return Ty::Error;
         }
-        if let Some(constant) = property.compile_time_constant.clone() {
-            let ty = constant.ty;
-            if let Some(expr) = expr {
-                self.resolved_constants.insert(expr, constant);
-            }
+        if let Some(ty) = self.record_selected_property_constant(expr, &property) {
             return ty;
         }
         if let Some(expr) = expr {
@@ -589,6 +585,12 @@ impl Checker<'_> {
                     self.report_val_reassignment(target_span);
                 }
                 let value_ty = self.expr_expected(scope, value, property.property.ty);
+                let value_ty = self.recorded_expression_type_for_expected(
+                    scope,
+                    value,
+                    value_ty,
+                    property.property.ty,
+                );
                 self.expect_assignable(
                     property.property.ty,
                     value_ty,

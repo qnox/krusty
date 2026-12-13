@@ -115,7 +115,8 @@ pub(super) fn method_signature_parts(
         ir.member_semantic_sigs.get(&fid),
         ir.suspend_declared_sigs.get(&fid),
     ) {
-        return suspend_method_sig(formatter, params, ret, vararg);
+        let params = wrapped_type_variable_parameters(ir, fid, params);
+        return suspend_method_sig(formatter, &params, ret, vararg);
     }
     if let Some((params, ret)) = value_class_signatures::physical_member_signature(ir, fid) {
         // A member using ENCLOSING-CLASS type parameters declares none: they belong to the class
@@ -154,15 +155,30 @@ fn wrapper_for_type_variable_parameters<'a>(
     fid: u32,
     generic: &'a krusty::ir::IrGenericSig,
 ) -> std::borrow::Cow<'a, krusty::ir::IrGenericSig> {
+    match wrapped_type_variable_parameters(ir, fid, &generic.params) {
+        std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Borrowed(generic),
+        std::borrow::Cow::Owned(params) => {
+            let mut wrapped = generic.clone();
+            wrapped.params = params;
+            std::borrow::Cow::Owned(wrapped)
+        }
+    }
+}
+
+/// `parameters` with each type-variable position of the copy `fid` spelled by the wrapper class of
+/// its primitive.
+fn wrapped_type_variable_parameters<'a>(
+    ir: &IrFile,
+    fid: u32,
+    parameters: &'a [Ty],
+) -> std::borrow::Cow<'a, [Ty]> {
     let Some(positions) = ir.function_facts.get(fid).type_variable_parameters.as_ref() else {
-        return std::borrow::Cow::Borrowed(generic);
+        return std::borrow::Cow::Borrowed(parameters);
     };
-    let mut wrapped = generic.clone();
+    let mut wrapped = parameters.to_vec();
     for &position in positions {
-        if let Some(parameter) = wrapped.params.get_mut(position) {
-            if let Some(wrapper) = parameter.jvm_boxed_ref() {
-                *parameter = wrapper;
-            }
+        if let Some(wrapper) = wrapped.get(position).and_then(|ty| ty.jvm_boxed_ref()) {
+            wrapped[position] = wrapper;
         }
     }
     std::borrow::Cow::Owned(wrapped)

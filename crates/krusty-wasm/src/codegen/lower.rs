@@ -139,6 +139,9 @@ pub(super) struct FileInput<'a> {
     pub(super) dependency_exports: &'a DependencyExportSignatures,
     /// The source module the file belongs to, which numbers its interfaces' members.
     pub(super) module_name: &'a str,
+    /// The module whose declarations the file's module records name: its own, or the program's
+    /// for a support unit lowered into it.
+    pub(super) program_module_name: &'a str,
     pub(super) plan: &'a ModuleSlotPlan,
     /// When the file's top-level initializers run.
     pub(super) initialization: FileInitialization,
@@ -170,6 +173,7 @@ pub(super) fn lower_file(
         callables,
         dependency_exports,
         module_name,
+        program_module_name,
         plan,
         initialization,
     } = file;
@@ -297,6 +301,7 @@ pub(super) fn lower_file(
         array_range_checks,
         classifiers,
         module_name,
+        program_module_name,
         reference_file,
         numbers: plan.interfaces(),
         plan,
@@ -533,6 +538,7 @@ struct FileContext<'a> {
     array_range_checks: bool,
     classifiers: &'a dyn krusty::backend::BackendClassifierSource,
     module_name: &'a str,
+    program_module_name: &'a str,
     /// Backend namespace of this file's local callable declarations.
     reference_file: u32,
     /// The module-wide numbers of the module's interface members.
@@ -842,6 +848,9 @@ struct Body<'a> {
     array_range_checks: bool,
     classifiers: &'a dyn krusty::backend::BackendClassifierSource,
     module_name: &'a str,
+    /// The module the module records of the body's file name, which a construction through
+    /// another file's constructor entry is keyed by.
+    program_module_name: &'a str,
     reference_file: u32,
     numbers: &'a ModuleInterfaces,
     plan: &'a ModuleSlotPlan,
@@ -920,6 +929,7 @@ impl<'a> Body<'a> {
         );
         Self {
             module_name: context.module_name,
+            program_module_name: context.program_module_name,
             reference_file: context.reference_file,
             array_range_checks: context.array_range_checks,
             classifiers: context.classifiers,
@@ -1117,13 +1127,19 @@ impl<'a> Body<'a> {
 
     /// Evaluate `id` and convert its value to the carrier of `target`.
     fn value(&mut self, id: u32, target: Ty) -> Result<(), Unsupported> {
+        let reference = |ty: Ty| matches!(carrier(ty), Ok(Some(ValType::Ref { .. })));
+        let id = if target.non_null().is_ty_param() {
+            self.smart_cast_ref_operand(id)?
+                .map_or(id, |(operand, _)| operand)
+        } else {
+            id
+        };
         let stored = match *self.ir.expr(id) {
             IrExpr::GetValue(slot) if !self.cells.contains_key(&slot) => {
                 self.values.get(&slot).copied()
             }
             _ => None,
         };
-        let reference = |ty: Ty| matches!(carrier(ty), Ok(Some(ValType::Ref { .. })));
         if let Some((local, declared)) =
             stored.filter(|&(_, declared)| reference(declared) && reference(target))
         {
@@ -1156,6 +1172,54 @@ impl<'a> Body<'a> {
             );
         }
         self.coerce_emitted_value(source, target)
+    }
+
+    /// Unwrap scalar smart-cast coercions over a reference operand so identity checks and erased
+    /// reference reads see the original object reference instead of unboxing and re-boxing.
+    pub(super) fn smart_cast_ref_operand(
+        &self,
+        mut operand: u32,
+    ) -> Result<Option<(u32, Ty)>, Unsupported> {
+        let scalar = |ty: Ty| {
+            matches!(
+                carrier(ty),
+                Ok(Some(
+                    ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64
+                ))
+            )
+        };
+        let mut primitive = None;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.ir.expr(operand)
+        {
+            if self.ir.declaration_result_coercions.contains(&operand)
+                || type_operand.is_nullable()
+                || !scalar(*type_operand)
+                || primitive.is_some_and(|primitive| primitive != *type_operand)
+            {
+                return Ok(None);
+            }
+            primitive = Some(*type_operand);
+            operand = *inner;
+        }
+        let Some(primitive) = primitive else {
+            return Ok(None);
+        };
+        let Some(inner_ty) = self.type_of(operand)? else {
+            return Ok(None);
+        };
+        if !matches!(carrier(inner_ty)?, Some(ValType::Ref { .. })) {
+            return Ok(None);
+        }
+        let narrowed = self.ir.checked_type(operand).unwrap_or(inner_ty);
+        let same_primitive = narrowed.non_null() == primitive;
+        let plain_reference = narrowed.non_null().boxed_ref().is_none()
+            && matches!(carrier(narrowed)?, Some(ValType::Ref { .. }));
+        Ok((same_primitive || plain_reference).then_some((operand, inner_ty)))
     }
 
     /// The type `id` completes with. An inline body spliced at its call keeps the `Nothing` (or no
@@ -1541,7 +1605,7 @@ impl<'a> Body<'a> {
                     .calls
                     .instance(
                         &krusty::backend::instance_links::InstanceEntry::ConstructorDefaults {
-                            module: self.module_name.into(),
+                            module: self.program_module_name.into(),
                             declaration: *constructor,
                         },
                     )
@@ -1788,7 +1852,7 @@ impl<'a> Body<'a> {
                 && defaults.is_empty()
                 && let Some(field) = self.throwable_field(*target) =>
             {
-                self.throwable_field_read(field, dispatch_receiver, &args, *ret)?;
+                self.throwable_field_read(field, false, dispatch_receiver, &args, *ret)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -2158,8 +2222,8 @@ impl<'a> Body<'a> {
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
                     target,
                     dispatch:
-                        krusty::ir::IrPropertyDispatch::Ordinary
-                        | krusty::ir::IrPropertyDispatch::Super { .. },
+                        dispatch @ (krusty::ir::IrPropertyDispatch::Ordinary
+                        | krusty::ir::IrPropertyDispatch::Super { .. }),
                     receiver,
                     arguments,
                     parameters,
@@ -2170,8 +2234,10 @@ impl<'a> Body<'a> {
                     && parameters.is_empty()
                     && let Some(field) = self.throwable_field_property(*target) =>
             {
-                // A `super` read of the base accessor uses the same storage.
-                self.throwable_field_read(field, *receiver, arguments, *result)?;
+                // A `super` read names the base's own accessor, which reads the runtime's storage;
+                // every other read dispatches, since a class may override the accessor.
+                let own = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
+                self.throwable_field_read(field, own, *receiver, arguments, *result)?;
             }
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyWrite {
