@@ -202,25 +202,12 @@ impl ProductionSignatureSemantics<'_> {
         let oracle = crate::symbol_resolver::SourceOracle(&source);
         let context = crate::assignable::TyCtx::new();
         let binds_contexts = self.headers.scopes.binds_reference_contexts(scope.source);
-        let literal_fits = |value: i32, parameter: Ty| {
-            crate::assignable::is_subtype(&context, &oracle, Ty::Int, parameter)
-                || crate::symbol_resolver::CallArgKind::integer_constant(
-                    Ty::Int,
-                    crate::integer_constant::IntegerConstant::Signed(value),
-                )
-                .adapts_integer_literal_to(parameter)
-        };
         let subtype = |a, b| {
-            use crate::symbol_resolver::contextual_call_parameters as literal;
-            // A parameter is admitted against an integer literal's variable when the literal can
-            // be passed to it: `Int` itself, or a narrower integer it adapts to.
-            if let Some(value) = literal::integer_literal_bound_value(b) {
-                literal::integer_literal_variable_value(a).is_some() || literal_fits(value, a)
-            } else if let Some(value) = literal::integer_literal_variable_value(a) {
-                literal_fits(value, b)
-            } else {
-                crate::assignable::is_subtype(&context, &oracle, a, b)
-            }
+            crate::symbol_resolver::contextual_call_parameters::integer_literal_aware_subtype(
+                a,
+                b,
+                |a, b| crate::assignable::is_subtype(&context, &oracle, a, b),
+            )
         };
         let selected = candidates_with_finalized_signatures
             .into_iter()
