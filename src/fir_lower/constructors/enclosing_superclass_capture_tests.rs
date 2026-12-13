@@ -45,6 +45,7 @@ fn capture(field: u32, identity: ClassCaptureIdentity) -> IrCtorArg {
             }),
             crossinline_parameter: None,
             inlined: false,
+            shared_cell: false,
         }),
         Some(identity),
     )

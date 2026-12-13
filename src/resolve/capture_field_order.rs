@@ -663,7 +663,6 @@ fn stored_captures(
             class.is_data
                 || !constructor_value
                 || capture.storage_ty.is_some()
-                || capture.shared_cell
                 || stored.contains(&field)
         })
         .collect()
@@ -1515,7 +1514,16 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             .get(&statement)
             .and_then(|written| self.storage_use(*written))
         {
-            self.stored_use(field, uses);
+            if self.use_site != CaptureUseSite::Body
+                && self
+                    .captures
+                    .get(field as usize)
+                    .is_some_and(|capture| capture.shared_cell && capture.storage_ty.is_none())
+            {
+                uses.direct.push(field);
+            } else {
+                self.stored_use(field, uses);
+            }
         }
         let mut children = Vec::new();
         checker.file.any_child_stmt(statement, &mut |child| {

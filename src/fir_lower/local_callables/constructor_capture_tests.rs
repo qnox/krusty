@@ -14,6 +14,7 @@ fn constructor_prefix_capture_uses_the_selected_argument_role_and_name() {
         receiver: None,
         crossinline_parameter: Some(0),
         inlined: false,
+        shared_cell: false,
     };
     let receiver = IrConstructorCapture {
         source_name: "outer".into(),
@@ -23,6 +24,7 @@ fn constructor_prefix_capture_uses_the_selected_argument_role_and_name() {
         }),
         crossinline_parameter: None,
         inlined: false,
+        shared_cell: false,
     };
     for (provenance, capture, capture_identity) in [
         (

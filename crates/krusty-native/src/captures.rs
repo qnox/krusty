@@ -48,12 +48,22 @@ pub(crate) fn prefix_physical_ty(
     declared: Ty,
 ) -> Ty {
     let declaration = &ir.classes[class as usize];
-    declaration
+    let Some(argument) = declaration
         .ctor_args
         .get(..declaration.constructor_prefix_count as usize)
         .and_then(|prefix| prefix.get(parameter))
-        .and_then(|argument| argument.field_index)
-        .map_or(declared, |field| physical_ty(ir, class, field, declared))
+    else {
+        return declared;
+    };
+    if argument.capture.as_ref().is_some_and(|c| c.shared_cell)
+        || argument
+            .field_index
+            .is_some_and(|field| is_shared(ir, class, field))
+    {
+        Ty::obj("kotlin/Any")
+    } else {
+        declared
+    }
 }
 
 /// The physical type of one primary constructor argument that initializes an explicit field.
@@ -65,11 +75,21 @@ pub(crate) fn constructor_argument_physical_ty(
     parameter: usize,
     declared: Ty,
 ) -> Ty {
-    ir.classes[class as usize]
-        .ctor_args
-        .get(parameter)
-        .and_then(|argument| argument.field_index)
-        .map_or(declared, |field| physical_ty(ir, class, field, declared))
+    let declaration = &ir.classes[class as usize];
+    let Some(argument) = declaration.ctor_args.get(parameter) else {
+        return declared;
+    };
+    if (parameter < declaration.constructor_prefix_count as usize
+        && argument.provenance == krusty::ir::IrCtorParameterProvenance::Capture
+        && argument.capture.as_ref().is_some_and(|c| c.shared_cell))
+        || argument
+            .field_index
+            .is_some_and(|field| is_shared(ir, class, field))
+    {
+        Ty::obj("kotlin/Any")
+    } else {
+        declared
+    }
 }
 
 /// The types a function's parameters are CARRIED as, which are not always the types it declares.

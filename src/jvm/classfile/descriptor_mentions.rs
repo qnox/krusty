@@ -185,18 +185,26 @@ impl ClassWriter {
                         .map(|operand| u16::from_be_bytes([operand[0], operand[1]]))
                 };
                 let copied = index().is_some_and(|index| self.members.copied_only(index));
-                let descriptor = match code[pc] {
-                    _ if copied => None,
+                match code[pc] {
+                    _ if copied => {}
                     // getstatic, putstatic, getfield, putfield
-                    0xb2..=0xb5 => index().and_then(|index| self.cp.fieldref_descriptor(index)),
+                    0xb2..=0xb5 => descriptors
+                        .extend(index().and_then(|index| self.cp.fieldref_descriptor(index))),
                     // invokevirtual, invokespecial, invokestatic, invokeinterface
-                    0xb6..=0xb9 => index()
-                        .and_then(|index| self.cp.methodref_parts(index))
-                        .map(|(_, _, descriptor)| descriptor),
-                    0xba => index().and_then(|index| self.cp.invokedynamic_descriptor(index)),
-                    _ => None,
-                };
-                descriptors.extend(descriptor);
+                    0xb6..=0xb9 => {
+                        if let Some(index) = index() {
+                            if let Some(overridden) = self.members.inner_descriptors(index) {
+                                descriptors.extend(overridden.iter().map(String::as_str));
+                            } else if let Some((_, _, descriptor)) = self.cp.methodref_parts(index)
+                            {
+                                descriptors.push(descriptor);
+                            }
+                        }
+                    }
+                    0xba => descriptors
+                        .extend(index().and_then(|index| self.cp.invokedynamic_descriptor(index))),
+                    _ => {}
+                }
                 pc += length;
             }
         }
@@ -247,6 +255,9 @@ impl ClassWriter {
             .record_typed_descriptor_names(&self.copied_only_name_and_types(), &mut |value| {
                 record_mentioned_names(value, &mut names);
             });
+        for value in self.members.active_inner_descriptors() {
+            record_mentioned_names(value, &mut names);
+        }
         if let Some(value) = self.enclosing_method.method_descriptor() {
             record_signature_classes(value, &mut |class| {
                 classes.insert(class.to_string());
@@ -485,5 +496,33 @@ mod mentioned_name_tests {
             calling_and_bootstrapping(false).signature_classes(),
             Vec::<String>::new()
         );
+    }
+
+    /// A generic callee whose erased JVM descriptor names a type parameter's upper bound keeps
+    /// only its concrete parameter/return classifiers in `InnerClasses` when an inner descriptor
+    /// replaces the type-parameter position with `Ljava/lang/Object;`.
+    #[test]
+    fn callee_inner_descriptor_omits_erased_type_parameter_upper_bound() {
+        let mut writer = super::super::ClassWriter::new("pkg/Caller", "java/lang/Object");
+        let call = writer.interface_methodref("pkg/Ctx", "get", "(Lpkg/Ctx$Key;)Lpkg/Ctx$Element;");
+        writer.record_callee_inner_descriptor(call, "(Lpkg/Ctx$Key;)Ljava/lang/Object;");
+        let mut code = super::super::CodeBuilder::new(0);
+        code.aconst_null();
+        code.aconst_null();
+        code.invokeinterface(call, 1, 1);
+        code.pop();
+        code.ret_void();
+        writer.add_method(
+            super::super::ACC_PUBLIC | super::super::ACC_STATIC,
+            "use",
+            "()V",
+            &code,
+        );
+        assert_eq!(
+            writer.signature_classes(),
+            ["java/lang/Object", "pkg/Ctx$Key"]
+        );
+        assert!(writer.descriptor_mentions("pkg/Ctx$Key"));
+        assert!(!writer.descriptor_mentions("pkg/Ctx$Element"));
     }
 }

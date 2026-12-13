@@ -260,6 +260,9 @@ pub struct IrConstructorCapture {
     /// The parameter was added when an inline lambda's capture was lifted onto this class. kotlinc
     /// stores it and names the field, and leaves it out of the constructor's local-variable table.
     pub inlined: bool,
+    /// Whether this captured variable is held in a mutable shared cell (`Ref$*Ref` on the JVM)
+    /// rather than passed by value, including when the cell stays fieldless in constructor code.
+    pub shared_cell: bool,
 }
 
 /// What a captured receiver was in source. kotlinc's LocalDeclarationsLowering names each kind's

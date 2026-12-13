@@ -314,22 +314,18 @@ pub(super) fn finalize_local_superclass_captures(
             .iter()
             .enumerate()
             .filter_map(|(parameter, supply)| {
-                let (owner, field) = match *supply {
-                    // A capture handed on to a local superclass is stored: the field its
-                    // parameter fills is the one that can hold a shared cell.
-                    SuperCaptureSupply::PrefixParameter(slot) => (
-                        class as u32,
-                        ir.classes[class]
-                            .ctor_args
-                            .get(slot as usize)?
-                            .field_index?,
-                    ),
-                    SuperCaptureSupply::EnclosingField(read) => (read.class, read.field),
-                };
-                ir.shared_class_capture_fields
-                    .get(&(owner, field))
-                    .copied()
-                    .map(|element| (parameter as u32, element))
+                let element = match *supply {
+                    // A capture handed on to a local superclass may stay fieldless on this class
+                    // or fill a shared backing field.
+                    SuperCaptureSupply::PrefixParameter(slot) => {
+                        constructor_prefix_shared_element(ir, class, slot as usize)
+                    }
+                    SuperCaptureSupply::EnclosingField(read) => ir
+                        .shared_class_capture_fields
+                        .get(&(read.class, read.field))
+                        .copied(),
+                }?;
+                Some((parameter as u32, element))
             })
             .collect::<Vec<_>>();
         let arguments: Vec<crate::ir::ExprId> = supplies
@@ -765,6 +761,31 @@ fn project_delegation_captures(
     Ok(count)
 }
 
+fn constructor_prefix_shared_element(
+    ir: &crate::ir::IrFile,
+    owner: usize,
+    parameter: usize,
+) -> Option<crate::types::Ty> {
+    let class = &ir.classes[owner];
+    let argument = class.ctor_args.get(parameter)?;
+    argument
+        .field_index
+        .and_then(|field| {
+            ir.shared_class_capture_fields
+                .get(&(owner as u32, field))
+                .copied()
+        })
+        .or_else(|| {
+            (parameter < class.constructor_prefix_count as usize
+                && argument.provenance == crate::ir::IrCtorParameterProvenance::Capture
+                && argument
+                    .capture
+                    .as_ref()
+                    .is_some_and(|capture| capture.shared_cell))
+            .then_some(argument.ty)
+        })
+}
+
 /// Validate a checked local-superclass capture projection against that declaration's actual prefix.
 /// The operands already name constructor parameters or other checked sources; no closure-identity
 /// inference is allowed to repair an explicit projection with a missing or incompatible operand.
@@ -808,10 +829,7 @@ fn checked_delegation_capture_prefix(
                 declaration,
             ));
         }
-        if let Some(element) = argument
-            .field_index
-            .and_then(|field| ir.shared_class_capture_fields.get(&(owner, field)).copied())
-        {
+        if let Some(element) = constructor_prefix_shared_element(ir, owner as usize, parameter) {
             shared.push((
                 u32::try_from(parameter)
                     .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?,

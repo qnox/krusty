@@ -1178,7 +1178,11 @@ fn anonymous_class_inferred_property_increment_keeps_outer_capture_mutable() {
             {
                 Some(
                     FirExprKind::ClassStorageSharedRead { .. }
-                    | FirExprKind::ClassStorageSharedWrite { .. },
+                    | FirExprKind::ClassStorageSharedWrite { .. }
+                    | FirExprKind::ConstructorCaptureRead {
+                        shared_cell: true, ..
+                    }
+                    | FirExprKind::ConstructorCaptureSharedWrite { .. },
                 ) => true,
                 Some(
                     FirExprKind::CapturedClassStorageRead { owner, .. }

@@ -344,6 +344,7 @@ impl<'a> BodyLowering<'a> {
                     receiver: capture.receiver.clone(),
                     crossinline_parameter: capture.crossinline,
                     inlined: false,
+                    shared_cell: capture.cell,
                 }),
                 provenance: IrCtorParameterProvenance::Capture,
                 capture_identity: None,

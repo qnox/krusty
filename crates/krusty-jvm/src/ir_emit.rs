@@ -42,6 +42,7 @@ mod bridge_emission;
 mod builtin_member_emission;
 mod bytecode_inline_call;
 mod call_operands;
+mod callee_inner_descriptors;
 pub(crate) mod capture_order;
 mod captured_storage;
 mod checked_facts;
@@ -4116,6 +4117,7 @@ struct Emitter<'a> {
     ir: &'a IrFile,
     cw: &'a mut ClassWriter,
     override_results: &'a crate::override_results::OverrideResults,
+    dependency_callables: &'a krusty::backend::CheckedBackendCallables,
     /// The narrow bytecode provider — lets the emitter read a cross-module `inline fun`'s compiled
     /// body (`bodies.body`) to splice it at the call site (the bytecode inliner).
     bodies: &'a dyn MethodBodies,
@@ -4358,6 +4360,7 @@ impl<'a> Emitter<'a> {
             ir,
             cw,
             override_results: env.override_results,
+            dependency_callables: env.dependency_callables,
             bodies: env.bodies,
             run: env.run,
             jvm_default: env.jvm_default,

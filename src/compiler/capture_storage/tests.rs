@@ -42,6 +42,7 @@ fn captured_class() -> IrFile {
             }),
             crossinline_parameter: None,
             inlined: false,
+            shared_cell: false,
         }),
         provenance: IrCtorParameterProvenance::Capture,
         capture_identity: Some(ClassCaptureIdentity::EnclosingClass("p/Outer".into())),
@@ -683,4 +684,159 @@ fn whole_later_member_and_inner_class_reads_keep_their_storage() {
     assert_eq!(inners.len(), 1);
     assert_eq!(inners[0].fields.len(), 1);
     assert_eq!(inners[0].ctor_args[0].field_index, Some(0));
+}
+
+#[test]
+fn direct_init_write_and_super_delegation_use_fieldless_shared_cell_prefix_parameters() {
+    let direct_init = completed_source(
+        "fun run(): Int {\n\
+             var count = 0\n\
+             object {\n\
+                 init {\n\
+                     count = 1\n\
+                     count++\n\
+                 }\n\
+             }\n\
+             return count\n\
+         }\n",
+    );
+    let anon = direct_init
+        .classes
+        .iter()
+        .find(|class| class.is_anonymous_object)
+        .expect("anonymous object");
+    assert!(anon.fields.is_empty());
+    assert_eq!(anon.constructor_prefix_count, 1);
+    assert_eq!(anon.ctor_args[0].field_index, None);
+    assert!(anon.ctor_args[0]
+        .capture
+        .as_ref()
+        .is_some_and(|capture| capture.shared_cell));
+
+    let super_forward = completed_source(
+        "fun run(): Int {\n\
+             var count = 0\n\
+             open class Base {\n\
+                 val start = count++\n\
+             }\n\
+             class Derived : Base()\n\
+             return Derived().start + count\n\
+         }\n",
+    );
+    let base = super_forward
+        .classes
+        .iter()
+        .find(|class| class.is_local_class && !class.has_non_top_superclass())
+        .expect("Base local class");
+    assert_eq!(base.constructor_prefix_count, 1);
+    assert_eq!(base.ctor_args[0].field_index, None);
+    assert!(base.ctor_args[0]
+        .capture
+        .as_ref()
+        .is_some_and(|capture| capture.shared_cell));
+    let derived_id = super_forward
+        .classes
+        .iter()
+        .position(|class| class.is_local_class && class.superclass == base.fq_name)
+        .expect("Derived local class") as u32;
+    assert_eq!(
+        super_forward
+            .shared_super_capture_parameters
+            .get(&(derived_id, 0)),
+        Some(&Ty::Int)
+    );
+}
+
+#[test]
+fn constructor_prefix_lambda_forwarding_shared_capture_retains_shared_parameter_contract() {
+    let ir = completed_source(
+        "class Box(val fn: () -> Int)\n\
+         fun run(): Int {\n\
+             var count = 0\n\
+             class Inner {\n\
+                 fun bump(): Int {\n\
+                     count++\n\
+                     return count\n\
+                 }\n\
+             }\n\
+             val outer = object {\n\
+                 val box: Box\n\
+                 init {\n\
+                     box = Box {\n\
+                         Inner().bump()\n\
+                     }\n\
+                 }\n\
+                 fun outerBump() {\n\
+                     count++\n\
+                 }\n\
+             }\n\
+             outer.outerBump()\n\
+             return outer.box.fn()\n\
+         }\n",
+    );
+    let outer = ir
+        .classes
+        .iter()
+        .find(|class| class.is_anonymous_object)
+        .expect("outer anonymous object");
+    let init_body = outer.init_body.expect("outer init_body");
+    let mut pending = vec![init_body];
+    let mut seen = HashSet::default();
+    let mut prefix_lambdas = Vec::new();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda {
+            impl_fn, captures, ..
+        } = ir.expr(expression)
+        {
+            prefix_lambdas.push((*impl_fn, captures.clone()));
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    let [(impl_fn, captures)] = prefix_lambdas.as_slice() else {
+        panic!("expected one constructor-prefix lambda, found {prefix_lambdas:?}");
+    };
+    assert_eq!(captures.len(), 1);
+    assert!(matches!(ir.expr(captures[0]), IrExpr::GetValue(_)));
+    assert_eq!(
+        ir.shared_capture_parameters.get(&(*impl_fn, 0)),
+        Some(&Ty::Int),
+        "forwarding a shared-cell prefix capture through class_storage_holder_read_kind must keep FirCapture.shared_cell"
+    );
+    let inner = ir
+        .classes
+        .iter()
+        .find(|class| class.is_local_class)
+        .expect("Inner local class");
+    let inner_fq = inner.fq_name_id();
+    let lambda_body = ir.functions[*impl_fn as usize]
+        .body
+        .expect("lifted prefix lambda body");
+    let mut inner_constructions = Vec::new();
+    let mut lambda_pending = vec![lambda_body];
+    let mut lambda_seen = HashSet::default();
+    while let Some(expression) = lambda_pending.pop() {
+        if !lambda_seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::New { internal, args, .. } = ir.expr(expression) {
+            if *internal == inner_fq {
+                inner_constructions.push(args.clone());
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+            lambda_pending.push(child)
+        });
+    }
+    let [inner_args] = inner_constructions.as_slice() else {
+        panic!("expected one Inner construction inside prefix lambda");
+    };
+    assert!(
+        inner_args
+            .iter()
+            .any(|&arg| matches!(ir.expr(arg), IrExpr::GetValue(_))),
+        "Inner must receive the undereferenced shared-cell holder parameter: {inner_args:?}"
+    );
 }

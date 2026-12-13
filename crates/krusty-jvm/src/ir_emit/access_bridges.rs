@@ -1337,7 +1337,7 @@ pub(super) fn emit_selected_member_call(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
     call: &SelectedMemberCall<'_>,
-) {
+) -> Option<u16> {
     match select_member_invocation(
         ir,
         run,
@@ -1347,18 +1347,22 @@ pub(super) fn emit_selected_member_call(
         call.protected.is_some(),
         call.export_private_calls,
     ) {
-        MemberInvocation::ProtectedBridge => emit_protected_member_invocation(
-            cw,
-            code,
-            call.protected
-                .expect("a protected-bridge invocation carries its bridge"),
-            call,
-        ),
+        MemberInvocation::ProtectedBridge => {
+            emit_protected_member_invocation(
+                cw,
+                code,
+                call.protected
+                    .expect("a protected-bridge invocation carries its bridge"),
+                call,
+            );
+            None
+        }
         MemberInvocation::PrivateExtensionBridge => {
-            emit_private_member_extension_call(cw, code, call)
+            emit_private_member_extension_call(cw, code, call);
+            None
         }
         MemberInvocation::DirectPrivateAccessor => {
-            emit_direct_private_accessor_call(cw, code, call)
+            Some(emit_direct_private_accessor_call(cw, code, call))
         }
         MemberInvocation::Virtual if call.interface_owner => {
             let method = cw.interface_methodref(call.owner, call.name, call.descriptor);
@@ -1367,6 +1371,7 @@ pub(super) fn emit_selected_member_call(
                 call.argument_words,
                 physical_call_result_words(call.result),
             );
+            Some(method)
         }
         MemberInvocation::Virtual => {
             let method = cw.methodref(call.owner, call.name, call.descriptor);
@@ -1375,6 +1380,7 @@ pub(super) fn emit_selected_member_call(
                 call.argument_words,
                 physical_call_result_words(call.result),
             );
+            Some(method)
         }
     }
 }
@@ -1403,7 +1409,7 @@ fn emit_direct_private_accessor_call(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
     call: &SelectedMemberCall<'_>,
-) {
+) -> u16 {
     let method = if call.interface_owner {
         cw.interface_methodref(call.owner, call.name, call.descriptor)
     } else {
@@ -1414,6 +1420,7 @@ fn emit_direct_private_accessor_call(
         call.argument_words,
         physical_call_result_words(call.result),
     );
+    method
 }
 
 /// `invokestatic access$<name>(Owner, …)` for a private member reached from another class.

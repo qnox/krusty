@@ -571,6 +571,7 @@ fn capture_storage_and_unproven_prefix_roles_still_decline() {
         receiver: None,
         crossinline_parameter: None,
         inlined: false,
+        shared_cell: false,
     });
     assert_eq!(check_class(&captured), expected);
     let mut stored = original.clone();

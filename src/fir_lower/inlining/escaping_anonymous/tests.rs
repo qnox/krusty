@@ -112,6 +112,7 @@ fn specialized_transport_removal_does_not_retag_original_prefix_debug_identity()
                 receiver,
                 crossinline_parameter: None,
                 inlined: false,
+                shared_cell: false,
             }),
             provenance: crate::ir::IrCtorParameterProvenance::Capture,
             capture_identity: None,

@@ -30,6 +30,20 @@ pub(super) struct MappedMembers {
     /// Signatures of the inline functions whose bodies the class's own code splices, in order, so
     /// a rollback of scratch code forgets the ones it recorded.
     callee_signatures: Vec<String>,
+    /// Call-site descriptors for `InnerClasses` mention retention on specific member references
+    /// where erased type-parameter positions are replaced by `Ljava/lang/Object;` instead of their
+    /// declared upper bounds.
+    member_inner_descriptors: crate::fx_hash::HashMap<u16, Vec<String>>,
+    /// Member references recorded WITHOUT a custom `InnerClasses` descriptor override.
+    raw_inner_members: HashSet<u16>,
+    /// Monotonic generation bumped on raw/override mutations or rollback so mention caches
+    /// never reuse stale class sets.
+    inner_descriptor_generation: usize,
+}
+
+pub(super) struct InnerDescriptorCheckpoint {
+    member_inner_descriptors: crate::fx_hash::HashMap<u16, Vec<String>>,
+    raw_inner_members: HashSet<u16>,
 }
 
 impl MappedMembers {
@@ -45,7 +59,29 @@ impl MappedMembers {
     /// How many references and local types the class's own code names; the mention cache is
     /// rebuilt when it grows.
     pub(super) fn mapped_count(&self) -> usize {
-        self.mapped.len() + self.local_types.len() + self.callee_signatures.len()
+        self.mapped.len()
+            + self.local_types.len()
+            + self.callee_signatures.len()
+            + self.inner_descriptor_generation
+    }
+
+    /// The `InnerClasses` descriptors recorded for `index`, when every non-copied reference to
+    /// `index` carries explicit type-parameter-erased descriptors.
+    pub(super) fn inner_descriptors(&self, index: u16) -> Option<&[String]> {
+        (!self.raw_inner_members.contains(&index))
+            .then(|| self.member_inner_descriptors.get(&index).map(Vec::as_slice))
+            .flatten()
+    }
+
+    /// All custom `InnerClasses` descriptors active across non-copied member references whose
+    /// `NameAndType` was overridden.
+    pub(super) fn active_inner_descriptors(&self) -> impl Iterator<Item = &str> {
+        self.member_inner_descriptors
+            .iter()
+            .filter(|(&index, _)| {
+                !self.raw_inner_members.contains(&index) && !self.copied_only(index)
+            })
+            .flat_map(|(_, descs)| descs.iter().map(String::as_str))
     }
 
     /// The descriptors the class's own code names for `InnerClasses`: the local variable
@@ -170,6 +206,46 @@ impl ClassWriter {
         std::mem::replace(&mut self.members.copying, copying)
     }
 
+    /// Record a callee descriptor for `InnerClasses` retention on member reference `member` (with
+    /// erased type-parameter upper bounds replaced by `Ljava/lang/Object;`). No-op while copying
+    /// compiled inline instructions.
+    pub fn record_callee_inner_descriptor(&mut self, member: u16, descriptor: &str) {
+        if self.members.copying {
+            return;
+        }
+        let entries = self
+            .members
+            .member_inner_descriptors
+            .entry(member)
+            .or_default();
+        if !entries.iter().any(|existing| existing == descriptor) {
+            entries.push(descriptor.to_string());
+            self.members.inner_descriptor_generation += 1;
+        }
+    }
+
+    /// Record that `member` was invoked by the class's own code without a type-parameter inner
+    /// descriptor override, keeping its raw descriptor active for `InnerClasses` retention even if
+    /// another site also invoked it with an override.
+    pub fn mark_member_raw_inner_descriptor(&mut self, member: u16) {
+        if !self.members.copying && self.members.raw_inner_members.insert(member) {
+            self.members.inner_descriptor_generation += 1;
+        }
+    }
+
+    pub(super) fn snapshot_inner_descriptors(&self) -> InnerDescriptorCheckpoint {
+        InnerDescriptorCheckpoint {
+            member_inner_descriptors: self.members.member_inner_descriptors.clone(),
+            raw_inner_members: self.members.raw_inner_members.clone(),
+        }
+    }
+
+    pub(super) fn restore_inner_descriptors(&mut self, snapshot: InnerDescriptorCheckpoint) {
+        self.members.member_inner_descriptors = snapshot.member_inner_descriptors;
+        self.members.raw_inner_members = snapshot.raw_inner_members;
+        self.members.inner_descriptor_generation += 1;
+    }
+
     /// Record the class constants `created` names, which no instruction of the class's own code
     /// interned, as not named by that code.
     pub(super) fn record_unmapped_classes(&mut self, created: &[String]) {
@@ -180,10 +256,10 @@ impl ClassWriter {
         }
     }
 
-    /// The `NameAndType` entries only copied member references use: their descriptors were never
-    /// mapped for this class.
+    /// The `NameAndType` entries only copied member references (or members with overridden
+    /// `InnerClasses` descriptors) use: their raw descriptors must not introduce extra rows.
     pub(super) fn copied_only_name_and_types(&self) -> HashSet<u16> {
-        let mut copied = HashSet::default();
+        let mut skipped = HashSet::default();
         let mut used = HashSet::default();
         for slot in 1..=self.cp.slot_entries.len() {
             let index = u16::try_from(slot).expect("a constant pool index fits in u16");
@@ -195,14 +271,14 @@ impl ClassWriter {
             else {
                 continue;
             };
-            if self.members.copied_only(index) {
-                copied.insert(*name_and_type);
+            if self.members.copied_only(index) || self.members.inner_descriptors(index).is_some() {
+                skipped.insert(*name_and_type);
             } else {
                 used.insert(*name_and_type);
             }
         }
-        copied.retain(|name_and_type| !used.contains(name_and_type));
-        copied
+        skipped.retain(|name_and_type| !used.contains(name_and_type));
+        skipped
     }
 }
 

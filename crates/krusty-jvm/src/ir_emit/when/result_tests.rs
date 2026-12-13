@@ -64,3 +64,50 @@ fn a_value_when_without_a_recorded_result_is_rejected() {
         Some("a value `when` has no recorded result type"),
     );
 }
+
+#[test]
+fn an_erased_when_arm_reads_a_shared_reference_cell_without_a_checkcast() {
+    let mut ir = IrFile::default();
+    let condition = ir.add_expr(IrExpr::GetValue(0));
+    let holder = ir.add_expr(IrExpr::GetValue(1));
+    let cell_read = ir.add_expr(IrExpr::RefGet {
+        holder,
+        elem: Ty::nullable(Ty::String),
+    });
+    let fallback = ir.add_expr(IrExpr::GetValue(2));
+    let when = ir.add_when(
+        vec![(Some(condition), cell_read), (None, fallback)],
+        Ty::nullable(Ty::obj("kotlin/Any")),
+    );
+    let returned = ir.add_expr(IrExpr::Return(Some(when)));
+    ir.add_fun(IrFunction {
+        name: "box".into(),
+        params: vec![
+            Ty::Boolean,
+            Ty::obj("kotlin/jvm/internal/Ref$ObjectRef"),
+            Ty::nullable(Ty::obj("kotlin/Any")),
+        ],
+        ret: Ty::nullable(Ty::obj("kotlin/Any")),
+        body: Some(returned),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: vec![None, None, None],
+    });
+    let run = EmitRun::default();
+    let classes = emit_for_test(&ir, "TestKt", &run).expect("emitted class");
+    let (_, bytes) = classes
+        .iter()
+        .find(|(name, _)| name == "TestKt")
+        .expect("facade class");
+    let method = krusty::jvm::classreader::read_method_code(
+        bytes,
+        "box",
+        "(ZLkotlin/jvm/internal/Ref$ObjectRef;Ljava/lang/Object;)Ljava/lang/Object;",
+    )
+    .expect("box code");
+    // opcode 0xc0 = checkcast
+    assert!(
+        !method.code.contains(&0xc0),
+        "erased Any? join arm must not narrow Ref$ObjectRef.element to String"
+    );
+}

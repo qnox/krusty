@@ -484,6 +484,7 @@ impl BodyLowering<'_> {
                     receiver,
                     crossinline_parameter,
                     inlined: false,
+                    shared_cell: capture.shared_cell,
                 }),
                 provenance: crate::ir::IrCtorParameterProvenance::Capture,
                 capture_identity: capture.capture_identity,

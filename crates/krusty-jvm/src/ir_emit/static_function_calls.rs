@@ -66,6 +66,7 @@ impl Emitter<'_> {
         } else {
             self.cw.methodref(&owner, &name, &descriptor)
         };
+        self.record_callee_inner_descriptor_for(expression, method, &descriptor, 0);
         let words = parameters.iter().map(|ty| slot_words(*ty) as i32).sum();
         self.mark_call_start(expression, code);
         code.invokestatic(method, words, physical_call_result_words(result));

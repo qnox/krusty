@@ -216,7 +216,6 @@ classes/privateOuterProperty.kt
 classes/typedDelegation.kt
 closures/captureExtensionReceiver.kt
 closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLambdaInLocalClass.kt
-closures/captureInSuperConstructorCall/kt4174a.kt
 closures/captureInSuperConstructorCall/localCapturedInAnonymousObjectInLocalClass2.kt
 closures/captureInSuperConstructorCall/localCapturedInLambdaInInnerClassInLocalClass.kt
 closures/captureInSuperConstructorCall/localFunctionCapturedInLambda.kt
@@ -334,7 +333,6 @@ controlStructures/tryCatchInExpressions/tryInsideTry.kt
 controlflow/for_loops_array_nullable.kt
 controlflow/for_loops_let_with_nullable.kt
 coroutines/32defaultParametersInSuspend.kt
-coroutines/accessorForSuspend.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
 coroutines/await.kt
 coroutines/beginWithException.kt
@@ -342,7 +340,6 @@ coroutines/beginWithExceptionNoHandleException.kt
 coroutines/bridges/interfaceGenericDefault.kt
 coroutines/bridges/mapSuspendAbstractClear.kt
 coroutines/captureMutableLocalVariableInsideCoroutineBlock.kt
-coroutines/capturedVarInSuspendLambda.kt
 coroutines/castWithSuspend.kt
 coroutines/catchWithInlineInsideSuspend.kt
 coroutines/controlFlow/breakFinally.kt
@@ -1118,7 +1115,6 @@ localClasses/kt10835.kt
 localClasses/kt10835a.kt
 localClasses/kt2700.kt
 localClasses/kt3584.kt
-localClasses/kt4174.kt
 localClasses/kt45383.kt
 localClasses/localClassCaptureExtensionReceiver.kt
 localClasses/localClassInParameterInitializer.kt
@@ -1166,10 +1162,7 @@ objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/compoundAssignmentToArrayAccessToPropertyImportedFromObject.kt
 objects/flist.kt
 objects/interfaceCompanionObjectReference.kt
-objects/kt2663.kt
-objects/kt2663_3.kt
 objects/localFunctionInObjectInitializer_kt4516.kt
-objects/objectInLocalAnonymousObject.kt
 objects/objectInitialization_kt5523.kt
 objects/objectLiteral.kt
 objects/objectVsClassInitialization_kt5291.kt
@@ -1329,7 +1322,6 @@ reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 reflection/types/innerGenericArguments.kt
 reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
-regressions/ContinuationInterceptorLookupInSuspension.kt
 regressions/FunctionArgumentParameterVariance.kt
 regressions/FunctionValueInapplicableTypesYieldsToReceiverMember.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt

@@ -32,6 +32,7 @@ pub(crate) fn original_prefix() -> (IrFile, DeclarationId, u32) {
             }),
             crossinline_parameter: None,
             inlined: false,
+            shared_cell: false,
         }),
         provenance: IrCtorParameterProvenance::Capture,
         capture_identity: Some(krusty::fir::ClassCaptureIdentity::EnclosingClass(outer)),
