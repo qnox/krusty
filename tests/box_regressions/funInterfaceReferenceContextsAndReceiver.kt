@@ -1,3 +1,6 @@
+// KOTLINC_VERSION: [2.5.0,)
+// kotlinc 2.4 crashes lowering a reference that binds a receiver and a context
+// (JvmContextualReferenceBindingSeveralValuesCrashes), so the program has no 2.4 oracle.
 // LANGUAGE: +ContextParameters +CallableReferencesToContextual
 
 fun interface F {
