@@ -374,3 +374,47 @@ fn a_value_classs_member_implementing_a_dependency_interface_keeps_its_slot() {
     assert_eq!(vtable[3], Slot::Function(implemented));
     assert!(!vtable.contains(&Slot::Function(own)));
 }
+
+#[test]
+fn an_inline_only_member_has_no_implementation_for_a_table_slot_to_name() {
+    // A dependency inline member keeps its body as the template each call expands, and no target
+    // emits a function for it, so its table entry is the abstract one rather than a function.
+    let mut ir = IrFile::default();
+    let queue = class(&mut ir, "Queue", "kotlin/Any", 0);
+    let emitted = add_method(
+        &mut ir,
+        queue,
+        function("size", "Queue", vec![], Ty::Int, false),
+    );
+    let inline = add_method(
+        &mut ir,
+        queue,
+        function("withState", "Queue", vec![], Ty::Int, false),
+    );
+    ir.inline_only_fns.insert(inline);
+    let table = tables(&ir).expect("tables");
+    let vtable = &table.table(queue).vtable;
+    assert!(vtable.contains(&Slot::Function(emitted)));
+    assert!(vtable.contains(&Slot::Abstract));
+    assert!(!vtable.contains(&Slot::Function(inline)));
+}
+
+#[test]
+fn an_inline_only_member_of_an_open_class_is_never_dispatched_through_a_slot() {
+    // Inline members are final: a call expands the body, whatever the modality of the class.
+    let mut ir = IrFile::default();
+    let queue = class(&mut ir, "Queue", "kotlin/Any", 0);
+    let emitted = add_method(
+        &mut ir,
+        queue,
+        function("size", "Queue", vec![], Ty::Int, false),
+    );
+    let inline = add_method(
+        &mut ir,
+        queue,
+        function("withState", "Queue", vec![], Ty::Int, false),
+    );
+    ir.inline_only_fns.insert(inline);
+    assert_eq!(ir.overridable_method(emitted), Some((queue, 0)));
+    assert_eq!(ir.overridable_method(inline), None);
+}

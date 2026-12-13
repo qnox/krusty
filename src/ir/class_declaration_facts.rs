@@ -109,8 +109,11 @@ impl IrFile {
 
     /// Whether `function` has an implementation a table slot can name: a body, or the entry a
     /// runtime-bound member (`@GCUnsafeCall`) is realized by. Any other bodyless member is abstract.
+    /// An inline-only declaration keeps its body as the template each call expands, and no target
+    /// emits a function for it, so a table has nothing to name there either.
     pub(crate) fn has_implementation(&self, function: super::FunId) -> bool {
-        self.functions[function as usize].body.is_some()
+        (self.functions[function as usize].body.is_some()
+            && !self.inline_only_fns.contains(&function))
             || matches!(
                 self.runtime_bindings.get(&function),
                 Some(super::RuntimeBinding::Entry(_))
@@ -125,8 +128,11 @@ impl IrFile {
     ) -> Option<(super::ClassId, u32)> {
         let (class, index) = self.method_slot(function)?;
         let declaration = &self.classes[class as usize];
+        // An inline member is final, whatever its class: a call expands its body and dispatches
+        // through no slot.
         if !(declaration.is_open || declaration.is_abstract)
             || self.method_visibility(function) == crate::types::Visibility::Private
+            || self.inline_only_fns.contains(&function)
         {
             return None;
         }
