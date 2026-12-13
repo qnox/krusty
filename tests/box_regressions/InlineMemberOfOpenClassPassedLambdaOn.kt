@@ -8,12 +8,10 @@ open class Node
 class Item(val value: Int) : Node()
 
 open class Head : Node() {
-    var first: Node? = null
-    var second: Node? = null
+    val nodes = ArrayList<Node>()
 
     inline fun forEach(block: (Node) -> Unit) {
-        block(first!!)
-        block(second!!)
+        for (node in nodes) block(node)
     }
 }
 
@@ -29,17 +27,15 @@ class Registry : Head() {
     }
 }
 
-fun registryOf(first: Int, second: Int): Registry {
+fun registryOf(vararg values: Int): Registry {
     val registry = Registry()
-    registry.first = Item(first)
-    registry.second = Item(second)
+    for (value in values) registry.nodes.add(Item(value))
     return registry
 }
 
 // MODULE: main(lib)
 fun box(): String {
     val sink = mutableListOf<Int>()
-    registryOf(1, 3).notifyAbove(2, sink)
-    registryOf(4, 2).notifyAbove(2, sink)
+    registryOf(1, 3, 2, 4).notifyAbove(2, sink)
     return if (sink == listOf(3, 4)) "OK" else "got $sink"
 }
