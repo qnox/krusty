@@ -33,6 +33,8 @@ struct MemberAnnotationRecordingBackend;
 
 struct BodylessClassAnnotationRecordingBackend;
 
+struct InlineLocalAnnotationRecordingBackend;
+
 struct EnumEntryCallRecordingBackend;
 
 impl Backend for RecordingBackend {
@@ -195,6 +197,112 @@ impl Backend for BodylessClassAnnotationRecordingBackend {
         vec![(
             "bodyless-class-annotations.out".to_string(),
             state.to_string().into_bytes(),
+        )]
+    }
+}
+
+#[derive(Default)]
+struct InlineLocalAnnotationSummary {
+    tagged_ser_functions: usize,
+    tagged_param_functions: usize,
+    tagged_prop_classes: usize,
+    member_tagged_functions: usize,
+    val_getter_tagged_functions: usize,
+}
+
+impl Backend for InlineLocalAnnotationRecordingBackend {
+    type State = InlineLocalAnnotationSummary;
+
+    fn compilation_target(&self) -> crate::compilation_target::CompilationTarget {
+        CompilationTarget::Jvm
+    }
+
+    fn same_module_inlining(&self) -> crate::ir::SameModuleInlining {
+        crate::ir::SameModuleInlining::CompiledBodies
+    }
+
+    fn lower_ir_file(
+        &self,
+        file: crate::backend::CheckedIrFile<'_>,
+        state: &mut Self::State,
+        _diags: &mut DiagSink,
+    ) -> Vec<Artifact> {
+        for (function_id, annotations) in &file.ir.function_annotations {
+            let name = file
+                .ir
+                .functions
+                .get(*function_id as usize)
+                .map(|function| function.name.as_str());
+            if matches!(name, Some("ser" | "value")) {
+                for application in annotations.applications() {
+                    if application.internal.matches("Tag") {
+                        if let Some(crate::ir::AnnoValue::Const(crate::ir::IrConst::String(tag))) =
+                            application.values.first().map(|(_, value)| value)
+                        {
+                            if tag.as_str() == Some("ser-method") {
+                                state.tagged_ser_functions += 1;
+                            } else if tag.as_str() == Some("val-getter") {
+                                state.val_getter_tagged_functions += 1;
+                            } else if tag.as_str() == Some("standalone-member") {
+                                state.member_tagged_functions += 1;
+                            }
+                        }
+                    } else if application.internal.matches("Host$MemberTag") {
+                        if let Some(crate::ir::AnnoValue::Const(crate::ir::IrConst::String(
+                            label,
+                        ))) = application.values.first().map(|(_, value)| value)
+                        {
+                            if label.as_str() == Some("host") {
+                                state.member_tagged_functions += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for function in 0..file.ir.functions.len() {
+            let function_id = crate::ir::FunId::try_from(function).expect("a function id fits u32");
+            if file.ir.functions[function].name == "ser"
+                && file
+                    .ir
+                    .declared_parameters(function_id)
+                    .annotations
+                    .iter()
+                    .any(|annotations| {
+                        annotations
+                            .applications()
+                            .any(|application| application.internal.matches("ParamTag"))
+                    })
+            {
+                state.tagged_param_functions += 1;
+            }
+        }
+        for class in &file.ir.classes {
+            if class.property_annotations.iter().any(|property| {
+                property.property == "label"
+                    && property
+                        .annotations
+                        .applications()
+                        .any(|application| application.internal.matches("PropTag"))
+            }) {
+                state.tagged_prop_classes += 1;
+            }
+        }
+        Vec::new()
+    }
+
+    fn finalize(&self, state: Self::State, _module_name: &str) -> Vec<Artifact> {
+        vec![(
+            "inline-local-annotations.out".to_string(),
+            format!(
+                "{},{},{},{},{}",
+                state.tagged_ser_functions,
+                state.tagged_param_functions,
+                state.tagged_prop_classes,
+                state.member_tagged_functions,
+                state.val_getter_tagged_functions
+            )
+            .into_bytes(),
         )]
     }
 }
@@ -1500,5 +1608,102 @@ fn streamed_emission_rejects_misaligned_source_metadata() {
             0,
             "internal error: source files, stems, and checked types have different lengths"
         )]
+    );
+}
+
+#[test]
+fn production_stream_attaches_annotations_on_inline_local_classifiers_and_specialized_copies() {
+    let inputs = [SourceInput::kotlin(
+        r#"@Retention(AnnotationRetention.RUNTIME)
+               annotation class Tag(val name: String)
+               @Retention(AnnotationRetention.RUNTIME)
+               annotation class PropTag(val name: String)
+               @Retention(AnnotationRetention.RUNTIME)
+               annotation class ParamTag(val name: String)
+               interface S<E> {
+                   fun ser(value: E): String
+               }
+               fun callBefore(): String {
+                   val base = object : S<String> {
+                       override fun ser(value: String): String = value
+                   }
+                   return base.bind { "before" }.ser("x")
+               }
+               inline fun <E> S<E>.bind(crossinline getter: () -> E): S<E> {
+                   return object : S<E> {
+                       @PropTag("tag")
+                       val label: String = "B"
+
+                       @Tag("ser-method")
+                       @Suppress("UNCHECKED_CAST")
+                       override fun ser(@ParamTag("p") value: E): String = label + this@bind.ser(getter())
+                   }
+               }
+               class Host {
+                   annotation class MemberTag(val label: String)
+                   companion object {
+                       const val LABEL = "host"
+                   }
+                   fun other(): Int = 1
+                   inline fun <E> bindMember(crossinline getter: () -> E): S<E> {
+                       return object : S<E> {
+                           @MemberTag(LABEL)
+                           @Suppress("UNCHECKED_CAST")
+                           override fun ser(value: E): String = getter().toString()
+                       }
+                   }
+               }
+               class HostNoOther {
+                   inline fun <E> bindStandalone(crossinline getter: () -> E): S<E> {
+                       return object : S<E> {
+                           @Tag("standalone-member")
+                           @Suppress("UNCHECKED_CAST")
+                           override fun ser(value: E): String = getter().toString()
+                       }
+                   }
+               }
+               inline val S<String>.wrapped: S<String>
+                   get() = object : S<String> {
+                       @Tag("val-getter")
+                       @Suppress("UNCHECKED_CAST")
+                       override fun ser(value: String): String = this@wrapped.ser(value)
+                   }"#,
+    )
+    .with_file_stem("InlineLocalClassifierAnnotations")];
+    let stems = ["InlineLocalClassifierAnnotations".to_string()];
+    let mut paths = Vec::new();
+    if let Some(stdlib) = crate::jvm::kotlin_stdlib_jar() {
+        paths.push(stdlib);
+    }
+    if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
+        paths.push(jdk);
+    }
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(initialized_jvm_libraries(classpath))),
+        &Session::default(),
+        |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
+        &mut diagnostics,
+    );
+
+    let outputs = emit_analyzed(
+        analysis,
+        &stems,
+        &InlineLocalAnnotationRecordingBackend,
+        &mut diagnostics,
+    );
+
+    assert_eq!(emitted_diagnostics(&diagnostics), []);
+    let summary = std::str::from_utf8(&outputs[0].1).expect("utf-8 summary");
+    let counts = summary
+        .split(',')
+        .map(|part| part.parse::<usize>().expect("integer count"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        counts,
+        vec![1, 1, 1, 2, 1],
+        "expected ser/param/prop, Host$MemberTag+local-method, and val-getter annotations: {summary}"
     );
 }

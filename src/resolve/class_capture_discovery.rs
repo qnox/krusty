@@ -417,6 +417,7 @@ pub(super) fn discover_anonymous_object_captures_at(
         active_declarations: None,
         selected_stable_roots: None,
         selected_stable_bodies: None,
+        metadata_classifiers: &[],
         fragment: SourceFragmentMode::Complete,
         streamed_cache: None,
     });

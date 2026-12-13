@@ -23583,6 +23583,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         active_declarations,
         selected_stable_roots,
         selected_stable_bodies,
+        metadata_classifiers,
         fragment,
         streamed_cache,
     } = check;
@@ -23893,6 +23894,19 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
                 );
                 c.set_anonymous_lexical_class_context(declaration);
                 c.check_class(&direct_scope, &class, declaration);
+                c.checked_local_class_declarations.insert(declaration);
+            }
+        }
+    }
+    if !capture_discovery && !fragment.publishes_annotation_metadata() {
+        if let (Some(index), Some(active)) = (resolved_index, active_declarations) {
+            if !metadata_classifiers.is_empty() {
+                c.check_unselected_local_classifier_annotations(
+                    &root,
+                    index,
+                    active,
+                    metadata_classifiers,
+                );
             }
         }
     }
@@ -24405,6 +24419,7 @@ pub(crate) struct SpanBodySelection<'a> {
     pub(crate) declarations: &'a crate::fx_hash::HashSet<Span>,
     pub(crate) bodies: &'a crate::fx_hash::HashSet<Span>,
     pub(crate) stable_bodies: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    pub(crate) metadata_classifiers: &'a [crate::fir::DeclarationId],
 }
 
 pub(crate) struct StableDefaultSelection<'a> {
@@ -24434,6 +24449,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
+            metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::InlinePreparation,
             streamed_cache: None,
         })
@@ -24463,6 +24479,7 @@ pub(crate) fn check_selected_declarations_in_pass_two(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
+            metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::Complete,
             streamed_cache: Some(streamed_cache),
         })
@@ -24494,6 +24511,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: Some(selection.roots),
             selected_stable_bodies: Some(selection.defaults),
+            metadata_classifiers: &[],
             fragment: SourceFragmentMode::SignatureDefaults,
             streamed_cache: None,
         })
@@ -31191,28 +31209,7 @@ impl<'a> Checker<'a> {
             self.check_supertype_usage(scope, cl, current_owner);
             // Member annotations see the classifier's own static rungs (nested classifiers and
             // its companion), which the class body scope below has not opened yet.
-            let member_rung = self.enter_annotation_class_rung(current_owner);
-            for entry in &cl.enum_entries {
-                self.check_non_property_annotation_applications_in_declaration_scope(
-                    scope,
-                    &entry.annotations,
-                    &entry.annotation_args,
-                    annotation_host_kind::AnnotationHostKind::EnumEntry,
-                );
-            }
-            self.check_secondary_constructor_annotations(scope, cl, &|_| true);
-            // Property and primary-constructor annotations are ordinary checked applications. Their
-            // selected targets and folded arguments are the same payload handed to lowering.
-            for property in cl.body_props.iter() {
-                self.check_member_property_annotation_applications(
-                    scope,
-                    property,
-                    cl.is_interface(),
-                );
-                self.check_accessor_annotations(scope, property);
-            }
-            self.check_primary_constructor_annotations(scope, cl, &|_| true);
-            self.exit_annotation_class_rung(member_rung);
+            self.check_classifier_member_declaration_annotations(scope, cl, current_owner);
             // Compiler plugins' own class rules read the applications checked just above.
             self.check_plugin_class_rules(scope, cl);
         }

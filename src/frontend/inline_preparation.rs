@@ -691,6 +691,7 @@ pub(super) fn streaming(
                     declarations: &selection.roots[raw_source],
                     bodies: &selection.bodies[raw_source],
                     stable_bodies: &selected_stable_bodies,
+                    metadata_classifiers: &[],
                 },
                 &active,
                 &index,
