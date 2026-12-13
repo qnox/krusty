@@ -594,9 +594,8 @@ pub(super) struct LinkedConstructor {
     pub(super) target: ConstructorTarget,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
-    /// The function this unit runs as an allocation of a class the target lays out itself, whose
-    /// constructor runs statements of its own after its delegation: the target's class has no
-    /// place for them, as kotlinc's has.
+    /// The local allocating entry this unit runs for the selected constructor, either a value
+    /// class construction or the template of a constructor whose storage the target lays out.
     pub(super) body: Option<crate::ir::FunId>,
 }
 
@@ -820,6 +819,7 @@ impl<'a> BodyLowering<'a> {
         fields: &[&'a crate::metadata::klib_ir::tree::KlibIrField],
         properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
         value: bool,
+        explicit_receiver: Option<Ty>,
     ) -> Self {
         let declared = &self.ir.classes[class as usize].fields;
         self.instance_storage = Some(instance_storage::InstanceStorageFrame::member(
@@ -830,7 +830,7 @@ impl<'a> BodyLowering<'a> {
                 .zip(declared)
                 .map(|(field, declared)| (&field.base.symbol, declared.ty, declared.is_final())),
             properties,
-            self.header.value_receiver(),
+            explicit_receiver.or_else(|| self.header.value_receiver()),
             value,
         ));
         self
@@ -929,10 +929,7 @@ impl<'a> BodyLowering<'a> {
                     return self.construct_declared_local_class(id);
                 }
                 let ty = self.ty(expression, "constructor call")?;
-                (
-                    self.constructor_call(access, *constructor_type_arguments, ty)?,
-                    ty,
-                )
+                return self.constructor_call(access, *constructor_type_arguments, ty);
             }
             KlibIrExprKind::DelegatingConstructorCall(_) => {
                 return unsupported("a delegating constructor call")

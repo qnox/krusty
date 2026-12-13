@@ -281,6 +281,16 @@ impl BodyLowering<'_> {
         constructor_type_arguments: u32,
         ty: Ty,
     ) -> Lowered<ExprId> {
+        let construction = self.lower_allocation(access, constructor_type_arguments, ty)?;
+        Ok(self.typed(construction, ty))
+    }
+
+    fn lower_allocation(
+        &mut self,
+        access: &KlibIrMemberAccess,
+        constructor_type_arguments: u32,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
         let ConstructorOperands {
             declaration,
             external_target,
@@ -332,7 +342,7 @@ impl BodyLowering<'_> {
             };
             return self.array_initialization(ty, *size, *initializer, *initializer_type);
         }
-        // A class the target lays out runs its constructor's own statements in this unit.
+        // An allocating entry runs the selected constructor in this unit.
         if let Some(function) = body {
             let callee = if defaults.is_empty() {
                 Callee::Local(function)

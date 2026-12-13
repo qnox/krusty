@@ -401,7 +401,7 @@ fn lower_constructor(
         function: template,
     };
     let body = BodyLowering::new(arena, lowered, &header, &builtins, ir, &mut calls)?
-        .constructor_template_body(&this, statements)?;
+        .constructor_template_body(&this, statements, |lowering, _| lowering)?;
     ir.functions[template as usize].body = Some(body);
     publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls, None)?;
     Ok(template)

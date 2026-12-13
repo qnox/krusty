@@ -28,8 +28,8 @@ pub(super) struct PendingBody<'a> {
     /// The static a top-level property's initialization stores, and its serialized initializer.
     pub(super) static_initialization:
         Option<(StaticField, crate::metadata::klib_ir::tree::KlibIrExprId)>,
-    /// The class's `this` symbol, when the body is a constructor of a class the target lays out
-    /// itself, run as a function that builds and returns the instance.
+    /// The class's `this` symbol for an allocating constructor template, which builds and
+    /// returns the instance.
     pub(super) constructor_instance: Option<&'a KlibIrSymbol>,
     /// An abstract member: a dispatch slot without a body, of which only the parameter defaults
     /// lower, for the default-argument entry that fills them and dispatches through the slot.
@@ -60,6 +60,17 @@ impl<'s> MemberClass<'s> {
     where
         's: 'a,
     {
+        self.with_receiver_fields(lowering, None)
+    }
+
+    fn with_receiver_fields<'a>(
+        &self,
+        lowering: BodyLowering<'a>,
+        receiver: Option<crate::types::Ty>,
+    ) -> BodyLowering<'a>
+    where
+        's: 'a,
+    {
         lowering
             .reading_through(
                 self.class,
@@ -67,6 +78,7 @@ impl<'s> MemberClass<'s> {
                 &self.fields,
                 self.properties.clone(),
                 self.contract.is_value,
+                receiver,
             )
             .reading_outer_instance(self.class, self.outer)
             .designating_within(self.enclosing.clone())
@@ -125,7 +137,13 @@ pub(super) fn lower_pending_body<'a>(
         lowering.initialize_static(field, initializer)
     } else if let Some(this) = body.constructor_instance {
         lowering
-            .constructor_template_body(this, body.statements)
+            .constructor_template_body(this, body.statements, |lowering, instance| {
+                if let Some(member) = &body.value_member {
+                    member.with_receiver_fields(lowering, Some(instance))
+                } else {
+                    lowering
+                }
+            })
             .and_then(|lowered| {
                 publish_parameter_defaults(
                     body.arena,

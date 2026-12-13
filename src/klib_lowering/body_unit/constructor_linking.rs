@@ -106,6 +106,29 @@ impl<'s> Linker<'_, 's> {
                 ))
             }
         };
+        if selected
+            .class_contract()
+            .is_some_and(crate::libraries::KlibBodyClassContract::has_unit_box)
+        {
+            if role != ConstructorRole::Allocation {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "a value class allocating constructor cannot initialize a subclass".to_owned(),
+                ));
+            }
+            // The selected constructor either has a frozen allocating export or this unit
+            // owns its exact entry, as it would if the constructor were a root.
+            let body = if allocating {
+                None
+            } else {
+                Some(self.materialize_value_constructor(ir, selected)?)
+            };
+            return Ok(LinkedConstructor {
+                target: ConstructorTarget::External(target),
+                declaration,
+                materialized: None,
+                body,
+            });
+        }
         let body = self.runtime_owned_constructor(ir, &identity, selected, function, role)?;
         let materialized = if allocating {
             None

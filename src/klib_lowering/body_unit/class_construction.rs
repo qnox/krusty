@@ -772,27 +772,24 @@ impl<'u, 's> Linker<'u, 's> {
         Ok(member)
     }
 
-    /// The entry constructing a box of the value class whose primary constructor `selected` is.
-    /// A box runs no initialization: the class this materializes stores the constructor's value,
-    /// and the entry is exported under the constructor's identity as a function of the unit.
+    /// The allocating entry for a value class constructor. A primary entry
+    /// stores its carrier, while a secondary runs its checked delegation and body.
     pub(super) fn materialize_value_constructor(
         &mut self,
         ir: &mut IrFile,
         selected: KlibBodyCallable<'s>,
     ) -> Result<FunId, KlibBodyDeclineReason> {
         let member = self.materialize_member_class(ir, selected)?;
+        if let Some(&entry) = self.functions.get(selected.identity()) {
+            return Ok(entry);
+        }
         let primary = member
             .contract
             .primary_constructor
             .as_ref()
             .map(|primary| KlibDeclarationSignature::Public(primary.clone()));
         if primary.as_ref() != Some(&selected.identity().declaration) {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "a value class construction other than through its primary constructor".to_owned(),
-            ));
-        }
-        if let Some(&entry) = self.functions.get(selected.identity()) {
-            return Ok(entry);
+            return self.materialize_value_delegation(ir, selected, member);
         }
         let entry = ir
             .add_construction_entry(member.class, None)
@@ -802,6 +799,55 @@ impl<'u, 's> Linker<'u, 's> {
             ))?;
         self.functions.insert(selected.identity().clone(), entry);
         Ok(entry)
+    }
+
+    fn materialize_value_delegation(
+        &mut self,
+        ir: &mut IrFile,
+        selected: KlibBodyCallable<'s>,
+        member: super::MemberClass<'s>,
+    ) -> Result<FunId, KlibBodyDeclineReason> {
+        let delegation = super::super::class_initialization::own_delegation(
+            selected,
+            self.sources.bodies,
+            self.sources.callees,
+        )?
+        .ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "a value constructor without admitted same-class delegation",
+        ))?;
+        let class = &delegation.header;
+        let this = &class
+            .class
+            .this_receiver
+            .as_ref()
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "a value class constructor has no instance receiver".to_owned(),
+                )
+            })?
+            .base
+            .symbol;
+        let Some(KlibIrBody::Block(statements)) = &class.function.body else {
+            unreachable!("an authenticated secondary constructor has a body");
+        };
+        let header = super::super::function_lowering::constructor_template_header(class)?;
+        let function = super::super::function_lowering::declare_function(ir, &header);
+        self.functions.insert(selected.identity().clone(), function);
+        self.pending.push_back(PendingBody {
+            identity: selected.identity().clone(),
+            arena: class.arena,
+            symbol: &class.function.base.symbol,
+            statements,
+            header,
+            function,
+            initialization: None,
+            value_member: Some(member),
+            local_body: None,
+            static_initialization: None,
+            constructor_instance: Some(this),
+            abstract_slot: false,
+        });
+        Ok(function)
     }
 
     /// The class a member of the final ordinary class `header` declares belongs to: the class
