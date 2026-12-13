@@ -65,7 +65,7 @@ pub(in crate::resolve) fn publish_captured_callable(
     if let Some(captures) = captures {
         callable.ret = captures.published_result(callable.ret);
         for parameter in &mut callable.params {
-            *parameter = parameter.approximate_captures();
+            *parameter = parameter.approximate_lambda_captures();
         }
     }
     callable
@@ -311,7 +311,7 @@ pub(in crate::resolve) fn published_parameters(
     match captures {
         Some(_) => parameters
             .into_iter()
-            .map(Ty::approximate_captures)
+            .map(Ty::approximate_lambda_captures)
             .collect(),
         None => parameters,
     }

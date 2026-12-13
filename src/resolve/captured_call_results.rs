@@ -4,41 +4,91 @@
 use super::*;
 
 impl ResolvedCall {
-    /// The result a call publishes: a capture its solution left in it reads as `approximate`.
-    pub(super) fn map_result(&mut self, approximate: &dyn Fn(Ty) -> Ty) {
+    /// Approximate solver-local captures in a selected call's result and parameter types at
+    /// publication. Results follow declaration variance via `approximate_result`; parameter types
+    /// declare inputs like a lambda, so captures among function/SAM parameters read as their upper
+    /// bound rather than flipping to lower bounds.
+    pub(super) fn approximate_captures(&mut self, approximate_result: &dyn Fn(Ty) -> Ty) {
         let approximate_ret = |ret: &mut Ty| {
             if ret.mentions_capture() {
-                *ret = approximate(*ret);
+                *ret = approximate_result(*ret);
+            }
+        };
+        let approximate_params = |params: &mut [Ty]| {
+            for parameter in params {
+                if parameter.mentions_capture() {
+                    *parameter = parameter.approximate_lambda_captures();
+                }
             }
         };
         match self {
             Self::Member(member) => {
                 approximate_ret(&mut member.ret);
                 approximate_ret(&mut member.member.ret);
+                approximate_params(&mut member.member.params);
+                approximate_params(&mut member.physical_params);
             }
-            Self::TopLevel(call) => approximate_ret(&mut call.callable.ret),
-            Self::Companion(member) => approximate_ret(&mut member.ret),
-            Self::Extension(call) => approximate_ret(&mut call.callable.ret),
-            Self::MemberExtension { ret, .. } => approximate_ret(ret),
-            Self::LocalFunction(_) => {}
+            Self::TopLevel(call) => {
+                approximate_ret(&mut call.callable.ret);
+                approximate_params(&mut call.callable.params);
+            }
+            Self::Companion(member) => {
+                approximate_ret(&mut member.ret);
+                approximate_params(&mut member.params);
+            }
+            Self::Extension(call) => {
+                approximate_ret(&mut call.callable.ret);
+                approximate_params(&mut call.params);
+                approximate_params(&mut call.callable.params);
+            }
+            Self::MemberExtension {
+                params,
+                physical_params,
+                ret,
+                ..
+            } => {
+                approximate_ret(ret);
+                approximate_params(params);
+                approximate_params(physical_params);
+            }
+            Self::LocalFunction(call) => {
+                approximate_ret(&mut call.sig.ret);
+                approximate_params(&mut call.sig.params);
+            }
         }
     }
 }
 
 impl Checker<'_> {
-    /// Each selected call's recorded result with the captures its solution left in it
-    /// approximated as a call's expression type is, so the two agree at publication.
+    /// Approximate captures in every selected call's result and parameters at publication so calls,
+    /// lambdas, and expression types agree.
     pub(super) fn approximate_selected_call_results(&mut self) {
         let mut calls = std::mem::take(&mut self.resolved_calls);
+        let mut operator_calls = std::mem::take(&mut self.resolved_operator_calls);
+        let mut stmt_operator_calls = std::mem::take(&mut self.resolved_stmt_operator_calls);
         let approximate = |ty: Ty| {
             ty.approximate_result_captures_with(&|classifier, index| {
                 crate::assignable::TypeOracle::type_param_variance(&*self, classifier, index)
             })
         };
-        for call in calls.values_mut() {
-            call.map_result(&approximate);
+        for call in calls
+            .values_mut()
+            .chain(
+                operator_calls
+                    .values_mut()
+                    .map(|operator| &mut *operator.call),
+            )
+            .chain(
+                stmt_operator_calls
+                    .values_mut()
+                    .map(|operator| &mut *operator.call),
+            )
+        {
+            call.approximate_captures(&approximate);
         }
         self.resolved_calls = calls;
+        self.resolved_operator_calls = operator_calls;
+        self.resolved_stmt_operator_calls = stmt_operator_calls;
     }
 }
 
