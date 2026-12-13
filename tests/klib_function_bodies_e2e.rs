@@ -27,6 +27,9 @@ const CONSTANT_MEMBER_PROPERTIES: &str =
     include_str!("box_regressions/multimodule/libraryConstantMemberProperties.kt");
 const ANNOTATION_CLASSES: &str =
     include_str!("box_regressions/multimodule/libraryAnnotationClassDeclarations.kt");
+
+const ACTUALIZED_ENUM_ANNOTATION_ENTRIES: &str =
+    include_str!("box_regressions/multimodule/actualizedEnumAnnotationEntries.kt");
 const ENUM_ENTRY_READS: &str = include_str!("box_regressions/multimodule/libraryEnumEntryReads.kt");
 const LOOPS: &str = include_str!("box_regressions/multimodule/libraryLoopBodies.kt");
 const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.kt");
@@ -72,6 +75,18 @@ fn write_library_with_dependencies(
     files: &[(String, String)],
     dependencies: &[&Path],
 ) -> PathBuf {
+    write_source_set_library(work, files, 0, &files[0].1, dependencies)
+}
+
+/// [`write_library_with_dependencies`] whose first `common` files are common sources, with the
+/// language features `directives` selects.
+fn write_source_set_library(
+    work: &Path,
+    files: &[(String, String)],
+    common: usize,
+    directives: &str,
+    dependencies: &[&Path],
+) -> PathBuf {
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(
         krusty::compilation_target::CompilationTarget::Native,
     )
@@ -104,9 +119,17 @@ fn write_library_with_dependencies(
     let inputs = files
         .iter()
         .zip(&stems)
-        .map(|((_, source), stem)| krusty::source::SourceInput::kotlin(source).with_file_stem(stem))
+        .enumerate()
+        .map(|(index, ((_, source), stem))| {
+            let input = krusty::source::SourceInput::kotlin(source).with_file_stem(stem);
+            if index < common {
+                input.common()
+            } else {
+                input
+            }
+        })
         .collect::<Vec<_>>();
-    let features = krusty::features::LangFeatures::from_source_in_environment(&files[0].1);
+    let features = krusty::features::LangFeatures::from_source_in_environment(directives);
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
@@ -848,6 +871,77 @@ fn kotlinc_reads_krusty_written_annotation_classes_as_it_writes_them() {
 #[test]
 fn kotlinc_native_runs_a_program_against_krusty_written_annotation_classes() {
     kotlinc_native_runs(ANNOTATION_CLASSES, "annotation-classes");
+}
+
+/// The common and platform modules of `program` as the one multiplatform library kotlinc builds from
+/// them: krusty writes its KLIB with the common files as common sources, kotlinc compiles them as two
+/// fragments, and the dump of either is what the other reads.
+fn assert_kotlinc_actualized_dump(program: &str, name: &str) {
+    let modules =
+        krusty::conformance::split_modules(program).expect("a common and a platform module");
+    let [common_module, platform_module] = modules.as_slice() else {
+        panic!("the program has a common module and a platform module");
+    };
+    assert_eq!(
+        [common_module.name.as_str(), platform_module.name.as_str()],
+        ["common", "platform"]
+    );
+    let files = common_module
+        .files
+        .iter()
+        .chain(&platform_module.files)
+        .cloned()
+        .collect::<Vec<_>>();
+    let work = scratch(name);
+    let krusty_library =
+        write_source_set_library(&work, &files, common_module.files.len(), program, &[]);
+    let sources = work.join("kotlinc-sources");
+    std::fs::create_dir_all(&sources).expect("create the library source directory");
+    let paths = files
+        .iter()
+        .map(|(stem, source)| {
+            let path = sources.join(format!("{stem}.kt"));
+            std::fs::write(&path, source).expect("write a library source");
+            path
+        })
+        .collect::<Vec<_>>();
+    let file_names = files
+        .iter()
+        .map(|(stem, _)| format!("{stem}.kt"))
+        .collect::<Vec<_>>();
+    let (common_names, platform_names) = file_names.split_at(common_module.files.len());
+    let common_names = common_names.iter().map(String::as_str).collect::<Vec<_>>();
+    let platform_names = platform_names
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let path_refs = paths.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+    let kotlinc_library = common::kotlinc_native_fragment_library(
+        &path_refs,
+        &[
+            common::LibraryFragment {
+                name: "common",
+                sources: &common_names,
+                refines: &[],
+            },
+            common::LibraryFragment {
+                name: "platform",
+                sources: &platform_names,
+                refines: &["common"],
+            },
+        ],
+        &["-module-name", "lib"],
+        &work.join("kotlinc-lib"),
+    );
+    let krusty = dump_ir(&krusty_library);
+    let kotlinc = dump_ir(&kotlinc_library).replace("origin=IMPLICIT_ARGUMENT", "origin=null");
+    assert_eq!(krusty, kotlinc);
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_actualized_annotation_arguments_as_it_writes_them() {
+    assert_kotlinc_actualized_dump(ACTUALIZED_ENUM_ANNOTATION_ENTRIES, "krusty-actualized-dump");
 }
 
 /// PLATFORM-SPECIFIC: `@ObjCName` and its opt-in marker are Kotlin/Native-only, and kotlinc rejects
