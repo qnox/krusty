@@ -2654,7 +2654,6 @@ compiler/testData/diagnostics/tests/inference/nothingType/implicitInferenceTToFl
 compiler/testData/diagnostics/tests/inference/nothingType/kt34335.kt
 compiler/testData/diagnostics/tests/inference/nothingType/notEnoughInformationAndNothing.kt
 compiler/testData/diagnostics/tests/inference/nothingType/notEnoughInformationFromNullabilityConstraint.kt
-compiler/testData/diagnostics/tests/inference/nothingType/platformNothingAsUsefulConstraint.kt
 compiler/testData/diagnostics/tests/inference/nothingType/reportImplicitNothingOnlyForOwnTypeParameters.kt
 compiler/testData/diagnostics/tests/inference/nothingType/returnAsLastStatementInLambda.kt
 compiler/testData/diagnostics/tests/inference/nullableArgumentForDnn.kt

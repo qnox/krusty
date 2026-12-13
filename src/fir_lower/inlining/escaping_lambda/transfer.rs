@@ -1816,6 +1816,7 @@ fn remap_provenance(
         | crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | crate::ir::IrDebugLocalProvenance::DeadDefaultBranch
+        | crate::ir::IrDebugLocalProvenance::DefaultLambdaBranch
         | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker
         | crate::ir::IrDebugLocalProvenance::AccessorFrameMarker { .. } => None,
     }
