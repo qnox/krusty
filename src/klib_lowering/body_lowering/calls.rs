@@ -1274,7 +1274,7 @@ impl BodyLowering<'_> {
             ),
         )?;
         self.ir
-            .mark_unintercepted_suspension(invocation, logical_result);
+            .mark_unintercepted_suspension(invocation, logical_result, None);
         Ok(invocation)
     }
 
@@ -1324,7 +1324,8 @@ impl BodyLowering<'_> {
                 Ok(self.typed(continuation, operands.ret))
             }
             (ContinuationIntrinsic::ReturnIfSuspended, &[outcome]) => {
-                self.ir.mark_unintercepted_suspension(outcome, operands.ret);
+                self.ir
+                    .mark_unintercepted_suspension(outcome, operands.ret, None);
                 Ok(outcome)
             }
             _ => Err(mismatch(

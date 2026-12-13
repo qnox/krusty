@@ -105,6 +105,13 @@ pub fn referenced_dependencies(ir: &IrFile) -> ReferencedDependencies {
             referenced.call_target(&call.target);
         }
     }
+    // Retained suspension primitive calls sit on the suspension-point table rather than `ir.exprs`.
+    referenced.callables.extend(
+        ir.intrinsic_suspension_points
+            .values()
+            .filter_map(|point| point.kept_call.as_deref())
+            .map(|kept| kept.target),
+    );
     referenced
 }
 

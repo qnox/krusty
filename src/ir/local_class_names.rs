@@ -497,6 +497,17 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
     checked_substitutions(substitutions, names);
 }
 
+fn intrinsic_suspension_point(
+    point: &mut super::IrIntrinsicSuspensionPoint,
+    names: &IdentityRemap<'_>,
+) {
+    point.result = ty(point.result, names);
+    if let Some(kept) = point.kept_call.as_deref_mut() {
+        kept.ret = ty(kept.ret, names);
+        checked_substitutions(&mut kept.substitutions, names);
+    }
+}
+
 fn checked_substitutions(substitutions: &mut [IrCheckedSubstitution], names: &IdentityRemap<'_>) {
     for substitution in substitutions {
         substitution.value = ty(substitution.value, names);
@@ -1173,43 +1184,7 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
         }
     }
     if let Some(reference) = &mut class.func_ref {
-        reference
-            .owner_class
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .call_owner
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference.reflection_target_ret_ty = reference
-            .reflection_target_ret_ty
-            .map(|value| ty(value, names));
-        if let Some(parameters) = &mut reference.reflection_target_param_tys {
-            tys(parameters, names);
-        }
-        tys(&mut reference.param_tys, names);
-        reference.ret_ty = ty(reference.ret_ty, names);
-        tys(&mut reference.target_param_tys, names);
-        reference.target_ret_ty = ty(reference.target_ret_ty, names);
-        reference.function_type = ty(reference.function_type, names);
-        reference
-            .unbox_params
-            .iter_mut()
-            .flatten()
-            .for_each(|value| name(value, names));
-        reference
-            .box_ret
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .staticbound_recv_unbox
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .bound_context_unbox
-            .iter_mut()
-            .flatten()
-            .for_each(|value| name(&mut value.value_class, names));
+        func_ref(reference, names);
     }
     for bridge in &mut class.bridges {
         bridge
@@ -1279,10 +1254,58 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
             .box_ret
             .iter_mut()
             .for_each(|value| name(value, names));
+        if let Some(delegate) = &mut lambda.function_delegate {
+            func_ref(&mut delegate.reference, names);
+            delegate
+                .bound_field_boxes
+                .iter_mut()
+                .flatten()
+                .for_each(|boxed| name(&mut boxed.value_class, names));
+        }
     }
     if let Some(wrapper) = &mut class.sam_wrapper {
         name(&mut wrapper.interface, names);
     }
+}
+
+fn func_ref(reference: &mut super::FuncRef, names: &IdentityRemap<'_>) {
+    reference
+        .owner_class
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .call_owner
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference.reflection_target_ret_ty = reference
+        .reflection_target_ret_ty
+        .map(|value| ty(value, names));
+    if let Some(parameters) = &mut reference.reflection_target_param_tys {
+        tys(parameters, names);
+    }
+    tys(&mut reference.param_tys, names);
+    reference.ret_ty = ty(reference.ret_ty, names);
+    tys(&mut reference.target_param_tys, names);
+    reference.target_ret_ty = ty(reference.target_ret_ty, names);
+    reference.function_type = ty(reference.function_type, names);
+    reference
+        .unbox_params
+        .iter_mut()
+        .flatten()
+        .for_each(|value| name(value, names));
+    reference
+        .box_ret
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .staticbound_recv_unbox
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .bound_context_unbox
+        .iter_mut()
+        .flatten()
+        .for_each(|value| name(&mut value.value_class, names));
 }
 
 /// The exact classifier remap, applied to a class's declaration record.
@@ -1646,7 +1669,7 @@ impl super::IrFile {
             }
         }
         for point in self.intrinsic_suspension_points.values_mut() {
-            point.result = ty(point.result, names);
+            intrinsic_suspension_point(point, names);
         }
         for (classifier, _) in self.jvm_suspend_impl_bodies.values_mut() {
             name(classifier, names);
@@ -1872,7 +1895,7 @@ fn remap_expression_facts(ir: &mut super::IrFile, expression: ExprId, names: &Id
         operation.carrier = ty(operation.carrier, names);
     }
     if let Some(point) = ir.intrinsic_suspension_points.get_mut(&expression) {
-        point.result = ty(point.result, names);
+        intrinsic_suspension_point(point, names);
     }
     if let Some(splice) = ir.inline_property_access.splices.get_mut(&expression) {
         for substitution in &mut splice.substitutions {
@@ -2246,6 +2269,7 @@ mod tests {
         let mut range = IrCheckedOperation::RangeLoop {
             variable: 0,
             variable_name: None,
+            destructuring_container: false,
             counter: source_ty,
             source: IrProgressionSource::Step {
                 nested: Box::new(IrProgressionSource::Literal {
