@@ -459,7 +459,7 @@ fn prepared_class(
         supertypes: supertypes(ir, class)?,
         members,
         value_representation,
-        annotations: super::annotation_ir::prepare(&class.applied_annotations, facts)?,
+        annotations: super::annotation_ir::prepare(&class.applied_annotations, ir, facts)?,
     })
 }
 
@@ -859,11 +859,13 @@ fn prepared_property(
             .iter()
             .find(|annotations| annotations.field == property.name)
             .map(|field| &field.annotations),
+        ir,
         facts,
     )?;
     let accessor_annotations = super::annotation_ir::prepare_accessors(
         ir.accessor_annotations.get(&id),
         property.is_var,
+        ir,
         facts,
     )?;
     let mut prepared = default_property(
@@ -919,6 +921,7 @@ fn member_annotations(
         }) + field
             .filter(|_| field_written)
             .map_or(0, |field| field.annotations.declared_applications().len()),
+        ir,
         facts,
     )
 }
