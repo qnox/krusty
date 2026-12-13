@@ -9,10 +9,9 @@ use super::*;
 
 impl Emitter<'_> {
     /// Push `this`, the forwarded owner prefix (an enum's `name, ordinal`), and the adapted
-    /// delegation arguments, those on `operand_line` when one is given. An argument that cannot carry the operand stack (a handler, a
-    /// suspension, a loop transfer, or a branching inline splice that takes a literal) cannot run
-    /// with the uninitialized `this` on it, so such an argument list is first spilled to
-    /// temporaries. Other branching arguments keep the prefix on the stack, as kotlinc does.
+    /// delegation arguments, those on `operand_line` when one is given. Only operands that cannot
+    /// carry a stack prefix (a handler, a suspension, or a loop transfer) are first spilled to
+    /// temporaries; handler-free inline calls rely on FixStack around `this` and earlier args.
     pub(super) fn emit_constructor_delegation_arguments(
         &mut self,
         arguments: &[krusty::ir::ExprId],
@@ -32,7 +31,7 @@ impl Emitter<'_> {
         let physical = jvm_tys(declared);
         let spilled = arguments
             .iter()
-            .any(|&argument| self.spills_operand_prefix(argument))
+            .any(|&argument| self.must_spill_across(argument))
             .then(|| {
                 arguments
                     .iter()

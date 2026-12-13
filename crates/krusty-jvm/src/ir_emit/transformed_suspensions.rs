@@ -133,6 +133,11 @@ impl Emitter<'_> {
         self.transformed_suspensions.inline_lambda_frames = previous;
     }
 
+    /// Whether code emitted now belongs to a placed inline lambda body.
+    pub(super) fn in_placed_inline_lambda(&self) -> bool {
+        self.transformed_suspensions.inline_lambda_frames.is_some()
+    }
+
     /// Whether the innermost frame the code being emitted belongs to is an inline lambda's
     /// rather than a function's. kotlinc compiles each lambda body as a method of its own, which
     /// reads the continuation as a value the inliner binds, never as a local of the method it

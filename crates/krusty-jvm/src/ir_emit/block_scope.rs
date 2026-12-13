@@ -170,7 +170,7 @@ impl Emitter<'_> {
             if close_lambda_before_locals {
                 self.close_spliced_lambda_frame(block, true, code);
                 self.bind_unit_lambda_braces(brace_join_depth, code);
-            } else if discard_after_close.is_some() {
+            } else if discard_after_close.is_some() && !self.ir.postfix_updates.contains(&block) {
                 // A discarded `return this` (`also`/`apply`). A multi-line `}` is a `nop`
                 // while the lambda locals are still open; a one-line brace shares the body's
                 // line and the sweep drops the `nop`. The call-line `nop` still follows the
@@ -2032,7 +2032,9 @@ impl Emitter<'_> {
                 } else if self.ir.postfix_updates.contains(&block) {
                     self.emit_value(value, code);
                     discard_after_frame_close = Some(value);
-                    retains_postfix_temporary = true;
+                    // kotlinc's preprocessNodeBeforeInline already drops a lambda's postfix nop anchor.
+                    retains_postfix_temporary =
+                        !(self.within_inline_lambda_frame() || self.in_placed_inline_lambda());
                 } else if opens_lambda_frame && self.contains_unit_inline_return(&stmts) {
                     // `also`/`apply` load `return this` after the brace, so `return@also` lands
                     // on that load instead of skipping it.
