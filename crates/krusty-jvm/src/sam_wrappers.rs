@@ -27,11 +27,18 @@ use krusty::types::{Ty, TyKind, TypeName};
 #[derive(Default)]
 pub(crate) struct SamWrapperRealizations {
     nullable_constructions: HashSet<ExprId>,
+    /// Constructions whose function operand is a lambda literal: kotlinc evaluates the literal
+    /// into a local before `new`, so no `new`/`dup` waits on the literal's own instruction.
+    literal_constructions: HashSet<ExprId>,
 }
 
 impl SamWrapperRealizations {
     pub(super) fn is_nullable_construction(&self, expression: ExprId) -> bool {
         self.nullable_constructions.contains(&expression)
+    }
+
+    pub(super) fn is_literal_construction(&self, expression: ExprId) -> bool {
+        self.literal_constructions.contains(&expression)
     }
 }
 
@@ -140,6 +147,9 @@ pub(super) fn realize(
             ir.set_logical_type(node, Ty::obj_name(target.classifier));
             construction
         };
+        if !target.nullable && matches!(ir.exprs[value as usize], IrExpr::Lambda { .. }) {
+            realizations.literal_constructions.insert(construction);
+        }
         if target.nullable {
             // The wrapper constructor null-checks `function`. A nullable conversion must not call
             // it when the value is null; emission branches around this exact construction.

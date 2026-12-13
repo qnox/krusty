@@ -258,7 +258,9 @@ impl super::Emitter<'_> {
                     |parameter: usize| synthesized.get(parameter).copied().unwrap_or(false);
                 // A local class takes its captures, which lead its arguments, in its physical order.
                 let args = capture_order::physical_for(self.ir, *internal, args.clone());
-                if self.emit_nullable_sam_wrapper_new(e, *internal, &args, code) {
+                if self.emit_nullable_sam_wrapper_new(e, *internal, &args, code)
+                    || self.emit_literal_sam_wrapper_new(e, *internal, &args, code)
+                {
                     return;
                 }
                 // Each argument is materialized at the constructor parameter it fills.

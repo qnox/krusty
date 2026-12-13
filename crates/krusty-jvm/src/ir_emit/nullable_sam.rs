@@ -38,6 +38,42 @@ impl<'a> Emitter<'a> {
         true
     }
 
+    /// `new Wrapper(literal)`: kotlinc stores the literal in a local, then constructs from it.
+    pub(super) fn emit_literal_sam_wrapper_new(
+        &mut self,
+        expression: u32,
+        internal: krusty::types::TypeName,
+        args: &[u32],
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if !self
+            .sam_wrapper_realizations
+            .is_literal_construction(expression)
+        {
+            return false;
+        }
+        let [function] = args else {
+            unreachable!("a SAM wrapper is constructed from its function");
+        };
+        let parameters = self
+            .ir
+            .class_id_by_name(internal)
+            .map(|class| super::class_ctor_jvm_tys(self.ir, &self.ir.classes[class as usize]))
+            .expect("a SAM wrapper names its generated class");
+        let &[capture_ty] = parameters.as_slice() else {
+            unreachable!("a SAM wrapper constructor takes its function");
+        };
+        self.emit_value(*function, code);
+        let temp = self.frame.enter_temp(TempRole::LambdaCapture, capture_ty);
+        let slot = temp.slot();
+        super::store(capture_ty, slot, code);
+        self.emit_initialized_lambda_class(code, &internal.render(), &[capture_ty], |_, code| {
+            super::load(capture_ty, slot, code);
+        });
+        self.frame.leave_temp(temp);
+        true
+    }
+
     pub(super) fn nullable_sam_wrapper_emits_control_flow(&self, expression: u32) -> bool {
         self.sam_wrapper_realizations
             .is_nullable_construction(expression)
