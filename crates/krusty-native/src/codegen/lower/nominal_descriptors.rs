@@ -11,6 +11,18 @@
 use super::*;
 use krusty::libraries::{KlibClassIdentity, TypeKind};
 
+fn address_box_symbol(identity: &KlibClassIdentity) -> String {
+    let mut symbol = String::from("kt_klib_pointed_");
+    for byte in krusty::backend::interface_identity::classifier_identity(identity) {
+        use std::fmt::Write as _;
+        write!(symbol, "{byte:02x}").expect("writing to String");
+    }
+    symbol
+}
+
+/// The bytes the runtime's address box occupies (`KAddressBox`): the object header and the address.
+const ADDRESS_BOX_SIZE: u32 = 16;
+
 fn descriptor_symbol(identity: &KlibClassIdentity) -> String {
     let mut symbol = String::from("kt_klib_nominal_");
     for byte in krusty::backend::interface_identity::classifier_identity(identity) {
@@ -105,4 +117,119 @@ impl FileLowering<'_> {
         }
         Ok(Some(descriptor))
     }
+
+    /// The type a box of the carried `kotlinx.cinterop.NativePointed` class `name` wears.
+    ///
+    /// Kotlin/Native allocates such an instance as an object of its own class holding the address.
+    /// This target carries it as the address and boxes it as the runtime's address box, whose
+    /// layout (the header, then the address) is that object's. A class some unit lays out wears
+    /// its own descriptor. A class none lays out (`LongVarOf`, a cinterop struct) wears one this
+    /// builds: it names the class and points at its superclass's descriptor, so a cast or `is`
+    /// against any class on the chain answers as it does for the object Kotlin/Native allocates,
+    /// and it dispatches through the vtable of the nearest laid-out superclass, which holds every
+    /// member such a class inherits. One descriptor per class identity is shared by every
+    /// compilation of the program, as the nominal descriptors are.
+    pub(super) fn address_box_descriptor(
+        &mut self,
+        name: TypeName,
+    ) -> Result<AddressBoxType, Unsupported> {
+        if let Some(class) = self.ir.class_id_by_name(name) {
+            let (_, symbol) = self.classes[class as usize]
+                .published_descriptor
+                .clone()
+                .ok_or_else(|| declined!("a carried pointed class with no linkable descriptor"))?;
+            let vtable = self.import_data(&objects::pointed_vtable_symbol(&symbol))?;
+            return Ok(AddressBoxType {
+                descriptor: self.classes[class as usize].descriptor,
+                vtable,
+                vtable_length: self.model.layout(class).vtable.len() as u32,
+            });
+        }
+        let fact = self
+            .classifiers
+            .classifier(name)
+            .ok_or_else(|| declined!("a carried pointed class with no declaration facts"))?;
+        let identity = fact
+            .klib_identity
+            .clone()
+            .ok_or_else(|| declined!("a carried pointed class without its KLIB identity"))?;
+        if let (Some(symbol), Some(laid_out)) = (
+            self.laid_out
+                .published_descriptor(&identity)?
+                .map(str::to_owned),
+            self.laid_out.get(name),
+        ) {
+            let vtable_length = laid_out.vtable.len() as u32;
+            return Ok(AddressBoxType {
+                descriptor: self.import_data(&symbol)?,
+                vtable: self.import_data(&objects::pointed_vtable_symbol(&symbol))?,
+                vtable_length,
+            });
+        }
+        if let Some(built) = self.address_box_descriptors.get(&identity) {
+            return Ok(*built);
+        }
+        let (qualified, simple) =
+            krusty::backend::class_names::published_classifier(self.classifiers, name)
+                .and_then(|names| names.qualified.zip(names.simple))
+                .ok_or_else(|| declined!("a carried pointed class without its declared names"))?;
+        // The superclass is the declared supertype that is a class.
+        let parent = fact
+            .supertypes
+            .iter()
+            .copied()
+            .find(|supertype| {
+                self.classifiers
+                    .classifier(*supertype)
+                    .is_some_and(|fact| fact.kind == TypeKind::Class)
+            })
+            .ok_or_else(|| declined!("a carried pointed class with no declared superclass"))?;
+        let parent = self.address_box_descriptor(parent)?;
+        let symbol = address_box_symbol(&identity);
+        let descriptor = self.declare_reflection_object(Some(&symbol), &symbol)?;
+        let mut bytes = vec![0; objects::ktype::SIZE];
+        for (offset, value) in [
+            (objects::ktype::NAME_LENGTH, qualified.len() as u32),
+            (
+                objects::ktype::QUALIFIED_NAME_LENGTH,
+                qualified.len() as u32,
+            ),
+            (objects::ktype::SIMPLE_NAME_LENGTH, simple.len() as u32),
+            (objects::ktype::CLASS_NAMES, 1), // non-local declaration
+            (objects::ktype::INSTANCE_SIZE, ADDRESS_BOX_SIZE),
+            (objects::ktype::VTABLE_LENGTH, parent.vtable_length),
+        ] {
+            bytes[offset as usize..offset as usize + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let qualified_data = self.string_data(qualified.as_bytes())?;
+        let simple_data = self.string_data(simple.as_bytes())?;
+        self.define_reflection_object(
+            descriptor,
+            Some(&symbol),
+            bytes,
+            &[
+                (objects::ktype::NAME, qualified_data),
+                (objects::ktype::QUALIFIED_NAME, qualified_data),
+                (objects::ktype::SIMPLE_NAME, simple_data),
+                (objects::ktype::SUPER, parent.descriptor),
+                (objects::ktype::VTABLE, parent.vtable),
+            ],
+        )?;
+        let built = AddressBoxType {
+            descriptor,
+            vtable: parent.vtable,
+            vtable_length: parent.vtable_length,
+        };
+        self.address_box_descriptors.insert(identity, built);
+        Ok(built)
+    }
+}
+
+/// What a box of a carried pointed class wears: its descriptor, and the vtable the descriptor
+/// dispatches through with that table's length.
+#[derive(Clone, Copy)]
+pub(super) struct AddressBoxType {
+    pub(super) descriptor: DataId,
+    vtable: DataId,
+    vtable_length: u32,
 }

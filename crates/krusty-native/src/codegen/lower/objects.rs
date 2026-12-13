@@ -91,6 +91,11 @@ pub(super) struct ReferenceTarget {
     pub(super) context_offsets: Vec<u32>,
 }
 
+/// The symbol a carried pointed class's vtable is published under, derived from its descriptor's.
+pub(super) fn pointed_vtable_symbol(descriptor_symbol: &str) -> String {
+    format!("{descriptor_symbol}$vtable")
+}
+
 /// The emitted items of one class.
 pub(super) struct ClassItems {
     /// Its `KType`.
@@ -180,6 +185,9 @@ pub(super) struct DescriptorShape<'s> {
     /// Where the collector finds this type's references.
     pub(super) reference_offsets: &'s [u32],
     pub(super) vtable: &'s [FuncId],
+    /// The linker symbol the vtable is published under, for a class whose box another file's
+    /// descriptor inherits it for. `None` keeps it local to this object.
+    pub(super) vtable_symbol: Option<&'s str>,
     /// Indexed by interface member number; empty for a type implementing no interface of the
     /// program.
     pub(super) itable: &'s [FuncId],
@@ -598,6 +606,7 @@ impl<'a> FileLowering<'a> {
             instance_size,
             reference_offsets,
             vtable,
+            vtable_symbol,
             itable,
             function_invokes,
             instantiable,
@@ -626,7 +635,13 @@ impl<'a> FileLowering<'a> {
             Some(id)
         };
 
-        let table = self.declare_local_data(&format!("kt_vtable_{base}"), false)?;
+        let table = match vtable_symbol {
+            Some(symbol) => self
+                .module
+                .declare_data(symbol, Linkage::Hidden, false, false)
+                .map_err(|error| declined!("declaring `{symbol}` ({error})"))?,
+            None => self.declare_local_data(&format!("kt_vtable_{base}"), false)?,
+        };
         let mut description = DataDescription::new();
         description.define(vec![0; vtable.len() * 8].into_boxed_slice());
         description.set_align(8);
@@ -1012,6 +1027,20 @@ impl<'a> FileLowering<'a> {
         } else if self.exported.contains(&class) {
             self.publish_dependency_bridges(class)?;
         }
+        // A carried pointed class's box inherits this vtable in every subclass's descriptor.
+        let vtable_symbol = self
+            .values
+            .is_value_class(self.ir.classes[class as usize].fq_name)
+            .then(|| self.classes[class as usize].published_descriptor.as_ref())
+            .flatten()
+            .filter(|_| {
+                krusty::backend::address_carriers::native_pointed_carrier(
+                    self.classifiers,
+                    self.ir.classes[class as usize].fq_name,
+                )
+                .is_some()
+            })
+            .map(|(_, symbol)| pointed_vtable_symbol(symbol));
         self.define_type_descriptor(
             descriptor,
             &base,
@@ -1020,6 +1049,7 @@ impl<'a> FileLowering<'a> {
                 instance_size: layout.instance_size,
                 reference_offsets: &layout.reference_offsets,
                 vtable: &vtable,
+                vtable_symbol: vtable_symbol.as_deref(),
                 itable: &itable,
                 function_invokes: &function_invokes,
                 instantiable,
