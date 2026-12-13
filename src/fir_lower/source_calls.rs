@@ -998,6 +998,81 @@ impl BodyLowering<'_> {
         }))
     }
 
+    /// The realization of an exact scalar declaration: Boolean negation, a numeric conversion,
+    /// or a primitive `compareTo`, built from the same IR operations a checked source body lowers
+    /// its `!x`, `x.toInt()` and `a.compareTo(b)` to.
+    pub(super) fn scalar_intrinsic_call(
+        &mut self,
+        call: PluginScalarCall<'_>,
+    ) -> Result<Option<ExprId>, PluginScalarCallFailure> {
+        use crate::libraries::CompilerIntrinsic;
+        let PluginScalarCall {
+            intrinsic,
+            receiver,
+            declaring_receiver,
+            value_operands,
+            value_parameters,
+            result,
+            ..
+        } = call;
+        let expr = match intrinsic {
+            CompilerIntrinsic::BooleanNot => {
+                let (Some((operand, _)), []) = (receiver, value_operands) else {
+                    return Err(PluginScalarCallFailure::UnexpectedArguments);
+                };
+                self.ir.add_negation(operand)
+            }
+            CompilerIntrinsic::NumericConversion => {
+                let (Some((operand, _)), []) = (receiver, value_operands) else {
+                    return Err(PluginScalarCallFailure::UnexpectedArguments);
+                };
+                self.ir
+                    .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, result))
+            }
+            CompilerIntrinsic::PrimitiveCompare => {
+                let (Some((lhs, lhs_ty)), [Some((rhs, rhs_ty))], [parameter]) =
+                    (receiver, value_operands, value_parameters)
+                else {
+                    return Err(PluginScalarCallFailure::UnexpectedArguments);
+                };
+                let owner_ty = declaring_receiver.unwrap_or(lhs_ty);
+                let operand =
+                    crate::libraries::builtin_member_realization::primitive_compare_operand(
+                        owner_ty, *parameter,
+                    )
+                    .ok_or(PluginScalarCallFailure::UnsupportedCompareOperands)?;
+                let coerce = |lowering: &mut Self, value: ExprId, from: Ty| {
+                    if from == operand {
+                        return value;
+                    }
+                    let coerced = lowering.ir.add_expr(IrExpr::type_op(
+                        IrTypeOp::ImplicitCoercion,
+                        value,
+                        operand,
+                    ));
+                    lowering.ir.set_logical_type(coerced, operand);
+                    coerced
+                };
+                let lhs = coerce(self, lhs, lhs_ty);
+                let rhs = coerce(self, *rhs, *rhs_ty);
+                self.ir.add_expr(IrExpr::Call {
+                    callee: Box::new(Callee::Intrinsic {
+                        operation: crate::ir::IrIntrinsic::PrimitiveCompare {
+                            operand,
+                            relational_operator: false,
+                        },
+                        ret: Ty::Int,
+                    }),
+                    dispatch_receiver: Some(lhs),
+                    args: vec![rhs],
+                })
+            }
+            _ => return Ok(None),
+        };
+        self.ir.set_logical_type(expr, result);
+        Ok(Some(expr))
+    }
+
     pub(super) fn intrinsic_call(&mut self, call: IntrinsicCall<'_>) -> Option<ExprId> {
         let IntrinsicCall {
             operation,
@@ -2512,6 +2587,39 @@ pub(crate) fn lower_plugin_external_call(
 ) -> Option<ExprId> {
     with_plugin_lowering(index, templates, ir, owner, |lowering| {
         lowering.external_call(request)
+    })
+}
+
+/// One plugin-introduced call of an exact compiler-supplied scalar declaration: the realization
+/// role the provider authenticated for it and the operands plugin IR already lowered.
+pub(crate) struct PluginScalarCall<'a> {
+    pub(crate) intrinsic: crate::libraries::CompilerIntrinsic,
+    pub(crate) receiver: Option<(ExprId, Ty)>,
+    pub(crate) declaring_receiver: Option<Ty>,
+    pub(crate) value_operands: &'a [Option<(ExprId, Ty)>],
+    pub(crate) value_parameters: &'a [Ty],
+    pub(crate) result: Ty,
+}
+
+/// Why a scalar call could not be lowered.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum PluginScalarCallFailure {
+    UnexpectedArguments,
+    UnsupportedCompareOperands,
+}
+
+/// Lowers a plugin-introduced scalar call through [`BodyLowering::scalar_intrinsic_call`], the
+/// shared realization of the primitive operations a checked source body also produces. Answers
+/// `None` for a declaration that is no scalar intrinsic.
+pub(crate) fn lower_plugin_scalar_call(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    call: PluginScalarCall<'_>,
+) -> Result<Option<ExprId>, PluginScalarCallFailure> {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        lowering.scalar_intrinsic_call(call)
     })
 }
 

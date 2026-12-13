@@ -7,17 +7,13 @@ use crate::fir::{
     FirTypeSubstitution, ResolvedTy, StreamedModuleSymbols,
 };
 use crate::fir_lower::{
-    lower_plugin_external_call, lower_plugin_external_property_access, DispatchOperand,
-    ExternalCallRequest, ExternalPropertyRequest,
+    lower_plugin_external_call, lower_plugin_external_property_access, lower_plugin_scalar_call,
+    DispatchOperand, ExternalCallRequest, ExternalPropertyRequest, PluginScalarCall,
+    PluginScalarCallFailure,
 };
 use crate::fx_hash::HashMap;
-use crate::ir::{
-    Callee, ExprId, IrBinOp, IrCheckedArgument, IrExpr, IrIntrinsic, IrTypeOp, SameModuleInlining,
-};
-use crate::libraries::builtin_member_realization::primitive_compare_operand;
-use crate::libraries::{
-    classifier_bindings, CompilerIntrinsic, ExternalCallableRealization, SemanticPlatform,
-};
+use crate::ir::{ExprId, IrBinOp, IrCheckedArgument, IrExpr, SameModuleInlining};
+use crate::libraries::{classifier_bindings, ExternalCallableRealization, SemanticPlatform};
 use crate::plugin_ir::{
     classifier_type_name, external_callable_identity, package_type_name, ty_from_identity, Layout,
 };
@@ -27,15 +23,6 @@ use crate::symbol_source::{CompositeSource, SymbolNamespace};
 use crate::types::{EqualityMode, SemanticCallableOwner, Ty, TyParamName, TypeName};
 
 use super::{format_ty, BodyDecoder};
-
-struct AuthenticatedScalarCall<'a> {
-    realization: &'a ExternalCallableRealization,
-    receiver: Option<(ExprId, Ty)>,
-    declaring_receiver_ty: Option<Ty>,
-    value_operands: &'a [Option<(ExprId, Ty)>],
-    value_param_types: &'a [Ty],
-    substituted_ret: Ty,
-}
 
 impl BodyDecoder<'_, '_> {
     pub(super) fn external_call(
@@ -286,17 +273,37 @@ impl BodyDecoder<'_, '_> {
             &format!("typed call to `{}`", realization.callable.name),
         )?;
 
-        if let Some(lowered) =
-            self.lower_authenticated_scalar_intrinsic(AuthenticatedScalarCall {
-                realization: &realization,
-                receiver,
-                declaring_receiver_ty,
-                value_operands: &value_operands,
-                value_param_types,
-                substituted_ret,
-            })?
+        if let Some(intrinsic) = realization
+            .callable
+            .compiler_intrinsic
+            .or(realization.callable.member_realization.compiler_intrinsic())
         {
-            return Ok(lowered);
+            let callable_name = &realization.callable.name;
+            let lowered = lower_plugin_scalar_call(
+                self.index,
+                &mut self.templates,
+                self.ir,
+                self.owner,
+                PluginScalarCall {
+                    intrinsic,
+                    receiver,
+                    declaring_receiver: declaring_receiver_ty,
+                    value_operands: &value_operands,
+                    value_parameters: value_param_types,
+                    result: substituted_ret,
+                },
+            )
+            .map_err(|failure| match failure {
+                PluginScalarCallFailure::UnexpectedArguments => {
+                    format!("plugin IR passed unexpected arguments to `{callable_name}`")
+                }
+                PluginScalarCallFailure::UnsupportedCompareOperands => {
+                    format!("unsupported scalar `compareTo` operand types for `{callable_name}`")
+                }
+            })?;
+            if let Some(expr) = lowered {
+                return Ok((expr, substituted_ret));
+            }
         }
 
         let param_resolved = value_param_types
@@ -566,80 +573,6 @@ impl BodyDecoder<'_, '_> {
         let expr = self.ir.add_expr(ir_expr);
         self.ir.set_logical_type(expr, Ty::Boolean);
         Ok((expr, Ty::Boolean))
-    }
-
-    fn lower_authenticated_scalar_intrinsic(
-        &mut self,
-        call: AuthenticatedScalarCall<'_>,
-    ) -> Result<Option<(ExprId, Ty)>, String> {
-        let callable_name = &call.realization.callable.name;
-        let intrinsic = call.realization.callable.compiler_intrinsic.or(call
-            .realization
-            .callable
-            .member_realization
-            .compiler_intrinsic());
-        let expr = match intrinsic {
-            Some(CompilerIntrinsic::BooleanNot) => {
-                let (Some((operand_id, _)), []) = (call.receiver, call.value_operands) else {
-                    return Err(format!(
-                        "plugin IR passed unexpected arguments to `{callable_name}`"
-                    ));
-                };
-                self.ir.add_negation(operand_id)
-            }
-            Some(CompilerIntrinsic::PrimitiveCompare) => {
-                let (Some((lhs_id, lhs_ty)), [Some((rhs_id, rhs_ty))], [param_ty]) =
-                    (call.receiver, call.value_operands, call.value_param_types)
-                else {
-                    return Err(format!(
-                        "plugin IR passed unexpected arguments to `{callable_name}`"
-                    ));
-                };
-                let owner_ty = call.declaring_receiver_ty.unwrap_or(lhs_ty);
-                let operand = primitive_compare_operand(owner_ty, *param_ty).ok_or_else(|| {
-                    format!("unsupported scalar `compareTo` operand types for `{callable_name}`")
-                })?;
-                let lhs = self.coerce_to(lhs_id, lhs_ty, operand);
-                let rhs = self.coerce_to(*rhs_id, *rhs_ty, operand);
-                self.ir.add_expr(IrExpr::Call {
-                    callee: Box::new(Callee::Intrinsic {
-                        operation: IrIntrinsic::PrimitiveCompare {
-                            operand,
-                            relational_operator: false,
-                        },
-                        ret: Ty::Int,
-                    }),
-                    dispatch_receiver: Some(lhs),
-                    args: vec![rhs],
-                })
-            }
-            Some(CompilerIntrinsic::NumericConversion) => {
-                let (Some((operand_id, _)), []) = (call.receiver, call.value_operands) else {
-                    return Err(format!(
-                        "plugin IR passed unexpected arguments to `{callable_name}`"
-                    ));
-                };
-                self.ir.add_expr(IrExpr::type_op(
-                    IrTypeOp::ImplicitCoercion,
-                    operand_id,
-                    call.substituted_ret,
-                ))
-            }
-            _ => return Ok(None),
-        };
-        self.ir.set_logical_type(expr, call.substituted_ret);
-        Ok(Some((expr, call.substituted_ret)))
-    }
-
-    fn coerce_to(&mut self, expr: ExprId, from: Ty, to: Ty) -> ExprId {
-        if from == to {
-            return expr;
-        }
-        let coerced = self
-            .ir
-            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, expr, to));
-        self.ir.set_logical_type(coerced, to);
-        coerced
     }
 
     fn check_member_receiver(

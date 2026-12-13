@@ -104,7 +104,8 @@ pub use error::*;
 pub use sink::*;
 pub(crate) use source_calls::{
     lower_plugin_external_call, lower_plugin_external_property_access, lower_plugin_module_call,
-    DispatchOperand, ExternalCallRequest, ExternalPropertyRequest, ModuleCallRequest,
+    lower_plugin_scalar_call, DispatchOperand, ExternalCallRequest, ExternalPropertyRequest,
+    ModuleCallRequest, PluginScalarCall, PluginScalarCallFailure,
 };
 
 use crate::fir::{BodyOwnerId, FirBody, FirExprId, FirStatementId, ResolvedModuleIndex};
