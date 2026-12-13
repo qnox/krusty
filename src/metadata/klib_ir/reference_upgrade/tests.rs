@@ -434,6 +434,70 @@ fn an_upgraded_reference_forwards_arguments_like_the_serialized_rich_form() {
 }
 
 #[test]
+fn a_private_generic_reference_requires_an_explicit_matching_reflection_target() {
+    let mut fixture = fixture("KFunction", 2);
+    fixture.target.signature = KlibIrSignature::FileLocal { file: 9, slot: 2 };
+    let mut different_target = fixture.target.clone();
+    different_target.signature = KlibIrSignature::FileLocal { file: 9, slot: 3 };
+    let mut access = access(&fixture.target, split(None, None, vec![None; 2]));
+    access.type_arguments.push(Some(fixture.int));
+    for reflection in [None, Some(&different_target)] {
+        assert_eq!(
+            upgrade(
+                &mut fixture.arena,
+                Some(fixture.reference),
+                &access,
+                reflection,
+                &mut || panic!("a declined upgrade synthesizes no declarations"),
+            ),
+            None
+        );
+    }
+    let bound = push(
+        &mut fixture.arena,
+        Some(fixture.int),
+        KlibIrExprKind::Const(crate::metadata::klib_ir::KlibIrConstant::Int(1)),
+    );
+    for arguments in [
+        split(None, None, vec![None]),
+        split(None, None, vec![Some(bound), None]),
+        split(Some(bound), None, vec![None; 2]),
+    ] {
+        let mut malformed = access.clone();
+        malformed.arguments = arguments;
+        assert_eq!(
+            upgrade(
+                &mut fixture.arena,
+                Some(fixture.reference),
+                &malformed,
+                Some(&fixture.target),
+                &mut || panic!("a declined upgrade synthesizes no declarations"),
+            ),
+            None
+        );
+    }
+
+    let Some(KlibIrExprKind::RichFunctionReference {
+        reflection_target,
+        invoke,
+        ..
+    }) = upgrade(
+        &mut fixture.arena,
+        Some(fixture.reference),
+        &access,
+        Some(&fixture.target),
+        &mut locals(),
+    )
+    else {
+        panic!("the explicit private reflection target authenticates the wrapper");
+    };
+    assert_eq!(reflection_target, Some(fixture.target));
+    let (_, forwarded) = forwarding(&fixture.arena, invoke);
+    assert_eq!(forwarded.symbol, access.symbol);
+    assert_eq!(forwarded.type_arguments, vec![Some(fixture.int)]);
+}
+
+#[test]
 fn an_unbound_constructor_reference_forwards_to_the_exact_constructor() {
     let Fixture {
         mut arena,
