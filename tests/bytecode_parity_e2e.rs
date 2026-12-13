@@ -1541,6 +1541,44 @@ fn extension_guard_fixture_is_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn callable_reference_keeps_target_supertype_parameters() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "ExtSupertypeRef",
+            include_str!("box_regressions/extSupertypeRef.kt"),
+            &[
+                "ExtSupertypeRefKt",
+                "ExtSupertypeRefKt$box$1",
+                "ExtSupertypeRefKt$box$2",
+            ],
+        ),
+        (
+            "AdaptedSecondArgArray",
+            include_str!("box_regressions/adaptedSecondArgArray.kt"),
+            &["AdaptedSecondArgArrayKt", "AdaptedSecondArgArrayKt$box$1"],
+        ),
+        (
+            "DefaultAndNullableSupertypeRef",
+            include_str!("box_regressions/defaultAndNullableSupertypeRef.kt"),
+            &[
+                "DefaultAndNullableSupertypeRefKt",
+                "DefaultAndNullableSupertypeRefKt$box$1",
+                "DefaultAndNullableSupertypeRefKt$box$2",
+            ],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn break_continue_in_expressions_pop_live_stack() {
     let cases: [(&str, &str, &[&str]); 3] = [
         (
@@ -1577,5 +1615,283 @@ fn compound_index_folds_constant_numeric_conversion() {
         None => panic!("LongAsIndexKt: reference toolchain unavailable"),
         Some(Ok(())) => {}
         Some(Err(error)) => panic!("LongAsIndexKt: {error}"),
+    }
+}
+
+const STEPPED_PROGRESSION_BYTE_PARITY_SOURCE: &str =
+    include_str!("box_regressions/steppedProgressionByteParity.kt");
+
+#[test]
+fn stepped_progression_byte_parity() {
+    match common::byte_diff_against_kotlinc(
+        "SteppedProgressionByteParity",
+        STEPPED_PROGRESSION_BYTE_PARITY_SOURCE,
+        "SteppedProgressionByteParityKt",
+    ) {
+        None => panic!("stepped progression parity: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("{error}"),
+    }
+}
+
+const LOCAL_LATEINIT_READ_PARITY_SOURCE: &str =
+    include_str!("box_regressions/localLateinitReadParity.kt");
+
+#[test]
+fn local_lateinit_read_parity() {
+    match common::byte_diff_against_kotlinc(
+        "LocalLateinitReadParity",
+        LOCAL_LATEINIT_READ_PARITY_SOURCE,
+        "LocalLateinitReadParityKt",
+    ) {
+        None => panic!("local lateinit parity: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("{error}"),
+    }
+}
+
+#[test]
+fn inline_suspend_fallthrough_retains_closing_nop_for_inlining() {
+    let source = r#"
+inline suspend fun blockInline(crossinline f: () -> Unit) {
+    f()
+}
+
+inline suspend fun exprInline(crossinline f: () -> Unit) = f()
+
+inline suspend fun explicitReturnInline(crossinline f: () -> Unit) {
+    f()
+    return
+}
+
+suspend fun regularSuspend() {
+    println("hi")
+}
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("inline_suspend_fallthrough_nop", source) else {
+        return;
+    };
+    let disassembled = common::javap(&["-c", "-p", "-v", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let block_method = &disassembled[disassembled
+        .find("blockInline$$forInline(")
+        .expect("blockInline$$forInline method")..];
+    let block_method = &block_method[..block_method.find("LineNumberTable:").expect("lnt")];
+    assert!(
+        block_method.contains("nop\n") && block_method.contains("kotlin/Unit.INSTANCE"),
+        "expected blockInline$$forInline to emit nop before Unit return:\n{block_method}"
+    );
+
+    let expr_method = &disassembled[disassembled
+        .find("exprInline$$forInline(")
+        .expect("exprInline$$forInline method")..];
+    let expr_method = &expr_method[..expr_method.find("LineNumberTable:").expect("lnt")];
+    let expr_tail = &expr_method[expr_method.find("Code:").expect("code")..];
+    assert!(
+        !expr_tail.contains("nop\n"),
+        "expected exprInline$$forInline not to emit fallthrough nop:\n{expr_tail}"
+    );
+
+    let explicit_method = &disassembled[disassembled
+        .find("explicitReturnInline$$forInline(")
+        .expect("explicitReturnInline$$forInline method")..];
+    let explicit_method =
+        &explicit_method[..explicit_method.find("LineNumberTable:").expect("lnt")];
+    let explicit_tail = &explicit_method[explicit_method.find("Code:").expect("code")..];
+    assert!(
+        !explicit_tail.contains("nop\n"),
+        "expected explicitReturnInline$$forInline not to emit fallthrough nop:\n{explicit_tail}"
+    );
+
+    let regular_method = &disassembled[disassembled
+        .find("regularSuspend(")
+        .expect("regularSuspend method")..];
+    let regular_method = &regular_method[..regular_method.find("LineNumberTable:").expect("lnt")];
+    assert!(
+        !regular_method.contains("nop\n"),
+        "expected optimized regularSuspend to remove redundant fallthrough nop:\n{regular_method}"
+    );
+}
+
+#[test]
+fn discarded_cast_to_nothing_pops_operand() {
+    let source = "fun box(): String {\n\
+         try {\n\
+             null as Nothing\n\
+         } catch (x: ClassCastException) {\n\
+             return \"OK\"\n\
+         } catch (x: NullPointerException) {\n\
+             return \"OK\"\n\
+         }\n\
+         return \"Fail\"\n\
+     }\n";
+    match common::byte_diff_against_kotlinc("AsToNothing", source, "AsToNothingKt") {
+        None => panic!("AsToNothingKt: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("AsToNothingKt: {error}"),
+    }
+}
+
+#[test]
+fn callable_reference_adapter_lines_match_kotlinc() {
+    let source = "\
+class A
+inline fun A.inlineExt(x: Int) {}
+inline fun A.inlineDefaultExt(x: Int, y: Int = 1) {}
+fun withVarargAndDefault(vararg xs: String, a: String = \"OK\") = a
+fun withVararg(vararg xs: String) = xs.size
+fun A.boundVararg(vararg xs: Int) = xs.size
+
+fun usePlain(f: (A, Int) -> Unit) = f(A(), 1)
+fun useAdapted(f: (A, Int) -> Unit) = f(A(), 1)
+fun useEmptyVararg(f: () -> String) = f()
+fun useNonEmptyVararg(f: (String) -> Int) = f(\"a\")
+fun useBoundEmptyVararg(f: () -> Int) = f()
+
+fun test() {
+    usePlain(A::inlineExt)
+    useAdapted(A::inlineDefaultExt)
+    useEmptyVararg(::withVarargAndDefault)
+    useNonEmptyVararg(::withVararg)
+    useBoundEmptyVararg(A()::boundVararg)
+}
+";
+    for class in [
+        "CallableReferenceAdapterLinesKt",
+        "CallableReferenceAdapterLinesKt$test$1",
+        "CallableReferenceAdapterLinesKt$test$2",
+        "CallableReferenceAdapterLinesKt$test$3",
+        "CallableReferenceAdapterLinesKt$test$4",
+        "CallableReferenceAdapterLinesKt$test$5",
+    ] {
+        match common::byte_diff_against_kotlinc("CallableReferenceAdapterLines", source, class) {
+            None => {
+                panic!("CallableReferenceAdapterLines/{class}: reference toolchain unavailable")
+            }
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("CallableReferenceAdapterLines/{class}: {error}"),
+        }
+    }
+}
+
+#[test]
+fn private_vararg_access_bridge_keeps_varargs_flag() {
+    let source = "var result = \"\"\n\n\
+         fun id(f: (String) -> Unit): (String) -> Unit = f\n\n\
+         class Derived {\n\
+             init {\n\
+                 id { derived1(it) }.invoke(\"5\")\n\
+                 id(::derived1).invoke(\"6\")\n\
+             }\n\
+             private fun derived1(vararg s: String) {\n\
+                 result += s[0]\n\
+             }\n\
+         }\n\n\
+         fun box(): String {\n\
+             Derived()\n\
+             return if (result == \"56\") \"OK\" else \"F\"\n\
+         }\n";
+    for class in ["Derived", "PrivateVarargAccessBridgeKt"] {
+        match common::byte_diff_against_kotlinc("PrivateVarargAccessBridge", source, class) {
+            None => panic!("PrivateVarargAccessBridge/{class}: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("PrivateVarargAccessBridge/{class}: {error}"),
+        }
+    }
+}
+
+#[test]
+fn private_interface_property_metadata_is_final() {
+    let source = "package test\n\n\
+         interface B {\n\
+             private val c: String\n\
+                 get() = \"FAIL\"\n\
+         }\n\n\
+         fun box(): String = \"OK\"\n";
+    for class in ["test/B", "test/PrivateInterfacePropertyKt"] {
+        match common::byte_diff_against_kotlinc("PrivateInterfaceProperty", source, class) {
+            None => panic!("PrivateInterfaceProperty/{class}: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("PrivateInterfaceProperty/{class}: {error}"),
+        }
+    }
+}
+
+#[test]
+fn bound_inherited_member_reference_uses_receiver_owner() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "BoundVarargFromBase",
+            "var result = \"\"\n\n\
+             abstract class Base {\n\
+                 fun base1(vararg s: String) {\n\
+                     result += s[0]\n\
+                 }\n\
+                 fun base2(s: String) {\n\
+                     result += s\n\
+                 }\n\
+             }\n\n\
+             fun id(f: (String) -> Unit): (String) -> Unit = f\n\n\
+             class Derived : Base() {\n\
+                 init {\n\
+                     id(::base1).invoke(\"1\")\n\
+                     id(::base2).invoke(\"2\")\n\
+                 }\n\
+             }\n\n\
+             fun box(): String {\n\
+                 val d = Derived()\n\
+                 id(d::base2).invoke(\"3\")\n\
+                 return if (result == \"123\") \"OK\" else result\n\
+             }\n",
+            &[
+                "Derived",
+                "Derived$1",
+                "Derived$2",
+                "BoundVarargFromBaseKt",
+                "BoundVarargFromBaseKt$box$1",
+            ],
+        ),
+        (
+            "BoundFromInterface",
+            "var out = \"\"\n\
+             interface IBase { fun g() { out += \"O\" } }\n\
+             class Derived : IBase {\n\
+                 fun f(): () -> Unit = ::g\n\
+             }\n\n\
+             fun box(): String {\n\
+                 Derived().f().invoke()\n\
+                 out += \"K\"\n\
+                 return out\n\
+             }\n",
+            &["Derived", "Derived$f$1", "BoundFromInterfaceKt"],
+        ),
+        (
+            "SingletonInheritedRef",
+            "var out = \"\"\n\
+             open class OpenBase { fun f() { out = \"OK\" } }\n\
+             object O : OpenBase()\n\n\
+             fun box(): String {\n\
+                 val r = O::f\n\
+                 r()\n\
+                 return out\n\
+             }\n",
+            &[
+                "O",
+                "SingletonInheritedRefKt",
+                "SingletonInheritedRefKt$box$r$1",
+            ],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
     }
 }

@@ -382,6 +382,10 @@ impl Emitter<'_> {
                 code.getstatic(unit, 1);
             }
             completes
+        } else if emission.discarded_join
+            && self.emit_local_update_as_arm_value(body, emission.result_ty, code)
+        {
+            true
         } else {
             self.emit_value(body, code);
             self.adapt_physical_operand_for(body, self.value_ty(body), emission.result_ty, code);

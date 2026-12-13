@@ -1,7 +1,8 @@
 //! Coroutine suspension points common IR retains: the non-call ones kotlinc expands itself, and
 //! how a value-class result crosses one.
 
-use super::{ExprId, IrExpr, IrFile, Ty};
+use super::{ExprId, IrCheckedSubstitution, IrExpr, IrFile, Ty};
+use crate::fir::ExternalCallableId;
 use crate::types::TypeName;
 
 /// Representation selected for a value-class result crossing a coroutine suspension boundary.
@@ -25,11 +26,22 @@ impl IrValueClassSuspendResult {
     }
 }
 
+/// The external declaration and type substitutions a library serializes for an expanded
+/// `suspendCoroutineUninterceptedOrReturn` primitive, without an off-tree expression reference.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IrKeptSuspensionCall {
+    pub target: ExternalCallableId,
+    pub ret: Ty,
+    pub substitutions: Vec<IrCheckedSubstitution>,
+}
+
 /// One non-call coroutine suspension point retained through common IR: a
 /// `suspendCoroutineUninterceptedOrReturn` block, invoked with the current continuation directly.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IrIntrinsicSuspensionPoint {
     pub result: Ty,
+    /// The selected declaration and substitutions a library keeps for this primitive.
+    pub kept_call: Option<Box<IrKeptSuspensionCall>>,
 }
 
 impl IrFile {
@@ -63,9 +75,14 @@ impl IrFile {
     }
 
     /// Record the selected logical result of the atomic continuation-block invocation.
-    pub(crate) fn mark_unintercepted_suspension(&mut self, invocation: ExprId, result: Ty) {
+    pub(crate) fn mark_unintercepted_suspension(
+        &mut self,
+        invocation: ExprId,
+        result: Ty,
+        kept_call: Option<Box<IrKeptSuspensionCall>>,
+    ) {
         self.intrinsic_suspension_points
-            .insert(invocation, IrIntrinsicSuspensionPoint { result });
+            .insert(invocation, IrIntrinsicSuspensionPoint { result, kept_call });
     }
 
     /// Whether `e` is a `suspendCoroutineUninterceptedOrReturn` block, which reads the caller's
