@@ -272,6 +272,7 @@ impl BodyLowering<'_> {
             invocation,
             super::inlining::LambdaParameterBinding::Declared {
                 callee: Some(callee),
+                default_entry: false,
                 specialization: None,
             },
         )?;

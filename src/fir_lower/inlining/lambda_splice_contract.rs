@@ -15,6 +15,8 @@ pub(in super::super) enum LambdaParameterBinding<'callee> {
     /// its parameters with them, and its locals take them at this expansion's type arguments.
     Declared {
         callee: Option<&'callee str>,
+        /// The expanded call runs the callee's default entry.
+        default_entry: bool,
         specialization: Option<&'callee crate::fx_hash::HashMap<String, crate::types::Ty>>,
     },
     /// Parameters directly reuse value slots supplied by their arguments.
