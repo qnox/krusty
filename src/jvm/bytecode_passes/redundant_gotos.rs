@@ -301,7 +301,6 @@ mod tests {
     #[test]
     fn a_long_goto_chain_is_resolved_once_and_removed() {
         let links = 4_096;
-        let end = links + 1;
         let mut insns = vec![Err((IFEQ, 1))];
         insns.extend((1..=links).map(|at| Err((GOTO, at + 1))));
         insns.push(Ok(ARETURN));
