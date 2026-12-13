@@ -846,3 +846,68 @@ fn a_function_with_what_the_plugin_ir_does_not_carry_is_refused_where_it_is_writ
         );
     }
 }
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn the_host_rewrites_a_module_and_krusty_emits_and_runs_its_bytecode() {
+    let (runtime, _) = runtime();
+    let mut host = host_with(&runtime, &[rewrite_plugin(&runtime)], &[]);
+    let source = "package rewrite_e2e\n\
+                  fun add(x: Int): Int { return x }\n\
+                  fun box(): String {\n\
+                      val v = add(41)\n\
+                      return \"x\".repeat(v)\n\
+                  }\n";
+    let stem = "RewriteRun";
+    let path = temporary("rewrite-run/RewriteRun.kt");
+    let path_str = path.to_string_lossy().into_owned();
+
+    let mut diags = krusty::diag::DiagSink::new();
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(stem)];
+    let stems = [stem.to_string()];
+    let paths = [path_str];
+    let jdk = runtime.java_home.join("lib/modules");
+    let stdlib_path = stdlib(&runtime);
+    let classpath = arc_classpath(&stdlib_path, &jdk);
+    let platform = Box::new(
+        krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone()).expect("the JVM provider"),
+    );
+    let backend = krusty_jvm::JvmBackend::new(classpath);
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        krusty::frontend::PlatformProvider::jvm(platform),
+        &krusty::features::Session::from(
+            krusty::features::LangFeatures::from_source_in_environment(source),
+        ),
+        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+        &mut diags,
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+
+    let mut classes = Vec::new();
+    krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut host,
+        &mut diags,
+        &mut |_, (path, bytes)| {
+            if let Some(internal) = path.strip_suffix(".class") {
+                classes.push((internal.to_string(), bytes));
+            }
+        },
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    assert_eq!(
+        crate::common::run_box(&classes, "rewrite_e2e.RewriteRunKt", &[stdlib_path]).as_deref(),
+        Some("x".repeat(42).as_str())
+    );
+}
+
+fn arc_classpath(stdlib: &Path, jdk: &Path) -> std::sync::Arc<krusty::jvm::classpath::Classpath> {
+    std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
+        stdlib.to_path_buf(),
+        jdk.to_path_buf(),
+    ]))
+}

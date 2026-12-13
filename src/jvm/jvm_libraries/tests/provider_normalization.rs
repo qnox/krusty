@@ -1128,3 +1128,109 @@ fn an_enum_publishes_each_entry_with_the_annotations_its_field_states() {
     );
     assert_eq!(libraries.enum_entries(type_name("java/lang/String")), None);
 }
+
+#[test]
+fn top_level_jvmoverloads_bridges_are_omitted_on_kotlin_facades() {
+    use crate::jvm::classfile::{ACC_FINAL, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC};
+    use crate::metadata::builder::{build_package, FnMeta};
+    use crate::metadata::module::{build_kotlin_module, PackagePart};
+    use crate::metadata::DeclaredValueParameter;
+
+    let directory = std::env::temp_dir().join(format!(
+        "krusty-top-level-jvmoverloads-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let mut function = FnMeta::plain(
+        "makeTag",
+        vec![("name".into(), Ty::String), ("active".into(), Ty::Boolean)],
+        Ty::String,
+    );
+    function.param_modifiers = vec![
+        DeclaredValueParameter::defaulted(false),
+        DeclaredValueParameter::defaulted(true),
+    ];
+    let (d1, d2) = build_package(&[function], &[], &[], (Some("fixture"), &[]), false);
+    let mut writer =
+        crate::jvm::classfile::ClassWriter::new("fixture/OverloadsKt", "java/lang/Object");
+    writer.set_access(ACC_PUBLIC | ACC_FINAL);
+    for (flags, name, descriptor) in [
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "makeTag",
+            "(Ljava/lang/String;Z)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_SYNTHETIC,
+            "makeTag$default",
+            "(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "makeTag",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+        ),
+    ] {
+        let mut body = crate::jvm::classfile::CodeBuilder::new(4);
+        body.aconst_null();
+        body.areturn();
+        writer.add_method(flags, name, descriptor, &body);
+    }
+    writer.set_kotlin_metadata(
+        2,
+        crate::jvm::classfile::MetadataStamp {
+            version: [2, 2, 0],
+            pre_release: false,
+        },
+        48,
+        &crate::metadata::encoding::bytes_to_strings(&d1),
+        &d2,
+    );
+    let facade = directory.join("fixture/OverloadsKt.class");
+    std::fs::create_dir_all(facade.parent().expect("package")).expect("package directory");
+    std::fs::write(&facade, writer.finish()).expect("facade class");
+    let module = directory.join("META-INF/fixture.kotlin_module");
+    std::fs::create_dir_all(module.parent().expect("META-INF")).expect("META-INF");
+    std::fs::write(
+        &module,
+        build_kotlin_module(
+            &[("fixture".into(), vec![PackagePart::from("OverloadsKt")])],
+            [2, 2, 0],
+        ),
+    )
+    .expect("kotlin_module");
+
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
+        directory.clone(),
+    ])));
+    let overloads = libraries.top_level_overloads("makeTag", type_name("fixture"));
+    std::fs::remove_dir_all(&directory).expect("remove fixture");
+
+    let descriptors = overloads
+        .iter()
+        .map(|overload| {
+            (
+                overload.callable.descriptor.as_str(),
+                overload.callable.default_call,
+                overload.callable.declared_params.as_deref(),
+                overload
+                    .callable
+                    .default_realization
+                    .as_deref()
+                    .map(|default| default.descriptor.as_str()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        descriptors,
+        vec![(
+            "(Ljava/lang/String;Z)Ljava/lang/String;",
+            false,
+            Some(&[Ty::String, Ty::Boolean][..]),
+            Some("(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;"),
+        )]
+    );
+}
