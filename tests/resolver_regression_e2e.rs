@@ -328,8 +328,7 @@ val x: MyMap<String, Int> = MapImpl("value")
     );
     assert_eq!(
         common::front_end_diagnostics_with_stdlib(src),
-        ["initializer type mismatch: expected 'MyMap<String, Int>', actual 'MapImpl<String, Any?, Any?>'."
-            .to_string()]
+        ["cannot infer type for type parameter 'E'. Specify it explicitly.".to_string()]
     );
 }
 
