@@ -43,6 +43,8 @@ pub(crate) struct LibraryBehavior {
     pub(crate) fused_conversion_ignores_reference_contexts: bool,
     /// The Wasm library reuses boxes for the small signed integers and characters.
     pub(crate) reuses_small_integer_boxes: bool,
+    /// A nullable primitive safe call through `also` re-boxes its returned primitive on Wasm.
+    pub(crate) safe_call_also_reboxes_primitive: bool,
 }
 
 use krusty::fx_hash::HashMap;

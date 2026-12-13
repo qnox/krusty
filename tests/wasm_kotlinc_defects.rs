@@ -888,6 +888,23 @@ fn safe_call_also_preserves_boxed_identity_under_jvm_platform_behavior() {
             "wasmSafeCallLetReboxesJvmBehavior",
             include_str!("kotlinc_defects/nativeSmartCastReusesGuardedPrimitiveBox.kt"),
         ),
+        (
+            "wasmSafeCallWideningConversionJvmBehavior",
+            "inline fun <T> T.myAlso(): T {\n\
+                 if (false) return this\n\
+                 return this\n\
+             }\n\
+             fun widen(x: Int?): Any? = if (x != null) x.toLong() else null\n\
+             fun widenInline(x: Int?): Any? = if (x != null) x.myAlso().toLong() else null\n\
+             fun box(): String {\n\
+                 val v = widen(1)\n\
+                 if (v !is Long || v != 1L) return \"bad: $v\"\n\
+                 val vi = widenInline(1)\n\
+                 if (vi !is Long || vi != 1L) return \"bad inline: $vi\"\n\
+                 if (widen(null) != null || widenInline(null) != null) return \"non-null\"\n\
+                 return \"OK\"\n\
+             }\n",
+        ),
     ] {
         let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
         std::fs::create_dir_all(&work).unwrap();
