@@ -95,6 +95,10 @@ pub enum IrDebugLocalProvenance {
     /// branch for a SUPPLIED parameter was: the branch's code is gone with the supplied value, but
     /// the line it restated after the inline call its default makes stays in the stub's line table.
     DeadDefaultBranch,
+    /// A code-free statement standing where the `$default` stub of an inline callee stored a
+    /// default lambda that the expansion splices in place: it opens the callee's frame like an
+    /// omitted default does, and restates no line.
+    DefaultLambdaBranch,
     /// The inline-depth marker a spliced lambda body opens with, after its parameters are bound.
     /// The retained source name is the inline callable the lambda was passed to; `implementation`
     /// leads to the lambda's [`IrLambdaOrigin`]. `depth` counts the enclosing expansions the
@@ -151,6 +155,7 @@ impl IrDebugLocalProvenance {
             Self::InlineLambdaReceiver { .. }
             | Self::InlineCallableReferenceParameter { .. }
             | Self::DeadDefaultBranch
+            | Self::DefaultLambdaBranch
             | Self::FunctionFrameMarker
             | Self::AccessorFrameMarker { .. } => self,
         }
