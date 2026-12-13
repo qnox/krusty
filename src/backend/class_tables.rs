@@ -329,6 +329,15 @@ pub enum SlotKey {
     /// part of the key because a mutable property owns two independently dispatched members.
     Getter(ResolvedPropertyOverrideTarget),
     Setter(ResolvedPropertyOverrideTarget),
+    /// An accessor of a lexical property declared in common IR.
+    LexicalGetter {
+        owner: TypeName,
+        property: u32,
+    },
+    LexicalSetter {
+        owner: TypeName,
+        property: u32,
+    },
 }
 
 /// A superclass another file of the module laid out, as a file extending it sees it: what its table
@@ -483,7 +492,11 @@ fn member_identities(
         .collect();
     for (key, &slot) in &table.slots {
         let identity = match *key {
-            SlotKey::Any(_) => continue,
+            // Lexical slots are named only within this IR. Their checked aliases are exported
+            // under the overridden declarations' keys below.
+            SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => {
+                continue;
+            }
             SlotKey::Function(function) => match callables.get(&function) {
                 Some(&callable) => PlanKey::Callable(callable),
                 // A support unit emits a dependency member, accessors included, as a method.

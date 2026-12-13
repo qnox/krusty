@@ -105,7 +105,7 @@ fn lower_property_override_plans(
         .property_overrides(declaration)
         .iter()
         .map(|edge| crate::ir::IrPropertyOverride {
-            implementation: edge.implementation,
+            implementation: edge.implementation.into(),
             implementation_getter: None,
             implementation_setter: None,
             implementation_owner: edge.implementation_owner,

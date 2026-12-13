@@ -2046,6 +2046,9 @@ fn physical_name(
 }
 
 fn property_override(edge: &mut super::IrPropertyOverride, names: &IdentityRemap<'_>) {
+    if let super::IrPropertyImplementation::Lexical { owner, .. } = &mut edge.implementation {
+        name(owner, names);
+    }
     name(&mut edge.implementation_owner, names);
     name(&mut edge.overridden_owner, names);
     edge.declared_type = ty(edge.declared_type, names);

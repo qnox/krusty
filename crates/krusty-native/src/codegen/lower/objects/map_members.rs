@@ -250,7 +250,7 @@ impl FileLowering<'_> {
                     member.name
                 ));
             }
-            let key = crate::classes::SlotKey::Getter(edge.implementation);
+            let key = krusty::backend::class_tables::AccessorRole::Getter.key(edge.implementation);
             let Some(slot) = self.model.slot(class, &key) else {
                 return Ok(None);
             };

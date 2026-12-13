@@ -319,7 +319,7 @@ impl FileLowering<'_> {
                 .find(|(_, property)| property.name == name)
             {
                 if let Some(target) = crate::classes::local_property_target(self.ir, id, index) {
-                    let key = crate::classes::SlotKey::Getter(target);
+                    let key = krusty::backend::class_tables::AccessorRole::Getter.key(target);
                     return self.model.slot(class, &key).map_or(0, |slot| slot + 1);
                 }
             }
@@ -422,7 +422,8 @@ impl FileLowering<'_> {
                 {
                     return Err("a Collection.size override with a malformed signature".into());
                 }
-                let key = crate::classes::SlotKey::Getter(edge.implementation);
+                let key =
+                    krusty::backend::class_tables::AccessorRole::Getter.key(edge.implementation);
                 let slot = self
                     .model
                     .slot(class, &key)

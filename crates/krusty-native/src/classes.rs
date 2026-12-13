@@ -645,6 +645,8 @@ impl ClassModel {
             }
             SlotKey::Getter(ResolvedPropertyOverrideTarget::External(_))
             | SlotKey::Setter(ResolvedPropertyOverrideTarget::External(_))
+            | SlotKey::LexicalGetter { .. }
+            | SlotKey::LexicalSetter { .. }
             | SlotKey::Any(_) => return None,
         };
         numbers.number(plan_key).map(Dispatch::Interface)

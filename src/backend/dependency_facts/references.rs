@@ -65,7 +65,9 @@ pub fn referenced_dependencies(ir: &IrFile) -> ReferencedDependencies {
         }
     }
     for edge in ir.property_overrides.values().flatten() {
-        referenced.property_override(edge.implementation);
+        if let Some(implementation) = edge.implementation.checked() {
+            referenced.property_override(implementation);
+        }
         referenced.property_override(edge.overridden);
     }
     for default in ir.inherited_defaults.values().flatten() {

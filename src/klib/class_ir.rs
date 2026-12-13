@@ -1075,11 +1075,9 @@ fn overridden_accessors(
 ) -> Option<(Vec<CallTarget>, Vec<CallTarget>)> {
     let mut getters = Vec::new();
     let mut setters = Vec::new();
-    let edges = ir
-        .property_overrides
-        .values()
-        .flatten()
-        .filter(|edge| edge.implementation == ResolvedPropertyOverrideTarget::Module(property));
+    let edges = ir.property_overrides.values().flatten().filter(|edge| {
+        edge.implementation.checked() == Some(ResolvedPropertyOverrideTarget::Module(property))
+    });
     for edge in edges {
         if edge.implementation_getter.is_some() || edge.implementation_setter.is_some() {
             return None;

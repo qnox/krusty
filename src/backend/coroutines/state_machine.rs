@@ -380,7 +380,7 @@ fn publish_context_override(
         .entry(owner)
         .or_default()
         .push(IrPropertyOverride {
-            implementation: target,
+            implementation: target.into(),
             implementation_getter: Some(function),
             implementation_setter: None,
             implementation_owner: owner,

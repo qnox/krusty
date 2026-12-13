@@ -118,7 +118,7 @@ fn property_getter_candidates(
                     ir.property_overrides
                         .values()
                         .flatten()
-                        .filter(|edge| edge.implementation == current)
+                        .filter(|edge| edge.implementation.checked() == Some(current))
                         .map(|edge| edge.overridden),
                 );
             }

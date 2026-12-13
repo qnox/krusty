@@ -227,6 +227,42 @@ pub(super) fn substitute_applied_signature(
     ))
 }
 
+/// The exact declarations a lexical class member overrides through its serialized symbols.
+pub(super) fn declared_override_closure(
+    module: &str,
+    symbols: &[KlibIrSymbol],
+    declarations: &dyn crate::symbol_source::SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    supertypes: &[Ty],
+    property: bool,
+    applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
+) -> Result<Vec<MemberOverride>, KlibBodyDeclineReason> {
+    let mut seen = crate::fx_hash::HashSet::default();
+    let mut records = Vec::new();
+    for symbol in symbols {
+        if !matches!(
+            symbol.signature,
+            KlibIrSignature::Public(_) | KlibIrSignature::Accessor(_)
+        ) {
+            continue;
+        }
+        let edge = crate::klib_libraries::member_signature(&symbol.signature)
+            .expect("a public member or accessor has a declaration signature");
+        for identity in bodies.overridden_closure(module, &edge).map_err(mismatch)? {
+            if seen.insert(identity.clone()) {
+                records.extend(declared_override(
+                    identity,
+                    declarations,
+                    supertypes,
+                    property,
+                    applied_supertype,
+                )?);
+            }
+        }
+    }
+    Ok(records)
+}
+
 /// The override edge of an object member to the declaration `identity`, which the producer
 /// published as the member's overridden symbol.
 ///

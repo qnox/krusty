@@ -144,7 +144,21 @@ fn two_interface_object_records_each_declaring_owner() {
         1
     );
     assert_eq!(carried.overridden_owner, second);
-    assert_eq!(carried.implementation, carried.overridden);
+    assert_eq!(
+        carried.implementation,
+        crate::ir::IrPropertyImplementation::Lexical {
+            owner: class.fq_name_id(),
+            property: 0,
+        },
+    );
+    let class_id = ir.class_id_by_name(owner).expect("a materialized class");
+    let getter = carried
+        .implementation_getter
+        .expect("a materialized getter");
+    assert_eq!(
+        crate::backend::class_tables::function_key(&ir, class_id, getter),
+        crate::backend::class_tables::SlotKey::LexicalGetter { owner, property: 0 },
+    );
     assert_eq!(carried.declared_type, *parameter);
     assert_eq!(carried.applied_type, Ty::String);
     assert_eq!(carried.implementation_type, Ty::String);

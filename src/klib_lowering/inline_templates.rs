@@ -867,67 +867,17 @@ impl CallLinker for TemplateCalls<'_, '_> {
             })
     }
 
-    fn dependency_override(
+    fn dependency_overrides(
         &self,
-        symbol: &crate::metadata::klib_ir::KlibIrSymbol,
-        supertypes: &[crate::types::Ty],
+        symbols: &[crate::metadata::klib_ir::KlibIrSymbol],
+        supertypes: &[Ty],
         property: bool,
-    ) -> Result<Option<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
-        use crate::metadata::id_signature::KlibDeclarationSignature;
-        use crate::metadata::klib_ir::KlibIrSignature;
-        let signature = match &symbol.signature {
-            KlibIrSignature::Public(public) => KlibDeclarationSignature::Public(public.clone()),
-            KlibIrSignature::Accessor(accessor) => {
-                KlibDeclarationSignature::Accessor(accessor.clone())
-            }
-            KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
-                return Ok(None)
-            }
-        };
-        let binding = match self.callees.references.get(self.module, &signature) {
-            KlibReferenceOrigin::Exact(binding) => binding,
-            KlibReferenceOrigin::Ambiguous => {
-                let KlibDeclarationSignature::Public(callee) = &signature else {
-                    return Err(KlibBodyDeclineReason::SignatureMismatch(
-                        "an object literal overrides an ambiguous accessor".to_owned(),
-                    ));
-                };
-                return Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(
-                    callee.clone(),
-                )));
-            }
-            KlibReferenceOrigin::Missing => {
-                // An override symbol is the declaration itself, not a call. The prepared
-                // reference index only records calls, so a member that this body does not call
-                // is still the declaration the producer published under that signature.
-                match self
-                    .callees
-                    .declarations
-                    .linked_origin(self.module, &signature)
-                {
-                    crate::klib_libraries::KlibCalleeOrigin::Exact(declaration) => {
-                        KlibReferenceBinding {
-                            declaration,
-                            dispatch: None,
-                        }
-                    }
-                    crate::klib_libraries::KlibCalleeOrigin::Missing => return Ok(None),
-                    crate::klib_libraries::KlibCalleeOrigin::Ambiguous => {
-                        let KlibDeclarationSignature::Public(callee) = &signature else {
-                            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                                "an object literal overrides an ambiguous accessor".to_owned(),
-                            ));
-                        };
-                        return Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(
-                            callee.clone(),
-                        )));
-                    }
-                }
-            }
-        };
-        super::same_library_class::declared_override(
-            binding.declaration,
+    ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
+        super::same_library_class::declared_override_closure(
+            self.module,
+            symbols,
             self.callees.source,
+            self.bodies,
             supertypes,
             property,
             &|sub, owner| self.applied_supertype(sub, owner),
