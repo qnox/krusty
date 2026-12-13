@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::resident_budget::{retained_bytes, CACHE_BUDGET};
+use super::resident_budget::{cache_budget, retained_bytes};
 use crate::fx_hash::HashSet;
 use crate::klib::{KlibArchive, KlibError};
 use crate::lru::LruCache;
@@ -65,7 +65,7 @@ impl SharedTrees {
     /// The trees every compilation in this process shares.
     pub(super) fn process() -> &'static Self {
         static PROCESS: OnceLock<SharedTrees> = OnceLock::new();
-        PROCESS.get_or_init(|| Self::new(CACHE_BUDGET))
+        PROCESS.get_or_init(|| Self::new(cache_budget()))
     }
 
     /// The ordinary IR trees of `archive`, decoded once per content generation. A failed decode
@@ -164,7 +164,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use super::{SharedTrees, CACHE_BUDGET};
+    use super::{cache_budget, SharedTrees};
     use crate::klib::KlibArchive;
 
     fn fixture(name: &str) -> PathBuf {
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn opens_of_one_generation_share_its_decoded_trees() {
-        let shared = SharedTrees::new(CACHE_BUDGET);
+        let shared = SharedTrees::new(cache_budget());
         let path = fixture("klib_signatures/signatures.klib");
         let first = shared
             .main_declaration_trees(&KlibArchive::open(&path).expect("open"))
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn the_same_bytes_at_another_path_share_their_decoded_trees() {
-        let shared = SharedTrees::new(CACHE_BUDGET);
+        let shared = SharedTrees::new(cache_budget());
         let path = fixture("klib_signatures/signatures.klib");
         let copy = copy_to_scratch(&path, "copy");
         let original = shared
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn concurrent_opens_of_a_cold_archive_share_one_decode() {
-        let shared = SharedTrees::new(CACHE_BUDGET);
+        let shared = SharedTrees::new(cache_budget());
         let path = fixture("klib_signatures/signatures.klib");
         let start = std::sync::Barrier::new(8);
         let trees: Vec<_> = std::thread::scope(|scope| {
@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn a_rewritten_archive_decodes_its_own_generation() {
-        let shared = SharedTrees::new(CACHE_BUDGET);
+        let shared = SharedTrees::new(cache_budget());
         let directory = unpacked_fixture("rewritten");
         let before = shared
             .main_declaration_trees(&KlibArchive::open(&directory).expect("open"))

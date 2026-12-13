@@ -26,7 +26,7 @@ fn prepared_inline_trees_are_shared_only_for_the_same_selection() {
     let full = selection.of_module(&module).clone();
     assert!(full.len() > 1, "the stdlib selects its inline functions");
 
-    let shared = SharedTrees::new(super::super::resident_budget::CACHE_BUDGET);
+    let shared = SharedTrees::new(super::super::resident_budget::cache_budget());
     let first = shared
         .inline_declaration_trees(&archive, &full)
         .expect("decode the full selection");

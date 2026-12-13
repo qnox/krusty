@@ -11,13 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::archives::KlibLibrariesOpenError;
 use super::inventory::{DeclaredSignatures, SignedPackage};
-use super::resident_budget::CACHE_BUDGET;
+use super::resident_budget::cache_budget;
 use super::shared_libraries::RecordKey;
 use crate::weighted_lru::WeightedLru;
-
-/// Archives whose signed fragments stay resident: the platform stdlib and the dependencies of
-/// recent compilations.
-const RESIDENT_ARCHIVES: usize = 32;
 
 /// One archive's fragments, signed, with the signatures they published.
 pub(super) struct SignedArchive {
@@ -38,7 +34,7 @@ impl SharedSignedArchives {
     pub(super) fn process() -> &'static Self {
         static PROCESS: OnceLock<SharedSignedArchives> = OnceLock::new();
         PROCESS.get_or_init(|| Self {
-            signed: Mutex::new(WeightedLru::new(CACHE_BUDGET)),
+            signed: Mutex::new(WeightedLru::new(cache_budget())),
         })
     }
 

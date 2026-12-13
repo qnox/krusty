@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::archives::KlibLibrariesOpenError;
 use super::declaration_bodies::KlibSignatureLink;
-use super::resident_budget::CACHE_BUDGET;
+use super::resident_budget::cache_budget;
 use super::target_intrinsics::TargetIntrinsicPlatform;
 use super::SharedKlibParts;
 use crate::libraries::DependencyBodyProviderSnapshot;
@@ -51,7 +51,7 @@ impl SharedLibraries {
     /// The builds every compilation in this process shares.
     pub(super) fn process() -> &'static Self {
         static PROCESS: OnceLock<SharedLibraries> = OnceLock::new();
-        PROCESS.get_or_init(|| Self::with_budget(CACHE_BUDGET))
+        PROCESS.get_or_init(|| Self::with_budget(cache_budget()))
     }
 
     fn with_budget(budget: usize) -> Self {
