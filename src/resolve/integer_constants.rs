@@ -9,7 +9,7 @@ use crate::types::Ty;
 use super::constant_evaluation::selected_scalar_operation;
 use super::{
     checked_constant_expression, BuiltinUnaryOperation, CallArgKind, CheckedConstantExpression,
-    ResolvedCall, SyntheticOperatorCall,
+    SyntheticOperatorCall,
 };
 use crate::libraries::builtin_member_realization::ScalarMemberOperation;
 
@@ -371,7 +371,7 @@ fn primitive_int_arithmetic(
     match context
         .resolved_operator_calls
         .get(&(expression, operator))
-        .map(ResolvedCall::compiler_intrinsic)
+        .map(|target| target.compiler_intrinsic())
     {
         None => true,
         Some(Some(CompilerIntrinsic::PrimitiveBinary(intrinsic, _))) => intrinsic == expected,

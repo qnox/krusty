@@ -594,6 +594,10 @@ impl Emitter<'_> {
         source: krusty::fir::SourceFileId,
     ) -> Option<(String, String)> {
         let identity = self.ir.source_debug.file(source)?;
+        // A default lambda's body is the callee's code of the lambda's own class.
+        if let Some(class) = self.ir.lambda_class_names.get(&function) {
+            return Some((identity.name.to_string(), class.render()));
+        }
         let path = owner.map_or_else(
             || {
                 if self.ir.source_debug.is_current(source) {
@@ -828,6 +832,7 @@ mod tests {
             IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation: 1,
                 depth: 0,
+                default_entry: false,
             },
         );
         let value = ir.add_expr(IrExpr::UnitInstance);

@@ -37,11 +37,20 @@ typedef struct KTypeParameterObject {
     kt_long variance;
     kt_long reified;
     kt_long bound_count;
+    /* The declaring class's qualified name, or the declaring function's or property getter's full
+       mangled name, as kotlinc-native writes it. Equality and hashing include it; NULL where the
+       declaration's owner is not known, which leaves the parameter equal to itself alone. */
+    const char *container;
+    kt_long container_length;
     const KTypeOfObject *bounds[];
 } KTypeParameterObject;
 
+static kt_boolean kt_ktype_parameter_equals(KRef self, KRef other);
+static kt_int kt_ktype_parameter_hash_code(KRef self);
+
 static const kt_fn kt_ktype_parameter_vtable[] = {
-    (kt_fn)kt_any_equals, (kt_fn)kt_any_hash_code, (kt_fn)kt_ktype_parameter_name};
+    (kt_fn)kt_ktype_parameter_equals, (kt_fn)kt_ktype_parameter_hash_code,
+    (kt_fn)kt_ktype_parameter_name};
 
 static const KType *const kt_ktype_parameter_interfaces[] = {
     &kt_type_ktype_parameter, &kt_type_kclassifier};
@@ -63,6 +72,47 @@ KRef kt_ktype_parameter_name(KRef self) {
     }
     const KTypeParameterObject *parameter = (const KTypeParameterObject *)self;
     return kt_string_utf8(parameter->name, (kt_int)parameter->name_length);
+}
+
+static kt_boolean kt_static_text_equal(const char *left, kt_long left_length, const char *right,
+                                       kt_long right_length) {
+    if (left_length != right_length) {
+        return 0;
+    }
+    for (kt_long index = 0; index < left_length; index++) {
+        if (left[index] != right[index]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* `KTypeParameterImpl.equals`: the same name declared by the same container. */
+static kt_boolean kt_ktype_parameter_equals(KRef self, KRef other) {
+    if (self == other) {
+        return 1;
+    }
+    if (self == NULL || other == NULL || other->header.type != &kt_type_ktype_parameter_impl) {
+        return 0;
+    }
+    const KTypeParameterObject *left = (const KTypeParameterObject *)self;
+    const KTypeParameterObject *right = (const KTypeParameterObject *)other;
+    return left->container != NULL && right->container != NULL &&
+           kt_static_text_equal(left->container, left->container_length, right->container,
+                                right->container_length) &&
+           kt_static_text_equal(left->name, left->name_length, right->name, right->name_length);
+}
+
+/* `KTypeParameterImpl.hashCode`: `container.hashCode() * 31 + name.hashCode()`. A parameter whose
+   container is unknown hashes as the object it is. */
+static kt_int kt_ktype_parameter_hash_code(KRef self) {
+    const KTypeParameterObject *parameter = (const KTypeParameterObject *)self;
+    if (parameter->container == NULL) {
+        return kt_any_hash_code(self);
+    }
+    KRef container = kt_string_utf8(parameter->container, (kt_int)parameter->container_length);
+    KRef name = kt_string_utf8(parameter->name, (kt_int)parameter->name_length);
+    return (kt_int)((uint32_t)kt_hash_code(container) * 31u + (uint32_t)kt_hash_code(name));
 }
 
 KRef kt_ktype_parameter_upper_bounds(KRef self) {
@@ -179,7 +229,8 @@ static kt_boolean kt_ktype_same(const KTypeOfObject *left, const KTypeOfObject *
         return 1;
     }
     if (left->classifier != right->classifier ||
-        (left->classifier == NULL && left->classifier_object != right->classifier_object) ||
+        (left->classifier == NULL &&
+         !kt_ktype_parameter_equals(left->classifier_object, right->classifier_object)) ||
         left->nullable != right->nullable ||
         left->argument_count != right->argument_count) {
         return 0;
@@ -216,9 +267,10 @@ static kt_int kt_ktype_hash(const KTypeOfObject *type) {
     if (kt_recursive_ktype_read(type)) {
         return 0;
     }
-    uintptr_t address = type->classifier == NULL ? (uintptr_t)type->classifier_object
-                                                : (uintptr_t)type->classifier;
-    uint32_t classifier = (uint32_t)((address >> 4) ^ (address >> 36));
+    uintptr_t address = (uintptr_t)type->classifier;
+    uint32_t classifier = type->classifier == NULL
+                              ? (uint32_t)kt_ktype_parameter_hash_code(type->classifier_object)
+                              : (uint32_t)((address >> 4) ^ (address >> 36));
     uint32_t arguments = 1;
     for (kt_long index = 0; index < type->argument_count; index++) {
         const KTypeOfArgument *argument = &type->arguments[index];
