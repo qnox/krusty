@@ -347,6 +347,14 @@ fn property_reference_target(
             name(owner, names);
             resolved_ty(property_type, names);
         }
+        crate::fir::FirPropertyReferenceTarget::Emitted {
+            reflection_owner,
+            property_type,
+            ..
+        } => {
+            resolved_ty(reflection_owner, names);
+            resolved_ty(property_type, names);
+        }
         crate::fir::FirPropertyReferenceTarget::External {
             reflection_owner,
             getter,
@@ -495,6 +503,17 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         | IrCheckedOperation::BackingFieldWrite { .. } => return,
     };
     checked_substitutions(substitutions, names);
+}
+
+fn intrinsic_suspension_point(
+    point: &mut super::IrIntrinsicSuspensionPoint,
+    names: &IdentityRemap<'_>,
+) {
+    point.result = ty(point.result, names);
+    if let Some(kept) = point.kept_call.as_deref_mut() {
+        kept.ret = ty(kept.ret, names);
+        checked_substitutions(&mut kept.substitutions, names);
+    }
 }
 
 fn checked_substitutions(substitutions: &mut [IrCheckedSubstitution], names: &IdentityRemap<'_>) {
@@ -1658,7 +1677,7 @@ impl super::IrFile {
             }
         }
         for point in self.intrinsic_suspension_points.values_mut() {
-            point.result = ty(point.result, names);
+            intrinsic_suspension_point(point, names);
         }
         for (classifier, _) in self.jvm_suspend_impl_bodies.values_mut() {
             name(classifier, names);
@@ -1884,7 +1903,7 @@ fn remap_expression_facts(ir: &mut super::IrFile, expression: ExprId, names: &Id
         operation.carrier = ty(operation.carrier, names);
     }
     if let Some(point) = ir.intrinsic_suspension_points.get_mut(&expression) {
-        point.result = ty(point.result, names);
+        intrinsic_suspension_point(point, names);
     }
     if let Some(splice) = ir.inline_property_access.splices.get_mut(&expression) {
         for substitution in &mut splice.substitutions {

@@ -323,8 +323,12 @@ impl Checker<'_> {
         };
         let value_class = self.ty_is_value_class(Ty::obj_name(owner));
         PublishedBackingFieldLoad::Loads(
-            !crate::ir::IrPropertyModifiers::from_declaration_flags(header.flags, in_interface)
-                .dispatches(value_class, header.visibility),
+            !crate::ir::IrPropertyModifiers::from_declaration_flags(
+                header.flags,
+                header.visibility,
+                in_interface,
+            )
+            .dispatches(value_class, header.visibility),
         )
     }
 
@@ -391,7 +395,7 @@ impl Checker<'_> {
             );
         };
         let value_class = self.ty_is_value_class(Ty::obj_name(owner));
-        !crate::ir::IrPropertyModifiers::from_declaration_flags(flags, in_interface)
+        !crate::ir::IrPropertyModifiers::from_declaration_flags(flags, visibility, in_interface)
             .dispatches(value_class, visibility)
     }
 

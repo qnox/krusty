@@ -12,6 +12,8 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 
 const PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineFunctionReturnsFromLambda.kt");
+const NESTED_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/libraryInlineFunctionsNestedDeeply.kt");
 
 /// `text` without its `// FILE:` line and the lines `skipped` names.
 fn without_lines(text: &str, skipped: &[&str]) -> String {
@@ -23,17 +25,22 @@ fn without_lines(text: &str, skipped: &[&str]) -> String {
 
 #[test]
 fn a_library_inline_return_from_a_lambda_runs_from_an_inlined_klib() {
-    library_inline_returns_run(&[]);
+    library_inline_returns_run(PROGRAM, &[]);
 }
 
 #[test]
 fn a_library_inline_return_from_a_lambda_runs_from_serialized_inline_calls() {
-    library_inline_returns_run(&["-Xklib-ir-inliner=disabled"]);
+    library_inline_returns_run(PROGRAM, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn deeply_nested_library_inline_calls_expand_from_serialized_inline_calls() {
+    library_inline_returns_run(NESTED_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// Produce the program's library with `producer_arguments`, then compile and run its consumer
 /// against the library's serialized bodies on Native.
-fn library_inline_returns_run(producer_arguments: &[&str]) {
+fn library_inline_returns_run(program: &str, producer_arguments: &[&str]) {
     let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from) else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
@@ -43,7 +50,7 @@ fn library_inline_returns_run(producer_arguments: &[&str]) {
     };
     // The shared program is two modules: the producer library and the consumer that supplies
     // `box`. Its single-file form is the JVM oracle.
-    let (library_module, consumer_module) = PROGRAM
+    let (library_module, consumer_module) = program
         .split_once("// MODULE: main(lib)\n")
         .expect("the shared program declares a consumer module");
     let (_, producer) = library_module

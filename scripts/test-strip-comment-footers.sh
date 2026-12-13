@@ -98,6 +98,23 @@ item repos/o/r/issues/comments/5 'dependabot[bot]' "Release notes.$footer"
 run --comment repos/o/r/issues/comments/5
 writes "dependabot" ""
 
+item repos/o/r/issues/comments/11 'some-tool[bot]' "Automated report mentioning Claude."
+run --comment https://api.github.com/repos/o/r/issues/comments/11
+writes "bot comment" ""
+
+item repos/o/r/issues/comments/12 qnox "Fixed with Neon review.$footer"
+if run --comment repos/o/r/issues/comments/12 2>/dev/null; then
+  fail "a comment with attribution outside its footer did not fail --comment"
+fi
+writes "comment with non-footer attribution still strips footer" "PATCH repos/o/r/issues/comments/12"
+body "comment with non-footer attribution" repos/o/r/issues/comments/12 $'Fixed with Neon review.\n'
+
+item repos/o/r/pulls/7/reviews/13 qnox "Reviewed with Antigravity."
+if run --comment repos/o/r/pulls/7/reviews/13 2>/dev/null; then
+  fail "a review with attribution did not fail --comment"
+fi
+writes "review with non-footer attribution" ""
+
 # A comment that is only a footer is left alone: GitHub refuses an empty body.
 item repos/o/r/issues/comments/9 qnox "$footer"
 run --comment repos/o/r/issues/comments/9
@@ -117,8 +134,10 @@ writes "refused write" "PATCH repos/o/r/issues/comments/1"
 # A sweep reads both repository-wide comment listings and the body and reviews of each pull request
 # (not issue) updated since then, and writes only what carries a footer. A listed review has no API URL
 # of its own.
+item repos/o/r/issues/comments/14 qnox "Older comment mentioning Antigravity."
 jq -s . "$work/api/repos/o/r/issues/comments/1.json" "$work/api/repos/o/r/issues/comments/4.json" \
-  "$work/api/repos/o/r/issues/comments/5.json" > "$work/api/repos/o/r/issues/comments.list"
+  "$work/api/repos/o/r/issues/comments/5.json" "$work/api/repos/o/r/issues/comments/14.json" \
+  > "$work/api/repos/o/r/issues/comments.list"
 jq -s . "$work/api/repos/o/r/pulls/comments/2.json" > "$work/api/repos/o/r/pulls/comments.list"
 jq -n --arg body "Summary.$footer" '[
   {number: 7, user: {login: "qnox"}, body: $body, pull_request: {url: "https://api.github.com/repos/o/r/pulls/7"}},

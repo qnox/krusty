@@ -9,9 +9,44 @@
 //! are is decided by that classification; this module applies the realization to every classified
 //! member, so a classified member can never keep its ordinary stdlib call or inline body.
 
-use crate::libraries::builtin_member_realization::{UnsignedElement, UnsignedMemberOperation};
+use crate::jvm::metadata::MetaFn;
+use crate::libraries::builtin_declaration::BuiltinMemberDeclaration;
+use crate::libraries::builtin_member_realization::{
+    self as rules, UnsignedElement, UnsignedMemberOperation,
+};
 use crate::libraries::{CompilerIntrinsic, InlineKind, LibraryMember, MemberRealization};
-use crate::types::type_name;
+use crate::types::{type_name, TypeName};
+
+/// Applies builtin unsigned-range, iterator-next, arithmetic, and bitwise realizations to a
+/// declared classpath member when its metadata facts match.
+pub(super) fn realize_declared_member(
+    owner: TypeName,
+    declaration: &MetaFn,
+    member: &mut LibraryMember,
+) {
+    let facts = BuiltinMemberDeclaration {
+        owner,
+        name: &member.name,
+        params: &member.params,
+        ret: member.ret,
+        is_property: false,
+        is_operator: declaration.is_operator(),
+        is_infix: declaration.is_infix(),
+        annotations: &member.annotations,
+    };
+    let range = rules::unsigned_range_construction(&facts);
+    let operation = rules::unsigned_member_operation(&facts);
+    let unsigned_bitwise = rules::unsigned_bitwise_intrinsic(&facts);
+    if let Some(realization) = range.or_else(|| rules::primitive_iterator_next(&facts)) {
+        member.realization = realization;
+    }
+    if let Some((element, operation)) = operation {
+        realize_unsigned_member(element, operation, member);
+    }
+    if let Some(intrinsic) = unsigned_bitwise {
+        realize_unsigned_bitwise_member(intrinsic, member);
+    }
+}
 
 /// Realizes `member`, classified as `operation` on `element`. JDK unsigned arithmetic and
 /// `toString` become the JDK method. Bitwise members become the primitive intrinsic and lose the

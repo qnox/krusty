@@ -1268,7 +1268,7 @@ impl BodyLowering<'_> {
             ),
         )?;
         self.ir
-            .mark_unintercepted_suspension(invocation, logical_result);
+            .mark_unintercepted_suspension(invocation, logical_result, None);
         Ok(invocation)
     }
 
@@ -1318,7 +1318,8 @@ impl BodyLowering<'_> {
                 Ok(self.typed(continuation, operands.ret))
             }
             (ContinuationIntrinsic::ReturnIfSuspended, &[outcome]) => {
-                self.ir.mark_unintercepted_suspension(outcome, operands.ret);
+                self.ir
+                    .mark_unintercepted_suspension(outcome, operands.ret, None);
                 Ok(outcome)
             }
             _ => Err(mismatch(
@@ -1680,6 +1681,7 @@ impl BodyLowering<'_> {
                     (Some(self.operand(argument, declared)?), Some(declared))
                 } else {
                     let lowered = self.expression(argument)?;
+                    let lowered = self.narrowed_receiver(argument, lowered)?;
                     let applied = self.class_arguments(lowered, declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
@@ -1769,6 +1771,20 @@ impl BodyLowering<'_> {
             .collect::<Vec<_>>();
         let parameters = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
         crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
+    }
+
+    /// The dispatch receiver `lowered` of a call, read by `argument`, as its non-null view when
+    /// the receiver is nullable and a null proof narrows it: the safe-call temporary a
+    /// selector reads, or an immutable value a null test guards.
+    fn narrowed_receiver(&mut self, argument: KlibIrExprId, lowered: ExprId) -> Lowered<ExprId> {
+        let actual = self.lowered_type(lowered);
+        if !actual.is_nullable() {
+            return Ok(lowered);
+        }
+        let non_null = actual.non_null();
+        Ok(self
+            .null_proven_read(argument, lowered, actual, non_null)?
+            .unwrap_or(lowered))
     }
 
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver
