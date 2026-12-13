@@ -408,7 +408,17 @@ impl BodyLowering<'_> {
                     let Some(receiver_ty) = own_parameters.first().copied() else {
                         return Ok(None);
                     };
-                    let expected = crate::types::Ty::obj_name(enclosing.classifier);
+                    // A receiver that already applies the declaring class (`Box<*>::total`) is that
+                    // class's dispatch receiver as it stands: kotlinc's IR has no conversion for
+                    // it, whatever its type arguments.
+                    let expected = if matches!(
+                        receiver_ty.kind(),
+                        crate::types::TyKind::Obj(owner, _) if owner == enclosing.classifier
+                    ) {
+                        receiver_ty
+                    } else {
+                        crate::types::Ty::obj_name(enclosing.classifier)
+                    };
                     crate::ir::IrCallableReference::apply_adapter_target_type(
                         &mut adapter_input_types[0],
                         expected,
