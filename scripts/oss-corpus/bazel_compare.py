@@ -152,6 +152,21 @@ def classes(jar):
 
 
 FAILED = re.compile(r'^ERROR: .*?: compile (\S+) with krusty (?:\([^)]*\) )?(\[for tool\] )?failed: ?(.*)$')
+INFO_COMPILE = re.compile(r'^INFO: From compile (\S+) with krusty(?: \([^)]*\))?(?: (\[for tool\]))?:$')
+JPS_HANDOFF = re.compile(r"^krusty: target '[^']*' is left to the JPS builder: (.*)$")
+PROGRESS_LINE = re.compile(r'^\[\d+ / \d+\]')
+UNSUPPORTED_DETAIL = 'krusty: unsupported by krusty: '
+COMMAND_LINE_HANDOFF = 'krusty rejects the command line'
+
+
+def _relative(text, prefixes):
+    for prefix in prefixes:
+        text = text.replace(prefix, '')
+    return text
+
+
+def _block_ends(line):
+    return line.startswith(('ERROR: ', 'INFO: ', 'WARNING: ', 'Target ')) or bool(PROGRESS_LINE.match(line))
 
 
 def failures(log_path, checkout):
@@ -174,14 +189,58 @@ def failures(log_path, checkout):
             continue
         message = header.group(3).strip()
         for detail in lines[i + 1:]:
-            if detail.startswith(('ERROR: ', 'INFO: ', 'WARNING: ', 'Target ')):
+            if _block_ends(detail):
                 break
             if gradle.ERROR_LINE.search(detail):
                 message = detail.strip()
                 break
-        for prefix in prefixes:
-            message = message.replace(prefix, '')
-        found[name] = message[:300]
+        found[name] = _relative(message, prefixes)[:300]
+    return found
+
+
+def handoffs(log_path, checkout):
+    """{label: (reason, first_error)} for `KrustyCompile` actions handed to the JPS builder."""
+    found = {}
+    try:
+        with open(log_path, errors='replace') as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return found
+    prefixes = ('file://' + checkout + '/', checkout + '/')
+    for i, line in enumerate(lines):
+        header = INFO_COMPILE.match(line)
+        if not header:
+            continue
+        name = header.group(1) + (' [for tool]' if header.group(2) else '')
+        if name in found:
+            continue
+        why, after = None, []
+        for detail in lines[i + 1:]:
+            if _block_ends(detail):
+                break
+            if why is None:
+                handoff = JPS_HANDOFF.match(detail)
+                if handoff:
+                    why = handoff.group(1).strip()
+            else:
+                after.append(detail)
+        if why is None:
+            continue
+        first_error = None
+        if why == COMMAND_LINE_HANDOFF:
+            detail = next((l[len(UNSUPPORTED_DETAIL):].strip() for l in after if l.startswith(UNSUPPORTED_DETAIL)), None)
+            if detail is None:
+                detail = next((l.strip() for l in after if l.strip()), None)
+            reason = f'{why} ({_relative(detail, prefixes)})' if detail else why
+            reason = reason[:300]
+        else:
+            reason = why
+            line_error = next((l.strip() for l in after if gradle.ERROR_LINE.search(l)), None)
+            if line_error is None:
+                line_error = next((l.strip() for l in after if l.startswith(UNSUPPORTED_DETAIL)), None)
+            if line_error is not None:
+                first_error = _relative(line_error, prefixes)[:300]
+        found[name] = (reason, first_error)
     return found
 
 
@@ -205,6 +264,7 @@ def compare(work, name):
     reference = read_manifest(os.path.join(logs, f'{name}.kotlinc.compilations.tsv'))
     candidate = read_manifest(os.path.join(logs, f'{name}.krusty.compilations.tsv'))
     errors = failures(os.path.join(logs, f'{name}.krusty.log'), checkout)
+    handed_off = handoffs(os.path.join(logs, f'{name}.krusty.log'), checkout)
     not_run = 'not run: a target it depends on failed'
     if not candidate:
         failure = build_failure(os.path.join(logs, f'{name}.krusty.log'))
@@ -219,9 +279,11 @@ def compare(work, name):
         if not theirs:
             empty.append(dict(task=label, dir=rel, krusty_classes=len(ours)))
             continue
-        fallback = ours_action['reason'] if ours_action and ours_action['mnemonic'] == 'JvmCompile' else None
+        jps = handed_off.get(label) if ours_action and ours_action['mnemonic'] == 'KrustyCompile' else None
+        fallback = (ours_action['reason'] if ours_action and ours_action['mnemonic'] == 'JvmCompile'
+                    else jps[0] if jps is not None else None)
         built = (fallback is None and ours_action is not None and ours_action['exit'] == 0 and bool(ours))
-        error = None
+        error = jps[1] if jps is not None else None
         if not built and fallback is None:
             if ours_action is None:
                 error = not_run
