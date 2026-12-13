@@ -826,6 +826,7 @@ fn copy_function_implementation_facts(
     copy_map!(lifted_functions);
     copy_map!(lifted_names);
     copy_map!(function_annotations);
+    copy_map!(function_source_annotations);
     copy_map!(member_semantic_sigs);
     if let Some((parameters, result)) = ir.member_semantic_sigs.get_mut(&target) {
         for parameter in parameters.iter_mut() {

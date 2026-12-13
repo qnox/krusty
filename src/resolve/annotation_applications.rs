@@ -1239,4 +1239,152 @@ impl Checker<'_> {
         }
         self.active_lexical_policies.truncate(policy_depth);
     }
+
+    /// Check every member declaration annotation application on `class` (enum entries,
+    /// constructors, properties, accessors) inside `scope`.
+    pub(super) fn check_classifier_member_declaration_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: &ClassDecl,
+        owner: Option<TypeName>,
+    ) {
+        let member_rung = self.enter_annotation_class_rung(owner);
+        for entry in &class.enum_entries {
+            self.check_non_property_annotation_applications_in_declaration_scope(
+                scope,
+                &entry.annotations,
+                &entry.annotation_args,
+                AnnotationHostKind::EnumEntry,
+            );
+        }
+        self.check_secondary_constructor_annotations(scope, class, &|_| true);
+        for property in class.body_props.iter() {
+            self.check_member_property_annotation_applications(
+                scope,
+                property,
+                class.is_interface(),
+            );
+            self.check_accessor_annotations(scope, property);
+        }
+        self.check_primary_constructor_annotations(scope, class, &|_| true);
+        self.exit_annotation_class_rung(member_rung);
+    }
+
+    /// Materialize checked declaration-annotation applications in Pass 2 for body-local/anonymous
+    /// classifiers whose enclosing inline/default body was checked in Pass 1 and was not reopened
+    /// in the active body group.
+    pub(super) fn check_unselected_local_classifier_annotations(
+        &mut self,
+        root_scope: &CheckerScope<'_>,
+        index: &crate::fir::ResolvedModuleIndex,
+        active: &crate::fir::ActiveSourceDeclarations,
+        metadata_classifiers: &[crate::fir::DeclarationId],
+    ) {
+        let mut folded = crate::fx_hash::HashSet::default();
+        for &stable_declaration in metadata_classifiers {
+            let Some((decl_id, class)) = active.class(self.file, stable_declaration) else {
+                continue;
+            };
+            let body_local = self.file.is_local_declaration(decl_id)
+                || self
+                    .anonymous_lexical_scope
+                    .belongs_to_anonymous_subtree(decl_id);
+            if !body_local
+                || self.checked_local_class_declarations.contains(&decl_id)
+                || !folded.insert(decl_id)
+            {
+                continue;
+            }
+            let class = class.clone();
+            let saved_context = self.lexical_class_context.clone();
+            let saved_exact = self.exact_anonymous_class_roots.clone();
+            self.set_anonymous_lexical_class_context(decl_id);
+
+            let canonical = active
+                .canonical_classifier_declaration(decl_id, index)
+                .unwrap_or(stable_declaration);
+            let mut seen = crate::fx_hash::HashSet::default();
+            let step_owner = |declaration: crate::fir::DeclarationId| {
+                index
+                    .declaration_header(declaration)
+                    .and_then(|header| header.owner)
+                    .or_else(|| {
+                        index
+                            .declaration_anchor(declaration)
+                            .and_then(|anchor| anchor.owner)
+                    })
+                    .or_else(|| index.local_classifier_lexical_root(declaration))
+            };
+            let mut current = step_owner(canonical);
+            while let Some(mut candidate) = current {
+                if !seen.insert(candidate) {
+                    break;
+                }
+                if index
+                    .declaration_anchor(candidate)
+                    .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::Classifier)
+                {
+                    if let Some(repaired) = active.same_parser_local_class(candidate, index) {
+                        candidate = repaired;
+                        if !seen.insert(candidate) {
+                            break;
+                        }
+                    }
+                }
+                if let Some(header) = index.declaration_header(candidate) {
+                    if header.kind == crate::fir::DeclarationKind::Classifier {
+                        if let Some(classifier_header) = index.classifier_header(candidate) {
+                            let classifier = classifier_header.classifier;
+                            if !self.lexical_class_context.contains(&classifier) {
+                                self.lexical_class_context.push(classifier);
+                            }
+                            if header
+                                .flags
+                                .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+                            {
+                                self.exact_anonymous_class_roots.insert(classifier);
+                            }
+                        }
+                    }
+                }
+                current = step_owner(candidate);
+            }
+
+            let diagnostics_before = self.diags.diags.len();
+            let current_owner = self.active_classifier_internal(decl_id, &class);
+            let class_scope = root_scope.child(ScopeKind::Block);
+            let policy_depth = self.push_declaration_policies(
+                &class_scope,
+                &class.annotations,
+                &class.annotation_args,
+            );
+            self.check_classifier_own_annotations(&class_scope, &class, current_owner);
+            let type_parameters = class_scope
+                .visible_tparams()
+                .symbolic_extended_with(&class.type_params, &class.type_param_bounds, &|name| {
+                    self.select_classifier(&class_scope, name).found()
+                })
+                .alpha_renamed_declaration(
+                    &class.type_params,
+                    self.compilation_id,
+                    self.file_index,
+                    class.span.lo,
+                );
+            class_scope.declare_tparams(&class.type_params, &type_parameters, |_| false);
+            self.check_classifier_member_declaration_annotations(
+                &class_scope,
+                &class,
+                current_owner,
+            );
+            let member_rung = self.enter_annotation_class_rung(current_owner);
+            for method in &class.methods {
+                self.check_unselected_method_annotation_applications(&class_scope, method);
+            }
+            self.exit_annotation_class_rung(member_rung);
+            self.active_lexical_policies.truncate(policy_depth);
+            self.diags.diags.truncate(diagnostics_before);
+            self.lexical_class_context = saved_context;
+            self.exact_anonymous_class_roots = saved_exact;
+        }
+    }
 }
