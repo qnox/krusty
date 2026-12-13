@@ -325,6 +325,14 @@ impl Checker<'_> {
                             });
                         }
                     }
+                } else if let Some(proven) = self
+                    .unstable_property_read_ty(scope, path, site)
+                    .and_then(proven_non_null)
+                {
+                    declined.push(DeclinedFlowNarrowing::Property {
+                        path: path.clone(),
+                        target: proven,
+                    });
                 }
             }
         }

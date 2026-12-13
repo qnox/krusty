@@ -262,7 +262,7 @@ impl SignatureConstraintExtractor {
                             return Ok(Vec::new());
                         };
                         let target = self.smartcast_type(file, *operand, ty, scope, origin)?;
-                        let value = self.stable_narrowed(read, target);
+                        let value = self.narrowed_read(read, target);
                         return Ok(vec![CompactSmartcastFact {
                             binding,
                             value,
@@ -419,7 +419,7 @@ impl SignatureConstraintExtractor {
             return Ok(Vec::new());
         };
         let non_null = self.graph.add_expr(SigExpr::NonNullable(read));
-        let value = self.stable_narrowed(read, non_null);
+        let value = self.narrowed_read(read, non_null);
         Ok(vec![CompactSmartcastFact {
             binding,
             value,
@@ -452,9 +452,9 @@ impl SignatureConstraintExtractor {
         )))
     }
 
-    fn stable_narrowed(&mut self, value: SigExprId, narrowed: SigExprId) -> SigExprId {
+    fn narrowed_read(&mut self, value: SigExprId, narrowed: SigExprId) -> SigExprId {
         self.graph
-            .add_expr(SigExpr::StableNarrowed { value, narrowed })
+            .add_expr(SigExpr::NarrowedRead { value, narrowed })
     }
 
     /// The facts held by the local `val` that `name` currently reads.
@@ -500,7 +500,7 @@ impl SignatureConstraintExtractor {
     /// Whether `value`, bound in lexical scope `scope`, is a member read's narrowing and a nearer
     /// scope binds a receiver, so the narrowing no longer describes the read there.
     pub(super) fn narrowing_hidden_by_receiver(&self, scope: usize, value: SigExprId) -> bool {
-        matches!(self.graph.expr(value), Some(SigExpr::StableNarrowed { .. }))
+        matches!(self.graph.expr(value), Some(SigExpr::NarrowedRead { .. }))
             && self
                 .lexical_values
                 .iter()

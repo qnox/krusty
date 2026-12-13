@@ -13,6 +13,8 @@ fn unstable_member_reads_in_inferred_bodies_report_kotlincs_complete_diagnostics
         "open class C(open val items: List<String>?) {\n    fun f() = items != null && items.size > 0\n}",
         "class C(var items: List<String>?) {\n    fun f() = items?.isEmpty() == false && items.size > 0\n}",
         "class C(var items: List<String>?) {\n    fun f() = null != items && items.size > 0\n}",
+        "class C(var items: List<String>?) {\n    fun f(): Boolean = items != null && items.isEmpty()\n}",
+        "class C(var items: List<String>?) {\n    fun f() = items != null && items.isEmpty()\n}",
     ];
     let stdlib = common::stdlib_jar();
     for (index, source) in cases.iter().enumerate() {

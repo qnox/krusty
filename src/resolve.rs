@@ -4747,6 +4747,11 @@ impl<'a> Checker<'a> {
                 }
                 return Ty::Error;
             }
+            if report_diagnostics
+                && self.report_declined_member_read(scope, declined_receiver, name)
+            {
+                return Ty::Error;
+            }
             if self.member_read_exists_on_non_null(scope, rt, name)
                 || narrowed_base
                     .is_some_and(|base| self.member_read_exists_on_non_null(scope, base, name))
@@ -9153,29 +9158,36 @@ impl<'a> Checker<'a> {
                     // whose declared receiver accepts it (`s.trim()` on `String?`). A narrowing
                     // shadow may have replaced the flow type with a memberless one (`Nothing?`
                     // after a `t = null` write); the DECLARED type still answers the probe.
-                    let extension_exists = |recv: Ty| {
+                    let extension_exists = |checker: &Self, recv: Ty| {
                         let context = crate::assignable::TyCtx::new();
                         receiver_callables.functions().iter().any(|function| {
                             function.is_extension()
                                 && function.semantic_receiver().is_some_and(|extension| {
-                                    crate::assignable::is_subtype(&context, self, recv, extension)
+                                    crate::assignable::is_subtype(
+                                        &context, checker, recv, extension,
+                                    )
                                 })
                         })
                     };
                     let exists_on_non_null = self.member_name_exists_on(scope, non_null, &name)
                         || callable_property_exists
-                        || extension_exists(non_null)
+                        || extension_exists(self, non_null)
                         || self.narrowed_read_base.get(&receiver).is_some_and(|base| {
                             self.member_name_exists_on(scope, *base, &name)
-                                || extension_exists(base.non_null())
+                                || extension_exists(self, base.non_null())
                         });
                     if exists_on_non_null {
                         let found =
                             self.declined_smartcast_target(scope, receiver, |this, target| {
                                 this.member_name_exists_on(scope, target, &name)
-                                    || extension_exists(target)
+                                    || extension_exists(this, target)
                             });
-                        if !self.report_declined_smartcast(found) {
+                        if !self.report_declined_smartcast(found)
+                            && !self.report_declined_property_receiver(receiver, |this, target| {
+                                this.member_name_exists_on(scope, target, &name)
+                                    || extension_exists(this, target)
+                            })
+                        {
                             self.report_nullable_receiver_call(call, rt);
                         }
                         return Ty::Error;
