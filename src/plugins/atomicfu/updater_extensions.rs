@@ -164,7 +164,6 @@ fn specialize(
             handler,
             get: update.get[index].clone(),
             compare_and_set: update.compare_and_set[index].clone(),
-            source: extension.function,
             expression: copies[&update.expression],
             arguments: std::iter::once(handler_value)
                 .chain(selected)
@@ -273,8 +272,6 @@ pub(super) struct UpdateOfCopy {
     handler: ExtensionHandler,
     get: BoundRuntimeFunction,
     compare_and_set: BoundRuntimeFunction,
-    /// The extension the specialization copies.
-    source: FunId,
     /// The copy's call of the atomicfu update function, which becomes the call of the generated one.
     expression: ExprId,
     /// The call's handler, selector and action.
@@ -330,7 +327,6 @@ fn declare_update_functions(ir: &mut IrFile, updates: Vec<UpdateOfCopy>) {
         ir.call_declared_ret
             .insert(update.expression, ir.functions[function as usize].ret);
         ir.record_compiled_inline_call(update.expression, function);
-        let _ = update.source;
     }
 }
 
