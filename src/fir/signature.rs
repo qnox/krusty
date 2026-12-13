@@ -1005,6 +1005,17 @@ pub trait SignatureSemantics:
         None
     }
 
+    /// The parameter names the written type expression `expression`, resolved to `resolved`, gave
+    /// its function types.
+    fn type_result_parameter_names(
+        &self,
+        _graph: &SignatureGraph,
+        _expression: SigExprId,
+        _resolved: Ty,
+    ) -> Option<crate::ir::CastParameterNames> {
+        None
+    }
+
     fn substitute(
         &self,
         base: ResolvedTy,

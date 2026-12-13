@@ -90,10 +90,10 @@ impl SymbolSource for BootstrapSymbolSource<'_> {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
         self.declared_facet(namespace, name).map_or_else(
             || self.libraries.classifier_symbols(namespace, name),
-            std::rc::Rc::new,
+            std::sync::Arc::new,
         )
     }
 
@@ -101,10 +101,10 @@ impl SymbolSource for BootstrapSymbolSource<'_> {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let library = self.libraries.symbols(namespace, name);
         match self.declared_facet(namespace, name) {
-            Some(facet) => std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            Some(facet) => std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_name: facet.classifier_name,
                 classifier_declaration: facet.classifier_declaration,
                 classifier: facet.classifier,
@@ -251,7 +251,7 @@ pub(in crate::resolve) fn source_type_universe(
     // — kotlinc semantics — never to an arbitrary classpath class. A classpath `typealias`
     // (`ArrayList` → `java/util/ArrayList`) resolves through the same probe: `resolve_type` returns the
     // alias's target.
-    let mut class_names = ClassNames::new(std::rc::Rc::new(HashMap::default()));
+    let mut class_names = ClassNames::new(std::sync::Arc::new(HashMap::default()));
     // A user-declared top-level class *shadows* any classpath/JDK type of the same simple name
     // (legal Kotlin — the JDK one would need an explicit import). Only a duplicate among the
     // user's own declarations is a conflict, so track which names the user has defined. The dedup

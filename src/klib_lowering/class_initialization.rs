@@ -74,6 +74,13 @@ pub(super) struct ClassInitialization<'a, 'b> {
     pub(super) entries: Vec<super::enum_classes::EnumEntryInitialization>,
 }
 
+/// What a class extending an admitted superclass reads of the superclass's admitted plan.
+#[derive(Clone, Copy)]
+pub(super) struct AdmittedSuperclass {
+    pub(super) classifier: crate::types::TypeName,
+    pub(super) is_final: bool,
+}
+
 /// The delegation of a constructor to its superclass's constructor.
 pub(super) struct SuperclassCall {
     pub(super) constructor: KlibDependencyCallable,
@@ -110,6 +117,114 @@ pub(super) fn plan<'a, 'b>(
         return Ok(None);
     }
     admit(header, TypeKind::Class, bodies, callees)
+}
+
+/// The class initialization one constructor selects, planned once for every fact derived from it.
+///
+/// The initialization graph, the objects it reads, the members dispatch reaches, the inherited
+/// interface defaults and the declaration evidence all read the same admitted plan, so the plan is
+/// built when the handle is and each fact reads it.
+pub(crate) struct ConstructorInitialization<'a, 'b, 'c, 'f> {
+    selected: KlibBodyCallable<'a>,
+    bodies: &'b KlibDeclarationBodies,
+    callees: &'c super::KlibCalleeFacts<'f>,
+    plan: Result<Option<ClassInitialization<'a, 'b>>, KlibBodyDeclineReason>,
+}
+
+impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
+    pub(super) fn new(
+        selected: KlibBodyCallable<'a>,
+        bodies: &'b KlibDeclarationBodies,
+        callees: &'c super::KlibCalleeFacts<'f>,
+    ) -> Self {
+        ConstructorInitialization {
+            selected,
+            bodies,
+            callees,
+            plan: plan(selected, bodies, callees),
+        }
+    }
+
+    fn admitted(&self) -> Result<Option<&ClassInitialization<'a, 'b>>, KlibBodyDeclineReason> {
+        self.plan.as_ref().map(Option::as_ref).map_err(Clone::clone)
+    }
+
+    /// Exact edges of the same admitted initialization which lowering will execute.
+    pub(crate) fn callees(
+        &self,
+    ) -> Result<Option<Vec<KlibDependencyCallable>>, KlibBodyDeclineReason> {
+        match self.admitted()? {
+            Some(plan) => Ok(Some(initialization_callees(
+                plan,
+                self.bodies,
+                self.callees,
+            ))),
+            None => own_delegation_callees(self.selected, self.bodies, self.callees),
+        }
+    }
+
+    /// The library objects the same admitted initialization reads as values.
+    pub(crate) fn objects(&self) -> Result<Vec<KlibPublicIdSignature>, KlibBodyDeclineReason> {
+        Ok(self
+            .admitted()?
+            .map(|plan| initialization_objects(plan, self.bodies))
+            .unwrap_or_default())
+    }
+
+    /// The members of an admitted class that dispatch reaches, which are emitted with the class
+    /// whatever a call of one would fold to: a virtual call runs the member's own body.
+    pub(crate) fn dispatched_members(
+        &self,
+    ) -> Result<Vec<KlibDependencyCallable>, KlibBodyDeclineReason> {
+        match self.admitted()? {
+            Some(plan) => dispatched_members(plan, self.bodies),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The interface defaults the admitted class inherits, held as an object's are until a walked
+    /// body calls a declaration one implements. A default a materialized superclass inherits as
+    /// well belongs to that superclass, which the constructor's delegation materializes and whose
+    /// own table carries it.
+    pub(crate) fn inherited_defaults(
+        &self,
+    ) -> Result<Vec<InheritedDefault>, KlibBodyDeclineReason> {
+        let Some(plan) = self.admitted()? else {
+            return Ok(Vec::new());
+        };
+        let bodies = self.bodies;
+        let mut defaults = inherited_defaults(plan, bodies)?;
+        if let Some(superclass) = plan.superclass.as_ref().filter(|call| call.materialized) {
+            let crate::klib_libraries::LocatedMember::One {
+                module,
+                arena,
+                class,
+                ..
+            } = bodies.member_owner(&superclass.constructor)
+            else {
+                return Err(mismatch(
+                    "a materialized superclass constructor has no serialized class",
+                ));
+            };
+            let inherited = bodies
+                .inherited_implementations(&module, arena, class)
+                .map_err(mismatch)?;
+            defaults.retain(|default| !inherited.iter().any(|(body, _)| *body == default.body));
+        }
+        Ok(defaults)
+    }
+
+    /// The declarations an admitted class initialization names without emitting their bodies: the
+    /// ones its overrides override, which their override edges name, and the constructor of a
+    /// superclass the target lays out, which the target builds. They are declaration evidence only.
+    pub(crate) fn declaration_evidence(
+        &self,
+    ) -> Result<Vec<KlibDependencyCallable>, KlibBodyDeclineReason> {
+        match self.admitted()? {
+            Some(plan) => overridden_declarations(plan, self.bodies),
+            None => Ok(Vec::new()),
+        }
+    }
 }
 
 /// The initialization of `class`, an object or an enum class, through its private primary
@@ -483,21 +598,29 @@ fn superclass_delegation(
                 applied(owner),
             )
         } else {
-            let Some(superclass) = plan(selected[0], bodies, callees)? else {
+            let Some(superclass) = callees.admitted_superclass(&constructor_identity, || {
+                Ok(
+                    plan(selected[0], bodies, callees)?.map(|plan| AdmittedSuperclass {
+                        classifier: plan.header.contract.classifier,
+                        is_final: plan.header.contract.modality == KotlinModality::Final,
+                    }),
+                )
+            })?
+            else {
                 return Ok(None);
             };
-            if superclass.header.contract.modality == KotlinModality::Final {
+            if superclass.is_final {
                 return Err(mismatch("a class extends a final class"));
             }
             (
                 Some(SuperclassCall {
                     constructor: constructor_identity,
                     arguments,
-                    owner: superclass.header.contract.classifier,
+                    owner: superclass.classifier,
                     params: applied_params,
                     materialized: true,
                 }),
-                applied(superclass.header.contract.classifier),
+                applied(superclass.classifier),
             )
         }
     };
@@ -661,29 +784,6 @@ fn own_delegation_from<'a, 'b>(
         arguments,
         statements,
     }))
-}
-
-/// Exact edges of the same admitted initialization which lowering will execute.
-pub(super) fn constructor_initialization_callees(
-    selected: KlibBodyCallable<'_>,
-    bodies: &KlibDeclarationBodies,
-    callees: &super::KlibCalleeFacts<'_>,
-) -> Result<Option<Vec<KlibDependencyCallable>>, KlibBodyDeclineReason> {
-    match plan(selected, bodies, callees)? {
-        Some(plan) => Ok(Some(initialization_callees(&plan, bodies, callees))),
-        None => own_delegation_callees(selected, bodies, callees),
-    }
-}
-
-/// The library objects the same admitted initialization reads as values.
-pub(super) fn constructor_initialization_objects(
-    selected: KlibBodyCallable<'_>,
-    bodies: &KlibDeclarationBodies,
-    callees: &super::KlibCalleeFacts<'_>,
-) -> Result<Vec<KlibPublicIdSignature>, KlibBodyDeclineReason> {
-    Ok(plan(selected, bodies, callees)?
-        .map(|plan| initialization_objects(&plan, bodies))
-        .unwrap_or_default())
 }
 
 /// The library objects and enum classes the admitted initialization of `class`, an object or an
@@ -1088,19 +1188,6 @@ pub(crate) fn delegated_superclass_constructor(
     }
 }
 
-/// The members of an admitted class that dispatch reaches, which are emitted with the class
-/// whatever a call of one would fold to: a virtual call runs the member's own body.
-pub(super) fn constructor_dispatched_members(
-    selected: KlibBodyCallable<'_>,
-    bodies: &KlibDeclarationBodies,
-    callees: &super::KlibCalleeFacts<'_>,
-) -> Result<Vec<KlibDependencyCallable>, KlibBodyDeclineReason> {
-    match plan(selected, bodies, callees)? {
-        Some(plan) => dispatched_members(&plan, bodies),
-        None => Ok(Vec::new()),
-    }
-}
-
 /// The members dispatch reaches of the admitted object or enum class `class`.
 pub(super) fn declared_instances_dispatched_members(
     class: &crate::libraries::KlibBodyClassContract,
@@ -1128,39 +1215,6 @@ pub(super) fn object_inherited_defaults(
         Some(plan) => inherited_defaults(&plan, bodies),
         None => Ok(Vec::new()),
     }
-}
-
-/// The interface defaults the admitted class `selected` constructs inherits, held as an object's
-/// are until a walked body calls a declaration one implements. A default a materialized
-/// superclass inherits as well belongs to that superclass, which the constructor's delegation
-/// materializes and whose own table carries it.
-pub(super) fn constructor_inherited_defaults(
-    selected: KlibBodyCallable<'_>,
-    bodies: &KlibDeclarationBodies,
-    callees: &super::KlibCalleeFacts<'_>,
-) -> Result<Vec<InheritedDefault>, KlibBodyDeclineReason> {
-    let Some(plan) = plan(selected, bodies, callees)? else {
-        return Ok(Vec::new());
-    };
-    let mut defaults = inherited_defaults(&plan, bodies)?;
-    if let Some(superclass) = plan.superclass.as_ref().filter(|call| call.materialized) {
-        let crate::klib_libraries::LocatedMember::One {
-            module,
-            arena,
-            class,
-            ..
-        } = bodies.member_owner(&superclass.constructor)
-        else {
-            return Err(mismatch(
-                "a materialized superclass constructor has no serialized class",
-            ));
-        };
-        let inherited = bodies
-            .inherited_implementations(&module, arena, class)
-            .map_err(mismatch)?;
-        defaults.retain(|default| !inherited.iter().any(|(body, _)| *body == default.body));
-    }
-    Ok(defaults)
 }
 
 fn inherited_defaults(
@@ -1297,20 +1351,6 @@ fn inherited_implementations(
             plan.header.class,
         )
         .map_err(mismatch)
-}
-
-/// The declarations an admitted class initialization names without emitting their bodies: the
-/// ones its overrides override, which their override edges name, and the constructor of a
-/// superclass the target lays out, which the target builds. They are declaration evidence only.
-pub(super) fn constructor_declaration_evidence(
-    selected: KlibBodyCallable<'_>,
-    bodies: &KlibDeclarationBodies,
-    callees: &super::KlibCalleeFacts<'_>,
-) -> Result<Vec<KlibDependencyCallable>, KlibBodyDeclineReason> {
-    match plan(selected, bodies, callees)? {
-        Some(plan) => overridden_declarations(&plan, bodies),
-        None => Ok(Vec::new()),
-    }
 }
 
 /// The declarations the overrides of the admitted object or enum class `class` override.

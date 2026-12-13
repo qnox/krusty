@@ -11,7 +11,7 @@ use super::common;
 use krusty::jvm::classpath::Classpath;
 
 fn editor_diagnostics(source: &str) -> Vec<String> {
-    let cp = std::rc::Rc::new(Classpath::new(vec![
+    let cp = std::sync::Arc::new(Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
     ]));

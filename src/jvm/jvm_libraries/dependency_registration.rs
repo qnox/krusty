@@ -236,6 +236,7 @@ impl JvmLibraries {
             &property.name,
             getter,
             setter,
+            declares_accessors,
             property.compile_time_constant.clone(),
         );
         property.getter.external_property_identity = Some(identity);

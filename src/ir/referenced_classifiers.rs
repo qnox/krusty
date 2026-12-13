@@ -74,21 +74,21 @@ pub fn referenced_classifier_names(ir: &IrFile) -> Vec<TypeName> {
                 .for_each(|ty| collect_classifier_names(*ty, &mut out));
         }
         if let Some(reference) = &class.func_ref {
-            reference
-                .param_tys
-                .iter()
-                .chain(&reference.target_param_tys)
-                .for_each(|ty| collect_classifier_names(*ty, &mut out));
-            collect_classifier_names(reference.ret_ty, &mut out);
-            collect_classifier_names(reference.target_ret_ty, &mut out);
-            if let Some(parameters) = &reference.reflection_target_param_tys {
-                parameters
+            collect_func_ref(reference, &mut out);
+        }
+        if let Some(delegate) = class
+            .lambda
+            .as_ref()
+            .and_then(|lambda| lambda.function_delegate.as_deref())
+        {
+            collect_func_ref(&delegate.reference, &mut out);
+            out.extend(
+                delegate
+                    .bound_field_boxes
                     .iter()
-                    .for_each(|ty| collect_classifier_names(*ty, &mut out));
-            }
-            if let Some(result) = reference.reflection_target_ret_ty {
-                collect_classifier_names(result, &mut out);
-            }
+                    .flatten()
+                    .map(|boxed| boxed.value_class),
+            );
         }
     }
     // A class realizes each inherited default with a forwarder that declares the member's types.
@@ -102,6 +102,19 @@ pub fn referenced_classifier_names(ir: &IrFile) -> Vec<TypeName> {
     }
     for (_, ty) in ir.logical_types() {
         collect_classifier_names(ty, &mut out);
+    }
+    for point in ir.intrinsic_suspension_points.values() {
+        collect_classifier_names(point.result, &mut out);
+        if let Some(kept) = point.kept_call.as_deref() {
+            collect_classifier_names(kept.ret, &mut out);
+            for substitution in &kept.substitutions {
+                collect_classifier_names(substitution.value, &mut out);
+                collect_classifier_names(substitution.reified_runtime, &mut out);
+                for &bound in &substitution.additional_bounds {
+                    collect_classifier_names(bound, &mut out);
+                }
+            }
+        }
     }
     for expression in &ir.exprs {
         match expression {
@@ -166,4 +179,22 @@ pub fn referenced_classifier_names(ir: &IrFile) -> Vec<TypeName> {
     }
     out.retain(|classifier| seen.insert(*classifier));
     out
+}
+
+fn collect_func_ref(reference: &super::FuncRef, out: &mut Vec<TypeName>) {
+    reference
+        .param_tys
+        .iter()
+        .chain(&reference.target_param_tys)
+        .for_each(|ty| collect_classifier_names(*ty, out));
+    collect_classifier_names(reference.ret_ty, out);
+    collect_classifier_names(reference.target_ret_ty, out);
+    if let Some(parameters) = &reference.reflection_target_param_tys {
+        parameters
+            .iter()
+            .for_each(|ty| collect_classifier_names(*ty, out));
+    }
+    if let Some(result) = reference.reflection_target_ret_ty {
+        collect_classifier_names(result, out);
+    }
 }

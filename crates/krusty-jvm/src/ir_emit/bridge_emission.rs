@@ -566,6 +566,32 @@ fn emit_bridge(
             &[],
         );
     }
+    // An ordinary function bridge keeps the target's parameter annotations when it forwards
+    // those parameters in order. The bridge's erased types do not add nullability annotations.
+    let parameter_annotations = if entry.is_none()
+        && !b.special
+        && b.kind == krusty::ir::BridgeKind::Function
+        && !packs_arguments
+        && static_target.is_none()
+    {
+        b.target_function
+            .and_then(|function| {
+                let annotations = ir.declared_parameters(function).annotations.as_slice();
+                let continuation = ir.suspend_funs.contains(&function)
+                    && ep.last().is_some_and(|ty| {
+                        ty.kotlin_class_internal() == Some(krusty::types::wk::continuation())
+                    });
+                // The continuation has no source annotation. The class writer pads the
+                // attribute to the JVM descriptor's parameter count.
+                (annotations.len() == ep.len()
+                    || (continuation && annotations.len() + 1 == ep.len()))
+                .then_some(annotations)
+            })
+            .unwrap_or_default()
+    } else {
+        &[]
+    };
+    cw.reserve_method_parameter_annotation_pool(None, parameter_annotations, &[], false);
     if let Some(header) = entry {
         cw.reserve_method_pool_with_annotations(
             &b.name,
@@ -864,6 +890,9 @@ fn emit_bridge(
     );
     if let Some(annotations) = target_annotations.flatten() {
         super::function_annotations::emit_declared(cw, annotations, &b.name, &erased_desc);
+    }
+    if !parameter_annotations.is_empty() {
+        cw.set_method_param_annotations(&b.name, &erased_desc, parameter_annotations);
     }
     attach_bridge_debug_tables(ir, c, cw, b, packs_arguments, &erased_desc, offsets);
 }
@@ -1231,7 +1260,12 @@ fn emit_inherited_collection_bridge(
     );
 }
 
-fn adapt_inherited_result(cw: &mut ClassWriter, code: &mut CodeBuilder, source: Ty, target: Ty) {
+pub(super) fn adapt_inherited_result(
+    cw: &mut ClassWriter,
+    code: &mut CodeBuilder,
+    source: Ty,
+    target: Ty,
+) {
     if source == target {
         return;
     }

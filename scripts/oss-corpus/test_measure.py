@@ -45,6 +45,19 @@ class Measure(unittest.TestCase):
             worker.kill()
             worker.wait()
 
+    def test_a_krusty_worker_with_a_jps_handoff_counts_as_krusty(self):
+        sys.path.insert(0, HERE)
+        import measure
+        argv = [
+            'external/+krusty_compiler+krusty_compiler/krusty.bin',
+            '--kotlinc-arg',
+            '-no-stdlib',
+            '--jps-builder',
+            'external/rules_jvm+/jvm-inc-builder/jvm-inc-builder_deploy.jar',
+            '--persistent_worker',
+        ]
+        self.assertEqual(measure.kind_of_argv(argv), 'krusty')
+
 
 if __name__ == '__main__':
     unittest.main()

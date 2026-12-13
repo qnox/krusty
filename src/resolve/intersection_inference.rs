@@ -8,6 +8,9 @@
 use super::*;
 use crate::types::TyKind;
 
+mod sam_arguments;
+pub(in crate::resolve) use sam_arguments::completed;
+
 pub(super) fn record_direct_lower_input(
     signature: Option<&crate::libraries::GenericSig>,
     declared: Ty,
@@ -39,7 +42,7 @@ pub(super) struct InferredIntersection {
 /// substitutions, non-denotable bounds, and reified declaration identities together prevents an
 /// expected-type recheck from combining facts from two different winners.
 #[derive(Clone, Debug, Default)]
-pub(super) struct SelectedGenericCall {
+pub(crate) struct SelectedGenericCall {
     arguments: Vec<Option<Ty>>,
     argument_provenance: Vec<ReifiedArgumentProvenance>,
     additional_bounds: Vec<Vec<Ty>>,
@@ -53,6 +56,9 @@ pub(super) struct SelectedGenericCall {
     /// [`Checker::approximated_intersection_arguments`]). The substitution stays the intersection;
     /// a parameter type checked FIR publishes carries the approximation in its place.
     published_intersections: HashMap<usize, Ty>,
+    /// The call's arguments converted to a functional interface whose converted type applies an
+    /// intersection type (see `sam_intersection_arguments`).
+    pub(super) intersection_sam_arguments: Vec<ExprId>,
 }
 
 impl SelectedGenericCall {
@@ -70,7 +76,7 @@ impl SelectedGenericCall {
             .then_some(&self.arguments)
     }
 
-    fn materialized_arguments(&self) -> impl Iterator<Item = (usize, Ty)> + '_ {
+    pub(crate) fn materialized_arguments(&self) -> impl Iterator<Item = (usize, Ty)> + '_ {
         self.arguments
             .iter()
             .copied()
@@ -78,11 +84,19 @@ impl SelectedGenericCall {
             .filter_map(|(ordinal, argument)| argument.map(|argument| (ordinal, argument)))
     }
 
-    pub(super) fn additional_bounds(&self, ordinal: usize) -> &[Ty] {
+    pub(crate) fn additional_bounds(&self, ordinal: usize) -> &[Ty] {
         self.additional_bounds
             .get(ordinal)
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    pub(crate) fn reified_runtime(&self, ordinal: usize) -> Option<Ty> {
+        self.reified_runtimes.get(&ordinal).copied()
+    }
+
+    pub(crate) fn published_approximation(&self, ordinal: usize) -> Option<Ty> {
+        self.published_intersections.get(&ordinal).copied()
     }
 
     pub(super) fn argument_provenance(&self, ordinal: usize) -> Option<&ReifiedArgumentProvenance> {
@@ -341,9 +355,7 @@ impl TypeInfo {
     ) -> Option<Ty> {
         self.selected_generic_calls
             .get(&expression)?
-            .published_intersections
-            .get(&ordinal)
-            .copied()
+            .published_approximation(ordinal)
     }
 
     pub(crate) fn resolved_call_type_argument_bounds(
@@ -431,12 +443,12 @@ impl Checker<'_> {
 
     fn selected_reified_argument_provenance(
         &self,
-        call: ExprId,
+        arguments: Option<&SelectedArgumentCommitment>,
         signature: &crate::libraries::GenericSig,
         parameter_indices: &[usize],
     ) -> Vec<ReifiedArgumentProvenance> {
         let mut facts: HashMap<String, Vec<ReifiedArgumentProvenance>> = HashMap::default();
-        if let Some(arguments) = self.resolved_call_arg_slots.get(&call) {
+        if let Some(arguments) = arguments {
             for binding in &arguments.argument_bindings {
                 let Some(&parameter) = parameter_indices.get(binding.parameter) else {
                     continue;
@@ -509,6 +521,39 @@ impl Checker<'_> {
             record_direct_lower_input(Some(signature), declared, actual, &mut inputs);
         }
         inputs
+    }
+
+    /// A top-level SAM-converted pick as a selected callable. It keeps the intersections the
+    /// call's positional arguments infer: `both(1, "s") { }` joins `Int` and `String` to
+    /// `Comparable<*> & Serializable`, which the bindings alone can only carry as their denotable
+    /// supertype, so the formal is normalized to the intersection's primary part as in FIR.
+    pub(super) fn picked_sam_callable(
+        &self,
+        info: crate::libraries::FunctionInfo,
+        mut bindings: crate::symbol_resolver::GSigBinds,
+        arg_tys: &[Ty],
+    ) -> CallableCandidateSelection {
+        let signature = info.semantic_signature();
+        let lower_inputs = self.positional_lower_inputs(&signature, arg_tys);
+        let intersection_bindings = self.intersection_bindings_from_lower_inputs(&lower_inputs);
+        for (formal, parts) in &intersection_bindings {
+            if let Some(declared) = signature
+                .formals
+                .iter()
+                .find(|declared| *declared == formal)
+            {
+                bindings.insert(*declared, parts[0]);
+            }
+        }
+        drop(signature);
+        CallableCandidateSelection::Selected(Box::new(SelectedCallable {
+            call_site_params: info.callable.params.clone(),
+            info,
+            bindings,
+            intersection_bindings,
+            candidate_index: None,
+            ambiguous_literals: Vec::new(),
+        }))
     }
 
     pub(super) fn intersection_bindings_from_lower_inputs(
@@ -672,21 +717,38 @@ impl Checker<'_> {
         arguments: Vec<Option<Ty>>,
     ) {
         self.inferred_expression_intersections.remove(&call);
+        let facts = self.selected_generic_call_facts(
+            self.resolved_call_arg_slots.get(&call),
+            signature,
+            call_sig,
+            arguments,
+        );
+        self.selected_generic_calls.insert(call, facts);
+    }
+
+    /// Build the same committed facts for an explicit expression and a synthetic convention.
+    pub(super) fn selected_generic_call_facts(
+        &self,
+        arguments_commitment: Option<&SelectedArgumentCommitment>,
+        signature: &crate::libraries::GenericSig,
+        call_sig: &CallSig,
+        arguments: Vec<Option<Ty>>,
+    ) -> SelectedGenericCall {
         let parameter_indices = (0..signature.params.len()).collect::<Vec<_>>();
-        let argument_provenance =
-            self.selected_reified_argument_provenance(call, signature, &parameter_indices);
+        let argument_provenance = self.selected_reified_argument_provenance(
+            arguments_commitment,
+            signature,
+            &parameter_indices,
+        );
         let published_intersections =
             self.approximated_intersection_arguments(Some(signature), &arguments);
-        self.selected_generic_calls.insert(
-            call,
-            SelectedGenericCall {
-                arguments,
-                argument_provenance,
-                reified_parameters: Self::reified_parameters(signature, call_sig),
-                published_intersections,
-                ..Default::default()
-            },
-        );
+        SelectedGenericCall {
+            arguments,
+            argument_provenance,
+            reified_parameters: Self::reified_parameters(signature, call_sig),
+            published_intersections,
+            ..Default::default()
+        }
     }
 
     /// Apply contextual completion only when the recheck retained the declaration-owned generic
@@ -1006,7 +1068,11 @@ impl Checker<'_> {
             intersection_bindings,
         );
         let argument_provenance = if explicit_type_args.is_empty() {
-            self.selected_reified_argument_provenance(call, signature, parameter_indices)
+            self.selected_reified_argument_provenance(
+                self.resolved_call_arg_slots.get(&call),
+                signature,
+                parameter_indices,
+            )
         } else {
             vec![Default::default(); signature.formals.len()]
         };
@@ -1124,8 +1190,10 @@ impl Checker<'_> {
                 intersections,
                 reified_runtimes,
                 published_intersections,
+                intersection_sam_arguments: Vec::new(),
             },
         );
+        self.record_intersection_sam_arguments(call, signature, call_sig);
 
         let result_formal = match signature.ret.kind() {
             TyKind::TyParam(formal, _) | TyKind::Var(formal, _) => Some(formal.as_str()),
@@ -1249,6 +1317,7 @@ mod tests {
             intersections,
             reified_runtimes: HashMap::default(),
             published_intersections: HashMap::default(),
+            intersection_sam_arguments: Vec::new(),
         };
         let signature = crate::libraries::GenericSig {
             formals: vec![formal, crate::types::TyParamName::new("sample:produce:U")],

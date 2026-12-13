@@ -59,6 +59,11 @@ pub fn referenced_dependencies(ir: &IrFile) -> ReferencedDependencies {
         referenced.function_override(edge.implementation);
         referenced.function_override(edge.overridden);
     }
+    for &function in ir.checked_callable_functions.values() {
+        if let Some(provider) = ir.inherited_param_default_provider(function) {
+            referenced.function_override(provider);
+        }
+    }
     for edge in ir.property_overrides.values().flatten() {
         referenced.property_override(edge.implementation);
         referenced.property_override(edge.overridden);
@@ -100,6 +105,13 @@ pub fn referenced_dependencies(ir: &IrFile) -> ReferencedDependencies {
             referenced.call_target(&call.target);
         }
     }
+    // Retained suspension primitive calls sit on the suspension-point table rather than `ir.exprs`.
+    referenced.callables.extend(
+        ir.intrinsic_suspension_points
+            .values()
+            .filter_map(|point| point.kept_call.as_deref())
+            .map(|kept| kept.target),
+    );
     referenced
 }
 

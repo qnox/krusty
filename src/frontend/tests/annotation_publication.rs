@@ -23,7 +23,7 @@ class Subject(
 )
 "#;
     for sources in [[USE, POLICY], [POLICY, USE]] {
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             crate::toolchain::jvm_classpath_jars_for(POLICY),
         ));
         let mut diagnostics = DiagSink::new();
@@ -102,7 +102,7 @@ class Subject(
         let analysis = analyze_source_set_in(
             &[SourceInput::kotlin(source).with_file_stem("DefaultTargetMode")],
             crate::frontend::PlatformProvider::jvm(Box::new(
-                crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+                crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                     crate::jvm::classpath::Classpath::new(
                         crate::toolchain::jvm_classpath_jars_for(source),
                     ),
@@ -172,7 +172,7 @@ class Subject(
     @property:Other("property") val third: Int
 )
 "#;
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
@@ -300,7 +300,7 @@ fun build() {
     }
 }
 "#;
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
@@ -372,7 +372,7 @@ fn checked_target_applications_publish_valid_policies_and_isolate_invalid_recove
                   @Target(MyTarget.PROPERTY_GETTER) annotation class Foreign\n";
     let mut diagnostics = DiagSink::new();
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for("")),
         ))
         .expect("JVM provider initialization"),
@@ -425,7 +425,7 @@ fn checked_target_applications_publish_valid_policies_and_isolate_invalid_recove
 fn jvm_analysis(source: &str, stem: &str) -> SourceSetAnalysis {
     let mut diagnostics = DiagSink::new();
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(source)),
         ))
         .expect("JVM provider initialization"),

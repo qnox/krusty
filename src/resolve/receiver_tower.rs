@@ -239,6 +239,19 @@ impl Checker<'_> {
             .collect()
     }
 
+    /// The source classifiers lexically enclosing `owner`, itself first. `owner` is not
+    /// body-local, so every classifier asked about comes from the stable source and the chain is
+    /// a fact of `owner` alone.
+    pub(super) fn enclosing_source_classes(&self, owner: TypeName) -> std::sync::Arc<[TypeName]> {
+        self.tower_facts
+            .get_or_compute(super::tower_facts::TowerFact::Enclosing, owner, || {
+                let source = self.fed_source();
+                crate::symbol_resolver::lexical_enclosing_classifier_names(owner, |candidate| {
+                    source.classifier(candidate).is_some()
+                })
+            })
+    }
+
     /// The companions of `owner` and of everything it inherits, nearest first.
     fn companions_of(&self, owner: TypeName) -> std::sync::Arc<[TypeName]> {
         self.tower_facts
@@ -760,7 +773,7 @@ mod tests {
         use crate::source::SourceInput;
         MAX_BUILDS_PER_QUERY.with(|max| max.set(0));
         let inputs = [SourceInput::kotlin(source).with_file_stem("ReceiverTowerBuilds")];
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             crate::toolchain::jvm_classpath_jars_for(source),
         ));
         let mut diagnostics = crate::diag::DiagSink::new();

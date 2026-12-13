@@ -17,7 +17,8 @@ use krusty::ir::{
 };
 use krusty::jvm::array_representation::prim_newarray_atype;
 use krusty::jvm::classfile::{
-    ClassWriter, CodeBuilder, InlineSplice, InnerClassResolver, Label, VerifType, MAJOR_JAVA8,
+    ClassWriter, CodeBuilder, InlineSplice, InnerClassResolver, Label, StackSnapshot, VerifType,
+    MAJOR_JAVA8,
 };
 use krusty::jvm::classreader::{MethodCode, C};
 use krusty::jvm::inline::MethodBodies;
@@ -211,7 +212,7 @@ use class_metadata::build_class_metadata;
 #[cfg(test)]
 use class_metadata::build_class_metadata_with_facts;
 mod constructor_delegation_arguments;
-pub(super) mod jvm_overloads;
+pub(crate) mod jvm_overloads;
 pub(super) mod jvm_static_members;
 mod method_copies;
 mod method_placement;
@@ -481,6 +482,7 @@ pub(super) struct EmitEnv<'a> {
     /// on the `$DefaultImpls` holder, not on the interface, so a call that omits a defaulted argument
     /// must target the holder or it links to a method that does not exist.
     jvm_default: JvmDefaultMode,
+    module_name: &'a str,
     /// The independently selected plain-lambda and SAM-conversion strategies.
     lambda_modes: LambdaModes,
     class_lambda_methods: &'a ClassLambdaMethods,
@@ -601,19 +603,6 @@ fn primary_ctor_annotations(c: &krusty::ir::IrClass) -> Vec<krusty::ir::AppliedA
     let (visible, invisible) =
         krusty::jvm::classfile::split_declaration_annotations(&c.primary_ctor_annotations);
     visible.into_iter().chain(invisible).collect()
-}
-
-/// One synthesized value-class member's JVM name, descriptor, and local-variable table entries.
-fn attach_declared_method_debug(
-    ir: &IrFile,
-    override_results: &crate::override_results::OverrideResults,
-    c: &krusty::ir::IrClass,
-    cw: &mut ClassWriter,
-) {
-    let owner = c.fq_name();
-    for &fid in &c.methods {
-        function_debug::attach_declared_function_debug(ir, override_results, fid, &owner, cw);
-    }
 }
 
 /// Attach declaration nullability to the primary constructor, hoisted companion accessors, and
@@ -832,7 +821,7 @@ fn emit_jvm_interface_companion_surface(
     }
 
     add_companion_field(ir, cw, c);
-    static_fields::declare_interface_statics(ir, c, cw);
+    static_fields::declare_interface_statics(ir, c, env, cw);
 }
 
 /// A `ClassWriter` with the per-file [`EmitOptions`] stamped on: the one place emission builds a writer.
@@ -2470,7 +2459,7 @@ fn emit_class(
                 init_locals: &init_locals,
             },
         );
-        attach_declared_method_debug(ir, env.override_results, c, &mut cw);
+        function_debug::attach_declared_method_debug(ir, env.override_results, c, &mut cw);
         if !early_value_nullability {
             attach_synth_nullability(ir, c, env.run, &mut cw);
         }
@@ -2876,7 +2865,7 @@ fn emit_interface_class(
             opts.param_assertions,
             synth_debug_tables::PrimaryConstructorDebug::default(),
         );
-        attach_declared_method_debug(ir, env.override_results, c, &mut cw);
+        function_debug::attach_declared_method_debug(ir, env.override_results, c, &mut cw);
         attach_synth_nullability(ir, c, env.run, &mut cw);
     }
     // Class annotations follow all members and their debug/nullability attributes, before metadata.
@@ -3231,6 +3220,7 @@ fn emit_enum_class(
         &gent,
         Some(&format!("()Lkotlin/enums/EnumEntries<L{fq};>;")),
     );
+    emit_members(&mut cw, &schedule.frontend_generated);
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.
     jvm_overloads::emit_class_overloads(ir, c, 0x0002, &overload_sites, facade, &mut cw, env);
     emit_members(&mut cw, &schedule.local_functions);
@@ -3262,8 +3252,7 @@ fn emit_enum_class(
         &vbuild,
     );
 
-    emit_members(&mut cw, &schedule.lambdas);
-    emit_members(&mut cw, &schedule.plugin_generated);
+    emit_members(&mut cw, &schedule.trailing_members());
     // The erased bridge for an explicitly overridden generic interface method is emitted after
     // the array builder, before the enum's static initializer.
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
@@ -3393,7 +3382,7 @@ fn emit_enum_class(
                 ..Default::default()
             },
         );
-        attach_declared_method_debug(ir, env.override_results, c, &mut cw);
+        function_debug::attach_declared_method_debug(ir, env.override_results, c, &mut cw);
         attach_synth_nullability(ir, c, env.run, &mut cw);
         // kotlinc's synthesized enum members: `valueOf` names its parameter `value` in a
         // LocalVariableTable (with no LineNumberTable), and `getEntries` returns `@NotNull`.
@@ -4196,7 +4185,7 @@ struct Emitter<'a> {
     stack_resident_value: Option<u32>,
     /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
     /// need to adapt a value before the selector joins the null arm.
-    active_safe_call_selector: Option<u32>,
+    active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
     /// A chain's receiver temporaries declared after its first guard already jumped to the shared
     /// null exit, by that exit: none of them is assigned on every path into it.
     safe_call_exit_temporaries: HashMap<Label, Vec<u32>>,
@@ -4253,12 +4242,9 @@ struct Emitter<'a> {
     /// marker says where the splice put each one.
     machine_joins: Vec<Label>,
     ret: Ty,
-    /// Active loops: `(continue target, break target, checked common-IR target identity,
-    /// active-finalizer depth on entry)`. FIR checking resolves a source label to a control target;
-    /// lowering replaces its spelling with this generated identity before the backend sees it. The
-    /// depth makes a `break`/`continue` run exactly the finalizers it leaves — those pushed inside
-    /// the loop — and no outer one.
-    loop_stack: Vec<(Label, Label, Option<String>, usize)>,
+    /// Active loops: `OpenLoop` records continue/break targets, common-IR label identity,
+    /// active-finalizer depth, and operand-stack entry height.
+    loop_stack: Vec<non_local_jumps::OpenLoop>,
     /// The loops outside an inline lambda's node, which a `break`/`continue` leaves it for.
     non_local_jumps: non_local_jumps::NonLocalJumps,
     /// Operand-stack verification types sitting BELOW the expression currently being emitted (an
@@ -5366,7 +5352,7 @@ impl<'a> Emitter<'a> {
             return;
         };
 
-        let entry_stack = code.stack_height().max(0) as u16;
+        let entry_stack = code.stack_snapshot();
         let end = code.new_label();
         if mode == AssertionMode::Runtime {
             code.ldc_class(&self.owner, self.cw);
@@ -5403,7 +5389,7 @@ impl<'a> Emitter<'a> {
             code.athrow();
         }
         self.bind(end, code);
-        code.set_stack(entry_stack);
+        code.restore_stack(&entry_stack);
     }
 
     /// Whether emitting `e` as a value always transfers control away (returns/throws), so control

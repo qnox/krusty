@@ -25,19 +25,24 @@ enum IncrementSite {
 
 impl BodyFirChecker<'_> {
     fn increment_storage(&self, name: &str) -> Option<IncrementStorage> {
-        if let Some(local) = self.local(name) {
-            return Some(IncrementStorage::Local(local));
-        }
-        if let Some((enclosing_depth, binding)) = self.outer_values.get(name).copied() {
-            return Some(IncrementStorage::Captured {
+        match self.lexical_binding(name)? {
+            super::outer_values::LexicalBinding::Local(local) => {
+                Some(IncrementStorage::Local(local.value))
+            }
+            super::outer_values::LexicalBinding::OuterValue {
                 enclosing_depth,
                 binding,
-            });
+            } => Some(IncrementStorage::Captured {
+                enclosing_depth,
+                binding,
+            }),
+            super::outer_values::LexicalBinding::ClassValue(binding) => {
+                Some(IncrementStorage::Class(binding))
+            }
+            super::outer_values::LexicalBinding::LocalDelegate(_)
+            | super::outer_values::LexicalBinding::OuterDelegate { .. }
+            | super::outer_values::LexicalBinding::ClassDelegate(_) => None,
         }
-        self.class_values
-            .get(name)
-            .copied()
-            .map(IncrementStorage::Class)
     }
 
     fn increment_storage_type(&self, name: &str, storage: IncrementStorage) -> ResolvedTy {
@@ -173,11 +178,36 @@ impl BodyFirChecker<'_> {
                 BodyCheckFailureKind::UnsupportedExpression(ExpressionForm::IncDec),
             ));
         };
-        if let Some((depth, delegate)) = self.delegated_binding(name) {
-            let kind = self.delegated_inc_dec_expression(
-                expression, target, decrement, prefix, depth, delegate,
-            )?;
-            return self.add_expression(expression, kind);
+        match self.lexical_binding(name) {
+            Some(
+                super::outer_values::LexicalBinding::LocalDelegate(delegate)
+                | super::outer_values::LexicalBinding::ClassDelegate(delegate),
+            ) => {
+                let kind = self.delegated_inc_dec_expression(
+                    expression,
+                    target,
+                    decrement,
+                    prefix,
+                    u32::MAX,
+                    *delegate,
+                )?;
+                return self.add_expression(expression, kind);
+            }
+            Some(super::outer_values::LexicalBinding::OuterDelegate {
+                enclosing_depth,
+                binding,
+            }) => {
+                let kind = self.delegated_inc_dec_expression(
+                    expression,
+                    target,
+                    decrement,
+                    prefix,
+                    enclosing_depth,
+                    *binding,
+                )?;
+                return self.add_expression(expression, kind);
+            }
+            _ => {}
         }
         let Some(storage) = self.increment_storage(name) else {
             if let Some(kind) =
@@ -215,17 +245,36 @@ impl BodyFirChecker<'_> {
             let operand = self.expression(target)?;
             (self.incremented(site, decrement, operand)?, None)
         } else {
+            // The old value has the type the read proved, which is narrower than the receiver
+            // `inc` was selected on when that is an extension of the declared type.
+            let old_ty = self.expression_type(expression)?;
+            let (read_ty, conversion) = if old_ty == receiver_ty {
+                (receiver_ty, None)
+            } else {
+                let conversion = self
+                    .selected_type_conversion(storage_ty, old_ty, origin)
+                    .or_else(|| {
+                        (storage_ty != old_ty).then_some(FirConversion {
+                            origin,
+                            kind: super::arguments::checked_smart_cast(storage_ty, old_ty),
+                        })
+                    });
+                (storage_ty, conversion)
+            };
             let (declaration, temporary) =
-                self.increment_temporary(storage, (receiver_ty, receiver_ty), None, origin)?;
+                self.increment_temporary(storage, (read_ty, old_ty), conversion, origin)?;
             statements.push(declaration);
             let operand = self.body.add_expr(FirExpr {
                 origin,
-                ty: receiver_ty,
+                ty: old_ty,
                 kind: FirExprKind::ValueRead(temporary),
             });
             (self.incremented(site, decrement, operand)?, Some(temporary))
         };
-        let updated = self.add_expression(expression, updated_kind)?;
+        // The call's own result is what `inc`/`dec` returns; a postfix expression's type is the
+        // old value's, which may be narrower than that.
+        let updated_ty = self.resolved_type(span, resolution.updated_ty)?;
+        let updated = self.add_expression_with_type(expression, updated_ty, updated_kind)?;
         statements.push(self.increment_write(storage, storage_ty, updated, origin)?);
         let result_kind = match old_value {
             Some(old_value) => FirExprKind::ValueRead(old_value),

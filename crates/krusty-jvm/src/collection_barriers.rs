@@ -231,6 +231,7 @@ mod tests {
             module_name_bridge: false,
             target_name: None,
             property_implementation: None,
+            suspends: false,
         }
     }
 

@@ -238,8 +238,6 @@ internal class ModuleWriter(
     private fun DataOutputStream.writeCall(call: IrCall, function: IrSimpleFunction, values: List<IrValueDeclaration>) {
         if (call.superQualifierSymbol != null) throw uncovered(call, "a super call")
         val callee = call.symbol.owner
-        // An accessor is named by its property, which the callable identity cannot spell yet.
-        if (callee.correspondingPropertySymbol != null) throw uncovered(call, "a call of a property accessor")
         val module = functions[callee]
         if (module != null) {
             writeByte(0)
@@ -260,12 +258,21 @@ internal class ModuleWriter(
 
     /** [callee] named by its owner and signature, as [readCallable] reads it. */
     private fun DataOutputStream.writeCallable(callee: IrSimpleFunction, at: IrElement) {
-        writeByte(0)
+        // An accessor is named by its property, as its getter or its setter.
+        val property = callee.correspondingPropertySymbol?.owner
+        writeByte(
+            when {
+                property == null -> 0
+                callee == property.getter -> 1
+                callee == property.setter -> 3
+                else -> throw uncovered(at, "an accessor that is neither its property's getter nor its setter")
+            },
+        )
         val (packageName, classes) = owner(callee.parent, at)
         writeString(packageName)
         writeInt(classes.size)
         for (name in classes) writeString(name)
-        writeString(callee.name.asString())
+        writeString((property?.name ?: callee.name).asString())
         writeInt(callee.typeParameters.size)
         fun ofKind(kind: IrParameterKind) = callee.parameters.filter { it.kind == kind }
         val context = ofKind(IrParameterKind.Context)
