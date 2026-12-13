@@ -508,6 +508,16 @@ impl ResolvedModuleIndex {
         })
     }
 
+    /// Per declared parameter of `callable` (context parameters first), whether it is the `vararg`.
+    pub(crate) fn callable_vararg_bitmap(&self, callable: CallableId) -> Option<Vec<bool>> {
+        self.callable_parameters.get(&callable).map(|parameters| {
+            parameters
+                .iter()
+                .map(|parameter| parameter.flags.is_vararg())
+                .collect()
+        })
+    }
+
     pub(super) fn callable_parameter_storage_payload_bytes(&self) -> usize {
         self.callable_parameters.len()
             * (std::mem::size_of::<CallableId>()
