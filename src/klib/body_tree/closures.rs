@@ -190,14 +190,27 @@ impl Translation<'_> {
         )
     }
 
-    /// Rebuilds the 1-parameter `Function1` lambda for a spliced
-    /// `suspendCoroutineUninterceptedOrReturn` expansion from the splice's continuation binding
-    /// and rehomed body.
+    /// Rebuilds the continuation lambda for a spliced `suspendCoroutineUninterceptedOrReturn`
+    /// expansion from the kept declaration's block parameter type, continuation binding, and
+    /// rehomed body.
     pub(super) fn spliced_suspension_lambda(
         &mut self,
         stmts: &[ExprId],
         body: ExprId,
+        block_ty: Ty,
     ) -> Option<BodyExprId> {
+        if matches!(block_ty.kind(), TyKind::Fun(shape) if shape.has_receiver) {
+            return None;
+        }
+        let lambda_ty = function_class(block_ty)?;
+        let TyKind::Obj(class_name, arguments) = lambda_ty.kind() else {
+            return None;
+        };
+        let (&lambda_ret, param_tys) = arguments.split_last()?;
+        let arity = param_tys.len();
+        if arity != 1 {
+            return None;
+        }
         let ir = self.scope.ir;
         let mut continuation_binding = None;
         let mut implementation = None;
@@ -227,28 +240,18 @@ impl Translation<'_> {
             }
         }
         let (cont_stmt, cont_slot, cont_ty) = continuation_binding?;
-        let lambda_ret = Ty::nullable(Ty::obj("kotlin/Any"));
-        let lambda_ty = Ty::obj_args_name(
-            crate::types::TypeName::from("kotlin/Function1"),
-            &[cont_ty, lambda_ret],
-        );
         if !self.supported(cont_ty) || !self.supported(lambda_ret) || !self.supported(lambda_ty) {
             return None;
         }
-        let cont_name = ir
-            .value_names
-            .get(&cont_stmt)
-            .cloned()
-            .or_else(|| {
-                implementation
-                    .and_then(|fid| ir.function_parameter_identities(fid))
-                    .and_then(|names| {
-                        names
-                            .last()
-                            .and_then(|identity| identity.source_name.clone())
-                    })
-            })
-            .unwrap_or_else(|| "p0".to_owned());
+        let cont_name = ir.value_names.get(&cont_stmt).cloned().or_else(|| {
+            implementation
+                .and_then(|fid| ir.function_parameter_identities(fid))
+                .and_then(|names| {
+                    names
+                        .last()
+                        .and_then(|identity| identity.source_name.clone())
+                })
+        })?;
         let id = self.next_lambda;
         self.next_lambda += 1;
         let mut extra_values = self.frame.extra_values.clone();
@@ -291,8 +294,11 @@ impl Translation<'_> {
             }),
         };
         self.frame = enclosing;
-        let class =
-            KlibPublicIdSignature::classifier(crate::types::TypeName::from("kotlin/Function1"));
+        let operands = (0..arity)
+            .map(|index| format!("1:{index}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        let class = KlibPublicIdSignature::classifier(class_name);
         self.push(
             lambda_ty,
             BodyKind::Lambda(Box::new(BodyLambda {
@@ -301,7 +307,7 @@ impl Translation<'_> {
                 parameters: vec![(cont_name, cont_ty)],
                 result: lambda_ret,
                 statements: statements?,
-                overridden: class.member_function("invoke", "invoke(1:0){}"),
+                overridden: class.member_function("invoke", &format!("invoke({operands}){{}}")),
                 reflection_target: None,
                 origin: Some("LAMBDA"),
             })),

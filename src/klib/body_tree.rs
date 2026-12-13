@@ -1474,12 +1474,31 @@ impl Translation<'_> {
         let fact = self.scope.callables.callable(kept.target)?;
         let type_arguments =
             self.external_type_arguments(kept.target, fact, &kept.substitutions)?;
+        let raw_params = fact
+            .generic_sig
+            .as_deref()
+            .map_or(fact.params.as_slice(), |sig| sig.params.as_slice());
+        let [raw_block_ty] = raw_params else {
+            return None;
+        };
+        let block_ty = match fact.generic_sig.as_deref() {
+            Some(sig) => {
+                let substitutions = sig
+                    .formals
+                    .iter()
+                    .zip(type_arguments.iter().copied())
+                    .map(|(formal, arg)| (formal.as_str().to_owned(), arg))
+                    .collect::<crate::fx_hash::HashMap<_, _>>();
+                crate::types::ty_subst(*raw_block_ty, &substitutions)
+            }
+            None => *raw_block_ty,
+        };
         let target = call_target(fact)?;
         let ty = ir.logical_type(expression).unwrap_or(kept.ret);
         if !self.supported(ty) {
             return None;
         }
-        let lambda = self.spliced_suspension_lambda(stmts, *body)?;
+        let lambda = self.spliced_suspension_lambda(stmts, *body, block_ty)?;
         self.push(
             ty,
             BodyKind::Call {

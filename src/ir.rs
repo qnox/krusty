@@ -102,9 +102,7 @@ mod specialized_copies;
 pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
-pub use suspension_points::{
-    IrIntrinsicSuspensionPoint, IrKeptSuspensionCall, IrValueClassSuspendResult,
-};
+pub use suspension_points::*;
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
