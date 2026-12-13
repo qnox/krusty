@@ -1,7 +1,8 @@
 // WITH_STDLIB
 // WITH_ATOMICFU
 // A dependency's class private to its file has private inline members that update an atomic field
-// through atomicfu's `updateAndGet` and `getAndUpdate`, called from its other members with a lambda.
+// through atomicfu's `updateAndGet` and `getAndUpdate`, called from its other members with a lambda,
+// one of them leaving a defaulted parameter out.
 // MODULE: lib
 // FILE: Library.kt
 package lib
@@ -19,7 +20,8 @@ private class Counter {
         return updated
     }
 
-    private inline fun take(step: Long): Long = status.getAndUpdate { current -> current + step }
+    private inline fun take(step: Long, scale: Long = 1L): Long =
+        status.getAndUpdate { current -> current + step * scale }
 
     fun send(log: StringBuilder): Long = advance { log.append("first;") }
 
