@@ -17,7 +17,7 @@ use crate::ir::{ClassId, FunId, IrFile, IrLocalPropertyLayout};
 use crate::types::{Ty, TypeName};
 
 use super::class_vtable::same_representation;
-use super::members::function_key;
+use super::members::{function_key, require_runtime_method};
 use super::module_interfaces::{MemberDeclaration, ModuleInterfaces};
 use super::module_slots::PlanKey;
 use super::{ClassTable, LaidOutSuperclass, Representation, Slot, SlotKey, Unsupported};
@@ -576,12 +576,13 @@ fn declared_body(
     reaches: bool,
 ) -> Result<Slot, Unsupported> {
     let interface = || declaration.interface.render().replace('/', ".");
-    let method = |fid: FunId| {
-        if ir.has_implementation(fid) {
+    let method = |fid: FunId| -> Result<Slot, Unsupported> {
+        let fid = require_runtime_method(ir, fid)?;
+        Ok(if ir.has_implementation(fid) {
             Slot::Function(fid)
         } else {
             Slot::Abstract
-        }
+        })
     };
     match declaration.member {
         PlanKey::Forwarder { .. } => Err(format!(
@@ -599,7 +600,7 @@ fn declared_body(
                     interface()
                 ));
             };
-            let body = method(fid);
+            let body = method(fid)?;
             match declaration.bridged_from {
                 None => Ok(body),
                 Some(_) if body == Slot::Abstract => Ok(Slot::Abstract),
@@ -615,7 +616,7 @@ fn declared_body(
                                 )
                             })?;
                     Ok(Slot::Bridge {
-                        declared: *declared,
+                        declared: require_runtime_method(ir, *declared)?,
                         target_slot: None,
                         target: fid,
                     })
@@ -628,7 +629,7 @@ fn declared_body(
         | PlanKey::DependencySetter(_) => {
             Err("a dependency member numbered as a member of a module interface".to_owned())
         }
-        PlanKey::Installed(fid) => Ok(method(fid)),
+        PlanKey::Installed(fid) => method(fid),
         PlanKey::Getter(property) | PlanKey::Setter(property) => {
             let setter = matches!(declaration.member, PlanKey::Setter(_));
             let accessor = match ir.local_property_layouts.get(&property) {
@@ -662,7 +663,7 @@ fn declared_body(
                     ))
                 }
             };
-            let body = accessor.map_or(Slot::Abstract, method);
+            let body = accessor.map_or(Ok(Slot::Abstract), method)?;
             if declaration.bridged_from.is_some() && body != Slot::Abstract {
                 return Err(format!(
                     "an interface property default reached through a bridge (`{}`)",

@@ -46,6 +46,136 @@ fn a_root_table_is_kotlin_any_by_role() {
 }
 
 #[test]
+fn inline_only_methods_keep_their_declaration_indices_without_taking_table_slots() {
+    let mut ir = IrFile::default();
+    let base = class(&mut ir, "Base", "kotlin/Any", 0);
+    let child = class(&mut ir, "Child", "Base", 1);
+    let first = add_method(
+        &mut ir,
+        base,
+        function("first", "Base", vec![], Ty::Int, false),
+    );
+    let inline = add_method(
+        &mut ir,
+        base,
+        function("inline", "Base", vec![], Ty::Unit, false),
+    );
+    ir.inline_only_fns.insert(inline);
+    let last = add_method(
+        &mut ir,
+        base,
+        function("last", "Base", vec![], Ty::Int, false),
+    );
+    let replacement = add_method(
+        &mut ir,
+        child,
+        function("last", "Child", vec![], Ty::Int, false),
+    );
+    record_override(&mut ir, child, replacement, last);
+
+    let tables = tables(&ir).expect("tables");
+    assert_eq!(ir.classes[base as usize].methods, vec![first, inline, last]);
+    assert_eq!(
+        tables.slot(base, &SlotKey::Function(first)),
+        Some(ANY_SLOTS)
+    );
+    assert_eq!(tables.slot(base, &SlotKey::Function(inline)), None);
+    assert_eq!(
+        tables.slot(base, &SlotKey::Function(last)),
+        Some(ANY_SLOTS + 1)
+    );
+    assert_eq!(
+        &tables.table(child).vtable[ANY_SLOTS as usize..],
+        &[Slot::Function(first), Slot::Function(replacement)]
+    );
+    ir.inline_only_fns.insert(replacement);
+    assert_eq!(
+        self::tables(&ir).map(|_| ()),
+        Err("an inline-only declaration has a required dispatch slot (`last`)".into())
+    );
+}
+
+#[test]
+fn a_frozen_class_dispatch_slot_rejects_an_inline_only_declaration() {
+    use super::module_slots::{PlanKey, PlannedSlot, PlannedTable};
+    use crate::fir::CallableId;
+
+    let mut ir = IrFile::default();
+    let owner = class(&mut ir, "Owner", "kotlin/Any", 0);
+    let method = add_method(
+        &mut ir,
+        owner,
+        function("kept", "Owner", vec![], Ty::Int, false),
+    );
+    let callable = CallableId::from_raw(1000);
+    ir.checked_callable_functions.insert(callable, method);
+    let key = PlanKey::Callable(callable);
+    let plan = PlannedTable {
+        superclass: None,
+        inherited: ANY_SLOTS,
+        dependency: false,
+        runtime_exception: false,
+        entries: AnyMember::ALL
+            .into_iter()
+            .map(PlannedSlot::Any)
+            .chain(std::iter::once(PlannedSlot::Member(key)))
+            .collect(),
+        slots: [(key, ANY_SLOTS)].into_iter().collect(),
+        function_invokes: Vec::new(),
+    };
+    let build = |ir| {
+        super::planned_vtable::planned_class_table(
+            &IntsAndReferences,
+            ir,
+            TabledClass {
+                id: owner,
+                superclass: None,
+                parent: None,
+                laid_out: None,
+            },
+            &plan,
+            &Default::default(),
+        )
+    };
+    let table = build(&ir).expect("the ordinary method fills its frozen slot");
+    assert_eq!(table.vtable[ANY_SLOTS as usize], Slot::Function(method));
+    ir.inline_only_fns.insert(method);
+    assert_eq!(
+        build(&ir).map(|_| ()),
+        Err("an inline-only declaration has a required dispatch slot (`kept`)".into())
+    );
+}
+
+#[test]
+fn an_installed_interface_override_requires_a_runtime_method() {
+    let mut ir = IrFile::default();
+    let interface = class(&mut ir, "Face", "kotlin/Any", 0);
+    ir.classes[interface as usize].is_interface = true;
+    let owner = class(&mut ir, "Owner", "kotlin/Any", 0);
+    let overridden = add_method(
+        &mut ir,
+        interface,
+        function("fixed", "Face", vec![], Ty::Int, false),
+    );
+    let implementation = add_method(
+        &mut ir,
+        owner,
+        function("fixed", "Owner", vec![], Ty::Int, false),
+    );
+    ir.classes[owner as usize]
+        .installed_interface_overrides
+        .push(crate::ir::IrInstalledOverride {
+            implementation,
+            overridden,
+        });
+    ir.inline_only_fns.insert(implementation);
+    assert_eq!(
+        tables(&ir).map(|_| ()),
+        Err("an inline-only declaration has a required dispatch slot (`fixed`)".into())
+    );
+}
+
+#[test]
 fn own_fields_follow_every_superclass_field() {
     let mut ir = IrFile::default();
     let a = class(&mut ir, "A", "kotlin/Any", 0);

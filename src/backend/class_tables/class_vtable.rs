@@ -8,8 +8,9 @@ use crate::ir::{FunId, IrClass, IrFile, IrFunction};
 use crate::types::{Ty, TyKind};
 
 use super::members::{
-    any_slot, function_key, implements_an_interface, local_property_target, overridden_functions,
-    overridden_properties, overridden_property_slot, property_accessor_key, property_type,
+    any_slot, function_key, implements_an_interface, instance_methods, local_property_target,
+    overridden_functions, overridden_properties, overridden_property_slot, property_accessor_key,
+    property_type, require_runtime_method,
 };
 use super::module_interfaces::ModuleInterfaces;
 use super::module_slots::PlanKey;
@@ -162,11 +163,8 @@ pub(super) fn class_table(
         }
     }
 
-    for &fid in &class.methods {
+    for fid in instance_methods(ir, class) {
         let function = &ir.functions[fid as usize];
-        if function.dispatch_receiver.is_none() || function.is_static {
-            continue;
-        }
         let entry = if ir.has_implementation(fid) {
             Slot::Function(fid)
         } else {
@@ -230,6 +228,19 @@ pub(super) fn class_table(
         // interface region, which is pointed at this method's slot once that slot is known.
         // The interface bases this method satisfies, each with the declaration a BRIDGE against
         // that number would wear — `None` where the representations already agree.
+        if ir.inline_only_fns.contains(&fid) {
+            if any_replaces.is_some()
+                || has_override_edge
+                || overridden_functions.contains_key(&fid)
+                || class
+                    .installed_interface_overrides
+                    .iter()
+                    .any(|edge| edge.implementation == fid)
+            {
+                require_runtime_method(ir, fid)?;
+            }
+            continue;
+        }
         let interface_keys =
             interface_keys(representation, ir, function, &overridden_functions, fid)?;
         let mut class_replaces = None;
@@ -594,6 +605,7 @@ pub(super) fn register_inherited_interface_members(
         else {
             continue;
         };
+        require_runtime_method(ir, implementation)?;
         let (Some(owner), Some(interface)) = (
             ir.class_id_by_name(edge.implementation_owner),
             ir.class_id_by_name(edge.overridden_owner),
