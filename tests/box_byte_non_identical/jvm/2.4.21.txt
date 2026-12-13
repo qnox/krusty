@@ -724,7 +724,6 @@ enum/loop.kt
 enum/ordinalsWithEnumEntitiesOverrides.kt
 enum/refToThis.kt
 enum/superCallInEnumLiteral.kt
-evaluate/charOperations.kt
 evaluate/doubleOperations.kt
 evaluate/floatOperations.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
@@ -876,14 +875,11 @@ inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/Generi
 inference/pcla/specialCallsWithLambdas.kt
 inference/pcla/substituteStubTypeIntoCR.kt
 inference/plusAssignInsideLambda.kt
-inference/safeCastWithElvis.kt
 inference/tryCatchAtAssignmentWithSmartCast.kt
 inference/whenAtAssignmentWithSmartCast.kt
 inference/whenAtAssignmentWithSmartCastInsideCapturedLambda.kt
 initializers/initializers5.kt
 initializers/initializers9.kt
-initializers/throw1.kt
-initializers/throw2.kt
 inline/LocalEntitiesInAnonymousObjectInInlineCallables.kt
 inline/blocksMaterialization.kt
 inline/callableReference.kt
@@ -1287,8 +1283,6 @@ primitiveTypes/equalityWithObject/intEqualsNullableInt.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 primitiveTypes/equalsHashCodeToString.kt
-primitiveTypes/kt16732.kt
-primitiveTypes/kt2275.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
@@ -1498,6 +1492,7 @@ reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 reflection/types/innerGenericArguments.kt
 reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
+regressions/ContinuationInterceptorLookupInSuspension.kt
 regressions/FunctionArgumentParameterVariance.kt
 regressions/FunctionValueInapplicableTypesYieldsToReceiverMember.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
@@ -1525,6 +1520,7 @@ regressions/closureWriteConformingSmartCastStringBuilder.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
 regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
+regressions/companionReferenceInInferredSignature.kt
 regressions/conditionalArgumentBranchView.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt

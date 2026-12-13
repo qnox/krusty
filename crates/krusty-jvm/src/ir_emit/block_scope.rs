@@ -691,9 +691,10 @@ impl Emitter<'_> {
     /// The active safe-call selector may retain result coercions around its copied inline body.
     /// Follow only those transparent coercions to identify that exact body.
     fn active_safe_call_selector_contains(&self, block: u32) -> bool {
-        let Some(mut selector) = self.active_safe_call_selector else {
+        let Some(active) = &self.active_safe_call_selector else {
             return false;
         };
+        let mut selector = active.expression;
         loop {
             if selector == block {
                 return true;
@@ -1063,7 +1064,15 @@ impl Emitter<'_> {
                 .inline_copy_provenance(block)
                 .is_some_and(|frames| frames.len() > 1)
         {
-            self.mark_expression_line(block, line, code);
+            // The brace is the caller's lambda literal's: it maps as the lambda's body does, under
+            // the caller, not under the declaration whose body the frame sits in.
+            let lambda_body = match self.ir.expr(block) {
+                IrExpr::Block {
+                    value: Some(body), ..
+                } => *body,
+                _ => block,
+            };
+            self.mark_expression_line(lambda_body, line, code);
         } else {
             code.mark_line(line);
         }
@@ -1796,6 +1805,9 @@ impl Emitter<'_> {
             return;
         } else {
             self.mark_frame_resumption_line(block, marks_line, code);
+            if self.binds_inlined_suspend_lambda(stmts) {
+                self.mark_after_inlined_suspend_lambda(block, code);
+            }
         }
         code.nop();
     }

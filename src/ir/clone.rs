@@ -766,6 +766,23 @@ pub(crate) fn clone_class_method(
     target
 }
 
+/// The positions of `parameters` declared as a type variable that `bindings` replace.
+fn replaced_type_variable_positions(
+    parameters: &[Ty],
+    bindings: &HashMap<String, Ty>,
+) -> Vec<usize> {
+    parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| {
+            parameter
+                .ty_param_name()
+                .is_some_and(|name| bindings.contains_key(name))
+        })
+        .map(|(position, _)| position)
+        .collect()
+}
+
 fn copy_function_implementation_facts(
     ir: &mut IrFile,
     source: FunId,
@@ -818,20 +835,27 @@ fn copy_function_implementation_facts(
     // A parameter declared as a type variable that these bindings replace is generic in the
     // template; record it before the substitution erases that. How a target signs such a position
     // is the backend's decision.
-    let type_variable_positions = ir.signatures.get(&target).map(|signature| {
-        signature
-            .params
-            .iter()
-            .enumerate()
-            .filter(|(_, parameter)| {
-                parameter
-                    .ty_param_name()
-                    .is_some_and(|name| bindings.contains_key(name))
-            })
-            .map(|(position, _)| position)
-            .collect::<Vec<_>>()
-    });
-    if let Some(positions) = type_variable_positions.filter(|positions| !positions.is_empty()) {
+    let mut positions = ir
+        .signatures
+        .get(&target)
+        .map(|signature| replaced_type_variable_positions(&signature.params, bindings))
+        .unwrap_or_default();
+    // A suspend member keeps its declared parameters in the semantic table, not a generic one.
+    if let Some((parameters, _)) = ir.member_semantic_sigs.get(&source) {
+        positions.extend(replaced_type_variable_positions(parameters, bindings));
+    }
+    // A copy of a specialized copy keeps the positions `inherit_function_facts` carried over.
+    if let Some(inherited) = ir
+        .function_facts
+        .get(target)
+        .type_variable_parameters
+        .as_ref()
+    {
+        positions.extend(inherited);
+    }
+    positions.sort_unstable();
+    positions.dedup();
+    if !positions.is_empty() {
         ir.function_facts.get_mut(target).type_variable_parameters = Some(positions);
     }
     if let Some(signature) = ir.signatures.get_mut(&target) {

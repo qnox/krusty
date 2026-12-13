@@ -3,7 +3,7 @@
 
 use crate::fx_hash::HashSet;
 
-use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile};
+use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile, IrWhenOrigin};
 
 /// The value indices `expression` declares, reads or writes.
 pub(crate) fn value_indices(expression: &IrExpr) -> Vec<u32> {
@@ -17,6 +17,10 @@ pub(crate) fn value_indices(expression: &IrExpr) -> Vec<u32> {
         {
             vec![*variable]
         }
+        IrExpr::When {
+            origin: IrWhenOrigin::SafeCallGuard { guarded_local },
+            ..
+        } => vec![*guarded_local],
         _ => Vec::new(),
     }
 }
@@ -73,6 +77,12 @@ pub(crate) fn rebase_values(
             if let IrCheckedOperation::RangeLoop { variable, .. } = &mut **checked_op {
                 rebase_index(variable, parameter_count, operands, local_base)?;
             }
+        }
+        IrExpr::When {
+            origin: IrWhenOrigin::SafeCallGuard { guarded_local },
+            ..
+        } => {
+            rebase_index(guarded_local, parameter_count, operands, local_base)?;
         }
         _ => {}
     }
@@ -133,6 +143,14 @@ pub(crate) fn rehome_inline_body_values(
                     *variable = mapped;
                     *local_count = (*local_count).max(count);
                 }
+            }
+            IrExpr::When {
+                origin: IrWhenOrigin::SafeCallGuard { guarded_local },
+                ..
+            } => {
+                let (mapped, count) = mapped(*guarded_local, formal_slots, local_base)?;
+                *guarded_local = mapped;
+                *local_count = (*local_count).max(count);
             }
             _ => {}
         }

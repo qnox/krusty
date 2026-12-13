@@ -211,7 +211,10 @@ pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
 pub use intrinsic::IrIntrinsic;
-pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
+pub use lambda_classes::{
+    DelegateBoundValueClass, IrFunctionDelegate, IrInvokeBridge, IrLambdaCapture, IrLambdaClass,
+    IrSamWrapperClass,
+};
 pub(crate) use lifting_sequences::IrLiftingEntry;
 pub use lifting_sequences::{IrLiftingRoot, IrLiftingSequence};
 pub use local_class_names::{

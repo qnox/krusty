@@ -1817,11 +1817,10 @@ impl BodyLowering<'_> {
         }
         let converted = match conversion.kind {
             FirConversionKind::NumericWidening { to }
-            | FirConversionKind::NumericConversion { to } => self.ir.add_expr(IrExpr::type_op(
-                IrTypeOp::ImplicitCoercion,
-                expression,
-                to.get(),
-            )),
+            | FirConversionKind::NumericConversion { to }
+            | FirConversionKind::NumericClassConversion { to } => self.ir.add_expr(
+                IrExpr::type_op(IrTypeOp::ImplicitCoercion, expression, to.get()),
+            ),
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
                     && !matches!(
@@ -2296,7 +2295,9 @@ impl BodyLowering<'_> {
         };
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],
-            origin: crate::ir::IrWhenOrigin::Synthesized,
+            origin: crate::ir::IrWhenOrigin::SafeCallGuard {
+                guarded_local: temporary,
+            },
         });
         // The checker already selected the safe-call result. Record that semantic join on the
         // common-IR `when`; a backend may choose its physical representation but must not
