@@ -1421,7 +1421,7 @@ impl super::Emitter<'_> {
                 // pass keeps it; separately record only the indy realization for target-version checks.
                 self.run.used_lambdas.borrow_mut().insert(*impl_fn);
                 let function_adapter = sam.as_ref().is_some_and(|target| target.function_adapter);
-                let mut lambda_mode = super::lambda_mode_for(
+                let mut lambda_mode = super::lambda_class_lookup::lambda_mode_for(
                     self.lambda_modes,
                     sam.as_deref(),
                     *arity,

@@ -512,28 +512,7 @@ pub(super) struct EmitEnv<'a> {
     metadata_stamp: krusty::jvm::classfile::MetadataStamp,
 }
 
-use crate::override_results::boxes_sam_result;
 pub use krusty::jvm::emit_modes::{JvmDefaultMode, LambdaMode, LambdaModes, WhenExpressionMode};
-
-/// How the closure of a lambda (or a conversion to `sam`) of `arity` parameters is realized under
-/// `modes`. A callable-reference adapter, a high-arity function, and a SAM method with a boxed
-/// result are classes under any mode, as kotlinc writes them. Surviving suspend lambdas (those not
-/// realized as `SuspendLambda` subclasses) never become synchronous `kotlin.jvm.internal.Lambda`
-/// classes, so unless high-arity they remain on `LambdaMode::Indy` even under `-Xlambdas=class`.
-fn lambda_mode_for(
-    modes: LambdaModes,
-    sam: Option<&krusty::ir::IrSamTarget>,
-    arity: u8,
-    suspend: bool,
-) -> LambdaMode {
-    match sam {
-        Some(target) if target.function_adapter || boxes_sam_result(target) => LambdaMode::Class,
-        Some(_) => modes.sam_conversions,
-        None if is_high_arity_function(arity) => LambdaMode::Class,
-        None if suspend => LambdaMode::Indy,
-        None => modes.lambdas,
-    }
-}
 
 /// Physical JVM realization of one exact common data-class declaration. The role was bound to its
 /// [`krusty::ir::FunId`] before backend renaming, so this reads the final function directly rather

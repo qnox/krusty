@@ -3,7 +3,28 @@
 use krusty::fx_hash::HashMap;
 use krusty::ir::{ExprId, FunId, IrExpr, IrFile};
 
-use super::{LambdaMode, LambdaModes};
+use super::{is_high_arity_function, LambdaMode, LambdaModes};
+use crate::override_results::boxes_sam_result;
+
+/// How the closure of a lambda (or a conversion to `sam`) of `arity` parameters is realized under
+/// `modes`. A callable-reference adapter, a high-arity function, and a SAM method with a boxed
+/// result are classes under any mode, as kotlinc writes them. Surviving suspend lambdas (those not
+/// realized as `SuspendLambda` subclasses) never become synchronous `kotlin.jvm.internal.Lambda`
+/// classes, so unless high-arity they remain on `LambdaMode::Indy` even under `-Xlambdas=class`.
+pub(super) fn lambda_mode_for(
+    modes: LambdaModes,
+    sam: Option<&krusty::ir::IrSamTarget>,
+    arity: u8,
+    suspend: bool,
+) -> LambdaMode {
+    match sam {
+        Some(target) if target.function_adapter || boxes_sam_result(target) => LambdaMode::Class,
+        Some(_) => modes.sam_conversions,
+        None if is_high_arity_function(arity) => LambdaMode::Class,
+        None if suspend => LambdaMode::Indy,
+        None => modes.lambdas,
+    }
+}
 
 /// The first class-eligible closure expression for each implementation in the final JVM IR.
 pub(crate) struct ClassLambdaMethods(HashMap<FunId, ExprId>);
@@ -74,7 +95,7 @@ fn class_lambda_method<'ir>(
     };
     (ir.runtime_reified_lambda_implementations.contains(impl_fn)
         || ir.inline_anonymous_lambdas.contains(impl_fn)
-        || super::lambda_mode_for(
+        || lambda_mode_for(
             modes,
             sam.as_deref(),
             *arity,
