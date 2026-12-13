@@ -20,6 +20,13 @@ use super::super::function_lowering::FunctionHeader;
 use super::super::ir_builtins::IrBuiltinOperators;
 use super::super::same_library_class::LocalMemberFields;
 
+/// The allocating constructor's source return target and its initialized instance.
+#[derive(Clone)]
+pub(super) struct ConstructedReturn {
+    pub(super) target: KlibIrSymbol,
+    pub(super) instance: KlibIrSymbol,
+}
+
 impl<'a> BodyLowering<'a> {
     /// The function's body. Checked FIR lowering lowers a block body as the source block, typed
     /// by its checked type, inside the callable's own block; both are the callable's scope. A
@@ -73,6 +80,10 @@ impl<'a> BodyLowering<'a> {
             named: false,
         });
         self = with_instance_fields(self, instance_type);
+        self.constructed_return = Some(ConstructedReturn {
+            target: self.function.symbol.clone(),
+            instance: this.clone(),
+        });
         let run = self.block_with_prefix(vec![instance], rest)?;
         let read = self.read(this)?;
         let returned = self.ir.add_expr(IrExpr::Return(Some(read)));
@@ -89,6 +100,32 @@ impl<'a> BodyLowering<'a> {
         self.ir.callable_scopes.insert(source);
         self.ir.callable_scopes.insert(body);
         Ok(body)
+    }
+
+    /// The operand of an allocating constructor return. Its source operand is evaluated as
+    /// Unit, and normal completion returns the initialized instance instead.
+    pub(super) fn constructed_return_value(
+        &mut self,
+        target: &KlibIrSymbol,
+        value: KlibIrExprId,
+        expected: Ty,
+    ) -> Lowered<Option<ExprId>> {
+        let Some(instance) = self
+            .constructed_return
+            .as_ref()
+            .filter(|constructed| &constructed.target == target)
+            .map(|constructed| constructed.instance.clone())
+        else {
+            return Ok(None);
+        };
+        let effect = self.operand(value, Ty::Unit)?;
+        let result = self.read(&instance)?;
+        let result = self.typed(result, expected);
+        let block = self.ir.add_expr(IrExpr::Block {
+            stmts: vec![effect],
+            value: Some(result),
+        });
+        Ok(Some(self.typed(block, expected)))
     }
 
     /// A parameter's default, lowered as checked FIR lowers the source default: a value of the

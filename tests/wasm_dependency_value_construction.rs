@@ -5,14 +5,29 @@ use super::*;
 
 #[test]
 fn wasm_legacy_dependency_executes_a_secondary_value_class_constructor() {
-    let source =
-        include_str!("box_regressions/multimodule/dependencyValueClassSecondaryConstruction.kt");
-    let archive =
-        include_bytes!("fixtures/klib_legacy_value_secondary_construction/valueSecondary.klib");
+    compare_legacy_value_constructor(
+        "legacyValueSecondaryConstruction",
+        include_str!("box_regressions/multimodule/dependencyValueClassSecondaryConstruction.kt"),
+        "valueSecondary.klib",
+        include_bytes!("fixtures/klib_legacy_value_secondary_construction/valueSecondary.klib"),
+    );
+}
+
+#[test]
+fn wasm_legacy_dependency_returns_initialized_secondary_value_class() {
+    compare_legacy_value_constructor(
+        "legacyValueSecondaryReturns",
+        include_str!("box_regressions/multimodule/dependencyValueClassSecondaryEarlyReturns.kt"),
+        "earlyReturn.klib",
+        include_bytes!("fixtures/klib_legacy_value_secondary_returns/earlyReturn.klib"),
+    );
+}
+
+fn compare_legacy_value_constructor(case: &str, source: &str, library: &str, archive: &[u8]) {
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
-    if !focused_wasm_lane_available(&lane, "legacyValueSecondaryConstruction") {
+    if !focused_wasm_lane_available(&lane, case) {
         return;
     }
     let prepared = krusty::conformance::prepare_test_source(source, lane.test_target());
@@ -32,7 +47,7 @@ fn wasm_legacy_dependency_executes_a_secondary_value_class_constructor() {
     let work =
         crate::common::scratch_dir().expect("allocate the archived dependency fixture directory");
     let consumer_path = work.join("Main.kt");
-    let library_path = work.join("valueSecondary.klib");
+    let library_path = work.join(library);
     std::fs::write(&consumer_path, &main).expect("write the reference consumer");
     std::fs::write(&library_path, archive).expect("write the Kotlin/Wasm 2.0.0 archive");
     let reference = crate::reference_wasm_program::run_wasm_reference_program_with_libraries(
