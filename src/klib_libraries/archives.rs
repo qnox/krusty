@@ -350,8 +350,17 @@ impl<'a> OpenedKlibLibraries<'a> {
     /// build. Only the identities and lookups a compilation interns are its own.
     pub fn into_libraries(self) -> Result<KlibLibraries, KlibLibrariesOpenError> {
         let key = self.shared_key()?;
-        let parts = super::shared_libraries::SharedLibraries::process()
-            .get_or_build(key, || self.build_shared_parts())?;
+        let weight = super::resident_budget::retained_bytes(
+            self.records
+                .iter()
+                .map(|record| record.archive.frozen_bytes())
+                .sum(),
+        );
+        let parts = super::shared_libraries::SharedLibraries::process().get_or_build(
+            key,
+            weight,
+            || self.build_shared_parts(),
+        )?;
         // Before publishing those facts, prove that the selected paths still name the generation
         // they were built from. A later module makes the same check independently and the
         // session snapshot joins the two fingerprints.
@@ -398,10 +407,11 @@ impl<'a> OpenedKlibLibraries<'a> {
         for record in records {
             let signed = match published_by_module.get_mut(record.module.as_str()) {
                 Some(published) => std::sync::Arc::new(sign_archive(record, published.clone())?),
-                None => super::shared_signed::SharedSignedArchives::process()
-                    .get_or_sign(record_key(record)?, || {
-                        sign_archive(record, Default::default())
-                    })?,
+                None => super::shared_signed::SharedSignedArchives::process().get_or_sign(
+                    record_key(record)?,
+                    super::resident_budget::retained_bytes(record.archive.frozen_bytes()),
+                    || sign_archive(record, Default::default()),
+                )?,
             };
             published_by_module
                 .entry(record.module.as_str())

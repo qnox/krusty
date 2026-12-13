@@ -10,6 +10,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::resident_budget::{retained_bytes, CACHE_BUDGET};
 use crate::fx_hash::HashSet;
 use crate::klib::{KlibArchive, KlibError};
 use crate::lru::LruCache;
@@ -18,10 +19,10 @@ use crate::metadata::klib_ir::{
     read_declaration_trees, read_inlinable_declaration_trees_where, KlibIrDecodeError,
     KlibIrModuleTrees, KlibIrSignature,
 };
+use crate::weighted_lru::WeightedLru;
 
-/// Archives whose trees stay resident: the platform stdlib and the dependencies of recent
-/// compilations. Each entry is one archive's whole ordinary IR, so the bound is a count.
-const RESIDENT_ARCHIVES: usize = 32;
+/// Prepared-inline selections stay a count: each is a small slice of one archive's trees.
+const RESIDENT_INLINE_ARCHIVES: usize = 32;
 
 /// Why an archive's ordinary IR trees are unavailable.
 #[derive(Debug)]
@@ -48,22 +49,23 @@ struct InlineSelection {
 
 /// Decoded IR trees by the content fingerprint of the archive they were decoded from.
 pub(super) struct SharedTrees {
-    decoded: Mutex<LruCache<[u8; 32], DecodeSlot>>,
+    decoded: Mutex<WeightedLru<[u8; 32], DecodeSlot>>,
     inline: Mutex<LruCache<[u8; 32], Vec<InlineSelection>>>,
 }
 
 impl SharedTrees {
-    pub(super) fn new(resident: usize) -> Self {
+    /// Trees kept while the archives used since fit `budget` estimated bytes.
+    pub(super) fn new(budget: usize) -> Self {
         Self {
-            decoded: Mutex::new(LruCache::new_fixed(resident)),
-            inline: Mutex::new(LruCache::new_fixed(resident)),
+            decoded: Mutex::new(WeightedLru::new(budget)),
+            inline: Mutex::new(LruCache::new_fixed(RESIDENT_INLINE_ARCHIVES)),
         }
     }
 
     /// The trees every compilation in this process shares.
     pub(super) fn process() -> &'static Self {
         static PROCESS: OnceLock<SharedTrees> = OnceLock::new();
-        PROCESS.get_or_init(|| Self::new(RESIDENT_ARCHIVES))
+        PROCESS.get_or_init(|| Self::new(CACHE_BUDGET))
     }
 
     /// The ordinary IR trees of `archive`, decoded once per content generation. A failed decode
@@ -81,7 +83,11 @@ impl SharedTrees {
                 Some(slot) => Arc::clone(slot),
                 None => {
                     let slot = DecodeSlot::default();
-                    decoded.insert(fingerprint, Arc::clone(&slot));
+                    decoded.insert(
+                        fingerprint,
+                        Arc::clone(&slot),
+                        retained_bytes(archive.frozen_bytes()),
+                    );
                     slot
                 }
             }
@@ -158,7 +164,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use super::SharedTrees;
+    use super::{SharedTrees, CACHE_BUDGET};
     use crate::klib::KlibArchive;
 
     fn fixture(name: &str) -> PathBuf {
@@ -186,7 +192,7 @@ mod tests {
 
     #[test]
     fn opens_of_one_generation_share_its_decoded_trees() {
-        let shared = SharedTrees::new(4);
+        let shared = SharedTrees::new(CACHE_BUDGET);
         let path = fixture("klib_signatures/signatures.klib");
         let first = shared
             .main_declaration_trees(&KlibArchive::open(&path).expect("open"))
@@ -208,7 +214,7 @@ mod tests {
 
     #[test]
     fn the_same_bytes_at_another_path_share_their_decoded_trees() {
-        let shared = SharedTrees::new(4);
+        let shared = SharedTrees::new(CACHE_BUDGET);
         let path = fixture("klib_signatures/signatures.klib");
         let copy = copy_to_scratch(&path, "copy");
         let original = shared
@@ -223,7 +229,7 @@ mod tests {
 
     #[test]
     fn concurrent_opens_of_a_cold_archive_share_one_decode() {
-        let shared = SharedTrees::new(4);
+        let shared = SharedTrees::new(CACHE_BUDGET);
         let path = fixture("klib_signatures/signatures.klib");
         let start = std::sync::Barrier::new(8);
         let trees: Vec<_> = std::thread::scope(|scope| {
@@ -257,7 +263,7 @@ mod tests {
 
     #[test]
     fn a_rewritten_archive_decodes_its_own_generation() {
-        let shared = SharedTrees::new(4);
+        let shared = SharedTrees::new(CACHE_BUDGET);
         let directory = unpacked_fixture("rewritten");
         let before = shared
             .main_declaration_trees(&KlibArchive::open(&directory).expect("open"))
