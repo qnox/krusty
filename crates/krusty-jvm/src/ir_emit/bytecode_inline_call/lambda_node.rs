@@ -821,12 +821,14 @@ impl Emitter<'_> {
             && declared_result != Ty::Unit
             && self.ir.checked_type(tail) != Some(Ty::Unit))
         .then_some(tail);
-        let caller_omitted_end =
-            std::mem::replace(&mut self.omitted_evaluated_result_end, omit_end_line);
+        let caller_omitted_end = std::mem::replace(
+            &mut self.operand_lines.omitted_evaluated_result_end,
+            omit_end_line,
+        );
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
             emitter.emit_fn_body_inline(inline_body, &parameter_slots, &mut scratch)
         });
-        self.omitted_evaluated_result_end = caller_omitted_end;
+        self.operand_lines.omitted_evaluated_result_end = caller_omitted_end;
         self.crossinline_lambda_body = caller_crossinline;
         self.leave_inline_lambda_body(caller_in_lambda);
         self.export_private_calls = caller_export;

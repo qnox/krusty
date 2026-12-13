@@ -1,4 +1,6 @@
 // TARGET_BACKEND: JVM_IR
+// PLATFORM-SPECIFIC: the program pins the JVM bytecode inliner and coroutine transformer: a suspend
+// inline function keeps a `$$forInline` copy whose `InlineMarker` calls delimit the inlined lambdas.
 // WITH_STDLIB
 // A suspend inline function whose suspension sits inside nested library inline lambdas
 // keeps its `$$forInline` copy and builds its state machine over the inlined bytecode.
