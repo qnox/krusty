@@ -1486,7 +1486,6 @@ regressions/libraryClassInheritedDefaults.kt
 regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
 regressions/librarySequenceObject.kt
-regressions/librarySuspendCoroutine.kt
 regressions/lineBreakWhereKotlinIgnoresIt.kt
 regressions/listIteratorPastItsEnds.kt
 regressions/localInnerSuperclassProjection.kt
@@ -1510,7 +1509,6 @@ regressions/multimodule/multimoduleOverriddenAnyMemberOnAliasActualizedBase.kt
 regressions/multimodule/multimoduleReifiedCallableOrigins.kt
 regressions/multimodule/sourceLibraryClassIdentity.kt
 regressions/multimodule/sourceLibraryClassLayout.kt
-regressions/multimodule/suspendStateMachineExternalCps.kt
 regressions/multimodule/valueClassBoxedInAnotherModule.kt
 regressions/multimodule/valueClassConstructedInAnotherModule.kt
 regressions/namedInterfaceDelegateOrder.kt
