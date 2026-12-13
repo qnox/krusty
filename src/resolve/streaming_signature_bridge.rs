@@ -32,7 +32,6 @@ mod deferred_local_headers;
 mod delegates;
 mod demanded_source_call;
 mod diagnostics;
-mod enum_entries;
 use diagnostics::ProductionSignatureDiagnostic;
 mod file_import_scopes;
 mod generated_member_header;
@@ -2799,7 +2798,7 @@ pub(crate) fn finalized_streamed_signature_index(
             !overloads.is_empty()
         });
     }
-    enum_entries::publish_compact_enum_entries(headers, &classifier_types, table);
+    super::enum_entries::publish_compact_enum_entries(headers, &classifier_types, table);
     let empty_extension_receivers = HashMap::default();
     let empty_classifier_parents = classifier_parents::ParentInventory::default();
     let selected_types = selected_type_facts::SelectedTypeFacts::default();

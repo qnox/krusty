@@ -278,6 +278,70 @@ interface PlatformSuspendChild : PlatformSuspend
 }
 
 #[test]
+fn a_common_class_checks_same_arity_mixed_function_types_in_the_platform_hierarchy() {
+    let common = r#"expect interface Regular { fun invoke(): Int }
+expect interface Suspending { suspend fun invoke(): Int }
+interface CommonMix : Regular, Suspending
+interface CommonSuspend : Suspending
+interface CommonSuspendChild : CommonSuspend
+"#;
+    let platform = r#"interface PlatformRegular : () -> Int { override fun invoke(): Int }
+interface PlatformSuspending : suspend () -> Int { override suspend fun invoke(): Int }
+actual typealias Regular = PlatformRegular
+actual typealias Suspending = PlatformSuspending
+interface PlatformSuspend : Suspending
+interface PlatformSuspendChild : PlatformSuspend
+"#;
+    let compiled = compile_sources(common, platform, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.push("-Xrender-internal-diagnostic-names".into());
+        arguments
+    });
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert!(compiled.kotlinc.2.is_empty(), "{:?}", compiled.kotlinc.2);
+    assert_eq!(
+        common::compiler_errors(&compiled.kotlinc.1),
+        [
+            common::CompilerError {
+                file: "First.kt".to_string(),
+                line: 3,
+                column: 1,
+                message: "[CONFLICTING_INHERITED_MEMBERS] 'CommonMix' inherits conflicting \
+                          members: 'fun invoke(): Int' defined in 'PlatformRegular', \
+                          'suspend fun invoke(): Int' defined in 'PlatformSuspending'."
+                    .to_string(),
+            },
+            common::CompilerError {
+                file: "First.kt".to_string(),
+                line: 3,
+                column: 23,
+                message: "[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES] Mixing suspend and \
+                          non-suspend supertypes is not allowed."
+                    .to_string(),
+            },
+        ],
+        "kotlinc: {}",
+        compiled.kotlinc.1
+    );
+    // CONFLICTING_INHERITED_MEMBERS is not emitted here yet and is tracked separately.
+    assert_eq!(compiled.krusty.0, 1, "{}", compiled.krusty.1);
+    assert!(compiled.krusty.2.is_empty(), "{:?}", compiled.krusty.2);
+    assert_eq!(
+        common::compiler_errors(&compiled.krusty.1),
+        [common::CompilerError {
+            file: "First.kt".to_string(),
+            line: 3,
+            column: 23,
+            message: "[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES] Mixing suspend and \
+                      non-suspend supertypes is not allowed."
+                .to_string(),
+        }],
+        "krusty: {}",
+        compiled.krusty.1
+    );
+}
+
+#[test]
 fn a_common_class_checks_function_types_from_platform_only_dependencies() {
     let dependency = common::kotlinc_lib_out(&[(
         "Dependency.kt",

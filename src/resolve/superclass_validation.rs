@@ -442,31 +442,6 @@ fn constructor_conflict_display(class: &ClassDecl, keyword: &str) -> String {
 /// Whether the checked supertypes inherit both suspend and non-suspend function classifiers.
 /// Nominal parents and expanded type aliases contribute through the same hierarchy.
 fn mixes_function_supertypes(
-    oracle: &dyn crate::assignable::TypeOracle,
-    parents: impl Iterator<Item = crate::types::Ty>,
-) -> bool {
-    use crate::libraries::function_classifiers::{classifier, supertype_classifier};
-
-    let mut kinds = [false; 2];
-    for parent in parents {
-        let root = supertype_classifier(parent.non_null());
-        for (identity, _, _) in crate::assignable::applied_hierarchy_through(root, |_, applied| {
-            oracle.direct_supertypes(applied)
-        }) {
-            if let Some(function) = classifier(identity) {
-                kinds[usize::from(function.is_suspend())] = true;
-                if kinds == [true, true] {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Whether the checked supertypes inherit both suspend and non-suspend function classifiers.
-/// Nominal parents and expanded type aliases contribute through the same hierarchy.
-fn mixes_function_supertypes(
     parents: impl Iterator<Item = Ty>,
     direct_supertypes: impl Fn(Ty) -> Vec<Ty>,
 ) -> bool {
