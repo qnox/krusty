@@ -33,7 +33,21 @@ fn goto_target(node: &Node) -> Option<LabelId> {
 /// rather than once per jump into it.
 fn final_target(
     label: LabelId,
-    leads_to: &HashMap<LabelId, LabelId>,
+    leads_to: &HashMap<LabelId, (LabelId, bool)>,
+    resolved: &mut HashMap<LabelId, Option<LabelId>>,
+) -> Option<LabelId> {
+    // The jump takes the first `goto` it leads into whatever it is, then follows only the
+    // `goto`s that stay: one that falls through to its own target becomes a `nop` and is where
+    // the jump stops, as in a body inlined from the callee's finished code.
+    match leads_to.get(&label) {
+        Some(&(next, _)) => settle(next, leads_to, resolved),
+        None => Some(label),
+    }
+}
+
+fn settle(
+    label: LabelId,
+    leads_to: &HashMap<LabelId, (LabelId, bool)>,
     resolved: &mut HashMap<LabelId, Option<LabelId>>,
 ) -> Option<LabelId> {
     let mut path = Vec::new();
@@ -46,7 +60,7 @@ fn final_target(
         if !seen.insert(at) {
             break None;
         }
-        let Some(&next) = leads_to.get(&at) else {
+        let Some(&(next, false)) = leads_to.get(&at) else {
             break Some(at);
         };
         path.push(at);
@@ -69,27 +83,32 @@ pub(crate) fn remove(method: &mut MethodNode, pinned: &BTreeSet<LabelId>) -> boo
     // `nop`; `pending` is that instruction's target when it is a `goto`.
     let mut run: BTreeSet<LabelId> = BTreeSet::new();
     let mut pending: Option<LabelId> = None;
-    let mut leads_to: HashMap<LabelId, LabelId> = HashMap::default();
+    let mut leads_to: HashMap<LabelId, (LabelId, bool)> = HashMap::default();
+    let mut pending_redundant = false;
     let mut redundant: Vec<usize> = Vec::new();
     for (at, node) in method.nodes.iter().enumerate().rev() {
         match node {
             Node::Label(label) => {
                 run.insert(*label);
                 if let Some(to) = pending {
-                    leads_to.insert(*label, to);
+                    leads_to.insert(*label, (to, pending_redundant));
                 }
             }
             _ if goto_target(node).is_some_and(|target| !pinned.contains(&target)) => {
                 let target = goto_target(node).expect("matched a goto");
                 pending = Some(target);
-                if run.contains(&target) {
+                pending_redundant = run.contains(&target);
+                if pending_redundant {
                     redundant.push(at);
                 } else {
                     run.clear();
                 }
             }
             _ if is_nop(node) => {}
-            Node::Line { .. } | Node::Insn(_) => {
+            // A line number ends the run of labels a `goto` may fall through to, but a jump
+            // still threads through the `goto` behind it.
+            Node::Line { .. } => run.clear(),
+            Node::Insn(_) => {
                 run.clear();
                 pending = None;
             }
@@ -174,6 +193,55 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_threads_through_a_goto_behind_a_line_number() {
+        // 0 iload_0; 1 ifeq 4; 2 iconst_1; 3 ireturn; 4 (line) goto 6; 5 iconst_2; 6 iconst_0;
+        // 7 ireturn. The line number ends the run of labels a `goto` falls through to, not the
+        // jump into it.
+        let body = labelled_body(
+            &[
+                Ok(0x1a),
+                Err((IFEQ, 4)),
+                Ok(0x04),
+                Ok(IRETURN),
+                Err((GOTO, 6)),
+                Ok(0x05),
+                Ok(0x03),
+                Ok(IRETURN),
+            ],
+            &[0, 4],
+            None,
+        );
+        let mut expected = ops(&[0x1a]);
+        expected.push(body.jump(IFEQ, 6));
+        expected.extend(ops(&[0x04, IRETURN]));
+        expected.push(body.jump(GOTO, 6));
+        expected.extend(ops(&[0x05, 0x03, IRETURN]));
+        assert_eq!(run(body), Some(expected));
+    }
+
+    #[test]
+    fn a_jump_stops_at_a_goto_that_falls_through() {
+        // 0 iload_0; 1 ifeq 3; 2 return-ish; 3 goto 4; 4 goto 5; 5 ireturn: the jump takes the
+        // first goto and stops at the one that becomes a `nop`.
+        let body = labelled_body(
+            &[
+                Ok(0x1a),
+                Err((IFEQ, 3)),
+                Ok(IRETURN),
+                Err((GOTO, 4)),
+                Err((GOTO, 5)),
+                Ok(IRETURN),
+            ],
+            &[],
+            None,
+        );
+        let mut expected = ops(&[0x1a]);
+        expected.push(body.jump(IFEQ, 4));
+        expected.extend(ops(&[IRETURN, NOP, NOP, IRETURN]));
+        assert_eq!(run(body), Some(expected));
+    }
+
+    #[test]
     fn a_goto_alone_on_its_line_becomes_a_nop() {
         // 0 iconst_0; 1 istore_0; 2 (line) goto 3; 3 (line) iload_0; 4 ireturn.
         let body = labelled_body(
@@ -238,7 +306,9 @@ mod tests {
         insns.extend((1..=links).map(|at| Err((GOTO, at + 1))));
         insns.push(Ok(ARETURN));
         let body = labelled_body(&insns, &[], None);
-        let mut expected = vec![body.jump(IFEQ, end)];
+        // Every link falls through to the next, so each becomes a `nop`, and the jump takes only
+        // the first.
+        let mut expected = vec![body.jump(IFEQ, 2)];
         expected.extend(std::iter::repeat_n(Insn::Op(NOP), links));
         expected.push(Insn::Op(ARETURN));
         assert_eq!(run(body), Some(expected));
