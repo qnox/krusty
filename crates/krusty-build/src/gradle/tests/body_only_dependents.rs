@@ -55,10 +55,55 @@ fn body_only_dependency_edit_keeps_dependent_compile_up_to_date() {
     let _ = std::fs::remove_dir_all(&fixture.root);
 }
 
+#[test]
+#[ignore = "downloads Gradle and the Kotlin Gradle plugin"]
+fn unused_classpath_fingerprint_is_skipped_without_resolving_dependencies() {
+    let fixture =
+        IntegrationFixture::new("krusty-unused-classpath-fingerprint", write_unused_projects);
+    // Configuration-cache serialization eagerly snapshots scheduled tasks' `FileCollection`
+    // inputs even for `NO-SOURCE`/`onlyIf`-skipped tasks; disable it here to verify
+    // execution-time deferral.
+    let run = |tasks: &[&str]| {
+        fixture
+            .build()
+            .configuration_cache(false)
+            .tasks(tasks.iter().copied())
+            .run_output()
+            .unwrap_or_else(|error| panic!("{error}"))
+    };
+
+    let empty_output = run(&[":empty:compileKotlin"]);
+    assert_eq!(
+        outcome(&empty_output, ":empty:compileKotlinKrustyClasspath"),
+        Outcome::Skipped,
+        "{empty_output}"
+    );
+    assert_eq!(
+        outcome(&empty_output, ":empty:compileKotlinWithKrusty"),
+        Outcome::Executed,
+        "{empty_output}"
+    );
+    assert_eq!(
+        outcome(&empty_output, ":empty:compileKotlin"),
+        Outcome::Skipped,
+        "{empty_output}"
+    );
+
+    let refused_output = run(&[":refused:compileKotlinKrustyClasspath"]);
+    assert_eq!(
+        outcome(&refused_output, ":refused:compileKotlinKrustyClasspath"),
+        Outcome::Skipped,
+        "{refused_output}"
+    );
+
+    let _ = std::fs::remove_dir_all(&fixture.root);
+}
+
 #[derive(Debug, PartialEq)]
 enum Outcome {
     Executed,
     UpToDate,
+    Skipped,
 }
 
 /// The outcome Gradle's plain console printed for `task`, which must run exactly once.
@@ -76,6 +121,7 @@ fn outcome(output: &str, task: &str) -> Outcome {
     match lines.as_slice() {
         [line] if *line == header => Outcome::Executed,
         [line] if line.strip_prefix(&header) == Some(" UP-TO-DATE") => Outcome::UpToDate,
+        [line] if line.strip_prefix(&header) == Some(" SKIPPED") => Outcome::Skipped,
         _ => panic!("unexpected outcome of {task}: {lines:?}"),
     }
 }
@@ -184,5 +230,99 @@ application {
     write(
         "app/src/main/kotlin/app/Main.kt",
         "package app\n\nimport lib.greet\nimport lib.shout\n\nfun main() {\n    println(\"greeting=\" + shout(greet(\"krusty\")))\n}\n",
+    );
+}
+
+fn write_unused_projects(root: &Path, plugin_version: &str, kgp_version: &str) {
+    let write = |rel: &str, body: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let body = body
+            .replace("PLUGIN_VERSION", plugin_version)
+            .replace("KGP_VERSION", kgp_version);
+        std::fs::write(path, body).expect("write");
+    };
+    write(
+        "settings.gradle.kts",
+        r#"
+pluginManagement {
+    repositories {
+        providers.gradleProperty("krusty.plugin.repository").orNull?.let {
+            maven { url = uri(it) }
+        }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "unused-classpath-fingerprint"
+include(":empty")
+include(":refused")
+"#,
+    );
+    write(
+        "local-repo/com/example/missing/1.0.0/missing-1.0.0.pom",
+        r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>missing</artifactId>
+  <version>1.0.0</version>
+  <packaging>jar</packaging>
+</project>
+"#,
+    );
+    write(
+        "build.gradle.kts",
+        r#"
+plugins {
+    kotlin("jvm") version "KGP_VERSION" apply false
+    id("dev.krustythecompiler") version "PLUGIN_VERSION" apply false
+}
+
+subprojects {
+    repositories {
+        maven { url = uri(rootProject.file("local-repo")) }
+        mavenCentral()
+    }
+}
+"#,
+    );
+    // `com.example:missing:1.0.0` has a POM in `local-repo` without a JAR, so dependency graph
+    // resolution succeeds while artifact file resolution fails if any task requests its files.
+    write(
+        "empty/build.gradle.kts",
+        r#"
+plugins {
+    kotlin("jvm")
+    id("dev.krustythecompiler")
+}
+
+dependencies {
+    implementation("com.example:missing:1.0.0")
+}
+"#,
+    );
+    write(
+        "refused/build.gradle.kts",
+        r#"
+plugins {
+    kotlin("jvm")
+    id("dev.krustythecompiler")
+}
+
+kotlin {
+    compilerOptions {
+        extraWarnings.set(true)
+    }
+}
+
+dependencies {
+    implementation("com.example:missing:1.0.0")
+}
+"#,
+    );
+    write(
+        "refused/src/main/kotlin/refused/Refused.kt",
+        "package refused\n\nfun f(): Int = 1\n",
     );
 }

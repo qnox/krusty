@@ -20,6 +20,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
@@ -289,9 +290,15 @@ private fun replaceKotlinJvmCompiles(
             KrustyClasspathFingerprintTask::class.java,
         ) {
             description = "Fingerprints what ${kotlinTask.path} observes of its classpath"
+            sourceFiles.from(
+                kotlinTask.sources.asFileTree.matching { include("**/*.kt") },
+            )
             libraries.from(kotlinTask.libraries)
             friendPaths.from(kotlinTask.friendPaths)
             dependsOn(compilePrerequisites)
+            dependsOn(supportCheck)
+            onlyIf("krusty implements everything the compile requests") { !compilerChoice.refuses() }
+            onlyIf("the compile has Kotlin sources") { !sourceFiles.isEmpty }
             binary.set(project.layout.file(binaryPath.map(::File)))
             viewCache.set(File(project.gradle.gradleUserHomeDir, "caches/krusty/dependency-views").absolutePath)
             fingerprint.set(project.layout.buildDirectory.file("krusty/${kotlinTask.name}/classpath-fingerprint.txt"))
@@ -304,7 +311,9 @@ private fun replaceKotlinJvmCompiles(
             )
             libraries.from(kotlinTask.libraries)
             friendPaths.from(kotlinTask.friendPaths)
-            this.classpathFingerprint.set(classpathFingerprint.flatMap { it.fingerprint })
+            this.classpathFingerprint.set(
+                classpathFingerprint.flatMap { it.fingerprint }.filter { it.asFile.isFile },
+            )
             val jvmCompilation = compilation
             if (jvmCompilation != null) {
                 val fragments = project.provider { fragmentStructure(jvmCompilation, project.projectDir) }
@@ -463,6 +472,7 @@ abstract class KrustyCompilation : DefaultTask() {
 
     /** `krusty classpath-fingerprint` of [libraries] and [friendPaths]. */
     @get:InputFile
+    @get:Optional
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val classpathFingerprint: RegularFileProperty
 
@@ -610,6 +620,12 @@ abstract class KrustyCompileTask @Inject constructor(
     fun compile() {
         val sources = sources()
         val destination = destinationDirectory.get().asFile
+        if (sources.isEmpty()) {
+            fileSystemOperations.delete { delete(destination) }
+            destination.mkdirs()
+            handoff.get().asFile.writeText("")
+            return
+        }
         val arguments = krustyArguments(sources, destination)
 
         // A source removal and changes to multifile facades or module metadata must not leave any
@@ -617,7 +633,6 @@ abstract class KrustyCompileTask @Inject constructor(
         fileSystemOperations.delete { delete(destination) }
         destination.mkdirs()
         handoff.get().asFile.writeText("")
-        if (sources.isEmpty()) return
 
         classpathFingerprintFailure(classpathFingerprint.get().asFile)?.let { reason ->
             handOff(internalErrorHandoff("$FINGERPRINT_FAILURE\n$reason"))
@@ -699,6 +714,13 @@ private class TeeOutputStream(private val first: OutputStream, private val secon
 abstract class KrustyClasspathFingerprintTask @Inject constructor(
     private val execOperations: ExecOperations,
 ) : DefaultTask() {
+    /**
+     * Checked by `onlyIf` so empty compilations skip resolving [libraries] and [friendPaths];
+     * `@Internal` so editing this module's Kotlin sources does not re-fingerprint its classpath.
+     */
+    @get:Internal
+    abstract val sourceFiles: ConfigurableFileCollection
+
     @get:Classpath
     abstract val libraries: ConfigurableFileCollection
 
