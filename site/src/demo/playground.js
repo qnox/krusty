@@ -1,4 +1,6 @@
 const compilationTimeout = 120_000;
+const coldEditDelay = 450;
+const warmEditDelay = 120;
 
 const source = document.querySelector("#demo-source");
 const highlight = document.querySelector("#demo-highlight");
@@ -168,7 +170,7 @@ source.addEventListener("input", () => {
     refreshHighlight();
     if (live.checked) {
         invalidate();
-        debounce = setTimeout(compile, 450);
+        debounce = setTimeout(compile, loaded ? warmEditDelay : coldEditDelay);
     }
 });
 source.addEventListener("focus", loadHighlight);
