@@ -348,7 +348,10 @@ impl<'s> Linker<'_, 's> {
             };
             let declared = &ir.functions[member.function as usize];
             let implementation = &ir.functions[function as usize];
-            if declared.params != implementation.params || declared.ret != implementation.ret {
+            if declared.params != implementation.params
+                || declared.ret != implementation.ret
+                || ir.suspend_funs.contains(&member.function) != ir.suspend_funs.contains(&function)
+            {
                 return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
                     "an override of a non-public interface member with another signature",
                 ));
@@ -791,9 +794,15 @@ fn publish_overrides(
     let implementation = &ir.functions[function as usize];
     let implementation_parameters = implementation.params.clone();
     let implementation_result = implementation.ret;
+    let suspend = ir.suspend_funs.contains(&function);
     let name = implementation.name.clone();
     for edge in overrides {
         let external = registered_override_handle(&edge.identity, externals, declarations)?;
+        if edge.suspend != suspend {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "an override's suspend modifier differs from its member declaration".to_owned(),
+            ));
+        }
         if edge.declared_parameters.len() != implementation_parameters.len()
             || edge.applied_parameters.len() != implementation_parameters.len()
         {
@@ -841,7 +850,7 @@ fn publish_overrides(
                     )
                     .collect(),
                 implementation_result,
-                suspend: false,
+                suspend,
                 has_kotlin_superclass_override: false,
                 depth: 1,
             });

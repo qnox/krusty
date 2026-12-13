@@ -184,6 +184,7 @@ pub(super) struct MemberOverride {
     pub(super) applied_result: Ty,
     pub(super) semantic_role: Option<crate::types::SemanticCallRole>,
     pub(super) is_interface: bool,
+    pub(super) suspend: bool,
 }
 
 /// `parameters` and `result` after substituting each declaring type parameter in `formals` with
@@ -318,6 +319,7 @@ pub(super) fn realized_member_override(
             .klib_body_class_contract
             .as_ref()
             .is_some_and(|contract| contract.kind == TypeKind::Interface),
+        suspend: realization.callable.suspend,
     })
 }
 
@@ -1988,6 +1990,12 @@ fn member_overrides(
         }
         let declared_signature =
             interface_signature(owner_arena, declared, &declared_types, scope.resolve)?;
+        let suspend = declared.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0;
+        if suspend != realization.callable.suspend {
+            return Err(mismatch(
+                "an overridden function's suspend modifier disagrees with its provider",
+            ));
+        }
         // The serialized signature keeps dispatch separate. Context and extension receivers
         // occupy value slots before regular parameters on both sides of the override edge.
         if declared.context_parameters.len() != function.context_parameters.len()
@@ -2013,6 +2021,7 @@ fn member_overrides(
             applied_result,
             semantic_role: realization.callable.semantic_role,
             is_interface,
+            suspend,
         });
     }
     Ok(MemberOverrides {
