@@ -385,11 +385,7 @@ pub(super) fn object_serializer(
     name: ExprId,
     serial_info_unsupported: bool,
 ) -> ExprId {
-    let instance = ir.add_expr(IrExpr::ExternalStaticInstance {
-        owner: object,
-        ty: object,
-        field: "INSTANCE".to_string(),
-    });
+    let instance = ir.add_expr(IrExpr::SingletonValue { classifier: object });
     let annotations = serial_info_annotations(ir, object, serial_info_unsupported);
     ir.new_external(
         OBJECT_SERIALIZER_FQ,

@@ -133,8 +133,7 @@ mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
 pub use node_positions::IrNodePosition;
-pub use node_types::IrNodeTypeColumn;
-pub use node_types::IrNodeTypes;
+pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod null_checks;
 mod operators;
 mod overrides;
@@ -168,7 +167,8 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 /// A declared type's checked source spelling, which the IR carries per declaration
 /// ([`IrFile::prop_declared_spellings`]) as part of its contract with backends and plugins.
 pub use crate::fir::{
-    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, SourceFileId,
+    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, ResolvedFunctionOverrideTarget,
+    ResolvedParameterIdentity, ResolvedPropertyOverrideTarget, SourceFileId,
 };
 pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
