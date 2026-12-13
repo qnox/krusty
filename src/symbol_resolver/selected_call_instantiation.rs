@@ -105,52 +105,85 @@ impl<'a> SymbolResolver<'a> {
     /// type-parameter formal (`destination: C` with `C : MutableCollection<in T>`, possibly nullable
     /// or multi-hop bounded) shapes it through the formal's bound under the solved bindings
     /// (`MutableCollection<in String>` once the receiver fixed `T`); the formal is then solved to
-    /// the nested call's result. Caller-owned type parameters substituted via `selected.bindings`
-    /// remain untouched.
+    /// the nested call's result. Inspection walks the pre-substitution declaration signature with
+    /// combined receiver and call bindings so caller-owned type parameters substituted into any slot
+    /// never collide with another unbound callee formal.
     pub(crate) fn nested_call_expectations(&self, selected: &SelectedReceiverFunction) -> Vec<Ty> {
         let semantic = selected.function.semantic_signature();
+        let (declaration, bindings): (&GenericSig, std::borrow::Cow<'_, GSigBinds>) =
+            match selected.function.source_inputs.as_deref() {
+                Some(inputs) => {
+                    let mut combined = inputs.receiver_bindings.clone();
+                    combined.extend(selected.bindings.iter().map(|(&k, &v)| (k, v)));
+                    (&inputs.signature, std::borrow::Cow::Owned(combined))
+                }
+                None => (
+                    semantic.as_ref(),
+                    std::borrow::Cow::Borrowed(&selected.bindings),
+                ),
+            };
         let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+        let value_offset = selected
+            .function
+            .context_count
+            .min(declaration.params.len());
         selected
             .params
             .iter()
-            .map(|parameter| {
-                let mut current = *parameter;
-                for _ in 0..semantic.formals.len() {
+            .enumerate()
+            .map(|(index, &parameter)| {
+                let Some(declared) = declaration.params.get(value_offset + index).copied() else {
+                    return parameter;
+                };
+                let mut current = declared;
+                let mut unwrapped = false;
+                let mut seen = Vec::new();
+                for _ in 0..declaration.formals.len() {
                     let TyKind::TyParam(name, inline_bound) = current.non_null().kind() else {
                         break;
                     };
-                    let formal_index = semantic.formals.iter().position(|formal| *formal == name);
-                    let unbound_callee_formal =
-                        !selected.bindings.contains_key(name.as_str()) && formal_index.is_some();
-                    if !unbound_callee_formal {
+                    if bindings.contains_key(name.as_str()) || seen.contains(&name) {
                         break;
                     }
+                    let Some(formal_index) = declaration
+                        .formals
+                        .iter()
+                        .position(|formal| *formal == name)
+                    else {
+                        break;
+                    };
                     let bound = (inline_bound != any_nullable)
                         .then_some(inline_bound)
                         .or_else(|| {
-                            formal_index
-                                .and_then(|index| semantic.formal_bounds.get(index))
+                            declaration
+                                .formal_bounds
+                                .get(formal_index)
                                 .and_then(|bounds| bounds.first().copied())
                                 .filter(|&bound| bound != any_nullable)
                         });
                     let Some(bound) = bound else {
                         break;
                     };
-                    let next = instantiate_slot(
-                        &self.src,
-                        Some(&semantic),
-                        bound,
-                        &selected.bindings,
-                        TypePosition::In,
-                        UnboundSpecialization::Preserve,
-                    );
-                    let next = current.rewrap_nullability(next);
+                    seen.push(name);
+                    let next = current.rewrap_nullability(bound);
                     if next == current {
                         break;
                     }
                     current = next;
+                    unwrapped = true;
                 }
-                current
+                if !unwrapped {
+                    return parameter;
+                }
+                let instantiated = instantiate_slot(
+                    &self.src,
+                    Some(declaration),
+                    current.non_null(),
+                    bindings.as_ref(),
+                    TypePosition::In,
+                    UnboundSpecialization::Preserve,
+                );
+                current.rewrap_nullability(instantiated)
             })
             .collect()
     }
@@ -629,5 +662,123 @@ mod tests {
         )
         .expect("return bindings for makeFn");
         assert_eq!(inferred.get("A").copied(), Some(Ty::String));
+    }
+
+    #[test]
+    fn nested_call_expectations_avoid_caller_formal_collisions() {
+        let source = ExpectationSource {
+            classifiers: Vec::new(),
+        };
+        let resolver = SymbolResolver::new(&source);
+        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+
+        // 1. Extension selected.bindings collision: T -> caller V where callee also has <V : Other>.
+        let other_bound = Ty::obj("test/Other");
+        let caller_bound = Ty::obj("test/CallerBound");
+        let caller_v = Ty::ty_param("V", caller_bound);
+        let ext_sig = GenericSig {
+            formals: vec![TyParamName::new("T"), TyParamName::new("V")],
+            formal_bounds: vec![Vec::new(), vec![other_bound]],
+            receiver: Some(Ty::obj_args("test/Box", &[Ty::ty_param("T", any_nullable)])),
+            params: vec![
+                Ty::ty_param("T", any_nullable),
+                Ty::fun(Vec::new(), Ty::ty_param("V", other_bound)),
+            ],
+            ret: Ty::Unit,
+            return_policy: GenericReturnPolicy::Exact,
+        };
+        let ext_expectations = resolver.nested_call_expectations(&selected_call_with_generic_sig(
+            ext_sig,
+            vec![
+                caller_v,
+                Ty::fun(Vec::new(), Ty::ty_param("V", other_bound)),
+            ],
+            &[("T", caller_v)],
+        ));
+        assert_eq!(ext_expectations[0], caller_v);
+
+        // 2. Member source_inputs.receiver_bindings collision: K -> caller V where method has <V : Any>.
+        let pre_receiver_sig = GenericSig {
+            formals: vec![TyParamName::new("K"), TyParamName::new("V")],
+            formal_bounds: vec![Vec::new(), vec![Ty::obj("kotlin/Any")]],
+            receiver: Some(Ty::obj_args(
+                "test/Cache",
+                &[Ty::ty_param("K", any_nullable)],
+            )),
+            params: vec![
+                Ty::ty_param("K", any_nullable),
+                Ty::fun(Vec::new(), Ty::ty_param("V", Ty::obj("kotlin/Any"))),
+            ],
+            ret: Ty::ty_param("V", Ty::obj("kotlin/Any")),
+            return_policy: GenericReturnPolicy::Exact,
+        };
+        let mut specialized_sig = GenericSig {
+            formals: vec![TyParamName::new("V")],
+            formal_bounds: vec![vec![Ty::obj("kotlin/Any")]],
+            receiver: None,
+            params: vec![
+                caller_v,
+                Ty::fun(Vec::new(), Ty::ty_param("V", Ty::obj("kotlin/Any"))),
+            ],
+            ret: Ty::ty_param("V", Ty::obj("kotlin/Any")),
+            return_policy: GenericReturnPolicy::Exact,
+        };
+        specialized_sig.receiver = None;
+        let mut member_info = FunctionInfo::plain(
+            FnKind::Member,
+            Some(Ty::obj_args("test/Cache", &[caller_v])),
+            LibraryCallable::library(
+                "test/Cache",
+                "getOrPut",
+                vec![],
+                Ty::obj("kotlin/Any"),
+                Ty::obj("kotlin/Any"),
+                "()V",
+            ),
+        );
+        member_info.generic_sig = Some(specialized_sig);
+        let mut receiver_bindings = GSigBinds::default();
+        receiver_bindings.insert(TyParamName::new("K"), caller_v);
+        member_info.source_inputs = Some(Box::new(crate::libraries::SourceInputDeclaration {
+            signature: pre_receiver_sig,
+            receiver_bindings,
+            receiver_bounds: Default::default(),
+        }));
+        let member_selected = SelectedReceiverFunction {
+            function: Box::new(member_info),
+            params: vec![
+                caller_v,
+                Ty::fun(Vec::new(), Ty::ty_param("V", Ty::obj("kotlin/Any"))),
+            ],
+            ret: Ty::ty_param("V", Ty::obj("kotlin/Any")),
+            applied_receiver: Ty::obj_args("test/Cache", &[caller_v]),
+            bindings: GSigBinds::default(),
+        };
+        let member_expectations = resolver.nested_call_expectations(&member_selected);
+        assert_eq!(member_expectations[0], caller_v);
+
+        // 3. Multi-hop bound reaching substituted caller formal: C : T with T -> caller A, plus <A : Int>.
+        let caller_a = Ty::ty_param("A", caller_bound);
+        let t_param = Ty::ty_param("T", any_nullable);
+        let c_param = Ty::ty_param("C", t_param);
+        let multihop_collision_sig = GenericSig {
+            formals: vec![
+                TyParamName::new("A"),
+                TyParamName::new("T"),
+                TyParamName::new("C"),
+            ],
+            formal_bounds: vec![vec![Ty::Int], Vec::new(), vec![t_param]],
+            receiver: Some(Ty::obj_args("test/Holder", &[t_param])),
+            params: vec![Ty::ty_param("A", Ty::Int), c_param],
+            ret: Ty::Unit,
+            return_policy: GenericReturnPolicy::Exact,
+        };
+        let multihop_expectations =
+            resolver.nested_call_expectations(&selected_call_with_generic_sig(
+                multihop_collision_sig,
+                vec![Ty::ty_param("A", Ty::Int), caller_a],
+                &[("T", caller_a)],
+            ));
+        assert_eq!(multihop_expectations, vec![Ty::Int, caller_a]);
     }
 }
