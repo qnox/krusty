@@ -626,6 +626,8 @@ pub(super) fn carrier(ty: Ty) -> Result<Option<ValType>, Unsupported> {
         {
             REFERENCE
         }
+        // A star projection stands for some value of its bound, which it is carried as.
+        TyKind::StarProjection(bound) => return carrier(bound),
         _ => return Err(format!("the type `{}`", describe(ty))),
     }))
 }
