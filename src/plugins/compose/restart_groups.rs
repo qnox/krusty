@@ -25,8 +25,8 @@
 //! knows of the argument (uncertain, the same as last time, different, or static) and one for its
 //! stability. The function compares each parameter it reads whose state is uncertain and skips
 //! only when every one it reads is the same or static; `$dirty` is that refined copy, and a call
-//! passes on what it knows of each argument the same way. A function that reads no parameter has
-//! no `$dirty` and decides on `$changed` alone.
+//! passes on what it knows of each argument the same way. A function that reads no parameter and
+//! computes no default has no `$dirty` and decides on `$changed` alone.
 //!
 //! A function with constant default arguments also takes a `$default` mask of the arguments its
 //! caller omitted. An omitted argument is static, and the group assigns its default before the
@@ -78,7 +78,7 @@ fn bits_for_slot(bits: i32, slot: u32) -> i32 {
 }
 
 /// The value slots of a transformed static function's generated values: its two parameters after
-/// the source ones, then `$dirty` when the body reads a parameter.
+/// the source ones, then `$dirty` when the body reads a parameter or a default is computed.
 #[derive(Clone, Copy)]
 struct Slots {
     /// The value index of the first parameter the group compares: a function's first parameter, or
@@ -94,7 +94,7 @@ struct Slots {
     changed_ints: u32,
     /// `$default`, when a parameter has a default value.
     default: Option<u32>,
-    /// The first `$dirty`, when the body reads a parameter: every `$changed` int has one then, and
+    /// The first `$dirty`, when the body reads a parameter or a default is computed: every `$changed` int has one then, and
     /// they follow one another in the order of their ints.
     dirty: Option<u32>,
 }
@@ -133,10 +133,18 @@ impl Slots {
             changed: parameters + 1,
             changed_ints,
             default,
+            // A computed default clears its slot's bits in the `$dirty` the group keeps, so the
+            // group has one even when nothing reads a parameter.
             dirty: facts
                 .parameters
                 .iter()
-                .any(|parameter| parameter.used || parameter.vararg_key.is_some())
+                .any(|parameter| {
+                    parameter.used
+                        || parameter.vararg_key.is_some()
+                        || parameter
+                            .default
+                            .is_some_and(|default| default.kind == DefaultKind::Computed)
+                })
                 .then_some(next),
         }
     }
