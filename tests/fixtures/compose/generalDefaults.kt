@@ -44,7 +44,17 @@ fun Mixed(label: String, tags: List<Int> = listOf(compute()), pair: Pair<String,
 }
 
 @Composable
+fun Unused(label: String, size: Int = compute()) {
+    Show(label, 1)
+}
+
+@Composable
+fun Idle(size: Int = compute()) {}
+
+@Composable
 fun Callers(label: String) {
+    Unused(label)
+    Idle()
     Called(label)
     Called(label, 9)
     Listed(label)
