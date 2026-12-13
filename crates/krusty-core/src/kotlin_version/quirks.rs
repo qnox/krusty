@@ -969,6 +969,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// When a nullable primitive safe call passes its smart-cast value through an inline scope
+    /// function whose result returns the receiver (`value?.also {}`), kotlinc-wasm unboxes and
+    /// re-boxes the returned integer (`returned === original` is `false`). kotlinc on the JVM
+    /// and kotlinc-native preserve the original guarded box (`true`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Wasm.
+    WasmSafeCallAlsoReboxesPrimitive {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
     /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
     /// no read of an atomic array but its elements', and reject `size` ("Function invocation is
