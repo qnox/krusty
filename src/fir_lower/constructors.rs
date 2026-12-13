@@ -935,7 +935,7 @@ fn push_no_arg_constructors(index: &ResolvedModuleIndex, ir: &mut IrFile) {
                     ),
                     (
                         "level".to_string(),
-                        crate::ir::AnnoValue::Enum(
+                        crate::ir::AnnoValue::enum_entry(
                             crate::types::type_name("kotlin/DeprecationLevel"),
                             "HIDDEN".to_string(),
                         ),

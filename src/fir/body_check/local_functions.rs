@@ -115,32 +115,9 @@ impl BodyFirChecker<'_> {
         // local body. Ordinary reads still add captures on demand; the wider transient view also
         // lets a checked local-class constructor operand publish a capture dependency that the
         // legacy name-based resolver inventory could not see through the constructor boundary.
-        let mut visible = self.outer_values.nested(&self.scopes);
-        let mut visible_delegates = self
-            .outer_delegates
-            .iter()
-            .map(|(name, (depth, binding))| {
-                (
-                    name.clone(),
-                    (
-                        depth.checked_add(1).expect("too many nested bodies"),
-                        binding.clone(),
-                    ),
-                )
-            })
-            .collect::<HashMap<_, _>>();
-        for scope in &self.delegate_scopes {
-            visible_delegates.extend(
-                scope
-                    .iter()
-                    .map(|(name, binding)| (name.clone(), (0, binding.clone()))),
-            );
-        }
-        for (name, (depth, binding)) in &visible_delegates {
-            if let Some(storage) = binding.storage.local() {
-                visible.replace_nearest(name.clone(), (*depth, storage));
-            }
-        }
+        let visible = self
+            .outer_values
+            .nested(&self.scopes, &self.delegate_scopes);
         let outer_callables = self.nested_outer_callables();
         let receiver_frame = self.receiver_frame();
         let class_values = self.nested_class_values()?;
@@ -164,7 +141,6 @@ impl BodyFirChecker<'_> {
             scopes: vec![HashMap::default()],
             delegate_scopes: vec![HashMap::default()],
             outer_values: visible,
-            outer_delegates: visible_delegates,
             class_values,
             class_capture_values,
             class_delegates,
@@ -194,7 +170,7 @@ impl BodyFirChecker<'_> {
             constructor_prefix_capture_access: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: self.construction_site_receiver_frames.clone(),
-            range_builder_expression: None,
+            operator_selection: None,
         };
         for (ordinal, (parameter, ty)) in function
             .params
@@ -239,9 +215,8 @@ impl BodyFirChecker<'_> {
         for capture in &info.captures {
             if let Some((depth, binding)) = nested
                 .outer_values
-                .shadowed(&capture.name)
+                .shadowed_values(&capture.name)
                 .nth(capture.lexical_shadow_depth as usize)
-                .copied()
             {
                 nested.body.add_capture(FirCapture {
                     origin,
@@ -295,6 +270,7 @@ impl BodyFirChecker<'_> {
                 declaration,
                 callable,
                 suspend: function.is_suspend(),
+                operator: function.is_operator(),
                 tailrec: function.is_tailrec(),
                 body: Box::new(nested.body),
             },

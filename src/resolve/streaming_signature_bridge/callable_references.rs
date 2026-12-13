@@ -12,7 +12,87 @@ use super::super::reference_context_arguments::bound_reference_contexts;
 use super::*;
 use crate::types::TyKind;
 
+pub(super) type ValueReferenceCandidates = (
+    crate::fir::ResolvedTy,
+    bool,
+    Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    Vec<crate::libraries::FunctionInfo>,
+    Vec<crate::libraries::FunctionInfo>,
+);
+
 impl ProductionSignatureSemantics<'_> {
+    /// Candidate sets for a value reference's lookup steps in shared classifier-reference order.
+    pub(super) fn value_reference_candidate_steps(
+        &self,
+        scope: crate::fir::SignatureScope,
+        receiver: crate::fir::ResolvedTy,
+        unbound: bool,
+        expects_function: bool,
+        spelling: &str,
+    ) -> Result<Vec<ValueReferenceCandidates>, crate::fir::DiagnosticId> {
+        self.with_resolver(scope, |resolver| {
+            use crate::libraries::FnKind;
+            use crate::symbol_resolver::{
+                ClassifierReferenceStep, SymRecv, Symbol, SymbolResolver,
+            };
+            let level = |receiver,
+                         unbound,
+                         facets: &crate::symbol_resolver::MemberFacets,
+                         m: bool,
+                         e: bool| {
+                let prop = (m && facets.property_ref.is_some())
+                    .then(|| facets.property_ref.clone())
+                    .flatten()
+                    .or_else(|| e.then(|| facets.extension_property_ref()).flatten());
+                let overloads = facets
+                    .overloads
+                    .iter()
+                    .filter(|c| {
+                        (m && c.kind == FnKind::Member) || (e && c.kind == FnKind::Extension)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let inacc = if e {
+                    facets.inaccessible_extensions.clone()
+                } else {
+                    Vec::new()
+                };
+                (prop.is_some() || !overloads.is_empty() || !inacc.is_empty())
+                    .then_some((receiver, unbound, prop, overloads, inacc))
+            };
+            let outer = || match resolver.resolve_symbol(
+                SymRecv::Value(receiver.get()),
+                spelling,
+                &[],
+                &[],
+            ) {
+                Some(Symbol::Member(facets)) => level(receiver, unbound, &facets, true, true),
+                _ => None,
+            };
+            let Some(classifier) = unbound
+                .then(|| receiver.get().non_null().obj_internal())
+                .flatten()
+            else {
+                return outer().map(|step| vec![step]);
+            };
+            let companion = resolver.classifier_companion_reference_level(classifier, spelling);
+            let steps: Vec<_> = SymbolResolver::classifier_reference_steps(expects_function)
+                .into_iter()
+                .filter_map(|step| match step {
+                    ClassifierReferenceStep::Outer => outer(),
+                    ClassifierReferenceStep::CompanionMembers
+                    | ClassifierReferenceStep::CompanionExtensions => {
+                        let companion = companion.as_ref()?;
+                        let singleton = crate::fir::ResolvedTy::new(companion.receiver).ok()?;
+                        let m = step == ClassifierReferenceStep::CompanionMembers;
+                        level(singleton, false, companion.facets.as_ref()?, m, !m)
+                    }
+                })
+                .collect();
+            (!steps.is_empty()).then_some(steps)
+        })
+    }
+
     /// Binding contexts does not erase a standalone reference's reflective type. Its published
     /// signature has only the unbound value parameters, the same as the checked expression.
     pub(super) fn inferred_function_reference_type(

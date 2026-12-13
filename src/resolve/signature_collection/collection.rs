@@ -3662,16 +3662,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     .iter()
                                     .map(|source| semantic_tparams.identity(source))
                                     .collect(),
-                                formal_bounds: property_header
-                                    .type_parameters
-                                    .iter()
-                                    .map(|parameter| {
-                                        semantic_tparams.declared_upper_bound(parameter)
-                                    })
-                                    .collect(),
+                                formal_bounds: semantic_tparams
+                                    .declared_upper_bounds(&property_header.type_parameters),
                                 receiver: declared_receiver,
                                 ty,
                                 is_var: property_header.mutable,
+                                is_const,
+                                compile_time_constant: None,
                                 is_companion_extension: companion_extension,
                                 is_companion_block_member: p.is_companion_block_member,
                                 getter_name: property_getter_name(&property_name),

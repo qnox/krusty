@@ -109,7 +109,7 @@ impl<'s> Linker<'_, 's> {
             builtins,
             ir,
             self,
-        )
+        )?
         .enum_entry_arguments(*class, &arguments)?;
         Ok(true)
     }

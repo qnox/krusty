@@ -131,7 +131,10 @@ impl CommonExpectationIndex {
         let Some(path) = path else {
             return Ok(Arc::new(Self::default()));
         };
-        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::default()));
+        let cache = CACHE.get_or_init(|| {
+            crate::jvm::classpath::track_process_cache(&CACHE);
+            Mutex::new(HashMap::default())
+        });
         let shared = cache
             .lock()
             .map_err(|_| {

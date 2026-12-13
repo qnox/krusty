@@ -28,6 +28,7 @@ impl Checker<'_> {
             self.file_index,
             self.access_context_class_names(),
         )
+        .with_numeric_classes(self.numeric_classes_convert())
         .with_eager_lambda_results(self.file.language.eager_lambda_analysis)
         .with_companion_extensions(self.file.language.companion_extensions)
         .with_visibility_suppression(self.visibility_access_suppressed())
@@ -98,6 +99,7 @@ impl Checker<'_> {
                 .language
                 .precise_simplification_to_flexible_lower_constraint,
         )
+        .with_numeric_classes(self.numeric_classes_convert())
     }
 
     /// The member family of `receiver.name` among the current module's own declarations only: a
@@ -158,7 +160,8 @@ impl Checker<'_> {
 
     /// Private members declared on the receiver's type before a smart cast. A cast of `this` to a
     /// subclass does not inherit them, but the declaring class still calls them when the subclass
-    /// has no member of that name. They rank behind the narrowed type so a real subclass member wins.
+    /// has no member of that name. They are one rank behind the narrowed type, which lets a subclass
+    /// member that overrides the same slot hide them; any other overload competes on applicability.
     pub(super) fn private_members_hidden_by_smart_cast(
         &self,
         declared: Ty,

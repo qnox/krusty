@@ -38,6 +38,25 @@ pub(super) struct OperandLines {
     pub(super) binds_external_operand: bool,
 }
 
+/// Whether `expression` or a node under it is a call of an inline conversion member a backend
+/// lowering realized in place.
+fn holds_inlined_conversion(ir: &IrFile, expression: ExprId) -> bool {
+    if matches!(
+        ir.fir_origins.get(&expression),
+        Some(krusty::ir::IrNodeOrigin::Synthetic {
+            kind: krusty::fir::SyntheticOriginKind::InlinedConversion,
+            ..
+        })
+    ) {
+        return true;
+    }
+    let mut found = false;
+    krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+        found = found || holds_inlined_conversion(ir, child);
+    });
+    found
+}
+
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
     let mut expression = block;
     loop {
@@ -337,6 +356,22 @@ impl Emitter<'_> {
         }
     }
 
+    /// Mark the line of a conditional branch's body before its first instruction when that
+    /// body converts a value with an inlined call: kotlinc registers the line again there
+    /// whatever line the mapper last marked.
+    pub(super) fn mark_line_before_converted_arm(
+        &mut self,
+        operand: ExprId,
+        code: &mut CodeBuilder,
+    ) {
+        let Some(line) = self.ir.source_line(operand).filter(|&line| line != 0) else {
+            return;
+        };
+        if holds_inlined_conversion(self.ir, operand) {
+            code.inlined_line(line.min(u32::from(u16::MAX)) as u16);
+        }
+    }
+
     /// Mark `line`, mapping an inline copy through the class SMAP. Returns the line written into
     /// the `LineNumberTable` (the mapped output line when a map answers), or `0` when `line` is
     /// `0` and nothing is marked.
@@ -559,6 +594,10 @@ impl Emitter<'_> {
         source: krusty::fir::SourceFileId,
     ) -> Option<(String, String)> {
         let identity = self.ir.source_debug.file(source)?;
+        // A default lambda's body is the callee's code of the lambda's own class.
+        if let Some(class) = self.ir.lambda_class_names.get(&function) {
+            return Some((identity.name.to_string(), class.render()));
+        }
         let path = owner.map_or_else(
             || {
                 if self.ir.source_debug.is_current(source) {
@@ -793,6 +832,7 @@ mod tests {
             IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation: 1,
                 depth: 0,
+                default_entry: false,
             },
         );
         let value = ir.add_expr(IrExpr::UnitInstance);

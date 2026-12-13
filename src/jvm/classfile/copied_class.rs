@@ -169,6 +169,7 @@ impl ClassWriter {
             dropped_constant: false,
             rewrite_source: None,
             exceptions: Vec::new(),
+            throws: Vec::new(),
             stackmap: None,
             signature,
             lnt: Vec::new(),

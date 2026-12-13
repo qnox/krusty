@@ -112,6 +112,7 @@ impl BodyLowering<'_> {
             suspend: conversion.suspend,
             source_suspend: conversion.source_suspend,
             requires_object_dispatch: conversion.requires_object_dispatch,
+            class_realization: false,
             overridden_results: conversion
                 .overridden_results
                 .iter()

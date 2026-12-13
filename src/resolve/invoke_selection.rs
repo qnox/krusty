@@ -904,11 +904,7 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &shape.params,
-                declared: &shape.params,
-                call_site: None,
-            },
+            SelectedParameters::new(&shape.params, &shape.params, None),
             &shape.call_sig,
             None,
         ) {
@@ -943,6 +939,7 @@ impl Checker<'_> {
         let target = if extension_receiver.is_none() {
             let member = selected.member_with_return(ret);
             let access_probe = crate::symbol_resolver::ResolvedMember {
+                actualized_expect_member: false,
                 receiver: receiver_ty,
                 declaring_receiver: None,
                 physical_params: selected.callable.physical_params.clone(),
@@ -1085,11 +1082,7 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &validation_params,
-                declared: &validation_params,
-                call_site: None,
-            },
+            SelectedParameters::new(&validation_params, &validation_params, None),
             &candidate.call_sig,
             None,
         ) {
@@ -1424,11 +1417,7 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters {
-                            applied: &shape.params,
-                            declared: &shape.params,
-                            call_site: None,
-                        },
+                        SelectedParameters::new(&shape.params, &shape.params, None),
                         &shape.call_sig,
                         None,
                     ) {
@@ -1467,6 +1456,7 @@ impl Checker<'_> {
                     let physical_params = selected.callable.physical_params.clone();
                     let member = selected.member_with_return(ret);
                     let access_probe = crate::symbol_resolver::ResolvedMember {
+                        actualized_expect_member: false,
                         receiver: receiver_ty,
                         declaring_receiver: None,
                         member: member.clone(),
@@ -1620,11 +1610,7 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters {
-                            applied: &shape.params,
-                            declared: &shape.params,
-                            call_site: None,
-                        },
+                        SelectedParameters::new(&shape.params, &shape.params, None),
                         &shape.call_sig,
                         None,
                     ) {

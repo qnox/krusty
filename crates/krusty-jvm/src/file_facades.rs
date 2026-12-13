@@ -14,7 +14,7 @@ use krusty::backend::BackendModuleFacts;
 use krusty::fir::SourceFileId;
 use krusty::ir::IrFile;
 use krusty::jvm::classfile::ClassWriter;
-use krusty::types::{type_name, type_name_child, AnnotationValue, TypeName};
+use krusty::types::{type_name, type_name_child, TypeName};
 
 /// The JVM class that declares a source's top-level members, and where it sits.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -125,21 +125,15 @@ impl FileClasses {
             .enumerate()
             .map(|(source, stem)| {
                 let source = SourceFileId::from_raw(source as u32);
-                let segment = krusty::names::file_part_short_name(stem);
-                let jvm_package = declared_jvm_package(module, source);
-                // kotlinc splits a multifile class only under a declared facade name; without
-                // `@JvmName` the file is an ordinary package part.
-                match declared_jvm_name(module, source) {
-                    Some(facade) if is_multifile_part(module, source) => FacadeClass {
-                        simple: format!("{facade}__{segment}"),
-                        multifile_facade: Some(facade),
-                        jvm_package,
-                    },
-                    declared => FacadeClass {
-                        simple: declared.unwrap_or(segment),
-                        multifile_facade: None,
-                        jvm_package,
-                    },
+                let (simple, multifile_facade, jvm_package) =
+                    krusty::jvm::names::checked_file_class_layout(
+                        stem,
+                        module.file_annotations(source),
+                    );
+                FacadeClass {
+                    simple,
+                    multifile_facade,
+                    jvm_package,
                 }
             })
             .collect::<Vec<_>>();
@@ -147,39 +141,4 @@ impl FileClasses {
             containers: containers.into(),
         }
     }
-}
-
-/// The value of `source`'s `@file:JvmPackageName`, matched by its resolved identity.
-fn declared_jvm_package(module: &BackendModuleFacts, source: SourceFileId) -> Option<String> {
-    declared_string(module, source, type_name("kotlin/jvm/JvmPackageName"))
-}
-
-/// The value of `source`'s `@file:JvmName`, matched by its resolved identity.
-fn declared_jvm_name(module: &BackendModuleFacts, source: SourceFileId) -> Option<String> {
-    declared_string(module, source, type_name("kotlin/jvm/JvmName"))
-}
-
-/// The string argument of `source`'s file annotation `annotation`.
-fn declared_string(
-    module: &BackendModuleFacts,
-    source: SourceFileId,
-    annotation: TypeName,
-) -> Option<String> {
-    module
-        .file_annotations(source)
-        .iter()
-        .filter(|application| application.annotation == annotation)
-        .find_map(|application| match application.arguments.first() {
-            Some((_, AnnotationValue::String(name))) => Some(name.to_lossy()),
-            _ => None,
-        })
-}
-
-/// Whether `source` declares `@file:JvmMultifileClass`.
-fn is_multifile_part(module: &BackendModuleFacts, source: SourceFileId) -> bool {
-    let multifile = type_name("kotlin/jvm/JvmMultifileClass");
-    module
-        .file_annotations(source)
-        .iter()
-        .any(|application| application.annotation == multifile)
 }

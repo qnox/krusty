@@ -389,6 +389,11 @@ impl BodyGraph {
         if let Some(compare_to) = super::range_runtime::comparable_compare_to(source) {
             note_member(source, members, implementations, compare_to.function)?;
         }
+        // Range realization widens a mixed-width unsigned membership's operands with the selected
+        // conversion members; no body calls them.
+        for widening in super::range_runtime::unsigned_widenings(source) {
+            note_member(source, members, implementations, widening.function.function)?;
+        }
         Ok(())
     }
 
