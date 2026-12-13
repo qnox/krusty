@@ -128,8 +128,11 @@ impl IrFile {
     ) -> Option<(super::ClassId, u32)> {
         let (class, index) = self.method_slot(function)?;
         let declaration = &self.classes[class as usize];
+        // An inline member is final, whatever its class: a call expands its body and dispatches
+        // through no slot.
         if !(declaration.is_open || declaration.is_abstract)
             || self.method_visibility(function) == crate::types::Visibility::Private
+            || self.inline_only_fns.contains(&function)
         {
             return None;
         }
