@@ -89,10 +89,15 @@ pub(super) fn sam_class_name(ir: &IrFile, expression: ExprId) -> Option<String> 
     Some(name)
 }
 
-/// The qualified name of this file's member classifier `owner`. A local classifier or an
-/// anonymous object has none of this shape.
+/// The name kotlinc-wasm gives the container of a conversion that `owner` holds: the qualified
+/// name of this file's member classifier, or `<no name provided>` for an anonymous object, whether
+/// it stands in this file's source or an inline call regenerates it. A local class has none of
+/// this shape.
 fn member_classifier_name(ir: &IrFile, owner: krusty::types::TypeName) -> Option<String> {
     let class = ir.class_id_by_name(owner)?;
+    if ir.classes[class as usize].is_anonymous_object {
+        return Some(krusty::backend::class_names::ANONYMOUS_OBJECT_NAME.to_owned());
+    }
     if krusty::backend::is_declared_in_executable_code(ir, class) {
         return None;
     }
