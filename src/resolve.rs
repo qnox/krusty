@@ -10979,104 +10979,93 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    if let Some(ref pts) = selected_lambda_pts {
-                        if matches!(self.file.expr(a), Expr::Lambda { .. }) && i < pts.len() {
-                            let selected_params = pts[i]
-                                .iter()
-                                .map(|parameter| {
-                                    crate::symbol_resolver::ty_subst_keep_unbound(
-                                        *parameter,
-                                        &known_generic_bindings,
-                                    )
-                                })
-                                .collect::<Vec<_>>();
-                            // A crossinline/noinline lambda Ref-boxes the locals it changes.
-                            let boxes_captures = selected_lambda_boxes_captures
+                    let declared_lambda_slot = selected_lambda_shape
+                        .and_then(|shape| shape.argument_parameters.get(i))
+                        .copied();
+                    if let (true, Some(inputs)) = (
+                        matches!(self.file.expr(a), Expr::Lambda { .. }),
+                        lambda_call_shapes::postponed_lambda_inputs(
+                            selected_lambda_pts.as_deref(),
+                            selected_lambda_expected.as_deref(),
+                            declared_lambda_slot,
+                            i,
+                        ),
+                    ) {
+                        let subst = |ty| {
+                            crate::symbol_resolver::ty_subst_keep_unbound(
+                                ty,
+                                &known_generic_bindings,
+                            )
+                        };
+                        let selected_params = inputs.iter().copied().map(subst).collect::<Vec<_>>();
+                        // A crossinline/noinline lambda Ref-boxes the locals it changes.
+                        let boxes_captures = selected_lambda_boxes_captures
+                            .as_ref()
+                            .and_then(|m| m.get(i))
+                            .copied()
+                            .flatten()
+                            .unwrap_or(true);
+                        // A RECEIVER function-type param: bind the receiver as the lambda's `this`;
+                        // the rest are value params. Prefer the @Metadata receiver (`recv_i`,
+                        // deterministic — `MutableList` for `buildList`) over `pts[i][0]`, whose
+                        // JVM-`Signature` decode is order-dependent (flakily `java/util/List`, on which
+                        // a `MutableList` extension like `removeLastOrNull` fails to resolve).
+                        let selected_expected = selected_lambda_expected
+                            .as_ref()
+                            .and_then(|types| types.get(i))
+                            .copied()
+                            .flatten();
+                        let expected_type = selected_expected.map(subst).or_else(|| {
+                            let parameter = known_argument_parameters
                                 .as_ref()
-                                .and_then(|m| m.get(i))
+                                .and_then(|parameters| parameters.get(i))
                                 .copied()
-                                .flatten()
-                                .unwrap_or(true);
-                            // A RECEIVER function-type param: bind the receiver as the lambda's `this`;
-                            // the rest are value params. Prefer the @Metadata receiver (`recv_i`,
-                            // deterministic — `MutableList` for `buildList`) over `pts[i][0]`, whose
-                            // JVM-`Signature` decode is order-dependent (flakily `java/util/List`, on which
-                            // a `MutableList` extension like `removeLastOrNull` fails to resolve).
-                            let expected_type = selected_lambda_expected
+                                .unwrap_or(i);
+                            known_sig
                                 .as_ref()
-                                .and_then(|types| types.get(i))
+                                .and_then(|signature| signature.generic_sig.as_ref())
+                                .and_then(|generic| generic.params.get(parameter))
                                 .copied()
-                                .flatten()
-                                .map(|expected| {
-                                    crate::symbol_resolver::ty_subst_keep_unbound(
-                                        expected,
-                                        &known_generic_bindings,
-                                    )
-                                })
-                                .or_else(|| {
-                                    let parameter = known_argument_parameters
+                                .map(subst)
+                                .filter(|expected| expected.non_null().is_fun())
+                        });
+                        let suspend = selected_expected
+                            .and_then(|ty| match ty.non_null().kind() {
+                                TyKind::Fun(signature) => Some(signature.suspend),
+                                _ => None,
+                            })
+                            .unwrap_or(false);
+                        return self.check_postponed_lambda_argument(
+                            scope,
+                            postponed_lambda_argument::PostponedLambdaArgument {
+                                call,
+                                argument: a,
+                                label: call_fn_name.as_deref(),
+                                formals: &selected_lambda_formals,
+                                declared: declared_lambda_slot,
+                                types: PostponedLambdaTypes {
+                                    parameters: selected_params,
+                                    expected: expected_type,
+                                    fixed: selected_lambda_fixed_expected
                                         .as_ref()
-                                        .and_then(|parameters| parameters.get(i))
+                                        .and_then(|fixed| fixed.get(i))
                                         .copied()
-                                        .unwrap_or(i);
-                                    known_sig
-                                        .as_ref()
-                                        .and_then(|signature| signature.generic_sig.as_ref())
-                                        .and_then(|generic| generic.params.get(parameter))
-                                        .copied()
-                                        .map(|expected| {
-                                            crate::symbol_resolver::ty_subst_keep_unbound(
-                                                expected,
-                                                &known_generic_bindings,
-                                            )
-                                        })
-                                        .filter(|expected| expected.non_null().is_fun())
-                                });
-                            let suspend = selected_lambda_expected
-                                .as_ref()
-                                .and_then(|types| types.get(i))
-                                .copied()
-                                .flatten()
-                                .and_then(|ty| match ty.non_null().kind() {
-                                    TyKind::Fun(signature) => Some(signature.suspend),
-                                    _ => None,
-                                })
-                                .unwrap_or(false);
-                            return self.check_postponed_lambda_argument(
-                                scope,
-                                postponed_lambda_argument::PostponedLambdaArgument {
-                                    call,
-                                    argument: a,
-                                    label: call_fn_name.as_deref(),
-                                    formals: &selected_lambda_formals,
-                                    declared: selected_lambda_shape
-                                        .and_then(|shape| shape.argument_parameters.get(i))
-                                        .copied(),
-                                    types: PostponedLambdaTypes {
-                                        parameters: selected_params,
-                                        expected: expected_type,
-                                        fixed: selected_lambda_fixed_expected
-                                            .as_ref()
-                                            .and_then(|fixed| fixed.get(i))
-                                            .copied()
-                                            .flatten(),
-                                        receiver: recv_i,
-                                    },
-                                    context_count: context_count_i,
-                                    suspend,
-                                    inlining: postponed_lambda_argument::LambdaInlining {
-                                        argument_inlined: (selected_inline
-                                            || selected_shape_inline)
-                                            && !boxes_captures,
-                                        allows_mutation: selected_inline && !boxes_captures,
-                                    },
+                                        .flatten(),
+                                    receiver: recv_i,
                                 },
-                                postponed_lambda_argument::PostponedCallState {
-                                    known: &mut known_generic_bindings,
-                                    aggregate: &mut postponed_constraints,
+                                context_count: context_count_i,
+                                suspend,
+                                inlining: postponed_lambda_argument::LambdaInlining {
+                                    argument_inlined: (selected_inline || selected_shape_inline)
+                                        && !boxes_captures,
+                                    allows_mutation: selected_inline && !boxes_captures,
                                 },
-                            );
-                        }
+                            },
+                            postponed_lambda_argument::PostponedCallState {
+                                known: &mut known_generic_bindings,
+                                aggregate: &mut postponed_constraints,
+                            },
+                        );
                     }
                     // No JVM `Signature` for this callee (a krusty-emitted module) — but `@Metadata`
                     // marks this param a RECEIVER function type, so bind `this` to the receiver from
