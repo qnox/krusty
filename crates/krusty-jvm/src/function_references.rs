@@ -1577,6 +1577,7 @@ pub(super) fn realize(
         }
         if let Some(&conversion) = fused.get(&raw).filter(|_| sole) {
             let binds_receiver = reference.bound_receiver.is_some();
+            let contexts = reference.bound_contexts as usize;
             let template = ir.reference_as_lambda_implementation(raw as ExprId);
             let (internal, func_ref) = realize_adapter_reference(
                 ir,
@@ -1592,7 +1593,11 @@ pub(super) fn realize(
                 *reference,
             )?
             .expect("a fused reference returns its identity");
-            if let Some((implementation, captures, arity)) = template {
+            if let Some((implementation, mut captures, arity)) = template {
+                // kotlinc's fused class stores the receiver ahead of the context values.
+                if contexts > 0 && binds_receiver {
+                    ir.bind_receiver_before_contexts(implementation, contexts, &mut captures);
+                }
                 let constructed = fuse_conversion(
                     ir,
                     conversion,
@@ -1672,9 +1677,8 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             && !target.source_suspend
             && !target.nullable
             && function_target
-            // The bound values a fused class stores are the contexts, or the receiver, alone.
+            // The bound values a fused class stores are the contexts and the receiver.
             && candidate.captures.len() == candidate.bound_contexts as usize
-            && (candidate.bound_contexts == 0 || candidate.bound_receiver.is_none())
             && !candidate.declaration_suspend
             && ir.callable_reference_inline_template(*reference).is_some()
         {

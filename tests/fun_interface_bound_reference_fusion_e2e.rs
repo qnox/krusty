@@ -146,3 +146,22 @@ fn a_value_class_context_reference_matches_stored_delegate() {
     );
     assert_eq!(output.as_deref(), Some("OK"));
 }
+
+/// Context arguments and a receiver bound by one reference share the fused class: the receiver is
+/// stored first, numbered after the contexts, and the delegate passes the contexts as an array.
+#[test]
+fn a_reference_with_contexts_and_a_receiver_is_one_class() {
+    common::assert_classes_identical_to_kotlinc(
+        "FunInterfaceReferenceContextsAndReceiver",
+        include_str!("box_regressions/funInterfaceReferenceContextsAndReceiver.kt"),
+        &[
+            "FunInterfaceReferenceContextsAndReceiverKt",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$f1$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$f2$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$f3$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$a1$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$a2$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$a3$1$1",
+        ],
+    );
+}

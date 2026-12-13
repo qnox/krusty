@@ -340,6 +340,7 @@ pub(super) fn emit_lambda_class(
                         descriptor: &capture.descriptor,
                         ty: capture.semantic,
                         box_value_class: delegate.bound_field_boxes.get(index).copied().flatten(),
+                        context: index >= usize::from(delegate.reference.bound),
                     })
                     .collect::<Vec<_>>();
                 function_reference_class::emit_reference_delegate(

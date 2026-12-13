@@ -478,6 +478,70 @@ impl IrFile {
         ))
     }
 
+    /// Put the bound receiver of the callable-reference adapter `implementation` ahead of the
+    /// `contexts` values bound for its context parameters. The adapter takes them contexts first,
+    /// then the receiver, as the carrier class stores them; the class a fun interface conversion
+    /// fuses the reference into stores the receiver first (`$tmp2`, `$tmp0`, `$tmp1` for two
+    /// contexts), numbering the contexts from zero. `captures` leads with the contexts' values and
+    /// ends with the receiver's, and is reordered the same way.
+    pub fn bind_receiver_before_contexts(
+        &mut self,
+        implementation: FunId,
+        contexts: usize,
+        captures: &mut [ExprId],
+    ) {
+        let bound = contexts + 1;
+        debug_assert_eq!(captures.len(), bound, "a receiver follows the contexts");
+        captures.rotate_right(1);
+        // Several references sharing the adapter each order their own values, but the adapter
+        // itself is put in order once: its receiver is then the one numbered after the contexts.
+        let ordered = self
+            .facts(implementation)
+            .params
+            .as_ref()
+            .is_some_and(|info| {
+                matches!(
+                    info.identities.first().map(|identity| identity.role),
+                    Some(crate::ir::IrParameterRole::Generated(
+                        crate::ir::IrGeneratedParameterRole::SamAdapterCapture { ordinal }
+                    )) if ordinal as usize == contexts
+                )
+            });
+        if ordered {
+            return;
+        }
+        let function = &mut self.functions[implementation as usize];
+        function.params[..bound].rotate_right(1);
+        let body = function.body;
+        if let Some(info) = self.facts_mut(implementation).params.as_mut() {
+            info.identities[..bound].rotate_right(1);
+            for (position, identity) in info.identities[..bound].iter_mut().enumerate() {
+                // The receiver is numbered after the contexts, which keep their own order.
+                let ordinal = if position == 0 {
+                    contexts
+                } else {
+                    position - 1
+                };
+                *identity = crate::ir::IrParameterIdentity::generated(
+                    crate::ir::IrGeneratedParameterRole::SamAdapterCapture {
+                        ordinal: u32::try_from(ordinal).expect("few bound values"),
+                    },
+                    None,
+                );
+            }
+        }
+        if let Some(body) = body {
+            let receiver = u32::try_from(contexts).expect("few bound values");
+            super::traversal::remap_forest_value_indices(self, &[body], 0, &|index| match index
+                .cmp(&receiver)
+            {
+                std::cmp::Ordering::Less => index + 1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => index,
+            });
+        }
+    }
+
     /// Make the reference's adapter the implementation of a lambda: the reference's captures and
     /// bound receiver are the lambda's captured values, and a capture-free adapter gets the
     /// generated parameter frame and adapter provenance a SAM-converted source lambda's class
@@ -492,7 +556,22 @@ impl IrFile {
         let parameters = u8::try_from(arity).ok()?;
         // A reference that binds values stores them as fields of the class the conversion fuses
         // it into, named for their position.
-        if !captures.is_empty() {
+        // Several references that share one adapter reach this once each; the first one settled
+        // the adapter's frame.
+        let settled = self
+            .facts(implementation)
+            .params
+            .as_ref()
+            .and_then(|info| info.identities.first())
+            .is_some_and(|identity| {
+                matches!(
+                    identity.role,
+                    crate::ir::IrParameterRole::Generated(
+                        crate::ir::IrGeneratedParameterRole::SamAdapterCapture { .. }
+                    )
+                )
+            });
+        if !captures.is_empty() && !settled {
             let bound = u32::try_from(captures.len()).ok()?;
             let identities = (0..bound)
                 .map(|ordinal| {
