@@ -291,7 +291,6 @@ contextParameters/callableReferences/contextual/delegation/multipleBoundValues.k
 contextParameters/callableReferences/contextual/delegation/smartCastContextArg.kt
 contextParameters/callableReferences/contextual/equality.kt
 contextParameters/callableReferences/contextual/fakeOverride.kt
-contextParameters/callableReferences/contextual/funInterfaceEquality.kt
 contextParameters/callableReferences/contextual/jvmStaticObjectFunction.kt
 contextParameters/callableReferences/contextual/nullableContextArg.kt
 contextParameters/callableReferences/contextual/propertyEquality.kt
