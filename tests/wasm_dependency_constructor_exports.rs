@@ -302,6 +302,16 @@ fn wasm_legacy_dependency_resumes_field_backed_shared_captures() {
     );
 }
 
+#[test]
+fn wasm_legacy_dependency_retains_crossinline_capture_in_a_returned_closure() {
+    compare_archived_wasm_dependency(
+        "escapingCrossinlineCapture",
+        include_str!("fixtures/klib_escaping_crossinline_capture/Producer.kt"),
+        include_str!("fixtures/klib_escaping_crossinline_capture/Main.kt"),
+        include_bytes!("fixtures/klib_escaping_crossinline_capture/crossinlineClosure.klib"),
+    );
+}
+
 fn compare_archived_wasm_dependency(name: &str, producer: &str, source: &str, archive: &[u8]) {
     let lane = WasmLane {
         target: WasmTarget::Js,
