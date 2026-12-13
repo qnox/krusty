@@ -26,11 +26,13 @@ mod arrays;
 mod closures;
 mod inline_calls;
 mod loops;
+mod value_class_members;
 
 use arrays::array_member;
 pub(in crate::klib) use closures::function_type_class;
 pub(in crate::klib) use inline_calls::InlinedCall;
 use loops::{EnclosingLoop, RangeLoop};
+pub(super) use value_class_members::{generated_members, ClassPath, GeneratedMembers, ValueClass};
 
 /// What a body's nodes are translated against: the file, the identities its calls name, and the
 /// declaring function's own parameters.
@@ -196,6 +198,11 @@ pub(super) enum BodyKind {
     },
     /// The value of the singleton class (`kotlin.Unit`).
     GetObject(crate::types::TypeName),
+    /// `class::class` of the class `class`, `IrClassReference`, whose type is `class_type`.
+    ClassReference {
+        class: crate::types::TypeName,
+        class_type: Ty,
+    },
     /// The constant `name` of the enum class `classifier`, `IrGetEnumValue`.
     GetEnumValue {
         classifier: crate::types::TypeName,
@@ -371,10 +378,7 @@ pub(super) enum VariableName {
 pub(super) fn function_body(scope: &BodyScope<'_>, body: ExprId) -> Option<FunctionBody> {
     let statements = function_statements(scope.ir, body)?;
     let mut translation = Translation::new(scope, assigned_locals(scope.ir, body));
-    let statements = statements
-        .iter()
-        .map(|statement| translation.statement(*statement))
-        .collect::<Option<Vec<_>>>()?;
+    let statements = translation.statements(statements)?;
     let mut body = translation.body;
     body.statements = statements;
     Some(body)
@@ -523,6 +527,8 @@ struct Frame {
     parameters: Vec<(ValueRef, Ty)>,
     /// The body-wide id and declared type of each local slot declared so far.
     locals: HashMap<u32, (u32, Ty)>,
+    /// Slots bound by an enclosing spliced lambda frame rather than a local declaration.
+    extra_values: HashMap<u32, (ValueRef, Ty)>,
     /// Every local slot a `SET_VAR` writes, which Kotlin declares `var`.
     assigned: HashSet<u32>,
     /// The loops enclosing the node being translated, innermost last.
@@ -547,6 +553,7 @@ impl<'a> Translation<'a> {
                     .map(|(slot, ty)| (ValueRef::Parameter(slot), *ty))
                     .collect(),
                 locals: HashMap::default(),
+                extra_values: HashMap::default(),
                 assigned,
                 loops: Vec::new(),
                 lambda: None,
@@ -562,6 +569,17 @@ impl<'a> Translation<'a> {
 }
 
 impl Translation<'_> {
+    pub(super) fn statements(&mut self, statements: &[ExprId]) -> Option<Vec<BodyStatement>> {
+        let mut translated = Vec::with_capacity(statements.len());
+        for &statement in statements {
+            if matches!(self.scope.ir.expr(statement), IrExpr::InlineFrameMarker) {
+                continue;
+            }
+            translated.push(self.statement(statement)?);
+        }
+        Some(translated)
+    }
+
     fn statement(&mut self, statement: ExprId) -> Option<BodyStatement> {
         if let IrExpr::Variable {
             index,
@@ -683,6 +701,14 @@ impl Translation<'_> {
 
     fn expr(&mut self, expression: ExprId) -> Option<BodyExprId> {
         let ir = self.scope.ir;
+        // A primitive lowering expanded in place is serialized as the call kotlinc writes.
+        if let Some(kept) = ir
+            .intrinsic_suspension_points
+            .get(&expression)
+            .and_then(|point| point.kept_call.as_deref())
+        {
+            return self.kept_suspension_call(expression, kept);
+        }
         match ir.expr(expression) {
             IrExpr::Const(constant) => {
                 self.push(constant_type(constant)?, BodyKind::Const(constant.clone()))
@@ -715,10 +741,7 @@ impl Translation<'_> {
                 }
             }
             IrExpr::Block { stmts, value } => {
-                let mut statements = stmts
-                    .iter()
-                    .map(|statement| self.statement(*statement))
-                    .collect::<Option<Vec<_>>>()?;
+                let mut statements = self.statements(stmts)?;
                 let ty = match value {
                     // A statement block's `Unit` result is the block's own.
                     Some(value) if matches!(ir.expr(*value), IrExpr::UnitInstance) => Ty::Unit,
@@ -993,6 +1016,7 @@ impl Translation<'_> {
     fn declare(&mut self, slot: u32, ty: Ty) -> Option<u32> {
         if usize::try_from(slot).ok()? < self.frame.parameters.len()
             || self.frame.locals.contains_key(&slot)
+            || self.frame.extra_values.contains_key(&slot)
         {
             return None;
         }
@@ -1066,6 +1090,9 @@ impl Translation<'_> {
     }
 
     fn value(&self, slot: u32) -> Option<(ValueRef, Ty)> {
+        if let Some(value) = self.frame.extra_values.get(&slot) {
+            return Some(*value);
+        }
         match self.frame.parameters.get(usize::try_from(slot).ok()?) {
             Some(parameter) => Some(*parameter),
             None => {
@@ -1144,7 +1171,8 @@ impl Translation<'_> {
                 origin: match origin {
                     crate::ir::IrWhenOrigin::If => Some("IF"),
                     crate::ir::IrWhenOrigin::When => Some("WHEN"),
-                    crate::ir::IrWhenOrigin::Synthesized => None,
+                    crate::ir::IrWhenOrigin::Synthesized
+                    | crate::ir::IrWhenOrigin::SafeCallGuard { .. } => None,
                 },
             },
         )
@@ -1428,6 +1456,60 @@ impl Translation<'_> {
         )
     }
 
+    /// Serializes a spliced `suspendCoroutineUninterceptedOrReturn` expansion from its stored
+    /// declaration/substitutions and its own spliced block, without relying on off-tree `ExprId`s.
+    fn kept_suspension_call(
+        &mut self,
+        expression: ExprId,
+        kept: &crate::ir::IrKeptSuspensionCall,
+    ) -> Option<BodyExprId> {
+        let ir = self.scope.ir;
+        let IrExpr::Block {
+            stmts,
+            value: Some(body),
+        } = ir.expr(expression)
+        else {
+            return None;
+        };
+        let fact = self.scope.callables.callable(kept.target)?;
+        let type_arguments =
+            self.external_type_arguments(kept.target, fact, &kept.substitutions)?;
+        let raw_params = fact
+            .generic_sig
+            .as_deref()
+            .map_or(fact.params.as_slice(), |sig| sig.params.as_slice());
+        let [raw_block_ty] = raw_params else {
+            return None;
+        };
+        let block_ty = match fact.generic_sig.as_deref() {
+            Some(sig) => {
+                let substitutions = sig
+                    .formals
+                    .iter()
+                    .zip(type_arguments.iter().copied())
+                    .map(|(formal, arg)| (formal.as_str().to_owned(), arg))
+                    .collect::<crate::fx_hash::HashMap<_, _>>();
+                crate::types::ty_subst(*raw_block_ty, &substitutions)
+            }
+            None => *raw_block_ty,
+        };
+        let target = call_target(fact)?;
+        let ty = ir.logical_type(expression).unwrap_or(kept.ret);
+        if !self.supported(ty) {
+            return None;
+        }
+        let lambda = self.spliced_suspension_lambda(stmts, *body, block_ty)?;
+        self.push(
+            ty,
+            BodyKind::Call {
+                target,
+                type_arguments,
+                arguments: vec![lambda],
+                origin: None,
+            },
+        )
+    }
+
     fn call(
         &mut self,
         expression: ExprId,
@@ -1458,6 +1540,7 @@ impl Translation<'_> {
         let mut local = false;
         // The parameter types of the callee, which an omitted argument's place takes.
         let mut omitted: (&[u32], Vec<Ty>) = (&[], Vec::new());
+        let mut type_arguments = Vec::new();
         let (target, ty) = match callee {
             Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => {
                 local = true;
@@ -1498,11 +1581,12 @@ impl Translation<'_> {
                 defaults,
                 extension_receiver_parameter,
                 ..
-            } if substitutions.is_empty() => {
+            } => {
                 let fact = self.scope.callables.callable(*target)?;
-                if params.len() != args.len() + defaults.len() || generic(fact) {
+                if params.len() != args.len() + defaults.len() {
                     return None;
                 }
+                type_arguments = self.external_type_arguments(*target, fact, substitutions)?;
                 // The ordinals of a call leaving arguments out do not count a receiver or a
                 // context parameter; such a call is not written yet.
                 if !defaults.is_empty() {
@@ -1655,7 +1739,8 @@ impl Translation<'_> {
             ..
         } = callee
         {
-            if defaults.is_empty() {
+            // A generic call passes type arguments the inline expansion does not carry.
+            if defaults.is_empty() && type_arguments.is_empty() {
                 // Template collection has checked the provider's receiver kind. Both source
                 // extension calls and serialized extension calls now have the receiver in
                 // their evaluated argument list.
@@ -1666,7 +1751,55 @@ impl Translation<'_> {
                 }
             }
         }
-        self.push(ty, call(target, arguments, None))
+        self.push(
+            ty,
+            BodyKind::Call {
+                target,
+                type_arguments,
+                arguments,
+                origin: None,
+            },
+        )
+    }
+
+    /// The type arguments a call of the library function `callable` passes, in the order of the
+    /// function's own type parameters. `None` unless the call's substitutions bind exactly those
+    /// parameters, each to a type this writer can name: a call that leaves a parameter unbound, or
+    /// binds one of an enclosing class or a reified parameter, is not written.
+    fn external_type_arguments(
+        &self,
+        callable: crate::fir::ExternalCallableId,
+        fact: &crate::backend::BackendCallableFact,
+        substitutions: &[crate::ir::IrCheckedSubstitution],
+    ) -> Option<Vec<Ty>> {
+        let formals = fact
+            .generic_sig
+            .as_ref()
+            .map_or(0, |signature| signature.formals.len());
+        if substitutions.len() != formals {
+            return None;
+        }
+        let mut arguments = vec![None; formals];
+        for substitution in substitutions {
+            let crate::fir::FirTypeParameterRef::External {
+                callable: owner,
+                ordinal,
+            } = substitution.parameter
+            else {
+                return None;
+            };
+            let slot = arguments.get_mut(ordinal as usize)?;
+            if owner != callable
+                || substitution.reified
+                || !substitution.additional_bounds.is_empty()
+                || slot.is_some()
+                || !self.supported(substitution.value)
+            {
+                return None;
+            }
+            *slot = Some(substitution.value);
+        }
+        arguments.into_iter().collect()
     }
 
     /// The member `target` of this file's classes as `receiver`'s class names it. A member a
@@ -1752,6 +1885,7 @@ impl Translation<'_> {
             IrCheckedOperation::RangeLoop {
                 variable,
                 variable_name,
+                destructuring_container: false,
                 counter,
                 source,
                 unsigned_compare: None,
@@ -2116,6 +2250,43 @@ fn kotlin_callable(
             name,
             contexts: Vec::new(),
             receiver,
+            params,
+            vararg: None,
+            type_parameters: Vec::new(),
+            expect: false,
+            placement: Placement::Ordinary,
+        },
+    )
+    .ok()?;
+    Some(CallTarget::Public(signature))
+}
+
+/// The public member `name` of the class declared at `classes` in `package`, over `params`: the
+/// identity of a call dispatched on that class, whose own or inherited declaration it is.
+fn member_callable(
+    package: &[String],
+    classes: &[String],
+    name: &str,
+    params: Vec<&KotlinType>,
+) -> Option<CallTarget> {
+    let classes = classes
+        .iter()
+        .map(|class| ClassScope {
+            name: class.as_str(),
+            type_parameters: Vec::new(),
+            expect: false,
+        })
+        .collect::<Vec<_>>();
+    let signature = callable_signature(
+        DeclarationContainer::<KotlinType> {
+            package,
+            classes: &classes,
+            native_interop_library: false,
+        },
+        &CallableShape {
+            name,
+            contexts: Vec::new(),
+            receiver: None,
             params,
             vararg: None,
             type_parameters: Vec::new(),

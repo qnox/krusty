@@ -79,6 +79,7 @@ pub(super) fn predeclare_constructors(
                         class,
                         ordinal: anchor.sibling,
                         annotations: Default::default(),
+                        parameter_annotations: Vec::new(),
                         defaults: vec![None; parameters.len()],
                         parameters,
                         delegation: None,
@@ -934,7 +935,7 @@ fn push_no_arg_constructors(index: &ResolvedModuleIndex, ir: &mut IrFile) {
                     ),
                     (
                         "level".to_string(),
-                        crate::ir::AnnoValue::Enum(
+                        crate::ir::AnnoValue::enum_entry(
                             crate::types::type_name("kotlin/DeprecationLevel"),
                             "HIDDEN".to_string(),
                         ),
@@ -951,6 +952,7 @@ fn push_no_arg_constructors(index: &ResolvedModuleIndex, ir: &mut IrFile) {
             .secondary_ctors
             .push(crate::ir::IrSecondaryCtor {
                 annotations: crate::ir::DeclarationAnnotations::new(vec![deprecated]),
+                parameter_annotations: Vec::new(),
                 source_order,
                 lines: crate::ir::IrSecondaryCtorLines::default(),
                 prefix_params: Vec::new(),
@@ -1072,6 +1074,7 @@ fn push_secondary_constructor(
         .secondary_ctors
         .push(crate::ir::IrSecondaryCtor {
             annotations: constructor.annotations,
+            parameter_annotations: constructor.parameter_annotations,
             source_order: index
                 .source_order(declaration)
                 .ok_or(FirFileLoweringFailure::MissingSourceOrder(declaration))?,

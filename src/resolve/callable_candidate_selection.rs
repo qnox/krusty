@@ -22,6 +22,24 @@ fn shaped_declared_parameters(
         .collect()
 }
 
+/// An instance member of the receiver's scope. A classifier's static namespace is ranked by the
+/// class that declares it: a subclass's statics come before an inherited one's.
+fn is_instance_member(candidate: &crate::libraries::FunctionInfo) -> bool {
+    candidate.kind == crate::libraries::FnKind::Member && !candidate.classifier_static
+}
+
+/// The receiver distance that orders candidates of one tower rung. An extension is nearer when its
+/// receiver is nearer. Members of every supertype share one scope in Kotlin: overrides are already
+/// collapsed by the hierarchy, so a member inherited from a farther supertype competes on equal
+/// terms with a nearer one (`AbstractDecoder.f(s, previous)` does not hide `Decoder.f(s)`).
+fn tower_receiver_rank(candidate: &SelectedCallable) -> u32 {
+    if is_instance_member(candidate) {
+        0
+    } else {
+        candidate.receiver_rank
+    }
+}
+
 impl Checker<'_> {
     /// Select one declaration from a provider's raw callable family. Receiver/name lookup has already
     /// produced the family; applicability, generic binding, and contextual argument shape are shared.
@@ -94,6 +112,7 @@ impl Checker<'_> {
         let mut sam_converted = crate::fx_hash::HashSet::default();
         let mut misfits = crate::fx_hash::HashSet::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
+        let mut discarded_reference_results = crate::fx_hash::HashSet::default();
         let mut empty_intersection_diagnostics = HashMap::default();
         for (index, mut candidate) in overloads.iter().cloned().enumerate() {
             // Inference inputs belong to this call, not to the declaration selection publishes.
@@ -1498,6 +1517,9 @@ impl Checker<'_> {
             if score.unreachable_result {
                 unreachable_results.insert(index);
             }
+            if score.discards_reference_result {
+                discarded_reference_results.insert(index);
+            }
             applicable.push((
                 score.rank,
                 generic,
@@ -1541,6 +1563,14 @@ impl Checker<'_> {
         {
             applicable.retain(|candidate| !unreachable_results.contains(&candidate.2));
         }
+        // kotlinc ranks a candidate that takes a callable reference only by discarding its
+        // result (Unit adaptation) below one that takes the reference as it is.
+        if applicable
+            .iter()
+            .any(|candidate| !discarded_reference_results.contains(&candidate.2))
+        {
+            applicable.retain(|candidate| !discarded_reference_results.contains(&candidate.2));
+        }
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
@@ -1552,6 +1582,28 @@ impl Checker<'_> {
                 self.candidate_visible(candidate, extension_receiver)
             });
         }
+        // One scope holds every member of the receiver; a nearer declaration hides a farther one
+        // only when it occupies the same override input slot (the family still lists an override
+        // beside what it overrides), so an overload inherited from a farther supertype keeps
+        // competing.
+        let slot_source = self.fed_source();
+        let hidden = applicable
+            .iter()
+            .filter(|(_, _, _, _, _, candidate, _, _)| is_instance_member(candidate))
+            .filter(|(_, _, _, _, _, candidate, _, _)| {
+                applicable.iter().any(|(_, _, _, _, _, nearer, _, _)| {
+                    is_instance_member(nearer)
+                        && nearer.receiver_rank < candidate.receiver_rank
+                        && crate::symbol_resolver::function_override_input_slots_match(
+                            &slot_source,
+                            &candidate.info,
+                            &nearer.info,
+                        )
+                })
+            })
+            .map(|(_, _, index, ..)| *index)
+            .collect::<crate::fx_hash::HashSet<_>>();
+        applicable.retain(|(_, _, index, ..)| !hidden.contains(index));
         // Applicability is evaluated one callable-tower rung at a time. A declaration from a
         // farther import/lexical rung must not beat an applicable nearer extension merely because
         // its receiver or value parameters are more specific. Likewise, receiver distance only
@@ -1565,7 +1617,11 @@ impl Checker<'_> {
             (
                 empty_intersection_diagnostics.contains_key(&index),
                 crate::symbol_resolver::site_tower_rank(
-                    crate::symbol_resolver::callable_tower_rank(candidate),
+                    {
+                        let mut rank = crate::symbol_resolver::callable_tower_rank(candidate);
+                        rank.2 = tower_receiver_rank(candidate);
+                        rank
+                    },
                     self.candidate_visible(candidate, extension_receiver),
                 ),
             )
@@ -1633,7 +1689,7 @@ impl Checker<'_> {
             .filter(|(rank, _, _, missing_context, _, _, _, _)| {
                 rank.0 == best && (!has_context || !missing_context)
             })
-            .map(|(_, _, _, _, _, candidate, _, _)| candidate.receiver_rank)
+            .map(|(_, _, _, _, _, candidate, _, _)| tower_receiver_rank(candidate))
             .min()?;
         let selecting_extension = applicable
             .iter()
@@ -1643,7 +1699,7 @@ impl Checker<'_> {
             .filter(|(rank, _, _, missing_context, _, candidate, _, _)| {
                 rank.0 == best
                     && (!has_context || !missing_context)
-                    && candidate.receiver_rank == nearest_receiver
+                    && tower_receiver_rank(candidate) == nearest_receiver
             })
             .collect::<Vec<_>>();
         let declared_receiver = |candidate: &SelectedCallable| {

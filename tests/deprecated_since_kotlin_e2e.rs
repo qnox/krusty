@@ -162,7 +162,7 @@ fn the_provider_withholds_an_instance_jvm_field_at_its_hidden_since_level() {
     use krusty::symbol_source::SymbolSource;
     use krusty::types::{type_name, Ty};
 
-    let classpath = std::rc::Rc::new(Classpath::new(vec![
+    let classpath = std::sync::Arc::new(Classpath::new(vec![
         gated_library(INSTANCE_JVM_FIELD),
         common::stdlib_jar(),
     ]));
@@ -202,7 +202,7 @@ fn the_provider_withholds_a_const_property_at_its_hidden_since_level() {
         @Deprecated(\"Use freshValue instead.\")\n\
         @DeprecatedSinceKotlin(hiddenSince = \"2.3\")\n\
         const val staleValue: String = \"stale\"\n";
-    let classpath = std::rc::Rc::new(Classpath::new(vec![
+    let classpath = std::sync::Arc::new(Classpath::new(vec![
         gated_library(library),
         common::stdlib_jar(),
     ]));

@@ -132,11 +132,47 @@ pub(in super::super) fn closure_header(
     types: KlibTypeParameters,
     captures: &[CaptureParameter],
 ) -> Result<FunctionHeader, KlibBodyDeclineReason> {
+    let mut header = lifted_header(arena, function, types, captures, 0)?;
+    // Prefix values are storage, not context or extension arguments of the lifted callable.
+    // Invocation roles remain on their exact parameter identities after that prefix.
+    header.context_count = 0;
+    header.extension_receiver = false;
+    header.singleton_extension_unread_receiver = None;
+    Ok(header)
+}
+
+/// The header of the lifted local function `function`, as kotlinc signs one: its context
+/// parameters, then its extension receiver, then the `captures`, then its value parameters. Its
+/// own receivers keep their roles; the captures are storage.
+pub(in super::super) fn local_function_header(
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+    types: KlibTypeParameters,
+    captures: &[CaptureParameter],
+) -> Result<FunctionHeader, KlibBodyDeclineReason> {
+    let start =
+        function.context_parameters.len() + usize::from(function.extension_receiver.is_some());
+    let mut header = lifted_header(arena, function, types, captures, start)?;
+    header.singleton_extension_unread_receiver = None;
+    Ok(header)
+}
+
+/// `function`'s header with the `captures` inserted at the parameter position `start`.
+fn lifted_header(
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+    types: KlibTypeParameters,
+    captures: &[CaptureParameter],
+    start: usize,
+) -> Result<FunctionHeader, KlibBodyDeclineReason> {
     let mut header =
         raw_function_header_with_class(None, HeaderPurpose::Body(None), arena, function, types)?;
-    let prefix = u32::try_from(captures.len()).expect("a capture list fits u32");
+    let count = u32::try_from(captures.len()).expect("a capture list fits u32");
+    let first = u32::try_from(start).expect("a parameter position fits u32");
     for parameter in header.values.values_mut() {
-        parameter.index += prefix;
+        if parameter.index >= first {
+            parameter.index += count;
+        }
     }
     for (index, capture) in captures.iter().enumerate() {
         if header
@@ -144,7 +180,7 @@ pub(in super::super) fn closure_header(
             .insert(
                 capture.symbol.clone(),
                 ParameterValue {
-                    index: index as u32,
+                    index: first + index as u32,
                     stable_read: true,
                     erased: None,
                 },
@@ -158,16 +194,13 @@ pub(in super::super) fn closure_header(
     }
     header
         .params
-        .splice(0..0, captures.iter().map(|capture| capture.ty));
+        .splice(start..start, captures.iter().map(|capture| capture.ty));
     header.identities.splice(
-        0..0,
+        start..start,
         captures.iter().map(|capture| capture.identity.clone()),
     );
-    header.defaults.splice(0..0, captures.iter().map(|_| None));
-    // Prefix values are storage, not context or extension arguments of the lifted callable.
-    // Invocation roles remain on their exact parameter identities after that prefix.
-    header.context_count = 0;
-    header.extension_receiver = false;
-    header.singleton_extension_unread_receiver = None;
+    header
+        .defaults
+        .splice(start..start, captures.iter().map(|_| None));
     Ok(header)
 }

@@ -385,6 +385,7 @@ pub(super) fn emit_default_static_accessor(
                 signature: signatures.setter.as_deref(),
                 nullability: acc_ann,
                 annotations: declared.map(|declared| &declared.setter),
+                java_parameters: env.java_parameters,
                 parameter_annotations: declared.map(|declared| &declared.setter_parameter),
             },
             // The guard checks the stored value: a non-null `N` over a `String?` carrier admits
@@ -498,6 +499,7 @@ struct DefaultSetterHeader<'a> {
     signature: Option<&'a str>,
     nullability: Option<&'a str>,
     annotations: Option<&'a krusty::ir::DeclarationAnnotations>,
+    java_parameters: bool,
     parameter_annotations: Option<&'a krusty::ir::DeclarationAnnotations>,
 }
 
@@ -517,19 +519,23 @@ fn emit_default_static_setter(
         signature,
         nullability: acc_ann,
         annotations,
+        java_parameters,
         parameter_annotations,
     } = header;
     let jt = jvm_declared_ty(&s.ty);
     let field_descriptor = type_descriptor(jt);
-    cw.reserve_method_name(name);
-    cw.seed_utf8(descriptor);
-    if let Some(signature) = signature {
-        cw.seed_utf8(signature);
-    }
-    if let Some(annotations) = annotations {
-        reserve_default_accessor_pool(cw, name, descriptor, signature, None, Some(annotations));
-    }
+    let access = access | super::method_access::annotated_method_modifiers(annotations);
+    let reflected =
+        crate::method_parameters::default_property_setter(name, access, java_parameters);
     let unannotated = krusty::ir::DeclarationAnnotations::default();
+    cw.reserve_method_pool_with_annotations(
+        name,
+        descriptor,
+        signature,
+        &[],
+        annotations.unwrap_or(&unannotated),
+        reflected.as_slice(),
+    );
     let parameter_annotations = std::slice::from_ref(parameter_annotations.unwrap_or(&unannotated));
     cw.reserve_method_parameter_annotation_pool(None, parameter_annotations, &[acc_ann], true);
     let words = slot_words(jt);
@@ -573,13 +579,8 @@ fn emit_default_static_setter(
     cw.seed_utf8("<set-?>");
     st.ensure_locals(words);
     st.link();
-    cw.add_method_sig(
-        access | super::method_access::annotated_method_modifiers(annotations),
-        name,
-        descriptor,
-        &st,
-        signature,
-    );
+    cw.add_method_sig(access, name, descriptor, &st, signature);
+    cw.set_method_parameters(name, descriptor, reflected.as_slice());
     cw.set_method_nullability(name, descriptor, None, &[acc_ann]);
     cw.set_method_param_annotations(name, descriptor, parameter_annotations);
     if let Some(annotations) = annotations {
@@ -1463,9 +1464,12 @@ impl Emitter<'_> {
             let owner_name = owner.render();
             let emitted_by_owner = self.static_owner == Some(StaticOwner::Class(owner));
             // A block property's default lateinit getter owns the initialization check even
-            // inside the class. The initialization probe still reads its field.
+            // inside the class. An interface also uses the getter to read from its storage class.
+            // The initialization probe still reads the field.
             if !probe
-                && (!emitted_by_owner || is_lateinit)
+                && (!emitted_by_owner
+                    || is_lateinit
+                    || companion_blocks::in_interface_storage_class(self.ir, i))
                 && companion_blocks::getter_owned(self.ir, i)
             {
                 let m = companion_blocks::accessor_methodref(
@@ -1876,8 +1880,14 @@ impl Emitter<'_> {
 
 /// Declare an interface's static fields: its companion's constants, then each hoisted `@JvmField`
 /// property. `<clinit>` already interned `Companion`; these follow it in the field table.
-pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut ClassWriter) {
+pub(super) fn declare_interface_statics(
+    ir: &IrFile,
+    c: &IrClass,
+    env: &EmitEnv,
+    cw: &mut ClassWriter,
+) {
     let fq_name = c.fq_name();
+    let signature_formatter = JvmSignatureFormatter::new(ir, env);
     // `<clinit>` already interned `Companion`. These constants follow it in the field table, and
     // their names, descriptors, and `ConstantValue` payloads intern together at the field visit —
     // after that alias store, before `@Metadata`. A hoisted `@JvmField` property is visited later
@@ -1889,6 +1899,9 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
     }) {
         let descriptor = ir_type_desc(&property.ty);
         let value = property.init.and_then(|init| constant_value(ir, init));
+        let signature = signature_formatter
+            .field_signature(&property.ty, None, property.is_var)
+            .filter(|_| !property.property_delegate);
         let nullability = (descriptor.starts_with('L') || descriptor.starts_with('[')).then(|| {
             if property.ty.is_nullable() {
                 "Lorg/jetbrains/annotations/Nullable;"
@@ -1921,7 +1934,14 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
         } else {
             0x0019
         };
-        cw.add_field_late(access, name, &descriptor, value, nullability);
+        cw.add_field_late_sig(
+            access,
+            name,
+            &descriptor,
+            signature.as_deref(),
+            value,
+            nullability,
+        );
         deprecate_moved_interface_field(ir, c, static_index, cw);
     }
 
@@ -1935,6 +1955,9 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
         .filter(|(index, s)| s.owner_matches(&fq_name) && ir.is_jvm_field_static(*index as u32))
     {
         let descriptor = ir_type_desc(&s.ty);
+        let signature = signature_formatter
+            .field_signature(&s.ty, None, s.is_var)
+            .filter(|_| !s.property_delegate);
         let nullability = (descriptor.starts_with('L') || descriptor.starts_with('[')).then(|| {
             if s.ty.is_nullable() {
                 "Lorg/jetbrains/annotations/Nullable;"
@@ -1942,7 +1965,14 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
                 "Lorg/jetbrains/annotations/NotNull;"
             }
         });
-        cw.add_field_late(0x0019, &s.name, &descriptor, None, nullability);
+        cw.add_field_late_sig(
+            0x0019,
+            &s.name,
+            &descriptor,
+            signature.as_deref(),
+            None,
+            nullability,
+        );
         deprecate_moved_interface_field(ir, c, static_index, cw);
         let static_index =
             u32::try_from(static_index).expect("too many statics for a packed index");

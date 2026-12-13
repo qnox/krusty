@@ -44,7 +44,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 const OUTPUT_TAIL_LIMIT: usize = 16 * 1024 * 1024;
 
 /// What happened to one case.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// `box()` printed `OK`.
     Pass,
@@ -61,10 +61,18 @@ pub enum Outcome {
     /// The corpus case applies to the target, but this runner cannot yet construct its
     /// compilation. This is a failure in the committed ratchet, never a denominator exclusion.
     Harness(String),
-    /// A target directive or source universe puts the case outside this target lane.
+    /// The upstream source explicitly excludes this lane.
+    SourceExcluded(&'static str),
+    /// A harness condition prevents compiling the case in this lane.
     NotApplicable(&'static str),
     /// Accepted, but the program did not run correctly.
     Failed(String),
+}
+
+impl Outcome {
+    pub(super) fn is_not_applicable(&self) -> bool {
+        matches!(self, Self::NotApplicable(_) | Self::SourceExcluded(_))
+    }
 }
 
 /// The box lanes may compile sources that legitimately emit warnings. Only an error means the
@@ -95,7 +103,7 @@ pub trait Lane: Sync {
     /// Why this host cannot run the lane, or `None` when it can.
     fn unavailable(&self) -> Option<String>;
 
-    /// Why a case is outside this target before any compilation, or `None` when it applies.
+    /// Which source directive puts the case outside this lane.
     fn not_applicable(&self, src: &str) -> Option<&'static str>;
 
     /// Why an applicable case cannot yet be constructed by this runner.
@@ -133,6 +141,9 @@ pub trait Lane: Sync {
 pub fn ratchet_outcome(outcome: &Outcome) -> box_ratchet::Outcome {
     match outcome {
         Outcome::Pass => box_ratchet::Outcome::Pass,
+        Outcome::SourceExcluded(_) => box_ratchet::Outcome::SourceExcluded {
+            matches_release_source: false,
+        },
         Outcome::NotApplicable(_) => box_ratchet::Outcome::NotApplicable,
         Outcome::Declined(_)
         | Outcome::Frontend(_)
@@ -277,7 +288,9 @@ fn directive_plugins(
     target: krusty::compilation_target::CompilationTarget,
 ) -> krusty::plugins::registry::NativePlugins {
     use krusty::compilation_target::CompilationTarget;
-    use krusty::plugins::cli::{PluginConfig, ATOMICFU_PLUGIN_ID, SERIALIZATION_PLUGIN_ID};
+    use krusty::plugins::cli::{
+        PluginConfig, ATOMICFU_PLUGIN_ID, COMPOSE_PLUGIN_ID, SERIALIZATION_PLUGIN_ID,
+    };
     use krusty::plugins::registry::{Activation, PluginRegistry};
     if matches!(target, CompilationTarget::Jvm | CompilationTarget::Js) {
         return krusty::plugins::registry::NativePlugins::none();
@@ -321,6 +334,7 @@ fn directive_plugins(
         let id = match corpus.plugin.as_str() {
             "atomicfu" => ATOMICFU_PLUGIN_ID,
             "serialization" => SERIALIZATION_PLUGIN_ID,
+            "compose" => COMPOSE_PLUGIN_ID,
             other => panic!("no plugin id is known for the {other} corpus"),
         };
         assert!(
@@ -569,35 +583,41 @@ pub(crate) fn compile_source_inputs_with_features<B: Backend>(
     })
 }
 
-/// Compile a named fixture with a common fragment and its platform refinement.
-pub(crate) fn with_two_source_fragments<T>(
+/// Compile a named fixture with the source memberships declared by its folded module.
+pub(crate) fn with_source_fragments<T>(
     source: &str,
     run: impl FnOnce(&[SourceInput<'_>]) -> T,
 ) -> T {
-    use krusty::source::SourceFragment;
-
     let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
     let units = krusty::conformance::module_units(&modules);
     let [unit] = units.as_slice() else {
         panic!("the common and platform sources compile as one module");
     };
     assert!(unit.common_file_count != 0 && unit.common_file_count < unit.files.len());
-    let common = SourceFragment::new(0, []).with_name("common");
-    let platform = SourceFragment::new(1, [0]).with_name("platform");
-    let inputs = unit
+    run(&module_source_inputs(unit).expect("valid fragment memberships"))
+}
+
+fn module_source_inputs(
+    unit: &krusty::conformance::ModuleUnit,
+) -> Result<Vec<SourceInput<'_>>, String> {
+    let memberships = unit.source_memberships()?;
+    Ok(unit
         .files
         .iter()
         .enumerate()
-        .map(|(index, (file, text))| {
-            let input = SourceInput::kotlin(text).with_file_stem(file);
+        .map(|(index, (stem, source))| {
+            let input = SourceInput::kotlin(source).with_file_stem(stem);
+            let input = match memberships.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
             if index < unit.common_file_count {
-                input.common().with_fragment(common)
+                input.common()
             } else {
-                input.with_fragment(platform)
+                input
             }
         })
-        .collect::<Vec<_>>();
-    run(&inputs)
+        .collect())
 }
 
 /// The KLIB archives one corpus module is analyzed against: its dependency closure, and the
@@ -642,19 +662,7 @@ pub fn analyze_module(
             "the {target:?} corpus lane received a {backend_target:?} backend"
         )));
     }
-    let inputs = unit
-        .files
-        .iter()
-        .enumerate()
-        .map(|(index, (stem, source))| {
-            let input = SourceInput::kotlin(source).with_file_stem(stem);
-            if index < unit.common_file_count {
-                input.common()
-            } else {
-                input
-            }
-        })
-        .collect::<Vec<_>>();
+    let inputs = module_source_inputs(unit).map_err(Outcome::Harness)?;
     let stems = unit
         .files
         .iter()
@@ -1249,7 +1257,7 @@ pub const TARGETED_AT_ANOTHER_BACKEND: &str = "targeted at another backend";
 /// lists only shrink; every other reason an owned fixture does not apply is fatal.
 fn outside_lane(file: &Path, result: &Outcome) -> bool {
     super::box_inventory::owned(file)
-        && matches!(result, Outcome::NotApplicable(reason) if *reason == TARGETED_AT_ANOTHER_BACKEND)
+        && matches!(result, Outcome::SourceExcluded(reason) if *reason == TARGETED_AT_ANOTHER_BACKEND)
 }
 
 /// The selected cases within the lane, and how many owned fixtures were outside it.
@@ -1267,16 +1275,14 @@ fn within_lane(outcomes: Vec<(&PathBuf, Outcome)>) -> (Vec<(&PathBuf, Outcome)>,
 fn applicable_cases(scanned: &[(&PathBuf, Outcome)]) -> usize {
     scanned
         .iter()
-        .filter(|(_, result)| !matches!(result, Outcome::NotApplicable(_)))
+        .filter(|(_, result)| !result.is_not_applicable())
         .count()
 }
 
 fn checked_outcome(file: &Path, result: &Outcome) -> Result<box_ratchet::Outcome, String> {
     if super::box_inventory::owned(file)
-        && matches!(
-            result,
-            Outcome::Harness(_) | Outcome::CompilerPanic(_) | Outcome::NotApplicable(_)
-        )
+        && (result.is_not_applicable()
+            || matches!(result, Outcome::Harness(_) | Outcome::CompilerPanic(_)))
     {
         return Err(format!(
             "owned box case {} has fatal outcome: {result:?}",
@@ -1290,9 +1296,9 @@ fn checked_outcome(file: &Path, result: &Outcome) -> Result<box_ratchet::Outcome
 fn an_owned_fixture_for_other_backends_is_outside_the_lane() {
     let owned =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions/multimodule/example.kt");
-    let targeted = Outcome::NotApplicable(TARGETED_AT_ANOTHER_BACKEND);
+    let targeted = Outcome::SourceExcluded(TARGETED_AT_ANOTHER_BACKEND);
     assert!(outside_lane(&owned, &targeted));
-    assert!(!outside_lane(&owned, &Outcome::NotApplicable("muted")));
+    assert!(!outside_lane(&owned, &Outcome::SourceExcluded("muted")));
     assert!(!outside_lane(&owned, &Outcome::Pass));
     assert!(!outside_lane(Path::new("/upstream/a.kt"), &targeted));
 }
@@ -1305,7 +1311,7 @@ fn cases_outside_the_lane_leave_the_scan_and_the_score() {
     let portable = regressions.join("portable.kt");
     let upstream_skip = PathBuf::from("/upstream/skip.kt");
     let upstream = PathBuf::from("/upstream/case.kt");
-    let targeted = || Outcome::NotApplicable(TARGETED_AT_ANOTHER_BACKEND);
+    let targeted = || Outcome::SourceExcluded(TARGETED_AT_ANOTHER_BACKEND);
 
     let (scanned, outside) = within_lane(vec![
         (&jvm_only, targeted()),
@@ -1334,7 +1340,8 @@ fn owned_fatal_outcomes_cannot_be_blessed_as_box_failures() {
     for result in [
         Outcome::Harness("missing executable".into()),
         Outcome::CompilerPanic("panic".into()),
-        Outcome::NotApplicable("target directive"),
+        Outcome::NotApplicable("contains no source"),
+        Outcome::SourceExcluded("muted"),
     ] {
         assert_eq!(
             checked_outcome(&file, &result),
@@ -1422,7 +1429,7 @@ fn outcome(
     }
     // A case outside the lane has no lane oracle: kotlinc-native cannot compile a JVM-only module.
     if let Some(reason) = lane.not_applicable(&source) {
-        return Outcome::NotApplicable(reason);
+        return Outcome::SourceExcluded(reason);
     }
     // An owned program is portable: the lane's own kotlinc must answer what the JVM answered,
     // whether the case is one file or a module graph. A program that names a key giving the
@@ -1792,7 +1799,10 @@ pub fn run(lane: &dyn Lane) {
     );
     for (file, result) in outcomes {
         let relative = relative(file);
-        let observed = checked_outcome(file, &result).expect("fatal outcomes were reported above");
+        let observed = match result {
+            Outcome::SourceExcluded(_) => box_ratchet::source_exclusion(version, &corpus, file),
+            _ => checked_outcome(file, &result).expect("fatal outcomes were reported above"),
+        };
         assert!(
             current.insert(relative.clone(), observed).is_none(),
             "corpus contains the duplicate path {relative:?}"
@@ -1819,7 +1829,9 @@ pub fn run(lane: &dyn Lane) {
                 traced.push((file.clone(), reason.clone()));
                 *harness_reasons.entry(reason).or_default() += 1;
             }
-            Outcome::NotApplicable(reason) => *not_applicable.entry(reason).or_default() += 1,
+            Outcome::NotApplicable(reason) | Outcome::SourceExcluded(reason) => {
+                *not_applicable.entry(reason).or_default() += 1;
+            }
             Outcome::Failed(reason) => {
                 let expected = baseline
                     .as_ref()

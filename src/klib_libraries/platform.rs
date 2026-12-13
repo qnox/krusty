@@ -13,6 +13,13 @@ use super::KlibLibraries;
 
 const NATIVE_DEFAULT_IMPORT_PACKAGES: &[&str] = &["kotlin.native"];
 
+/// The opened libraries identify Native by publishing the documented `kotlin.native` package.
+fn publishes_native_packages(libraries: &KlibLibraries) -> bool {
+    libraries
+        .inventory
+        .package_exists(crate::types::type_name("kotlin"), "native")
+}
+
 impl DependencyAccessPolicy for KlibLibraries {
     fn internal_classifier_accessible(&self, owner: TypeName) -> bool {
         self.inventory.classifier_is_friend(owner)
@@ -82,14 +89,15 @@ impl SemanticPlatform for KlibLibraries {
         // The provider remains target-neutral: the opened libraries themselves identify Native by
         // publishing the documented `kotlin.native` package. A Wasm stdlib has no such package and
         // therefore receives no Native-only wildcard import.
-        if self
-            .inventory
-            .package_exists(crate::types::type_name("kotlin"), "native")
-        {
+        if publishes_native_packages(self) {
             NATIVE_DEFAULT_IMPORT_PACKAGES
         } else {
             &[]
         }
+    }
+
+    fn while_break_publishes_false_edge(&self) -> bool {
+        publishes_native_packages(self)
     }
 
     /// A KLIB top-level declaration is owned by its package; no container class realizes it.
@@ -111,3 +119,9 @@ impl SemanticPlatform for KlibLibraries {
         crate::contracts::dsl_member(callable)
     }
 }
+
+/// The worker threads of one compilation query one provider.
+const _: fn() = || {
+    fn shared_between_threads<T: Send + Sync>() {}
+    shared_between_threads::<KlibLibraries>();
+};

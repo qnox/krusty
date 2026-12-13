@@ -14,25 +14,6 @@ impl BodyCheckSession {
 }
 
 impl BodyFirChecker<'_> {
-    pub(super) fn local_delegate(&self, name: &str) -> Option<LocalDelegateBinding> {
-        self.delegate_scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).cloned())
-    }
-
-    pub(super) fn delegated_binding(&self, name: &str) -> Option<(u32, LocalDelegateBinding)> {
-        self.local_delegate(name)
-            .map(|binding| (u32::MAX, binding))
-            .or_else(|| self.outer_delegates.get(name).cloned())
-            .or_else(|| {
-                self.class_delegates
-                    .get(name)
-                    .cloned()
-                    .map(|binding| (u32::MAX, binding))
-            })
-    }
-
     pub(super) fn local_delegate_statement(
         &mut self,
         statement: StmtId,
@@ -172,6 +153,9 @@ impl BodyFirChecker<'_> {
                     .copied()
                     .unwrap_or(0),
             });
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.remove(name);
+        }
         self.delegate_scopes
             .last_mut()
             .expect("a local delegate belongs to a lexical scope")
@@ -600,7 +584,7 @@ impl BodyFirChecker<'_> {
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
-            substitutions: Box::new([]),
+            substitutions: convention.substitutions.clone(),
         }))
     }
 
@@ -926,6 +910,7 @@ fn selected_delegate_call(
                     overridden_results: Box::new([]),
                     semantic_role: None,
                     intrinsic_const: false,
+                    numeric_unary: None,
                     overridden_declarations: Box::new([]),
                     suspend: false,
                     inline: crate::libraries::InlineKind::None,
@@ -1069,6 +1054,8 @@ fn selected_delegate_call(
                         .into_boxed_slice(),
                     semantic_role: callable.semantic_role,
                     intrinsic_const: super::calls::is_intrinsic_const(&callable.annotations),
+                    numeric_unary:
+                        crate::libraries::intrinsic_const_numeric::selected_callable_unary(callable),
                     overridden_declarations: callable.overridden_declarations.clone(),
                     suspend: callable.suspend,
                     inline: callable.inline,
@@ -1174,6 +1161,7 @@ fn selected_delegate_call(
                         overridden_results: Box::new([]),
                         semantic_role: None,
                         intrinsic_const: false,
+                        numeric_unary: None,
                         overridden_declarations: Box::new([]),
                         suspend: *suspend,
                         inline: *inline,

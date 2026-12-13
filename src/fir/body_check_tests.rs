@@ -1650,7 +1650,7 @@ fn uniform_open_end_double_membership_calls_contains() {
     if crate::toolchain::stdlib_jar().is_none() {
         return;
     }
-    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::toolchain::stdlib_and_jdk_classpath(),
     ))
     .expect("stdlib provider");
@@ -1846,7 +1846,7 @@ fn exact_selected_floating_range_membership_is_its_contains_call() {
     ) else {
         return;
     };
-    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
     ))
     .expect("stdlib provider");
@@ -2070,7 +2070,7 @@ suspend fun inspect(): Boolean {
 }
 "#;
     let mut diagnostics = DiagSink::new();
-    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
             "// WITH_REFLECT",
         )),
@@ -2130,7 +2130,7 @@ fun invokeRaw(
 ): Any? = (block as Function1<Continuation<Unit>, Any?>)(continuation)
 "#;
     let mut diagnostics = DiagSink::new();
-    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for("")),
     ))
     .expect("JVM provider initialization");
@@ -2172,7 +2172,7 @@ fun box(): String {
 }
 "#;
     let mut diagnostics = DiagSink::new();
-    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
             "// WITH_REFLECT",
         )),

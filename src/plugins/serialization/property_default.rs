@@ -186,7 +186,11 @@ fn copy_in_frame(
             IrExpr::GetValue(_)
             | IrExpr::SetValue { .. }
             | IrExpr::Variable { .. }
-            | IrExpr::Try { .. } => locals.push(expression),
+            | IrExpr::Try { .. }
+            | IrExpr::When {
+                origin: crate::ir::IrWhenOrigin::SafeCallGuard { .. },
+                ..
+            } => locals.push(expression),
             _ => {}
         }
         // A lambda's inline body is numbered in the lambda's own frame; only its captures belong
@@ -236,6 +240,10 @@ fn copy_in_frame(
             | IrExpr::SetValue { var: slot, .. }
             | IrExpr::Variable { index: slot, .. } => relocate(slot),
             IrExpr::Try { catches, .. } => catches.iter_mut().for_each(|c| relocate(&mut c.var)),
+            IrExpr::When {
+                origin: crate::ir::IrWhenOrigin::SafeCallGuard { guarded_local },
+                ..
+            } => relocate(guarded_local),
             _ => {}
         }
     }

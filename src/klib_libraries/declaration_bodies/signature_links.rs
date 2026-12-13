@@ -18,7 +18,7 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::metadata::klib_ir::KlibIrSignature;
 
 /// Which declaration a reference to a signature several libraries serialize links to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum KlibSignatureLink {
     /// The declaration of the module the reference was bound to.
     #[default]

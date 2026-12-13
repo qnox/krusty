@@ -33,22 +33,30 @@ impl Body<'_> {
         let identity_operand = |ty: Ty| -> Result<bool, Unsupported> {
             Ok(ty == Ty::Unit || matches!(carrier(ty)?, Some(ValType::Ref { .. })))
         };
-        if (matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) || null_guard)
-            && identity_operand(left)?
-            && identity_operand(right)?
-        {
-            for (operand, ty) in [(lhs, left), (rhs, right)] {
-                self.expression(operand)?;
-                if ty == Ty::Unit {
-                    let unit = self.runtime.unit_object(self.module);
-                    self.code.global_get(unit);
+        if matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) || null_guard {
+            let (lhs, left) = self.smart_cast_ref_operand(lhs)?.unwrap_or((lhs, left));
+            let (rhs, right) = self.smart_cast_ref_operand(rhs)?.unwrap_or((rhs, right));
+            let identity = if matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) {
+                identity_operand(left)? || identity_operand(right)?
+            } else {
+                identity_operand(left)? && identity_operand(right)?
+            };
+            if identity {
+                for (operand, ty) in [(lhs, left), (rhs, right)] {
+                    if ty == Ty::Unit {
+                        self.expression(operand)?;
+                        let unit = self.runtime.unit_object(self.module);
+                        self.code.global_get(unit);
+                    } else {
+                        self.value(operand, objects::any())?;
+                    }
                 }
+                self.code.ref_eq();
+                if matches!(op, IrBinOp::Ne | IrBinOp::RefNe) {
+                    self.code.op(EQZ32);
+                }
+                return Ok(());
             }
-            self.code.ref_eq();
-            if matches!(op, IrBinOp::Ne | IrBinOp::RefNe) {
-                self.code.op(EQZ32);
-            }
-            return Ok(());
         }
         let shift = matches!(op, IrBinOp::Shl | IrBinOp::Shr | IrBinOp::Ushr);
         let unsigned = if shift {
@@ -172,12 +180,20 @@ impl Body<'_> {
             }
             (Some(l), Some(r)) if rank(l).is_some() && rank(r).is_some() => {
                 let wide = if rank(l) >= rank(r) { l } else { r };
-                if matches!(wide, ValType::F32 | ValType::F64) && mode != EqualityMode::Ieee754 {
-                    return Err("structural floating-point equality".into());
-                }
                 let ty = widened(wide);
                 self.value(lhs, ty)?;
                 self.value(rhs, ty)?;
+                if matches!(wide, ValType::F32 | ValType::F64) && mode != EqualityMode::Ieee754 {
+                    // Structural equality of two floating values is `Double.equals`, not IEEE.
+                    let right = self.local(wide);
+                    let left = self.local(wide);
+                    self.code.local_set(right).local_set(left);
+                    crate::boxes::total_order_equality(&mut self.code, wide, left, right);
+                    if negate {
+                        self.code.op(EQZ32);
+                    }
+                    return Ok(());
+                }
                 let opcode = match wide {
                     ValType::I32 => EQ32,
                     ValType::I64 => EQ64,

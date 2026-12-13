@@ -16,7 +16,7 @@
 //! the missing input rather than the operands.
 
 use super::common;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Run one fixture under BOTH compilers and require the same `box()` value.
 fn both_compilers_box(main: &str, stem: &str) {
@@ -67,7 +67,7 @@ fn the_recorded_plus_target_uses_the_expected_instantiation() {
         "{DECLARATIONS}\
 fun pick(): List<P> = listOf(A()) + listOf(B())\n"
     );
-    let cp = Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+    let cp = Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
     ]));
     let (captured, diagnostics) = common::capture_common_ir(

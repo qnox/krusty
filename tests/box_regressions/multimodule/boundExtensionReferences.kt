@@ -32,6 +32,12 @@ fun boundReferenceThenLocalFunction(prefix: String): (String) -> String {
     return saved
 }
 
+fun boundReferenceThenGenericLocalFunction(prefix: String): (String) -> String {
+    val saved = prefix::boundReferenceAppend
+    fun <T> local(value: T): T = value
+    return local(saved)
+}
+
 fun localClassUsedFromProperties(value: String): String {
     class Stored {
         fun read(): String = value
@@ -128,6 +134,7 @@ fun box(): String {
         boundIntReferenceEvaluations != 1)
         return "primitive receiver invocation/evaluation"
     if (boundReferenceThenLocalClass("O")("K") != "OK") return "local class after a reference"
+    if (boundReferenceThenLocalFunction("O")("K") != "OK") return "local function after a reference"
     if (localClassUsedFromProperties("K") != "KKK!") return "local constructor capture in a property"
     if (localClassDeclaredInMember("OK") != "OK") return "local class nested in a member"
     if (namedLocalClassifier()::class.simpleName != "Named") return "local classifier name"

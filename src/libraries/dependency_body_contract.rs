@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 /// Compilation-assigned authority of one archive in the dependency-body producer graph.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum DependencyBodyProviderRole {
     Dependency,
     Friend,
@@ -23,7 +23,7 @@ pub(crate) enum DependencyBodyProviderRole {
 /// distinguishes an archive rebuilt at that path, and the version stamps retain the toolchain
 /// identity in the explicit contract. Metadata-only archives are included because their producer
 /// edges can change which body provider is reachable.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct DependencyBodyProviderSnapshot {
     archive: PathBuf,
     unique_name: String,

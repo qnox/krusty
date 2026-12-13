@@ -495,7 +495,7 @@ fn array_type_arguments(ty: Ty) -> Option<&'static [Ty]> {
     }
 }
 
-fn type_parameter_as_reified(name: &str) -> String {
+pub(super) fn type_parameter_as_reified(name: &str) -> String {
     format!("Cannot use '{name}' as reified type parameter. Use a class instead.")
 }
 

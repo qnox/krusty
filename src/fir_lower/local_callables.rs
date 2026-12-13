@@ -34,6 +34,7 @@ impl BodyLowering<'_> {
                 declaration,
                 callable,
                 suspend,
+                operator,
                 // Read where it is used, once the borrow of `self.body` has ended: lowering the
                 // nested body needs `&mut self`, so the statement is matched a second time below.
                 tailrec: _,
@@ -45,6 +46,9 @@ impl BodyLowering<'_> {
             let (function, owner) = self.predeclare_local_function(body, *callable)?;
             if *suspend && !self.ir.suspend_funs.contains(&function) {
                 self.ir.suspend_funs.push(function);
+            }
+            if *operator {
+                self.ir.operator_fns.insert(function);
             }
             // Lifted, a local function is signed as a declared one is: its context parameters,
             // then its extension receiver, ahead of everything else.
@@ -725,11 +729,12 @@ impl BodyLowering<'_> {
                     else {
                         return Ok(None);
                     };
-                    IrCallableReference::apply_adapter_target_type(
+                    IrCallableReference::apply_vararg_adapter_target_type(
                         &mut adapter_input_types[*source as usize],
                         adaptation
                             .and_then(|adaptation| adaptation.parameter_types.get(declaration))
                             .map_or(declared, |parameter| parameter.get()),
+                        vararg_parameter == Some(parameter),
                     );
                     let value = self.ir.add_expr(IrExpr::GetValue(
                         own_start
@@ -781,9 +786,10 @@ impl BodyLowering<'_> {
                         let Some(actual) = reference.params.get(source as usize).copied() else {
                             return Ok(None);
                         };
-                        IrCallableReference::apply_adapter_target_type(
+                        IrCallableReference::apply_vararg_adapter_target_type(
                             &mut adapter_input_types[source as usize],
                             declared,
+                            *whole_array,
                         );
                         let value = self.ir.add_expr(IrExpr::GetValue(
                             own_start

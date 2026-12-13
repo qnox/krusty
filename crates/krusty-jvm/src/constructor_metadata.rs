@@ -72,6 +72,7 @@ mod tests {
     fn constructor(params: Vec<Ty>) -> IrSecondaryCtor {
         IrSecondaryCtor {
             annotations: DeclarationAnnotations::default(),
+            parameter_annotations: Vec::new(),
             source_order: u32::MAX,
             lines: krusty::ir::IrSecondaryCtorLines::default(),
             prefix_params: vec![Ty::Boolean],

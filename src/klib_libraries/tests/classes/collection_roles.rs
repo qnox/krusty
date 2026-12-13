@@ -55,7 +55,7 @@ fn publish(
         declarations,
         authenticated,
     )]);
-    inventory.map(|inventory| KlibLibraries::over(Rc::new(inventory)))
+    inventory.map(|inventory| KlibLibraries::over(std::sync::Arc::new(inventory)))
 }
 
 #[test]

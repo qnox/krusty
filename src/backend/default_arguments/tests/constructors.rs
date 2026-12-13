@@ -62,6 +62,7 @@ fn secondary(
 ) -> IrSecondaryCtor {
     IrSecondaryCtor {
         annotations: Default::default(),
+        parameter_annotations: Vec::new(),
         source_order: 0,
         lines: Default::default(),
         prefix_params: prefix,

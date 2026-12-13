@@ -55,12 +55,16 @@ fn nested_metadata_uses_declaration_identity_not_generated_name_shape() {
 
     let metadata = build_class_metadata_with_facts(
         &ir,
-        &crate::override_results::OverrideResults::default(),
         &ir.classes[outer_id as usize],
         &EmitOptions::default(),
-        &LocalDelegatedProperties::default(),
-        &DeclarationNames(&ir),
-        &EmitRun::default(),
+        super::class_metadata::ClassMetadataFacts {
+            override_results: &crate::override_results::OverrideResults::default(),
+            locals: &LocalDelegatedProperties::default(),
+            signature_symbols: &DeclarationNames(&ir),
+            run: &EmitRun::default(),
+            nested_classifiers:
+                &krusty::metadata::class_declarations::NestedClassifierInventory::new(&ir),
+        },
     )
     .expect("plain source class metadata");
     assert!(metadata.d2.iter().any(|entry| entry == "Node2"));

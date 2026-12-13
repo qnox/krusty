@@ -59,20 +59,27 @@ impl AnyMember {
             })
     }
 
-    /// Which of `kotlin.Any`'s own declarations has this complete declared signature.
-    fn declared_by_any(name: &str, receiver: Option<Ty>, params: &[Ty], ret: Ty) -> Option<Self> {
+    /// Recognize the input signature of an Any member, before checking its result.
+    pub fn from_input_signature(name: &str, receiver: Option<Ty>, params: &[Ty]) -> Option<Self> {
         if receiver.is_some() {
             return None;
         }
         let nullable_any = Ty::nullable(Ty::obj_name(wk::any()));
         match (name, params) {
-            ("toString", []) if Self::is_non_null_string(ret) => Some(Self::ToString),
-            ("hashCode", []) if ret == Ty::Int => Some(Self::HashCode),
-            ("equals", [parameter]) if ret == Ty::Boolean && *parameter == nullable_any => {
-                Some(Self::Equals)
-            }
+            ("toString", []) => Some(Self::ToString),
+            ("hashCode", []) => Some(Self::HashCode),
+            ("equals", [parameter]) if *parameter == nullable_any => Some(Self::Equals),
             _ => None,
         }
+    }
+
+    /// Which of `kotlin.Any`'s own declarations has this complete declared signature.
+    fn declared_by_any(name: &str, receiver: Option<Ty>, params: &[Ty], ret: Ty) -> Option<Self> {
+        Self::from_input_signature(name, receiver, params).filter(|member| match member {
+            Self::Equals => ret == Ty::Boolean,
+            Self::HashCode => ret == Ty::Int,
+            Self::ToString => Self::is_non_null_string(ret),
+        })
     }
 
     fn is_non_null_string(ty: Ty) -> bool {

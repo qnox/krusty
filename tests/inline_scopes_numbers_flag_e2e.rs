@@ -107,6 +107,62 @@ fn the_cli_numbers_inline_scopes_like_kotlinc() {
 }
 
 #[test]
+fn resumed_inline_locals_keep_their_lexical_scope_numbers_and_table_order() {
+    let source = r#"fun effect(n: Int) { if (n < 0) error("$n") }
+
+fun multiple(x: Int): String {
+    try {
+        run {
+            val value = x + 1
+            if (value == 1) return "a"
+            effect(value)
+            if (value == 2) return "b"
+            val resumed = value + 1
+            effect(resumed)
+        }
+    } finally { return "end" }
+}
+
+fun catchInside(flag: Boolean): String {
+    try {
+        run {
+            try { effect(-1) }
+            catch (e: Exception) {
+                if (flag) return "caught"
+                effect(e.hashCode())
+            }
+        }
+    } finally { return "end" }
+}
+"#;
+    let work = common::scratch_dir().expect("allocate numbered finalizer fixture");
+    let file = work.join("NestedSplit.kt");
+    std::fs::write(&file, source).expect("write numbered finalizer fixture");
+    let krusty = compile_krusty(&work, &file);
+    let reference = compile_reference(&work, &file);
+    let _ = std::fs::remove_dir_all(work);
+    let locals = |classes: Vec<(String, Vec<u8>)>| {
+        let (_, bytes) = classes
+            .into_iter()
+            .find(|(name, _)| name == "NestedSplitKt")
+            .expect("find the enclosing class");
+        let bodies = krusty::jvm::classreader::ClassBodies::parse(std::sync::Arc::new(bytes))
+            .expect("read the enclosing class");
+        [
+            ("multiple", "(I)Ljava/lang/String;"),
+            ("catchInside", "(Z)Ljava/lang/String;"),
+        ]
+        .map(|(name, descriptor)| {
+            bodies
+                .method_code(name, descriptor)
+                .expect("read the inline method")
+                .locals
+        })
+    };
+    assert_eq!(locals(krusty), locals(reference));
+}
+
+#[test]
 fn default_scopes_keep_their_own_numbers_and_lines() {
     assert_classfiles(
         "MultipleDefaults.kt",

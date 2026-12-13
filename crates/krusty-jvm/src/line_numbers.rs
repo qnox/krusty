@@ -187,6 +187,16 @@ pub(crate) fn inlined_call_marks_where_it_starts(ir: &IrFile, expression: ExprId
     }
 }
 
+/// Whether `expression` is an external-inline expansion that is not a block: the callee's body is
+/// one instruction sequence around operands passed in place (`UInt.rangeTo`'s constructor call).
+///
+/// kotlinc generates such a call's operands before it marks its line, so the call's mark follows
+/// the operands' own and is written only if they left another line in effect.
+pub(crate) fn is_in_place_expansion(ir: &IrFile, expression: ExprId) -> bool {
+    ir.external_inline_expansions.contains(&expression)
+        && !matches!(ir.expr(expression), IrExpr::Block { .. })
+}
+
 /// Whether `expression` realizes an inlined call in place (`SyntheticOriginKind::InlinedCall`) or
 /// is an external-inline expansion lowered from its declaration plan.
 pub(crate) fn realizes_inlined_call(ir: &IrFile, expression: ExprId) -> bool {

@@ -77,6 +77,7 @@ mod property_tests;
 mod receiver_provenance;
 #[cfg(test)]
 mod receiver_tests;
+mod redeclared_members;
 #[cfg(test)]
 mod reference_tests;
 mod references;
@@ -539,6 +540,12 @@ fn bind_parameters_and_check_defaults(
     Ok(())
 }
 
+struct CheckedOperatorSelection {
+    expression: ExprId,
+    generic: Option<Box<crate::resolve::SelectedGenericCall>>,
+    arguments: Option<Box<crate::resolve::SelectedArgumentCommitment>>,
+}
+
 struct BodyFirChecker<'a> {
     file: &'a File,
     info: &'a TypeInfo,
@@ -549,7 +556,6 @@ struct BodyFirChecker<'a> {
     scopes: Vec<HashMap<String, LocalBinding>>,
     delegate_scopes: Vec<HashMap<String, LocalDelegateBinding>>,
     outer_values: outer_values::OuterValues,
-    outer_delegates: HashMap<String, (u32, LocalDelegateBinding)>,
     class_values: HashMap<String, ClassCaptureBinding>,
     class_capture_values: Vec<(String, ClassCaptureBinding)>,
     class_delegates: HashMap<String, LocalDelegateBinding>,
@@ -597,10 +603,7 @@ struct BodyFirChecker<'a> {
     /// Whether an anonymous-super argument is being evaluated in its enclosing scope.
     hoist_anonymous_super_argument: bool,
     construction_site_receiver_frames: Vec<crate::ast::DeclId>,
-    /// The `in` expression whose range builder is being constructed. Its published type-argument
-    /// record belongs to the `contains` call that shares the expression key, so the range call
-    /// must not read it.
-    range_builder_expression: Option<ExprId>,
+    operator_selection: Option<CheckedOperatorSelection>,
 }
 
 impl BodyFirChecker<'_> {
@@ -961,7 +964,6 @@ impl BodyFirChecker<'_> {
             scopes: vec![HashMap::default()],
             delegate_scopes: vec![HashMap::default()],
             outer_values: outer_values::OuterValues::default(),
-            outer_delegates: HashMap::default(),
             class_values: class_context.values,
             class_capture_values: class_context.capture_values,
             class_delegates: class_context.delegates,
@@ -986,7 +988,7 @@ impl BodyFirChecker<'_> {
             constructor_prefix_capture_access: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: Vec::new(),
-            range_builder_expression: None,
+            operator_selection: None,
         }
     }
 
@@ -1062,6 +1064,9 @@ impl BodyFirChecker<'_> {
         lateinit: bool,
     ) {
         self.body.set_debug_value_name(local, name.to_owned());
+        if let Some(delegates) = self.delegate_scopes.last_mut() {
+            delegates.remove(name);
+        }
         self.scopes
             .last_mut()
             .expect("a FIR checker always owns a lexical scope")
@@ -1089,10 +1094,6 @@ impl BodyFirChecker<'_> {
 
     fn allocate_local(&mut self) -> LocalValueId {
         self.body.allocate_local_value()
-    }
-
-    fn local(&self, name: &str) -> Option<LocalValueId> {
-        self.local_binding(name).map(|binding| binding.value)
     }
 
     fn local_binding(&self, name: &str) -> Option<LocalBinding> {
@@ -1224,7 +1225,7 @@ impl BodyFirChecker<'_> {
                     | ExprLowering::PluginExpression(_)
                     | ExprLowering::ClassStorageRead(_)
                     | ExprLowering::EnumEntryStorageRead { .. }
-                    | ExprLowering::BackingFieldRead
+                    | ExprLowering::BackingFieldRead { .. }
                     | ExprLowering::ImplicitPropertyIncDec(_)
                     | ExprLowering::LateinitInitialized { .. }
                     | ExprLowering::LocalFunction { .. }
@@ -1412,21 +1413,29 @@ impl BodyFirChecker<'_> {
                                     BodyCheckFailureKind::UnknownLocal,
                                 )
                             });
-                    } else if matches!(
-                        self.info.expr_lowers.get(&expression),
-                        Some(ExprLowering::BackingFieldRead)
-                    ) {
+                    } else if let Some(ExprLowering::BackingFieldRead { storage }) =
+                        self.info.expr_lowers.get(&expression)
+                    {
+                        let storage = *storage;
                         let target = self.enclosing_property(expression)?;
                         let cause = self.expression_origin(expression)?;
-                        let dispatch_receiver = self.backing_field_dispatch_receiver(
-                            target,
-                            cause,
-                            self.file.expr_span(expression),
+                        let span = self.file.expr_span(expression);
+                        let dispatch_receiver =
+                            self.backing_field_dispatch_receiver(target, cause, span)?;
+                        let storage_ty = self.resolved_type(
+                            span.ok_or_else(|| {
+                                self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
+                            })?,
+                            storage,
                         )?;
-                        FirExprKind::BackingFieldRead {
-                            target,
-                            dispatch_receiver,
-                        }
+                        return self.checked_storage_read(
+                            expression,
+                            storage_ty,
+                            FirExprKind::BackingFieldRead {
+                                target,
+                                dispatch_receiver,
+                            },
+                        );
                     } else if let Some(binding) = self.active_class_storage_read(expression)? {
                         self.capture_read_kind(expression, binding)?
                     } else if let Some(ExprLowering::SingletonValue(singleton)) =
@@ -1438,38 +1447,53 @@ impl BodyFirChecker<'_> {
                     } else if let Some(entry) = self.info.resolved_enum_entry(expression) {
                         let entry = entry.clone();
                         self.enum_entry_kind(expression, &entry)?
-                    } else if let Some((depth, delegate)) = self.delegated_binding(name) {
-                        return self.delegated_read(expression, depth, delegate);
-                    } else if let Some(local) = self.local_binding(name) {
-                        return self.checked_storage_read_with_lateinit(
-                            expression,
-                            local.ty,
-                            FirExprKind::ValueRead(local.value),
-                            local.lateinit.then_some(name.as_str()),
-                        );
-                    } else if let Some((enclosing_depth, source)) =
-                        self.outer_values.get(name).copied()
-                    {
-                        let origin = self.expression_origin(expression)?;
-                        self.body.add_capture(FirCapture {
-                            origin,
-                            enclosing_depth,
-                            source: FirCaptureSource::Value(source.value),
-                            ty: source.ty,
-                            shared_cell: false,
-                        });
-                        return self.checked_storage_read_with_lateinit(
-                            expression,
-                            source.ty,
-                            FirExprKind::CapturedValueRead {
+                    } else if let Some(binding) = self.lexical_binding(name) {
+                        match binding {
+                            outer_values::LexicalBinding::LocalDelegate(delegate)
+                            | outer_values::LexicalBinding::ClassDelegate(delegate) => {
+                                return self.delegated_read(expression, u32::MAX, *delegate);
+                            }
+                            outer_values::LexicalBinding::OuterDelegate {
                                 enclosing_depth,
-                                source: source.value,
-                            },
-                            source.lateinit.then_some(name.as_str()),
-                        );
-                    } else if let Some(binding) = self.class_values.get(name).copied() {
-                        let kind = self.capture_read_kind(expression, binding)?;
-                        return self.checked_storage_read(expression, binding.ty, kind);
+                                binding,
+                            } => {
+                                return self.delegated_read(expression, enclosing_depth, *binding);
+                            }
+                            outer_values::LexicalBinding::Local(local) => {
+                                return self.checked_storage_read_with_lateinit(
+                                    expression,
+                                    local.ty,
+                                    FirExprKind::ValueRead(local.value),
+                                    local.lateinit.then_some(name.as_str()),
+                                );
+                            }
+                            outer_values::LexicalBinding::OuterValue {
+                                enclosing_depth,
+                                binding,
+                            } => {
+                                let origin = self.expression_origin(expression)?;
+                                self.body.add_capture(FirCapture {
+                                    origin,
+                                    enclosing_depth,
+                                    source: FirCaptureSource::Value(binding.value),
+                                    ty: binding.ty,
+                                    shared_cell: false,
+                                });
+                                return self.checked_storage_read_with_lateinit(
+                                    expression,
+                                    binding.ty,
+                                    FirExprKind::CapturedValueRead {
+                                        enclosing_depth,
+                                        source: binding.value,
+                                    },
+                                    binding.lateinit.then_some(name.as_str()),
+                                );
+                            }
+                            outer_values::LexicalBinding::ClassValue(binding) => {
+                                let kind = self.capture_read_kind(expression, binding)?;
+                                return self.checked_storage_read(expression, binding.ty, kind);
+                            }
+                        }
                     } else if let Some((owner, parameter, ty)) =
                         self.current_named_context_parameter(name)
                     {
@@ -1601,10 +1625,17 @@ impl BodyFirChecker<'_> {
                     let plan = match self.info.expr_lowers.get(&expression) {
                         Some(ExprLowering::RuntimeCast {
                             erased,
+                            trusts_smart_cast,
                             same_erased_upper_bound,
+                            parameter_names,
                         }) => FirCastPlan {
                             erased: *erased,
+                            trusts_smart_cast: *trusts_smart_cast,
                             same_erased_upper_bound: *same_erased_upper_bound,
+                            parameter_names: parameter_names
+                                .as_deref()
+                                .cloned()
+                                .map(|names| self.body.add_cast_parameter_names(names)),
                         },
                         _ => FirCastPlan::default(),
                     };
@@ -1680,7 +1711,7 @@ impl BodyFirChecker<'_> {
                                 declaration: self.selected_range_declaration(expression, operator),
                             }
                         } else {
-                            self.source_range_operator_call(expression, operator, *start, &[*end])?
+                            self.source_member_operator_call(expression, operator, *start, &[*end])?
                         };
                         let range_ty = self
                             .info
@@ -2301,45 +2332,62 @@ impl BodyFirChecker<'_> {
                         value: self.expression(*value)?,
                         conversion: None,
                     }
-                } else if let Some((depth, delegate)) = self.delegated_binding(name) {
-                    self.delegated_write(statement, depth, delegate, *value)?
-                } else if let Some(binding) = self.local_binding(name) {
-                    let checked = self.expression(*value)?;
-                    let cause = self.expression_origin(*value)?;
-                    FirExprKind::ValueWrite {
-                        target: binding.value,
-                        value: checked,
-                        conversion: self
-                            .selected_value_conversion(*value, checked, binding.ty, cause)?,
+                } else if let Some(binding) = self.lexical_binding(name) {
+                    match binding {
+                        outer_values::LexicalBinding::LocalDelegate(delegate)
+                        | outer_values::LexicalBinding::ClassDelegate(delegate) => {
+                            self.delegated_write(statement, u32::MAX, *delegate, *value)?
+                        }
+                        outer_values::LexicalBinding::OuterDelegate {
+                            enclosing_depth,
+                            binding,
+                        } => self.delegated_write(statement, enclosing_depth, *binding, *value)?,
+                        outer_values::LexicalBinding::Local(binding) => {
+                            let checked = self.expression(*value)?;
+                            let cause = self.expression_origin(*value)?;
+                            FirExprKind::ValueWrite {
+                                target: binding.value,
+                                value: checked,
+                                conversion: self.selected_value_conversion(
+                                    *value, checked, binding.ty, cause,
+                                )?,
+                            }
+                        }
+                        outer_values::LexicalBinding::OuterValue {
+                            enclosing_depth,
+                            binding,
+                        } => {
+                            self.body.add_capture(FirCapture {
+                                origin,
+                                enclosing_depth,
+                                source: FirCaptureSource::Value(binding.value),
+                                ty: binding.ty,
+                                shared_cell: true,
+                            });
+                            let checked = self.expression(*value)?;
+                            let cause = self.expression_origin(*value)?;
+                            FirExprKind::CapturedValueWrite {
+                                enclosing_depth,
+                                source: binding.value,
+                                value: checked,
+                                conversion: self.selected_value_conversion(
+                                    *value, checked, binding.ty, cause,
+                                )?,
+                            }
+                        }
+                        outer_values::LexicalBinding::ClassValue(binding) => {
+                            if !binding.shared_cell {
+                                return Err(self.failure(
+                                    self.file.stmt_spans.get(statement.0 as usize).copied(),
+                                    BodyCheckFailureKind::UnsupportedStatement(
+                                        StatementForm::Assign,
+                                    ),
+                                ));
+                            }
+                            let value = self.expression(*value)?;
+                            self.class_storage_shared_write_kind(binding, origin, value, None)?
+                        }
                     }
-                } else if let Some((enclosing_depth, binding)) =
-                    self.outer_values.get(name).copied()
-                {
-                    self.body.add_capture(FirCapture {
-                        origin,
-                        enclosing_depth,
-                        source: FirCaptureSource::Value(binding.value),
-                        ty: binding.ty,
-                        shared_cell: true,
-                    });
-                    let checked = self.expression(*value)?;
-                    let cause = self.expression_origin(*value)?;
-                    FirExprKind::CapturedValueWrite {
-                        enclosing_depth,
-                        source: binding.value,
-                        value: checked,
-                        conversion: self
-                            .selected_value_conversion(*value, checked, binding.ty, cause)?,
-                    }
-                } else if let Some(binding) = self.class_values.get(name).copied() {
-                    if !binding.shared_cell {
-                        return Err(self.failure(
-                            self.file.stmt_spans.get(statement.0 as usize).copied(),
-                            BodyCheckFailureKind::UnsupportedStatement(StatementForm::Assign),
-                        ));
-                    }
-                    let value = self.expression(*value)?;
-                    self.class_storage_shared_write_kind(binding, origin, value, None)?
                 } else if let Some(StmtLowering::DeferredPropertyWrite {
                     enum_entry_property,
                     ..
@@ -2521,14 +2569,40 @@ impl BodyFirChecker<'_> {
             Stmt::IncDec {
                 name, dec, prefix, ..
             } => {
-                if let Some((depth, delegate)) = self.delegated_binding(name) {
-                    let form = (*dec, *prefix);
-                    let update =
-                        self.delegated_inc_dec_statement(statement, form, depth, delegate, origin)?;
-                    return Ok(self.body.add_statement(FirStatement {
-                        origin,
-                        kind: FirStatementKind::Expression(update),
-                    }));
+                match self.lexical_binding(name) {
+                    Some(
+                        outer_values::LexicalBinding::LocalDelegate(delegate)
+                        | outer_values::LexicalBinding::ClassDelegate(delegate),
+                    ) => {
+                        let update = self.delegated_inc_dec_statement(
+                            statement,
+                            (*dec, *prefix),
+                            u32::MAX,
+                            *delegate,
+                            origin,
+                        )?;
+                        return Ok(self.body.add_statement(FirStatement {
+                            origin,
+                            kind: FirStatementKind::Expression(update),
+                        }));
+                    }
+                    Some(outer_values::LexicalBinding::OuterDelegate {
+                        enclosing_depth,
+                        binding,
+                    }) => {
+                        let update = self.delegated_inc_dec_statement(
+                            statement,
+                            (*dec, *prefix),
+                            enclosing_depth,
+                            *binding,
+                            origin,
+                        )?;
+                        return Ok(self.body.add_statement(FirStatement {
+                            origin,
+                            kind: FirStatementKind::Expression(update),
+                        }));
+                    }
+                    _ => {}
                 }
                 if let Some(kind) =
                     self.increment_local_statement(statement, name, *dec, *prefix, origin)?
