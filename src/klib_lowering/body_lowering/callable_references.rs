@@ -249,6 +249,9 @@ impl BodyLowering<'_> {
         {
             return unsupported("an adapted, generic or receiver-bearing declaration reference");
         }
+        if generic {
+            self.check_declared_bounds(declared, reference.access)?;
+        }
         // A generic declaration reflects its own formals.
         let (declaration_parameters, declaration_result) = if generic {
             (declared_params.clone().into_boxed_slice(), declared_ret)
