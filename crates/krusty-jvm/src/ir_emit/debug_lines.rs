@@ -9,6 +9,24 @@ use krusty::jvm::classfile::CodeBuilder;
 
 use super::Emitter;
 
+pub(super) struct CopiedCallerLine {
+    expression: ExprId,
+    line: u16,
+    pc: usize,
+    entries: usize,
+}
+
+impl CopiedCallerLine {
+    pub(super) fn at(expression: ExprId, line: u16, code: &CodeBuilder) -> Self {
+        Self {
+            expression,
+            line,
+            pc: code.bytes.len(),
+            entries: code.line_entry_count(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct OperandLines {
     /// The `&&`/`||` operand whose line is marked again before the jump that consumes it.
@@ -18,6 +36,25 @@ pub(super) struct OperandLines {
     /// The variable being emitted binds an operand of a library inline expansion, before the
     /// expansion's lambda frame opens.
     pub(super) binds_external_operand: bool,
+}
+
+/// Whether `expression` or a node under it is a call of an inline conversion member a backend
+/// lowering realized in place.
+fn holds_inlined_conversion(ir: &IrFile, expression: ExprId) -> bool {
+    if matches!(
+        ir.fir_origins.get(&expression),
+        Some(krusty::ir::IrNodeOrigin::Synthetic {
+            kind: krusty::fir::SyntheticOriginKind::InlinedConversion,
+            ..
+        })
+    ) {
+        return true;
+    }
+    let mut found = false;
+    krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+        found = found || holds_inlined_conversion(ir, child);
+    });
+    found
 }
 
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
@@ -319,6 +356,22 @@ impl Emitter<'_> {
         }
     }
 
+    /// Mark the line of a conditional branch's body before its first instruction when that
+    /// body converts a value with an inlined call: kotlinc registers the line again there
+    /// whatever line the mapper last marked.
+    pub(super) fn mark_line_before_converted_arm(
+        &mut self,
+        operand: ExprId,
+        code: &mut CodeBuilder,
+    ) {
+        let Some(line) = self.ir.source_line(operand).filter(|&line| line != 0) else {
+            return;
+        };
+        if holds_inlined_conversion(self.ir, operand) {
+            code.inlined_line(line.min(u32::from(u16::MAX)) as u16);
+        }
+    }
+
     /// Mark `line`, mapping an inline copy through the class SMAP. Returns the line written into
     /// the `LineNumberTable` (the mapped output line when a map answers), or `0` when `line` is
     /// `0` and nothing is marked.
@@ -541,6 +594,10 @@ impl Emitter<'_> {
         source: krusty::fir::SourceFileId,
     ) -> Option<(String, String)> {
         let identity = self.ir.source_debug.file(source)?;
+        // A default lambda's body is the callee's code of the lambda's own class.
+        if let Some(class) = self.ir.lambda_class_names.get(&function) {
+            return Some((identity.name.to_string(), class.render()));
+        }
         let path = owner.map_or_else(
             || {
                 if self.ir.source_debug.is_current(source) {
@@ -675,7 +732,8 @@ impl Emitter<'_> {
     /// Inside a condition the line in effect is written again at once, for the jump that follows;
     /// anywhere else it is forgotten, so the next mark of any line is written — kotlinc resets its
     /// last line number after an inlined body, which ran under the callee's lines.
-    pub(super) fn mark_after_inlined_call(&self, expression: ExprId, code: &mut CodeBuilder) {
+    pub(super) fn mark_after_inlined_call(&mut self, expression: ExprId, code: &mut CodeBuilder) {
+        let copied_caller_line = self.copied_frames.caller_line.take();
         if !crate::line_numbers::realizes_inlined_call(self.ir, expression) {
             return;
         }
@@ -683,6 +741,17 @@ impl Emitter<'_> {
             // The real checkcast/unbox instruction already restored the caller line. Leave it in
             // effect for a following store or conditional jump; writing it again at that consumer
             // would add a LineNumberTable entry kotlinc does not emit.
+            return;
+        }
+        // The value block may already have registered this call's return to the caller.
+        if self.inside_condition
+            && copied_caller_line.is_some_and(|restored| {
+                expression == restored.expression
+                    && code.current_line() == Some(restored.line)
+                    && code.bytes.len() == restored.pc
+                    && code.line_entry_count() == restored.entries
+            })
+        {
             return;
         }
         code.line_after_inline(self.inside_condition);
@@ -763,6 +832,7 @@ mod tests {
             IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation: 1,
                 depth: 0,
+                default_entry: false,
             },
         );
         let value = ir.add_expr(IrExpr::UnitInstance);

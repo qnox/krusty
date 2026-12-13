@@ -114,8 +114,10 @@ with a patch or a pin, never left to shrink what the corpus measures. `test_comp
 the output inventory, the pin rewrite, the setup failures, the report artifacts, the build
 measurement and the stack folding.
 
-`run.sh` rewrites each project's Kotlin version pin to the newest release in `kotlin-versions`.
-These projects carry a patch for that bump:
+`checkout.sh` rewrites each project's Kotlin version pin (`<file>:<key>=<version>` in
+`projects.tsv`, naming a release in `kotlin-versions`) so upgrades to newer Kotlin releases happen
+per project rather than moving the whole corpus at once. These projects carry a patch for that
+pin:
 
 - `Maestro`: `JvmTarget` moved to `org.jetbrains.kotlin.gradle.dsl`, and the Android app module is
   left out of the build.
@@ -140,9 +142,9 @@ These projects carry a patch for that bump:
 - `okhttp` and `okio`: the Burst compiler plugin moves to a release built for Kotlin 2.4.
 - `kotlin`: the build compiles itself with a bootstrap compiler, by default a development build
   from JetBrains' bootstrap repository. The patch takes the bootstrap from Maven Central instead, at
-  the version the pin (`bootstrap.kotlin.version` in `gradle.properties`) names, and turns Gradle's
+  the version its pin (`bootstrap.kotlin.version=2.5.0` in `gradle.properties`) names, and turns Gradle's
   dependency verification off, since its metadata lists only the default bootstrap's artifacts. The
-  pinned commit is the v2.4.21 tag, whose sources are Kotlin 2.4.
+  pinned commit is the v2.5.0 tag, whose sources are Kotlin 2.5.
 
 A project too large to build whole on one runner names a target set in `gradle/<name>.targets`: Gradle
 task paths, one per line. `corpusCompile` then builds only the listed tasks that are not tests, the

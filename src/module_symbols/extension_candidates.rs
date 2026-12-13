@@ -85,7 +85,7 @@ impl ModuleSymbols<'_> {
                     continue;
                 }
                 // `ext_funs` is keyed by the erased receiver; the candidate carries the declared one.
-                overloads.push(self.with_declared_inference_policy(fn_info(
+                let mut function = self.with_declared_inference_policy(fn_info(
                     FnKind::Extension,
                     sig,
                     Some(sig.source_receiver.unwrap_or(*recv)),
@@ -93,7 +93,10 @@ impl ModuleSymbols<'_> {
                     name,
                     rank,
                     origin,
-                )));
+                ));
+                function.callable.declaration_owner =
+                    Some(crate::types::SemanticCallableOwner::Package(sig.package));
+                overloads.push(function);
             }
         }
         for ((_, property_name), signatures) in &self.syms.ext_props {
@@ -137,10 +140,18 @@ impl ModuleSymbols<'_> {
                     property.ty,
                     false,
                 );
+                if associated_classifier.is_none() {
+                    getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                        property.package,
+                    ));
+                }
                 let mut setter = property.setter_name.as_ref().map(|setter_name| {
                     let mut params = getter_params.clone();
                     params.push(stored_value_ty(property.ty));
-                    source_callable(owner, setter_name.clone(), params, Ty::Unit, false)
+                    let mut setter =
+                        source_callable(owner, setter_name.clone(), params, Ty::Unit, false);
+                    setter.declaration_owner = getter.declaration_owner;
+                    setter
                 });
                 if let Some(mut generic) = property.generic_signature() {
                     generic.receiver = receiver;
@@ -179,9 +190,9 @@ impl ModuleSymbols<'_> {
                     setter: setter.map(Box::new),
                     setter_visibility: property.visibility,
                     setter_parameter_name: None,
-                    is_const: false,
+                    is_const: property.is_const,
                     implicit_integer_coercion: false,
-                    compile_time_constant: None,
+                    compile_time_constant: property.compile_time_constant.clone(),
                     metadata_constant_read: false,
                     deprecated_hidden: false,
                     accessor_availability: Default::default(),

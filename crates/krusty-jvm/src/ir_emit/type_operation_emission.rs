@@ -652,7 +652,6 @@ impl Emitter<'_> {
         {
             if self.ir.is_inline_copy(expression)
                 || self.ir.is_inline_result_boundary(expression)
-                || self.ir.inline_regions.contains(&expression)
                 || self.ir.external_inline_expansions.contains(&expression)
                 || self.ir.external_frame_closes.contains_key(&expression)
                 || self.transformed_result(expression).is_some()
@@ -663,7 +662,6 @@ impl Emitter<'_> {
             has_statements |= !stmts.is_empty();
             expression = *value;
         }
-        crate::call_result_boundaries::erased_reference_operand(self.ir, expression)?;
         let Some(super::operand_representation::ErasedResult::Coerced { slot, .. }) =
             self.erased_reference_result(expression)
         else {

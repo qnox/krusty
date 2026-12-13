@@ -1115,6 +1115,7 @@ mod tests {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: Some(KlibBodyCompanionReceiver::new(type_name(
                 "kotlin/Float",
             ))),
@@ -1599,6 +1600,7 @@ mod tests {
                 visibility: krusty::types::Visibility::Public,
                 flags: Default::default(),
                 parameters: vec![Ty::String].into_boxed_slice(),
+                vararg_parameter: None,
                 default_parameters: vec![0].into_boxed_slice(),
                 type_parameters: Box::default(),
                 owner_type_parameters: Box::default(),

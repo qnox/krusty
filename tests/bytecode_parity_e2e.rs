@@ -1539,3 +1539,198 @@ fn extension_guard_fixture_is_byte_identical_to_kotlinc() {
         }
     }
 }
+
+#[test]
+fn callable_reference_keeps_target_supertype_parameters() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "ExtSupertypeRef",
+            include_str!("box_regressions/extSupertypeRef.kt"),
+            &[
+                "ExtSupertypeRefKt",
+                "ExtSupertypeRefKt$box$1",
+                "ExtSupertypeRefKt$box$2",
+            ],
+        ),
+        (
+            "AdaptedSecondArgArray",
+            include_str!("box_regressions/adaptedSecondArgArray.kt"),
+            &["AdaptedSecondArgArrayKt", "AdaptedSecondArgArrayKt$box$1"],
+        ),
+        (
+            "DefaultAndNullableSupertypeRef",
+            include_str!("box_regressions/defaultAndNullableSupertypeRef.kt"),
+            &[
+                "DefaultAndNullableSupertypeRefKt",
+                "DefaultAndNullableSupertypeRefKt$box$1",
+                "DefaultAndNullableSupertypeRefKt$box$2",
+            ],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn break_continue_in_expressions_pop_live_stack() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "PopSizesBreakContinue",
+            include_str!("box_regressions/popSizesBreakContinue.kt"),
+            &["PopSizesBreakContinueKt"],
+        ),
+        (
+            "BreakAndContinueInConcatExpr",
+            include_str!("box_regressions/breakAndContinueInConcatExpr.kt"),
+            &["BreakAndContinueInConcatExprKt"],
+        ),
+        (
+            "ElvisBreakInCallArg",
+            include_str!("box_regressions/elvisBreakInCallArg.kt"),
+            &["MyQueue", "A", "ElvisBreakInCallArgKt"],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn compound_index_folds_constant_numeric_conversion() {
+    let source = include_str!("box_regressions/longAsIndexConstantConversion.kt");
+    match common::byte_diff_against_kotlinc("LongAsIndex", source, "LongAsIndexKt") {
+        None => panic!("LongAsIndexKt: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("LongAsIndexKt: {error}"),
+    }
+}
+
+const STEPPED_PROGRESSION_BYTE_PARITY_SOURCE: &str =
+    include_str!("box_regressions/steppedProgressionByteParity.kt");
+
+#[test]
+fn stepped_progression_byte_parity() {
+    match common::byte_diff_against_kotlinc(
+        "SteppedProgressionByteParity",
+        STEPPED_PROGRESSION_BYTE_PARITY_SOURCE,
+        "SteppedProgressionByteParityKt",
+    ) {
+        None => panic!("stepped progression parity: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("{error}"),
+    }
+}
+
+const LOCAL_LATEINIT_READ_PARITY_SOURCE: &str =
+    include_str!("box_regressions/localLateinitReadParity.kt");
+
+#[test]
+fn local_lateinit_read_parity() {
+    match common::byte_diff_against_kotlinc(
+        "LocalLateinitReadParity",
+        LOCAL_LATEINIT_READ_PARITY_SOURCE,
+        "LocalLateinitReadParityKt",
+    ) {
+        None => panic!("local lateinit parity: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("{error}"),
+    }
+}
+
+#[test]
+fn inline_suspend_fallthrough_retains_closing_nop_for_inlining() {
+    let source = r#"
+inline suspend fun blockInline(crossinline f: () -> Unit) {
+    f()
+}
+
+inline suspend fun exprInline(crossinline f: () -> Unit) = f()
+
+inline suspend fun explicitReturnInline(crossinline f: () -> Unit) {
+    f()
+    return
+}
+
+suspend fun regularSuspend() {
+    println("hi")
+}
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("inline_suspend_fallthrough_nop", source) else {
+        return;
+    };
+    let disassembled = common::javap(&["-c", "-p", "-v", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let block_method = &disassembled[disassembled
+        .find("blockInline$$forInline(")
+        .expect("blockInline$$forInline method")..];
+    let block_method = &block_method[..block_method.find("LineNumberTable:").expect("lnt")];
+    assert!(
+        block_method.contains("nop\n") && block_method.contains("kotlin/Unit.INSTANCE"),
+        "expected blockInline$$forInline to emit nop before Unit return:\n{block_method}"
+    );
+
+    let expr_method = &disassembled[disassembled
+        .find("exprInline$$forInline(")
+        .expect("exprInline$$forInline method")..];
+    let expr_method = &expr_method[..expr_method.find("LineNumberTable:").expect("lnt")];
+    let expr_tail = &expr_method[expr_method.find("Code:").expect("code")..];
+    assert!(
+        !expr_tail.contains("nop\n"),
+        "expected exprInline$$forInline not to emit fallthrough nop:\n{expr_tail}"
+    );
+
+    let explicit_method = &disassembled[disassembled
+        .find("explicitReturnInline$$forInline(")
+        .expect("explicitReturnInline$$forInline method")..];
+    let explicit_method =
+        &explicit_method[..explicit_method.find("LineNumberTable:").expect("lnt")];
+    let explicit_tail = &explicit_method[explicit_method.find("Code:").expect("code")..];
+    assert!(
+        !explicit_tail.contains("nop\n"),
+        "expected explicitReturnInline$$forInline not to emit fallthrough nop:\n{explicit_tail}"
+    );
+
+    let regular_method = &disassembled[disassembled
+        .find("regularSuspend(")
+        .expect("regularSuspend method")..];
+    let regular_method = &regular_method[..regular_method.find("LineNumberTable:").expect("lnt")];
+    assert!(
+        !regular_method.contains("nop\n"),
+        "expected optimized regularSuspend to remove redundant fallthrough nop:\n{regular_method}"
+    );
+}
+
+#[test]
+fn discarded_cast_to_nothing_pops_operand() {
+    let source = "fun box(): String {\n\
+         try {\n\
+             null as Nothing\n\
+         } catch (x: ClassCastException) {\n\
+             return \"OK\"\n\
+         } catch (x: NullPointerException) {\n\
+             return \"OK\"\n\
+         }\n\
+         return \"Fail\"\n\
+     }\n";
+    match common::byte_diff_against_kotlinc("AsToNothing", source, "AsToNothingKt") {
+        None => panic!("AsToNothingKt: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("AsToNothingKt: {error}"),
+    }
+}

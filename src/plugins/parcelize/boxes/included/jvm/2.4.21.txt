@@ -4,6 +4,7 @@
 allUnsignedTypes.kt
 enumObject.kt
 enums.kt
+exceptions.kt
 expectClassWithJavaMethod.kt
 kt19853.kt
 kt20021.kt
@@ -12,6 +13,7 @@ kt36658.kt
 newArray.kt
 nullableTypes.kt
 nullableTypesSimple.kt
+parcelableValueClass.kt
 primitiveTypes.kt
 simple.kt
 simpleDeprecated.kt

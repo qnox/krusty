@@ -17,7 +17,8 @@ use krusty::ir::{
 };
 use krusty::jvm::array_representation::prim_newarray_atype;
 use krusty::jvm::classfile::{
-    ClassWriter, CodeBuilder, InlineSplice, InnerClassResolver, Label, VerifType, MAJOR_JAVA8,
+    ClassWriter, CodeBuilder, InlineSplice, InnerClassResolver, Label, StackSnapshot, VerifType,
+    MAJOR_JAVA8,
 };
 use krusty::jvm::classreader::{MethodCode, C};
 use krusty::jvm::inline::MethodBodies;
@@ -211,7 +212,7 @@ use class_metadata::build_class_metadata;
 #[cfg(test)]
 use class_metadata::build_class_metadata_with_facts;
 mod constructor_delegation_arguments;
-pub(super) mod jvm_overloads;
+pub(crate) mod jvm_overloads;
 pub(super) mod jvm_static_members;
 mod method_copies;
 mod method_placement;
@@ -820,7 +821,7 @@ fn emit_jvm_interface_companion_surface(
     }
 
     add_companion_field(ir, cw, c);
-    static_fields::declare_interface_statics(ir, c, cw);
+    static_fields::declare_interface_statics(ir, c, env, cw);
 }
 
 /// A `ClassWriter` with the per-file [`EmitOptions`] stamped on: the one place emission builds a writer.
@@ -4184,7 +4185,7 @@ struct Emitter<'a> {
     stack_resident_value: Option<u32>,
     /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
     /// need to adapt a value before the selector joins the null arm.
-    active_safe_call_selector: Option<u32>,
+    active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
     /// A chain's receiver temporaries declared after its first guard already jumped to the shared
     /// null exit, by that exit: none of them is assigned on every path into it.
     safe_call_exit_temporaries: HashMap<Label, Vec<u32>>,
@@ -4241,12 +4242,9 @@ struct Emitter<'a> {
     /// marker says where the splice put each one.
     machine_joins: Vec<Label>,
     ret: Ty,
-    /// Active loops: `(continue target, break target, checked common-IR target identity,
-    /// active-finalizer depth on entry)`. FIR checking resolves a source label to a control target;
-    /// lowering replaces its spelling with this generated identity before the backend sees it. The
-    /// depth makes a `break`/`continue` run exactly the finalizers it leaves — those pushed inside
-    /// the loop — and no outer one.
-    loop_stack: Vec<(Label, Label, Option<String>, usize)>,
+    /// Active loops: `OpenLoop` records continue/break targets, common-IR label identity,
+    /// active-finalizer depth, and operand-stack entry height.
+    loop_stack: Vec<non_local_jumps::OpenLoop>,
     /// The loops outside an inline lambda's node, which a `break`/`continue` leaves it for.
     non_local_jumps: non_local_jumps::NonLocalJumps,
     /// Operand-stack verification types sitting BELOW the expression currently being emitted (an
@@ -5349,7 +5347,7 @@ impl<'a> Emitter<'a> {
             return;
         };
 
-        let entry_stack = code.stack_height().max(0) as u16;
+        let entry_stack = code.stack_snapshot();
         let end = code.new_label();
         if mode == AssertionMode::Runtime {
             code.ldc_class(&self.owner, self.cw);
@@ -5386,7 +5384,7 @@ impl<'a> Emitter<'a> {
             code.athrow();
         }
         self.bind(end, code);
-        code.set_stack(entry_stack);
+        code.restore_stack(&entry_stack);
     }
 
     /// Whether emitting `e` as a value always transfers control away (returns/throws), so control

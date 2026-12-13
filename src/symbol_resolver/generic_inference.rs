@@ -28,8 +28,9 @@ pub(crate) use receiver_constraints::unify_receiver_from_symbols;
 use bound_relations::complete_dependent_bound_bindings;
 pub(crate) use bound_relations::{
     complete_dependency_instantiated_bound_bindings,
-    complete_return_only_captured_receiver_bindings, generic_binding_bound_violation,
-    generic_bindings_admit_expected_return_intersection, generic_bindings_satisfy_bounds,
+    complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
+    generic_binding_bound_violation, generic_bindings_admit_expected_return_intersection,
+    generic_bindings_satisfy_bounds, generic_bound_failures_wait_on,
     resolve_bound_violating_bindings, unsolved_formal_bound,
 };
 pub(crate) use call_constraints::{
@@ -37,7 +38,8 @@ pub(crate) use call_constraints::{
     infer_generic_call_constraints_with_argument_ordinals,
     infer_generic_call_constraints_with_receiver_from_symbols,
     integer_literal_adapts_to_existing_bindings, publish_denotable_upper_bindings,
-    seed_denotable_upper_placeholders, AssignabilityConstraints, GenericBoundViolation,
+    seed_denotable_upper_placeholders, update_preliminary_argument_bindings,
+    AssignabilityConstraints, GenericBoundViolation,
 };
 pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
 pub(crate) use conditional_result::{
@@ -371,8 +373,12 @@ pub(crate) fn seed_unbound_constructor_result_from_symbols<S: AsRef<str>>(
     // expected owner, then preserve those cross-declaration identities before checking the ordinary
     // concrete-return path below.
     if let Some(projected) = return_shape_at_expected_owner(source, signature.ret, expected) {
-        let symbolic =
-            infer_generic_symbolic_return_constraints(projected, expected, &signature.formals);
+        let symbolic = infer_generic_symbolic_return_constraints(
+            source,
+            projected,
+            expected,
+            &signature.formals,
+        );
         crate::trace_compiler!(
             "expected_call",
             "constructor symbolic result owner={owner:?} projected={projected:?} expected={expected:?} bindings={:?} constrained={:?} conflicts={:?}",
@@ -570,10 +576,11 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             }
         }
         TyKind::Fun(fsig) => {
-            // A function parameter (`Function1<T, R>`) unifies against a lambda argument (`Ty::Fun`):
-            // the parameter nodes bind the lambda's parameters and the return node binds its return, so
-            // `map`'s `R` binds from the lambda body's type (`{ it * 2 }` → `Int`).
-            if let TyKind::Fun(afsig) = actual.non_null().kind() {
+            // A function parameter (`Function1<T, R>`) unifies against a lambda argument (`Ty::Fun`)
+            // or nominal function classifier (`kotlin/Function1<T, R>`): the parameter nodes bind
+            // the lambda's parameters and the return node binds its return, so `map`'s `R` binds
+            // from the lambda body's type (`{ it * 2 }` → `Int`).
+            if let TyKind::Fun(afsig) = normalized_function_actual(source, actual).kind() {
                 // A SUSPEND SAM parameter (`suspend CoroutineScope.() -> T`) erases to
                 // `Function2<CoroutineScope, Continuation<T>, Object>` — the RESULT type parameter `T`
                 // lives inside the trailing `Continuation<T>`, and the JVM return node is `Object`. The
@@ -1504,7 +1511,7 @@ pub(super) fn unify_inferred_ty_impl(
             }
         }
         TyKind::Fun(signature) => {
-            if let TyKind::Fun(actual) = actual.non_null().kind() {
+            if let TyKind::Fun(actual) = normalized_function_actual(source, actual).kind() {
                 for (parameter, actual) in signature.params.iter().zip(actual.params.iter()) {
                     unify_inferred_ty_impl(source, *parameter, *actual, binds);
                 }
@@ -1569,6 +1576,16 @@ pub(super) fn unify_inferred_ty_impl(
         }
         _ => {}
     }
+}
+
+fn normalized_function_actual(source: Option<&dyn SymbolSource>, actual: Ty) -> Ty {
+    let actual = actual.non_null();
+    if actual.is_fun() {
+        return actual;
+    }
+    source
+        .and_then(|source| super::declared_function_type(source, actual))
+        .unwrap_or(actual)
 }
 
 pub(crate) fn merge_inferred_ty_from_symbols(
@@ -2542,8 +2559,13 @@ pub(crate) struct SymbolicReturnConstraints {
 /// Relate callee-owned return variables to caller-owned symbolic expected types. The two scopes are
 /// deliberately independent: `<T> build(): List<T>` used from `<U> outer(): List<U>` constrains the
 /// callee's `T` to the caller's `U`; equal source spelling is neither required nor treated as identity.
-/// Only matching type constructors are traversed, and repeated occurrences must agree exactly.
+/// Only matching type constructors are traversed, and repeated occurrences in invariant positions
+/// must agree exactly. An occurrence in an `in` or `out` position relates the variable to the
+/// expected type by a bound, not an equation, so two different expected types there are not a
+/// conflict (`Fn<T, T>` as `Fn<in R, out Any?>`: `R <: T <: Any?`); the variable is then left to
+/// ordinary inference, which solves it from those bounds.
 pub(crate) fn infer_generic_symbolic_return_constraints(
+    source: &dyn SymbolSource,
     declared: Ty,
     expected: Ty,
     formals: &[crate::types::TyParamName],
@@ -2569,11 +2591,34 @@ pub(crate) fn infer_generic_symbolic_return_constraints(
         }
     }
 
+    /// What the occurrences of one formal so far say about it.
+    #[derive(Default)]
+    struct Occurrences {
+        /// The one type every invariant occurrence agrees on, `None` once two disagree.
+        equation: Option<(Option<Ty>, bool)>,
+        /// The same for occurrences under an `in` or `out` position.
+        bound: Option<(Option<Ty>, bool)>,
+    }
+
+    fn record(slot: &mut Option<(Option<Ty>, bool)>, expected_ty: Ty, symbolic: bool) {
+        match slot {
+            None => *slot = Some((Some(expected_ty), symbolic)),
+            Some((current, all_symbolic)) => {
+                *all_symbolic &= symbolic;
+                if current.is_some_and(|current| current != expected_ty) {
+                    *current = None;
+                }
+            }
+        }
+    }
+
     fn collect(
+        source: &dyn SymbolSource,
         declared: Ty,
         expected: Ty,
+        variant: bool,
         formals: &[crate::types::TyParamName],
-        candidates: &mut crate::fx_hash::HashMap<String, (Option<Ty>, bool)>,
+        candidates: &mut crate::fx_hash::HashMap<String, Occurrences>,
         constrained_formals: &mut crate::fx_hash::HashSet<String>,
     ) {
         match (declared.kind(), expected.kind()) {
@@ -2585,25 +2630,37 @@ pub(crate) fn infer_generic_symbolic_return_constraints(
                 if symbolic {
                     constrained_formals.insert(declared.to_string());
                 }
-                match candidates.entry(declared.to_string()) {
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert((Some(expected_ty), symbolic));
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut entry) => {
-                        let (current, all_symbolic) = entry.get_mut();
-                        *all_symbolic &= symbolic;
-                        if current.is_some_and(|current| current != expected_ty) {
-                            *current = None;
-                        }
-                    }
-                }
+                let occurrences = candidates.entry(declared.to_string()).or_default();
+                let slot = if variant {
+                    &mut occurrences.bound
+                } else {
+                    &mut occurrences.equation
+                };
+                record(slot, expected_ty, symbolic);
             }
             (
                 TyKind::Obj(declared_name, declared_args),
                 TyKind::Obj(expected_name, expected_args),
             ) if declared_name == expected_name && declared_args.len() == expected_args.len() => {
-                for (&declared, &expected) in declared_args.iter().zip(expected_args.iter()) {
-                    collect(declared, expected, formals, candidates, constrained_formals);
+                let variances = source
+                    .classifier(declared_name)
+                    .map(|classifier| classifier.type_param_variances.clone())
+                    .unwrap_or_default();
+                for (index, (&declared, &expected)) in
+                    declared_args.iter().zip(expected_args.iter()).enumerate()
+                {
+                    let invariant = variances
+                        .get(index)
+                        .is_none_or(|variance| *variance == crate::types::TypeVariance::Invariant);
+                    collect(
+                        source,
+                        declared,
+                        expected,
+                        variant || !invariant,
+                        formals,
+                        candidates,
+                        constrained_formals,
+                    );
                 }
             }
             (TyKind::Fun(declared), TyKind::Fun(expected))
@@ -2613,11 +2670,21 @@ pub(crate) fn infer_generic_symbolic_return_constraints(
                     && declared.suspend == expected.suspend =>
             {
                 for (&declared, &expected) in declared.params.iter().zip(expected.params.iter()) {
-                    collect(declared, expected, formals, candidates, constrained_formals);
+                    collect(
+                        source,
+                        declared,
+                        expected,
+                        true,
+                        formals,
+                        candidates,
+                        constrained_formals,
+                    );
                 }
                 collect(
+                    source,
                     declared.ret,
                     expected.ret,
+                    true,
                     formals,
                     candidates,
                     constrained_formals,
@@ -2628,7 +2695,15 @@ pub(crate) fn infer_generic_symbolic_return_constraints(
             | (TyKind::MutabilityFlexible(declared), TyKind::MutabilityFlexible(expected))
             | (TyKind::InProjection(declared), TyKind::InProjection(expected))
             | (TyKind::OutProjection(declared), TyKind::OutProjection(expected)) => {
-                collect(declared, expected, formals, candidates, constrained_formals);
+                collect(
+                    source,
+                    declared,
+                    expected,
+                    variant,
+                    formals,
+                    candidates,
+                    constrained_formals,
+                );
             }
             (TyKind::StarProjection(_), TyKind::StarProjection(_)) => {}
             _ => {}
@@ -2638,19 +2713,36 @@ pub(crate) fn infer_generic_symbolic_return_constraints(
     let mut candidates = crate::fx_hash::HashMap::default();
     let mut constrained_formals = crate::fx_hash::HashSet::default();
     collect(
+        source,
         declared,
         expected,
+        false,
         formals,
         &mut candidates,
         &mut constrained_formals,
     );
     let mut bindings = GSigBinds::default();
     let mut conflicting_formals = crate::fx_hash::HashSet::default();
-    for (formal, (actual, all_symbolic)) in candidates {
-        if let Some(actual) = actual.filter(|_| all_symbolic) {
-            bindings.insert(crate::types::TyParamName::new(&formal), actual);
-        } else if actual.is_none() {
-            conflicting_formals.insert(formal);
+    for (formal, occurrences) in candidates {
+        match (occurrences.equation, occurrences.bound) {
+            // An equation decides the variable; a bound beside it is checked by ordinary
+            // applicability, not by agreement.
+            (Some((actual, all_symbolic)), _) => {
+                if let Some(actual) = actual.filter(|_| all_symbolic) {
+                    bindings.insert(crate::types::TyParamName::new(&formal), actual);
+                } else if actual.is_none() {
+                    conflicting_formals.insert(formal);
+                }
+            }
+            (None, Some((Some(actual), true))) => {
+                bindings.insert(crate::types::TyParamName::new(&formal), actual);
+            }
+            // Bounds that name different types constrain the variable from both sides. They are
+            // not a conflict and not a binding: ordinary inference solves the variable from them.
+            (None, Some((None, _))) => {
+                constrained_formals.remove(&formal);
+            }
+            (None, _) => {}
         }
     }
     SymbolicReturnConstraints {

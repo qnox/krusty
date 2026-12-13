@@ -68,7 +68,10 @@ pub(super) fn derive_bridges(
             callables,
             crate::declared_jvm_default::of_class(&ir.classes[cid], jvm_default),
         );
-        order.extend(std::iter::repeat_n(u32::MAX, inherited.len()));
+        order.extend(std::iter::repeat_n(
+            BridgeOrder::inherited(u32::MAX),
+            inherited.len(),
+        ));
         ir.classes[cid].bridges.extend(inherited);
         declaration_order(&mut ir.classes[cid].bridges[first..], order);
     }
@@ -164,11 +167,36 @@ fn finalize_special_collection_bridges(ir: &mut IrFile, superclasses: &Superclas
     }
 }
 
+/// Where a bridge falls among the class's own: its overriding member's position when the class
+/// declares it, else the position its declaring class gives an inherited implementation.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct BridgeOrder {
+    declared: u32,
+    inherited: u32,
+}
+
+impl BridgeOrder {
+    fn declared(position: Option<u32>) -> Self {
+        Self {
+            declared: position.unwrap_or(u32::MAX),
+            inherited: u32::MAX,
+        }
+    }
+
+    fn inherited(position: u32) -> Self {
+        Self {
+            declared: u32::MAX,
+            inherited: position,
+        }
+    }
+}
+
 /// kotlinc's bridge lowering walks the class's declarations in order and adds each one's bridges
 /// as it goes, so a property's bridges and a function's interleave by where the overriding members
 /// are declared. `order` holds each bridge's member position; an inherited implementation has none
-/// and keeps its bridges after the class's own, in derivation order.
-fn declaration_order(bridges: &mut [Bridge], order: Vec<u32>) {
+/// and keeps its bridges after the class's own, in the order its declaring class declares them
+/// (an implementation of no known position follows, in derivation order).
+fn declaration_order(bridges: &mut [Bridge], order: Vec<BridgeOrder>) {
     assert_eq!(
         bridges.len(),
         order.len(),
@@ -429,7 +457,7 @@ fn superclass_method_bridges(
     facts: &OverrideBridgeFacts<'_>,
     superclasses: &SuperclassSources<'_>,
     argument_arrays: &mut crate::function_argument_arrays::FunctionArgumentArrays,
-    order: &mut Vec<u32>,
+    order: &mut Vec<BridgeOrder>,
 ) -> Result<(), SkipReason> {
     let OverrideBridgeFacts {
         callables,
@@ -676,11 +704,24 @@ fn superclass_method_bridges(
         }
         let target_name =
             (internal_name_bridge || bridge_name != target_name).then_some(target_name);
-        order.push(
-            own_fid
-                .and_then(|function| ir.facts(function).source_order.as_ref().copied())
-                .unwrap_or(u32::MAX),
-        );
+        order.push(match own_fid {
+            Some(function) => {
+                BridgeOrder::declared(ir.facts(function).source_order.as_ref().copied())
+            }
+            None => match edge.implementation {
+                krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                    BridgeOrder::inherited(
+                        superclasses
+                            .module
+                            .callable_source_order(callable)
+                            .unwrap_or(u32::MAX),
+                    )
+                }
+                krusty::fir::ResolvedFunctionOverrideTarget::External(_) => {
+                    BridgeOrder::declared(None)
+                }
+            },
+        });
         ir.classes[cid].bridges.push(Bridge {
             kind: BridgeKind::Function,
             target_function: own_fid,
@@ -698,6 +739,7 @@ fn superclass_method_bridges(
             module_name_bridge: internal_name_bridge,
             target_name,
             property_implementation: None,
+            suspends: edge.suspend && !suspend_function_supertype,
         });
         if packed_arguments {
             let class = &ir.classes[cid];
@@ -719,7 +761,7 @@ fn property_bridges(
     superclasses: &SuperclassSources<'_>,
     callables: &krusty::backend::CheckedBackendCallables,
     override_results: &crate::override_results::OverrideResults,
-    order: &mut Vec<u32>,
+    order: &mut Vec<BridgeOrder>,
 ) -> Result<(), SkipReason> {
     let internal_name = ir.classes[cid].fq_name;
     let edges = ir
@@ -873,12 +915,20 @@ fn property_bridges(
         // class's members, as a forwarding function does; the property it implements is another
         // class's declaration.
         let position = match edge.implementation_getter {
-            Some(getter) if declared_here => ir.facts(getter).source_order.as_ref().copied(),
-            _ => implementation_property
-                .filter(|_| declared_here)
-                .map(|property| property.source_order),
-        }
-        .unwrap_or(u32::MAX);
+            Some(getter) if declared_here => {
+                BridgeOrder::declared(ir.facts(getter).source_order.as_ref().copied())
+            }
+            _ if declared_here => {
+                BridgeOrder::declared(implementation_property.map(|property| property.source_order))
+            }
+            _ => BridgeOrder::inherited(match edge.implementation {
+                krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => superclasses
+                    .module
+                    .property_source_order(property)
+                    .unwrap_or(u32::MAX),
+                krusty::fir::ResolvedPropertyOverrideTarget::External(_) => u32::MAX,
+            }),
+        };
         let pushed_before = ir.classes[cid].bridges.len();
         if let (Some(declared), Some(implementation)) =
             (edge.declared_receiver, edge.implementation_receiver)
@@ -987,6 +1037,7 @@ fn push_member_extension_accessor_bridges(
         module_name_bridge: false,
         target_name: None,
         property_implementation: None,
+        suspends: false,
     };
     let mut accessors = vec![accessor(
         property_getter_name(&edge.name),
@@ -1121,6 +1172,7 @@ fn push_property_bridge(
             module_name_bridge: internal_getter_bridge,
             target_name,
             property_implementation: property_implementation(edge, BridgeAccessorRole::Getter),
+            suspends: false,
         });
     }
     let Some(value) = edge
@@ -1184,6 +1236,7 @@ fn push_property_bridge(
             module_name_bridge: internal_setter_bridge,
             target_name: setter_target_name,
             property_implementation: property_implementation(edge, BridgeAccessorRole::Setter),
+            suspends: false,
         });
     }
     Ok(())

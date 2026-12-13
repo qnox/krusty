@@ -17,8 +17,12 @@ pub(super) fn fold_selected_binary(
     // that shape as `ULong` lowers the sum as `Long` and throws.
     let natural = match (lhs, rhs) {
         (
-            IntegerConstant::Signed(_) | IntegerConstant::DivisionByZero,
-            IntegerConstant::Signed(_) | IntegerConstant::DivisionByZero,
+            IntegerConstant::Signed(_)
+            | IntegerConstant::DivisionByZero
+            | IntegerConstant::ExplicitCall,
+            IntegerConstant::Signed(_)
+            | IntegerConstant::DivisionByZero
+            | IntegerConstant::ExplicitCall,
         ) => Ty::Int,
         (IntegerConstant::Unsigned(_), IntegerConstant::Unsigned(_)) => return None,
         _ => return None,
