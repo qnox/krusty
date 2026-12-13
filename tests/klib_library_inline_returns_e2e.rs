@@ -14,6 +14,8 @@ const PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineFunctionReturnsFromLambda.kt");
 const OPEN_CLASS_DEFAULTS_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineMemberOfOpenClassLeavingDefaults.kt");
+const NESTED_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/libraryInlineFunctionsNestedDeeply.kt");
 
 /// `text` without its `// FILE:` line and the lines `skipped` names.
 fn without_lines(text: &str, skipped: &[&str]) -> String {
@@ -36,6 +38,11 @@ fn a_library_inline_return_from_a_lambda_runs_from_serialized_inline_calls() {
 #[test]
 fn an_inline_member_of_an_open_class_leaving_defaults_expands_from_serialized_inline_calls() {
     library_inline_returns_run(OPEN_CLASS_DEFAULTS_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn deeply_nested_library_inline_calls_expand_from_serialized_inline_calls() {
+    library_inline_returns_run(NESTED_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// Produce the program's library with `producer_arguments`, then compile and run its consumer
