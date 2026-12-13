@@ -1127,7 +1127,7 @@ refusal: false,
                         materialized: read
                             .lambdas
                             .iter()
-                            .any(|&lambda| !lambda_is_inlined(ir, &parents, lambda)),
+                            .any(|&lambda| !lambda_is_inlined(ir, lambda)),
                         lambdas: read.lambdas,
                         implementation: read.implementation,
                     },
@@ -1978,24 +1978,10 @@ fn live_expressions(ir: &IrFile) -> Vec<bool> {
     live
 }
 
-/// Whether the call that receives `lambda` inlines it. kotlinc's plugin fails on an atomic read in
-/// a lambda that is not inlined, which stays a function value. A callee whose inline-ness the call
-/// does not carry (another module's declaration) is taken to inline it.
-fn lambda_is_inlined(ir: &IrFile, parents: &HashMap<ExprId, ExprId>, lambda: ExprId) -> bool {
-    let Some(&parent) = parents.get(&lambda) else {
-        return true;
-    };
-    let IrExpr::Call { callee, args, .. } = &ir.exprs[parent as usize] else {
-        return true;
-    };
-    if !args.contains(&lambda) {
-        return true;
-    }
-    match &**callee {
-        Callee::Static { inline, .. } => *inline != crate::libraries::InlineKind::None,
-        Callee::Local(function) => ir.inline_fns.contains(function),
-        _ => true,
-    }
+/// Whether the declaration the call receiving `lambda` selects inlines it. kotlinc's plugin fails
+/// on an atomic read in a lambda that is not inlined, which stays a function value.
+fn lambda_is_inlined(ir: &IrFile, lambda: ExprId) -> bool {
+    ir.is_inlined_lambda(lambda)
 }
 
 /// The reads in `body`, an atomic extension's body, of the extension's receiver, each with the

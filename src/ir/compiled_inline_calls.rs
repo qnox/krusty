@@ -7,7 +7,7 @@
 //! before any body is lowered ([`SameModuleInlining`]); common lowering then decides each call's
 //! route up front and records the calls it keeps as calls for the backend to inline.
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 
 use super::expression_copy::InheritedFacts;
 use super::{ExprId, FunId, IrExpr, IrFile};
@@ -44,6 +44,9 @@ pub(super) struct CompiledInlineCalls {
     /// declaration. A cross-file callee's `FunId` is the caller file's imported copy, so only the
     /// module-wide callable names the template the same way in every file.
     expansions: HashMap<ExprId, crate::fir::CallableId>,
+    /// Each lambda a call's selected declaration inlines: an argument for a parameter that is
+    /// not `noinline`, kept as an operand instead of converted to a function value.
+    inlined_lambdas: HashSet<ExprId>,
 }
 
 impl IrFile {
@@ -173,6 +176,17 @@ impl IrFile {
             .insert(region, template);
     }
 
+    /// Record that the selected declaration of the call `lambda` is an argument of inlines it.
+    pub fn record_inlined_lambda(&mut self, lambda: ExprId) {
+        self.compiled_inline_calls.inlined_lambdas.insert(lambda);
+    }
+
+    /// Whether the call `lambda` is an argument of inlines it, rather than receiving a function
+    /// value.
+    pub fn is_inlined_lambda(&self, lambda: ExprId) -> bool {
+        self.compiled_inline_calls.inlined_lambdas.contains(&lambda)
+    }
+
     /// The module callable whose template `region` was expanded from, if it is an expansion.
     pub fn inline_expansion_template(&self, region: ExprId) -> Option<crate::fir::CallableId> {
         self.compiled_inline_calls.expansions.get(&region).copied()
@@ -222,9 +236,11 @@ impl InheritedFacts for CompiledInlineCalls {
             target_representation: _,
             calls,
             expansions,
+            inlined_lambdas,
         } = self;
         calls.inherit(source, target);
         expansions.inherit(source, target);
+        inlined_lambdas.inherit(source, target);
     }
 
     fn relocate(&mut self, source: ExprId, target: ExprId) {
@@ -233,13 +249,16 @@ impl InheritedFacts for CompiledInlineCalls {
             target_representation: _,
             calls,
             expansions,
+            inlined_lambdas,
         } = self;
         calls.relocate(source, target);
         expansions.relocate(source, target);
+        inlined_lambdas.relocate(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
         self.calls.truncate_from(first);
         self.expansions.truncate_from(first);
+        self.inlined_lambdas.truncate_from(first);
     }
 }

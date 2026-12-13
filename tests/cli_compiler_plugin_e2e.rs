@@ -133,6 +133,22 @@ impl Probe {
     }
 
     fn krusty(&self, classpath: &[PathBuf], switches: &[String]) -> Compiled {
+        self.krusty_with(classpath, switches, &[])
+    }
+
+    /// Write `src` as a sibling file of the probe source, compiled with it.
+    fn sibling(&self, name: &str, src: &str) -> PathBuf {
+        let path = self.dir.join(name);
+        std::fs::write(&path, src).expect("write the sibling source");
+        path
+    }
+
+    fn krusty_with(
+        &self,
+        classpath: &[PathBuf],
+        switches: &[String],
+        siblings: &[PathBuf],
+    ) -> Compiled {
         let out = self.dir.join("krusty");
         let _ = std::fs::remove_dir_all(&out);
         let mut command = Command::new(common::krusty_binary());
@@ -144,6 +160,7 @@ impl Probe {
             .arg("-d")
             .arg(&out)
             .arg(&self.source)
+            .args(siblings)
             .output()
             .expect("run krusty");
         Compiled {
@@ -1110,11 +1127,37 @@ fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
         26,
     );
     // kotlinc's plugin fails on an atomic extension whose receiver a lambda reads when that lambda
-    // is not inlined: the lambda stays a function value and keeps the runtime's wrapper.
+    // is not inlined: the lambda stays a function value and keeps the runtime's wrapper. The
+    // declaration the call selects decides, whatever kind of callee it is.
     assert_atomicfu_rejects(
         "atomicfu-extension-materialized-lambda",
         "fun consume(block: () -> Int): Int = block()\nprivate inline fun AtomicInt.next(): Int = consume { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next()\n}\n",
         "4:54: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-extension-member-lambda",
+        "class Runner {\nfun consume(block: () -> Int): Int = block()\n}\nprivate inline fun AtomicInt.next(runner: Runner): Int = runner.consume { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next(Runner())\n}\n",
+        "6:75: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-extension-constructor-lambda",
+        "class Holder(val block: () -> Int)\nprivate inline fun AtomicInt.next(): Holder = Holder { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next().block()\n}\n",
+        "4:56: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-extension-dependency-lambda",
+        "private inline fun AtomicInt.next(): Lazy<Int> = lazy { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next().value\n}\n",
+        "3:57: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects_with_sibling(
+        "atomicfu-extension-sibling-lambda",
+        "private inline fun AtomicInt.next(): Int = consume { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next()\n}\n",
+        Some("fun consume(block: () -> Int): Int = block()\n"),
+        "3:54: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
         17,
     );
 }
@@ -1141,6 +1184,18 @@ fn refusal_excerpt(source: &str, error: &str, width: usize) -> String {
 }
 
 fn assert_atomicfu_rejects(name: &str, declarations: &str, error: &str, width: usize) {
+    assert_atomicfu_rejects_with_sibling(name, declarations, None, error, width);
+}
+
+/// [`assert_atomicfu_rejects`] for a module whose second file `sibling` declares what the probe
+/// calls.
+fn assert_atomicfu_rejects_with_sibling(
+    name: &str,
+    declarations: &str,
+    sibling: Option<&str>,
+    error: &str,
+    width: usize,
+) {
     let plugin = krusty::toolchain::atomicfu_compiler_plugin_jar()
         .expect("the atomicfu compiler plugin is provisioned");
     let source = format!("package probe\nimport kotlinx.atomicfu.*\n{declarations}");
@@ -1149,7 +1204,15 @@ fn assert_atomicfu_rejects(name: &str, declarations: &str, error: &str, width: u
         krusty::toolchain::atomicfu_runtime_jar().expect("the atomicfu runtime is provisioned"),
         common::stdlib_jar(),
     ];
-    let compiled = probe.krusty(&classpath, &[format!("-Xplugin={}", plugin.display())]);
+    let siblings: Vec<PathBuf> = sibling
+        .map(|source| probe.sibling("Sibling.kt", &format!("package probe\n{source}")))
+        .into_iter()
+        .collect();
+    let compiled = probe.krusty_with(
+        &classpath,
+        &[format!("-Xplugin={}", plugin.display())],
+        &siblings,
+    );
     let partial = PluginDiagnostic::PartialSubstitution {
         plugin_id: krusty::plugins::cli::ATOMICFU_PLUGIN_ID.to_string(),
     }
