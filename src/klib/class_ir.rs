@@ -778,7 +778,6 @@ fn prepared_property(
         || property.setter.is_some()
         || property.storage_ty.is_some()
         || property.delegate_field.is_some()
-        || property.has_constant_initializer
         || !property.context_params.is_empty()
         || !property.type_params.is_empty()
         || property.needs_access_bridge

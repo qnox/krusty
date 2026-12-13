@@ -2533,6 +2533,14 @@ fn wasm_links_a_library_with_annotated_declarations_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_with_constant_member_properties_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryConstantMemberProperties.kt"),
+        "wasmLibraryConstantMemberProperties",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_top_level_properties_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),
