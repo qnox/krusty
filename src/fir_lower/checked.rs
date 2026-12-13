@@ -751,6 +751,26 @@ impl BodyLowering<'_> {
         ))))
     }
 
+    /// The declaration and substitutions a library serializes for a primitive that lowering
+    /// expands in place.
+    pub(super) fn kept_suspension_call(
+        kept: &crate::fir::FirKeptCall,
+    ) -> Option<Box<crate::ir::IrKeptSuspensionCall>> {
+        let FirCallTarget::External {
+            declaration,
+            result,
+            ..
+        } = &kept.target
+        else {
+            return None;
+        };
+        Some(Box::new(crate::ir::IrKeptSuspensionCall {
+            target: *declaration,
+            ret: result.get(),
+            substitutions: lower_substitutions(&kept.substitutions),
+        }))
+    }
+
     pub(super) fn checked_call(
         &mut self,
         call: &FirCall,

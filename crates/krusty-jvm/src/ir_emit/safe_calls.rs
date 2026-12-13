@@ -2,6 +2,12 @@
 
 use super::{discard, when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Ty};
 
+/// The selector being emitted and the local its guard proved non-null on that path.
+pub(super) struct ActiveSafeCallSelector {
+    pub(super) expression: u32,
+    pub(super) non_null_local: Option<u32>,
+}
+
 impl Emitter<'_> {
     /// The JVM safe-call guard can reread a stable local directly. Reuse its slot for the
     /// guard's semantic temporary, which otherwise reserves a slot even if bytecode folding
@@ -78,7 +84,7 @@ impl Emitter<'_> {
                 let shared = matches!(self.safe_call_null_exits.get(&expression), Some((_, false)));
                 if self.ir.null_guards.contains(&expression) && !shared {
                     let end = code.new_label();
-                    let entry_height = code.stack_height().max(0) as u16;
+                    let entry_stack = code.stack_snapshot();
                     let elvis = self.ir.elvis_safe_call_guards.contains(&expression);
                     let (value_ty, selector_to_unit) = if elvis {
                         (Some(self.when_value_ty(expression)), false)
@@ -100,7 +106,7 @@ impl Emitter<'_> {
                     self.emit_safe_call_guard(
                         expression,
                         (*guard, *null_result, *selector),
-                        when::Emission::new(value_ty.is_none(), result_ty, entry_height, end, None),
+                        when::Emission::new(value_ty.is_none(), result_ty, entry_stack, end, None),
                         selector_to_unit,
                         code,
                     );

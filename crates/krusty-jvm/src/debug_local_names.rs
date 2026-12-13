@@ -188,8 +188,16 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
         IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth,
+            default_entry,
         } => {
-            let mut name = spliced_lambda_marker_name(ir, callee, implementation)?;
+            // kotlinc inlines a call that omits arguments through the callee's `$default` entry
+            // and names the lambda frames of that expansion after it.
+            let callee = if default_entry {
+                format!("{callee}$default")
+            } else {
+                callee.clone()
+            };
+            let mut name = spliced_lambda_marker_name(ir, &callee, implementation)?;
             for _ in 0..depth {
                 name.push_str("$iv");
             }
@@ -202,7 +210,8 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
         | IrDebugLocalProvenance::InlineLambdaContextParameter { .. }
         | IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
-        | IrDebugLocalProvenance::DeadDefaultBranch => None,
+        | IrDebugLocalProvenance::DeadDefaultBranch
+        | IrDebugLocalProvenance::DefaultLambdaBranch => None,
     }
 }
 
@@ -330,6 +339,7 @@ pub(super) fn render(
         // A marker is named by [`marker_name`], which knows the class it is emitted into.
         Some(
             IrDebugLocalProvenance::DeadDefaultBranch
+            | IrDebugLocalProvenance::DefaultLambdaBranch
             | IrDebugLocalProvenance::FunctionFrameMarker
             | IrDebugLocalProvenance::AccessorFrameMarker { .. }
             | IrDebugLocalProvenance::LambdaFrameMarker { .. },
@@ -509,6 +519,7 @@ mod tests {
             IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation,
                 depth: 0,
+                default_entry: false,
             }
             .nested_inline(),
         );
@@ -516,6 +527,27 @@ mod tests {
         assert_eq!(
             marker_name(&ir, spliced).as_deref(),
             Some("$i$a$-twice-LpKt$g$1$iv")
+        );
+    }
+
+    /// A lambda a call supplies to a callee it leaves arguments to the defaults of runs inside the
+    /// callee's `$default` entry, which kotlinc names its frame after.
+    #[test]
+    fn a_lambda_marker_of_a_defaulted_call_names_the_default_entry() {
+        let mut ir = IrFile::default();
+        let implementation = lambda(&mut ir, Some("LpKt$g$1"));
+        let spliced = marker(
+            &mut ir,
+            "scaled",
+            IrDebugLocalProvenance::LambdaFrameMarker {
+                implementation,
+                depth: 0,
+                default_entry: true,
+            },
+        );
+        assert_eq!(
+            marker_name(&ir, spliced).as_deref(),
+            Some("$i$a$-scaled$default-LpKt$g$1")
         );
     }
 
