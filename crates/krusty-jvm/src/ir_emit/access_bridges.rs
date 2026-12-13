@@ -596,8 +596,9 @@ pub(super) fn cross_owner_member_calls(
                     class,
                     index,
                     receiver,
+                    args,
                     ..
-                } => Some((
+                } if !args.iter().any(Option::is_none) => Some((
                     *class,
                     ir.classes[*class as usize].methods[*index as usize],
                     Some(*receiver),

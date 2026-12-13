@@ -249,19 +249,6 @@ pub(super) fn emit_default_stub(
     };
     emitter.cw.add_method(access, &stub_name, &stub_desc, &code);
     mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &stub_desc);
-    drop(emitter);
-    emit_published_default_accessor(
-        ir,
-        fid,
-        cw,
-        PublishedDefaultAccessor {
-            owner,
-            stub_name: &stub_name,
-            parameters: stub_parameters,
-            result: ret,
-            is_interface,
-        },
-    );
 }
 
 /// kotlinc repeats the classic `Deprecated` attribute of a `@Deprecated` function on its
@@ -752,19 +739,6 @@ pub(super) fn emit_facade_default_stub(
         .cw
         .add_method(default_stub_access(ir, fid), &stub_name, &descriptor, &code);
     mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &descriptor);
-    drop(emitter);
-    emit_published_default_accessor(
-        ir,
-        fid,
-        cw,
-        PublishedDefaultAccessor {
-            owner: facade,
-            stub_name: &stub_name,
-            parameters: &stub_params,
-            result: ret,
-            is_interface: static_owner.is_interface(ir),
-        },
-    );
 }
 
 /// The JVM name of a call to `bridge_name` (`foo$default`). A non-private inline body publishes
@@ -965,138 +939,111 @@ fn record_stub_parameter_locals(
     }
 }
 
-/// Owner and descriptor of a `$default` bridge that a non-private inline function publishes.
-struct PublishedDefaultAccessor<'a> {
-    owner: &'a str,
-    stub_name: &'a str,
-    parameters: &'a [Ty],
-    result: Ty,
-    is_interface: bool,
-}
-
 /// `access$foo$default` forwards to the selected `foo$default` bridge with that bridge's
-/// descriptor, masks, marker, and receiver. A copied inline body must not invent `access$foo`.
-fn emit_published_default_accessor(
+/// descriptor, masks, marker, and receiver. Planned via [`super::static_accessors`] in first-use
+/// order so synthetic placement, line number, and parameter LVT match kotlinc.
+pub(super) fn emit_published_default_accessor(
     ir: &IrFile,
     fid: u32,
+    static_owner: StaticOwner,
+    facade: &str,
+    line: u32,
     cw: &mut ClassWriter,
-    access: PublishedDefaultAccessor<'_>,
 ) {
-    if !private_default_published_by_inline(ir, fid) {
-        return;
-    }
-    let descriptor = method_descriptor(access.parameters, access.result);
-    let name = format!("access${}", access.stub_name);
+    let function = &ir.functions[fid as usize];
+    let owner = static_owner.internal_name(facade);
+    let is_interface = static_owner.is_interface(ir);
+    let real_params = jvm_function_params(ir, fid);
+    let singleton = super::jvm_static_members::singleton_static_owner(ir, fid);
+    let is_static_stub = matches!(static_owner, StaticOwner::Facade)
+        || function.is_static
+        || singleton.is_some()
+        || ir.class_static_local_functions.contains_key(&fid);
+    let (owner_ty, stub_params, marker) = if is_static_stub {
+        (
+            None,
+            static_default_stub_params(ir, fid),
+            static_default_stub_marker(ir, fid),
+        )
+    } else {
+        let owner_name = match static_owner {
+            StaticOwner::Class(name) => name,
+            StaticOwner::Facade => unreachable!("facade default stubs are static"),
+        };
+        let owner_ty = Ty::obj_name(owner_name);
+        (
+            Some(owner_ty),
+            default_stub_params(ir, fid, owner_ty),
+            Ty::obj("java/lang/Object"),
+        )
+    };
+    let result = jvm_declared_ty(&function.ret);
+    let stub_name = format!("{}$default", function.name);
+    let descriptor = method_descriptor(&stub_params, result);
+    let name = format!("access${stub_name}");
     if cw.declares_method(&name, &descriptor) {
         return;
     }
     cw.reserve_method_name(&name);
     cw.reserve_descriptor(&descriptor);
-    let words: u16 = access.parameters.iter().map(|ty| slot_words(*ty)).sum();
+    let words: u16 = stub_params.iter().map(|ty| slot_words(*ty)).sum();
     let mut code = CodeBuilder::new(words);
+    let suspend = ir.suspend_funs.contains(&fid);
+    if suspend && line != 0 {
+        code.mark_line(line);
+    }
     let mut slot = 0u16;
-    for &ty in access.parameters {
+    for &ty in &stub_params {
         load(ty, slot, &mut code);
         slot += slot_words(ty);
     }
-    let method = if access.is_interface {
-        cw.interface_methodref(access.owner, access.stub_name, &descriptor)
+    if !suspend && line != 0 {
+        code.mark_line(line);
+    }
+    let method = if is_interface {
+        cw.interface_methodref(&owner, &stub_name, &descriptor)
     } else {
-        cw.methodref(access.owner, access.stub_name, &descriptor)
+        cw.methodref(&owner, &stub_name, &descriptor)
     };
-    code.invokestatic(method, i32::from(words), slot_words(access.result) as i32);
-    emit_return(access.result, &mut code);
+    code.invokestatic(method, i32::from(words), slot_words(result) as i32);
+    emit_return(result, &mut code);
     code.ensure_locals(words);
     code.link();
-    let flags = if access.is_interface { 0x1009 } else { 0x1019 };
+    let flags = if is_interface { 0x1009 } else { 0x1019 };
     cw.add_method(flags, &name, &descriptor, &code);
-    if let Some(line) = ir.function_position(fid).header_line() {
-        cw.set_method_lines(&name, &descriptor, &[(0, line)]);
+    let mut locals = Vec::with_capacity(stub_params.len());
+    let mut local_slot = 0u16;
+    if let Some(receiver_ty) = owner_ty {
+        locals.push((
+            "$this".to_string(),
+            local_variable_desc(receiver_ty),
+            local_slot,
+        ));
+        local_slot += slot_words(receiver_ty);
     }
-}
-
-/// Whether a non-private `inline` function, or a private `inline` function it expands, calls
-/// `target`'s default-argument bridge. The accessor exists only for that publication.
-fn private_default_published_by_inline(ir: &IrFile, target: u32) -> bool {
-    if !ir.method_visibility(target).is_private() || ir.lifted_functions.contains_key(&target) {
-        return false;
-    }
-    let mut pending = ir
-        .functions
-        .iter()
-        .enumerate()
-        .filter_map(|(index, _)| {
-            let function = index as u32;
-            (ir.inline_fns.contains(&function) && !ir.method_visibility(function).is_private())
-                .then_some(function)
-        })
-        .collect::<Vec<_>>();
-    let mut seen = HashSet::default();
-    while let Some(function) = pending.pop() {
-        if !seen.insert(function) {
-            continue;
+    let param_names = crate::parameter_names::access_bridge_locals(ir, fid, &real_params);
+    for (index, &ty) in real_params.iter().enumerate() {
+        let stub_ty = stub_parameter_type(ir, fid, index, ty);
+        if let Some(local_name) = param_names
+            .as_ref()
+            .and_then(|names| names.get(index))
+            .and_then(|name| name.as_ref())
+        {
+            locals.push((local_name.clone(), local_variable_desc(stub_ty), local_slot));
         }
-        let Some(body) = ir.functions[function as usize].body else {
-            continue;
-        };
-        let mut expressions = vec![body];
-        while let Some(expression) = expressions.pop() {
-            if let Some(callee) = default_or_inline_callee(ir, expression) {
-                if callee == target && calls_default_bridge(ir, expression, target) {
-                    return true;
-                }
-                if ir.inline_fns.contains(&callee) {
-                    pending.push(callee);
-                }
-            }
-            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| expressions.push(child));
-        }
+        local_slot += slot_words(stub_ty);
     }
-    false
-}
-
-/// The local function a call names, when this expression is a direct call.
-fn default_or_inline_callee(ir: &IrFile, expression: krusty::ir::ExprId) -> Option<u32> {
-    match ir.expr(expression) {
-        IrExpr::Call { callee, .. } => match &**callee {
-            Callee::Local(function)
-            | Callee::LocalDefault(function)
-            | Callee::LocalWithDefaults { function, .. }
-            | Callee::ClassStatic { function, .. }
-            | Callee::ClassStaticDefault { function, .. }
-            | Callee::ClassStaticWithDefaults { function, .. } => Some(*function),
-            _ => None,
-        },
-        IrExpr::MethodCall { class, index, .. } => ir
-            .classes
-            .get(*class as usize)
-            .and_then(|class| class.methods.get(*index as usize))
-            .copied(),
-        _ => None,
+    let mask_count = default_stub_mask_count(ir, fid);
+    for mask in 0..mask_count {
+        locals.push((format!("$mask{mask}"), "I".to_string(), local_slot));
+        local_slot += 1;
     }
-}
-
-fn calls_default_bridge(ir: &IrFile, expression: krusty::ir::ExprId, target: u32) -> bool {
-    match ir.expr(expression) {
-        IrExpr::Call { callee, .. } => match &**callee {
-            Callee::LocalDefault(function)
-            | Callee::LocalWithDefaults { function, .. }
-            | Callee::ClassStaticDefault { function, .. }
-            | Callee::ClassStaticWithDefaults { function, .. } => *function == target,
-            _ => false,
-        },
-        IrExpr::MethodCall {
-            class, index, args, ..
-        } => {
-            args.iter().any(Option::is_none)
-                && ir
-                    .classes
-                    .get(*class as usize)
-                    .and_then(|class| class.methods.get(*index as usize))
-                    .is_some_and(|function| *function == target)
-        }
-        _ => false,
-    }
+    locals.push((
+        "$handler".to_string(),
+        local_variable_desc(marker),
+        local_slot,
+    ));
+    cw.set_method_debug(&name, &descriptor, None, &locals);
 }
 
 impl Emitter<'_> {

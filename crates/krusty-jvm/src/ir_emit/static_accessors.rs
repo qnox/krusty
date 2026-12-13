@@ -40,6 +40,8 @@ use std::cell::RefCell;
 pub(super) enum StaticAccessor {
     /// `access$<name>`, forwarding to a private static function.
     Function(u32),
+    /// `access$<name>$default`, forwarding to a private function's `$default` bridge.
+    DefaultFunction(u32),
     /// `access$get<X>$p`, reading static storage `index`.
     Getter(u32),
     /// `access$set<X>$p`, writing static storage `index`.
@@ -526,6 +528,7 @@ pub(super) fn plan(
         private_calls,
         helper_access: env.local_delegate_access,
         foreign_initialization_probes: RefCell::default(),
+        jvm_default: env.jvm_default,
     };
     let mut carriers: HashMap<TypeName, Vec<Use>> = HashMap::default();
     for context in contexts {
@@ -1004,6 +1007,7 @@ struct Walk<'a> {
     helper_access: &'a crate::local_delegate_accessors::HelperAccess,
     /// Top-level `lateinit` statics probed with `isInitialized` outside the facade.
     foreign_initialization_probes: RefCell<HashSet<u32>>,
+    jvm_default: JvmDefaultMode,
 }
 
 impl Walk<'_> {
@@ -1169,14 +1173,19 @@ impl Walk<'_> {
                 // so another class reaches a private inline function without an accessor, as
                 // kotlinc's `SyntheticAccessorLowering` leaves an inline callee alone.
                 StaticAccessor::Function(function) => {
-                    (ir.compiled_inline_call(expression).is_none()
-                        && routes_through_accessor(
+                    ir.compiled_inline_call(expression).is_none()
+                        && (routes_through_accessor(
                             ir,
                             self.helper_access,
                             context == owner,
                             function,
-                        ))
-                        || inline_exports_private_call(ir, export_private, function)
+                        ) || inline_exports_private_call(ir, export_private, function))
+                }
+                // `access$<name>$default` is emitted only when an exported inline body calls the
+                // private `$default` stub; direct callers use package-private `<name>$default`.
+                StaticAccessor::DefaultFunction(function) => {
+                    ir.compiled_inline_call(expression).is_none()
+                        && inline_exports_private_call(ir, export_private, function)
                 }
                 StaticAccessor::MemberGetter { .. } | StaticAccessor::MemberSetter { .. } => {
                     context != owner
@@ -1239,10 +1248,53 @@ impl Walk<'_> {
             IrExpr::Call {
                 callee: call_callee,
                 ..
+            } if let Callee::LocalDefault(function)
+            | Callee::LocalWithDefaults { function, .. } = &**call_callee
+                && self.helper_access.foreign_owner(*function).is_none() =>
+            {
+                self.ir
+                    .class_static_local_functions
+                    .get(function)
+                    .copied()
+                    .map(StaticOwner::Class)
+                    .or_else(|| {
+                        (!self.class_member_fids.contains(function)).then_some(StaticOwner::Facade)
+                    })
+                    .map(|owner| (owner, StaticAccessor::DefaultFunction(*function)))
+            }
+            IrExpr::Call {
+                callee: call_callee,
+                ..
             } if let Callee::ClassStatic { owner, function } = &**call_callee => Some((
                 StaticOwner::Class(*owner),
                 StaticAccessor::Function(*function),
             )),
+            IrExpr::Call {
+                callee: call_callee,
+                ..
+            } if let Callee::ClassStaticDefault { owner, function }
+            | Callee::ClassStaticWithDefaults {
+                owner, function, ..
+            } = &**call_callee =>
+            {
+                Some((
+                    StaticOwner::Class(*owner),
+                    StaticAccessor::DefaultFunction(*function),
+                ))
+            }
+            IrExpr::MethodCall {
+                class, index, args, ..
+            } if args.iter().any(Option::is_none) => {
+                let class_decl = &self.ir.classes[*class as usize];
+                (!(class_decl.is_interface && self.jvm_default == JvmDefaultMode::Disable)).then(
+                    || {
+                        (
+                            StaticOwner::Class(class_decl.fq_name),
+                            StaticAccessor::DefaultFunction(class_decl.methods[*index as usize]),
+                        )
+                    },
+                )
+            }
             IrExpr::GetStatic(index) => bridged_getter_read(self.ir, *index, expression)
                 .or_else(|| declared_backing_getter(self.ir, *index))
                 .map(|storage| (storage.owner, StaticAccessor::Getter(*index)))
@@ -1563,6 +1615,16 @@ fn emit_selected(
         }
         match *planned {
             StaticAccessor::Function(function) => accessor.function(function, cw),
+            StaticAccessor::DefaultFunction(function) => {
+                super::method_defaults::emit_published_default_accessor(
+                    ir,
+                    function,
+                    owner,
+                    facade,
+                    declaration_line,
+                    cw,
+                )
+            }
             StaticAccessor::Getter(index) => accessor.getter(index, cw),
             StaticAccessor::Setter(index) => accessor.setter(index, cw),
             StaticAccessor::PrivateMember(function) => accessor.private_member(function, cw),

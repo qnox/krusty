@@ -1539,3 +1539,23 @@ fn extension_guard_fixture_is_byte_identical_to_kotlinc() {
         }
     }
 }
+
+const PRIVATE_DEFAULT_INLINE_ACCESSOR_PARITY_SOURCE: &str =
+    include_str!("box_regressions/privateDefaultInlineAccessorParity.kt");
+
+#[test]
+fn private_default_inline_accessor_parity() {
+    for class in ["PrivateDefaultInlineAccessorParityKt", "DefaultMemberHost"] {
+        match common::byte_diff_against_kotlinc(
+            "PrivateDefaultInlineAccessorParity",
+            PRIVATE_DEFAULT_INLINE_ACCESSOR_PARITY_SOURCE,
+            class,
+        ) {
+            None => {
+                panic!("private default inline accessor parity: reference toolchain unavailable")
+            }
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("{error}"),
+        }
+    }
+}
