@@ -2788,7 +2788,11 @@ pub(crate) fn finalized_streamed_signature_index(
                     if in_enum_entry {
                         compact_header_seed(headers, stub.id)
                     } else {
-                        stable_members.property(stub.id)
+                        // The name-keyed symbol table keeps one property per name; a duplicate the
+                        // source declares anyway (a hidden redeclaration) has only its header.
+                        stable_members
+                            .property(stub.id)
+                            .or_else(|| compact_header_seed(headers, stub.id))
                     }
                 }
                 DeclarationKind::Constructor => stable_members.constructor(stub.id).or_else(|| {
