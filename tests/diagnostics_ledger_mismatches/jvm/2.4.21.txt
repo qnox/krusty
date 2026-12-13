@@ -1990,7 +1990,6 @@ compiler/testData/diagnostics/tests/expresssions/invoke/safeCallsWithImplicitInv
 compiler/testData/diagnostics/tests/expresssions/invoke/threeReceivers.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/threeReceiversCorrect.kt
 compiler/testData/diagnostics/tests/expresssions/localObjects.kt
-compiler/testData/diagnostics/tests/expresssions/localTypes.kt
 compiler/testData/diagnostics/tests/expresssions/nestedObjects.kt
 compiler/testData/diagnostics/tests/expresssions/nestedVisibility.kt
 compiler/testData/diagnostics/tests/expresssions/objectVsProperty.kt
