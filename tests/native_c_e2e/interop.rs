@@ -798,6 +798,43 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
         Vec::<&String>::new(),
         "every sysroot header krusty records is one the stock library records"
     );
+    // The builtin-valued macros bind as the stock library binds them.
+    let signatures = |library: &Path| -> Vec<String> {
+        let output = Command::new(distribution.join("bin/klib"))
+            .arg("dump-metadata-signatures")
+            .arg(library)
+            .output()
+            .expect("run the klib tool");
+        assert!(output.status.success(), "klib dump-metadata-signatures");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let stock_library =
+        distribution.join("klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix");
+    let our_signatures = signatures(&library);
+    let missing: Vec<String> = signatures(&stock_library)
+        .into_iter()
+        .filter(|signature| {
+            let name = signature
+                .strip_prefix("platform.posix/")
+                .unwrap_or(signature);
+            name.starts_with("ATOMIC_")
+                || ["HUGE_VAL", "HUGE_VALF", "INFINITY", "NAN"]
+                    .iter()
+                    .any(|macro_name| {
+                        name.starts_with(&format!("{macro_name}."))
+                            || name.starts_with(&format!("{macro_name}|"))
+                    })
+        })
+        .filter(|signature| !our_signatures.contains(signature))
+        .collect();
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "the stock builtin macros are all bound"
+    );
     assert_eq!(
         ours[..7],
         [

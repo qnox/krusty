@@ -20,6 +20,7 @@ use krusty::metadata::fragment_text::render_fragment;
 const HEADERS: &[(&str, &str)] = &[
     ("basics.h", include_str!("testdata/basics.h")),
     ("defcode.h", include_str!("testdata/defcode.h")),
+    ("floatmacros.h", include_str!("testdata/floatmacros.h")),
     ("layouts.h", include_str!("testdata/layouts.h")),
     ("types.h", include_str!("testdata/types.h")),
 ];
@@ -152,5 +153,14 @@ fn layouts_anonymous_members_enum_styles_and_wrapped_macros() {
         "layouts",
         include_str!("testdata/layouts.def"),
         include_str!("testdata/layouts.expected"),
+    );
+}
+
+#[test]
+fn builtin_floating_macros_are_expression_properties() {
+    assert_matches_reference(
+        "floatmacros",
+        include_str!("testdata/floatmacros.def"),
+        include_str!("testdata/floatmacros.expected"),
     );
 }
