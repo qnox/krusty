@@ -1988,6 +1988,27 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 ) {
                     specialized_parameters = parameters;
                 }
+                // A callable reference is resolved against the formals an integer literal
+                // bounds from below, not against the open formals.
+                let bounds =
+                    crate::symbol_resolver::contextual_call_parameters::integer_literal_lower_bounds(
+                        &selected, &kinds,
+                    );
+                if beside_reference && !bounds.is_empty() {
+                    for (parameter, ty) in specialized_parameters.iter_mut().enumerate() {
+                        let reference = slots
+                            .get(parameter)
+                            .copied()
+                            .flatten()
+                            .and_then(|source| arguments.get(source))
+                            .is_some_and(|argument| {
+                                matches!(argument, Probe::PostponedCallableReference { .. })
+                            });
+                        if reference {
+                            *ty = crate::symbol_resolver::ty_subst_keep_unbound(*ty, &bounds);
+                        }
+                    }
+                }
                 crate::trace_compiler!(
                     "signature",
                     "call expectation specialization {spelling} type_arguments={resolved_type_arguments:?} arguments={kinds:?} parameters={specialized_parameters:?}",
