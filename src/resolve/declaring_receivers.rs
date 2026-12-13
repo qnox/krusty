@@ -52,8 +52,15 @@ impl Checker<'_> {
                 None
             };
             calls.replace_selections(publish);
-            operators.replace_selections(publish);
-            statements.replace_selections(publish);
+            let mut replace_operator = |target: &mut super::ResolvedOperatorCall| {
+                publish(target.call.as_mut()).map(|replacement| super::ResolvedOperatorCall {
+                    call: Box::new(replacement),
+                    generic: target.generic.take(),
+                    arguments: target.arguments.take(),
+                })
+            };
+            operators.replace_selections(&mut replace_operator);
+            statements.replace_selections(&mut replace_operator);
         }
         self.resolved_calls = calls;
         self.resolved_operator_calls = operators;

@@ -200,7 +200,7 @@ fn protocol_loop<'a>(
         return None;
     }
     let iterator_call = iterator_variable.initializer?;
-    let iterable = protocol_receiver(arena, iterator_call, "FOR_LOOP_ITERATOR")?;
+    let iterable = protocol_receiver(arena, iterator_call, Some("FOR_LOOP_ITERATOR"))?;
     let KlibIrExprKind::While(loop_) = &arena.expr(*inner).kind else {
         return None;
     };
@@ -208,12 +208,7 @@ fn protocol_loop<'a>(
         return None;
     }
     let has_next = loop_.condition;
-    reads_variable(
-        arena,
-        protocol_receiver(arena, has_next, "FOR_LOOP_HAS_NEXT")?,
-        *iterator,
-    )
-    .then_some(())?;
+    call_reads_iterator(arena, has_next, *iterator, Some("FOR_LOOP_HAS_NEXT")).then_some(())?;
     let KlibIrExprKind::Block {
         statements: body,
         origin,
@@ -235,12 +230,7 @@ fn protocol_loop<'a>(
         return None;
     }
     let next = binding_variable.initializer?;
-    reads_variable(
-        arena,
-        protocol_receiver(arena, next, "FOR_LOOP_NEXT")?,
-        *iterator,
-    )
-    .then_some(())?;
+    call_reads_iterator(arena, next, *iterator, Some("FOR_LOOP_NEXT")).then_some(())?;
     Some(ProtocolLoop {
         iterable,
         inner: loop_,
@@ -373,12 +363,12 @@ fn indices_call(
     Some((getter, receiver))
 }
 
-/// The dispatch receiver of `call`, a member call without other arguments that the loop
-/// protocol makes with `origin`.
+/// The sole receiver of a loop protocol call with the given origin. A marked protocol call
+/// used for counted-loop recognition keeps its dispatch receiver requirement.
 fn protocol_receiver(
     arena: &KlibIrArena,
     call: KlibIrExprId,
-    origin: &str,
+    origin: Option<&str>,
 ) -> Option<KlibIrExprId> {
     let KlibIrExprKind::Call {
         access,
@@ -387,7 +377,7 @@ fn protocol_receiver(
     else {
         return None;
     };
-    if access.origin.as_deref() != Some(origin) {
+    if access.origin.as_deref() != origin {
         return None;
     }
     match &access.arguments {
@@ -396,8 +386,12 @@ fn protocol_receiver(
             extension_receiver: None,
             values,
         } if values.is_empty() => Some(*receiver),
-        // Kotlin 2.4 lists the dispatch receiver as the only argument of a member without
-        // parameters.
+        KlibIrArguments::Split {
+            dispatch_receiver: None,
+            extension_receiver: Some(receiver),
+            values,
+        } if origin.is_none() && values.is_empty() => Some(*receiver),
+        // The flat format stores a sole receiver as the only argument.
         KlibIrArguments::Flat(arguments) => match arguments.as_slice() {
             [Some(receiver)] => Some(*receiver),
             _ => None,
@@ -406,15 +400,20 @@ fn protocol_receiver(
     }
 }
 
-fn reads_variable(
+/// Check that a serialized protocol call takes the exact iterator declaration as its receiver.
+pub(super) fn call_reads_iterator(
     arena: &KlibIrArena,
-    expression: KlibIrExprId,
-    variable: KlibIrVariableId,
+    call: KlibIrExprId,
+    iterator: KlibIrVariableId,
+    origin: Option<&str>,
 ) -> bool {
-    matches!(
-        &arena.expr(expression).kind,
-        KlibIrExprKind::GetValue { symbol, .. } if symbol == &arena.variable(variable).base.symbol
-    )
+    protocol_receiver(arena, call, origin).is_some_and(|receiver| {
+        matches!(
+            &arena.expr(receiver).kind,
+            KlibIrExprKind::GetValue { symbol, .. }
+                if symbol == &arena.variable(iterator).base.symbol
+        )
+    })
 }
 
 /// The class `ty` applies, by its classifier, when that classifier is a public class.

@@ -272,14 +272,22 @@ pub(crate) fn process_uninitialized_stores(
                 }
             }
             Some(POP2) => {
-                let top = frame.stack.iter().rev().take(2);
-                if top
-                    .clone()
-                    .any(|value| matches!(value, NewValue::Uninitialized { .. }))
-                {
-                    return Err(CoroutineError::Unsupported(
-                        "a pop2 of an uninitialized object",
-                    ));
+                if let Some(first) = frame.stack.last() {
+                    let pops_uninitialized = matches!(first, NewValue::Uninitialized { .. })
+                        || (first.size() == 1
+                            && frame
+                                .stack
+                                .len()
+                                .checked_sub(2)
+                                .and_then(|idx| frame.stack.get(idx))
+                                .is_some_and(|second| {
+                                    matches!(second, NewValue::Uninitialized { .. })
+                                }));
+                    if pops_uninitialized {
+                        return Err(CoroutineError::Unsupported(
+                            "a pop2 of an uninitialized object",
+                        ));
+                    }
                 }
             }
             _ => {}

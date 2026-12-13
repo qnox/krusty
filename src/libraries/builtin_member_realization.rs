@@ -344,9 +344,9 @@ fn range_result(left: Scalar, right: Scalar) -> Option<Ty> {
     }
 }
 
-/// `UInt.rangeTo`/`rangeUntil` and their `ULong` counterparts, which kotlinc constructs as directly
-/// as the builtin range operators. Their declarations come from the unsigned value classes' Kotlin
-/// metadata rather than `.kotlin_builtins`.
+/// `UByte`/`UShort`/`UInt`/`ULong` `rangeTo`/`rangeUntil`, which kotlinc constructs as directly
+/// as the builtin range operators (`UByte` and `UShort` widen to `UIntRange`). Their declarations
+/// come from the unsigned value classes' Kotlin metadata rather than `.kotlin_builtins`.
 pub(crate) fn unsigned_range_construction(
     facts: &BuiltinMemberDeclaration<'_>,
 ) -> Option<MemberRealization> {
@@ -356,7 +356,11 @@ pub(crate) fn unsigned_range_construction(
         "rangeUntil" => true,
         _ => return None,
     };
-    let (element, range) = if facts.owner == wk::uint() {
+    let (element, range) = if facts.owner == wk::ubyte() {
+        (Ty::UByte, wk::uint_range())
+    } else if facts.owner == wk::ushort() {
+        (Ty::UShort, wk::uint_range())
+    } else if facts.owner == wk::uint() {
         (Ty::UInt, wk::uint_range())
     } else if facts.owner == wk::ulong() {
         (Ty::ULong, wk::ulong_range())
