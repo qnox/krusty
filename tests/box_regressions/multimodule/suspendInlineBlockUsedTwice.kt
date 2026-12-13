@@ -20,6 +20,8 @@ suspend fun fourth(): Int = suspendWith { 2 }
 
 // MODULE: main(lib)
 // FILE: main.kt
+package fixture
+
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
