@@ -14,6 +14,8 @@ pub(crate) fn of(profile: ReferenceProfile) -> LibraryBehavior {
             .has(Quirk::StringBuilderReversedRangeIsIllegalArgument),
         bound_reference_hash_includes_bound_values: profile
             .has(Quirk::KlibBoundReferenceHashIncludesBoundValues),
+        fused_conversion_ignores_reference_contexts: profile
+            .has(Quirk::WasmFusedFunInterfaceReferenceIgnoresContexts),
         reuses_small_integer_boxes: profile.at_least(KotlinVersion::V2_5_0),
     }
 }

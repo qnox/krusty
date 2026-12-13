@@ -18,7 +18,7 @@ pub(super) fn global_entry_body_cache(key: &EntryKey) -> BodyCache {
     static CACHE: std::sync::OnceLock<EntryCache<std::sync::RwLock<BodyMap>>> =
         std::sync::OnceLock::new();
     CACHE
-        .get_or_init(EntryCache::new)
+        .get_or_init(|| super::process_caches::tracked(&CACHE))
         .get_or_build(key, Default::default)
 }
 
@@ -33,7 +33,7 @@ pub(super) fn global_entry_class_bodies_cache(key: &EntryKey) -> ClassBodiesCach
     static CACHE: std::sync::OnceLock<EntryCache<std::sync::RwLock<ClassBodiesMap>>> =
         std::sync::OnceLock::new();
     CACHE
-        .get_or_init(EntryCache::new)
+        .get_or_init(|| super::process_caches::tracked(&CACHE))
         .get_or_build(key, Default::default)
 }
 

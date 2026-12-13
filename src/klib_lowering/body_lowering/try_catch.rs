@@ -22,9 +22,8 @@ impl BodyLowering<'_> {
             .iter()
             .map(|catch| self.catch_clause(catch, ty))
             .collect::<Lowered<Vec<_>>>()?;
-        let finally = finally
-            .map(|finally| self.expression(finally))
-            .transpose()?;
+        // A `finally` block runs for its effect alone, so a KLIB coerces its value to `Unit`.
+        let finally = finally.map(|finally| self.discarded(finally)).transpose()?;
         Ok(self.ir.add_expr(IrExpr::Try {
             body,
             catches,

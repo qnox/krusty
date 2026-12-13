@@ -70,3 +70,102 @@ fn method_signatures(bytes: &[u8], methods: &[&str]) -> Vec<(String, String, Opt
         })
         .collect()
 }
+
+#[test]
+fn captured_result_projections_match_kotlinc() {
+    const SOURCE: &str = include_str!("box_regressions/capturedResultProjections.kt");
+    const METHODS: &[&str] = &[
+        "bounded",
+        "boundedExplicit",
+        "narrowed",
+        "unspecified",
+        "mapped",
+        "memberOwner",
+        "memberDistinct",
+        "memberExplicit",
+        "memberOut",
+        "memberIn",
+        "extensionOut",
+        "extensionIn",
+        "inNullable",
+        "outCovariant",
+        "inCovariant",
+        "outContravariant",
+        "inContravariant",
+        "extensionOwner",
+        "extensionDistinct",
+        "memberOwnerMap",
+        "memberDistinctMap",
+        "extensionOwnerMap",
+        "extensionDistinctMap",
+        "samePartial",
+        "swapPartial",
+        "sameNestedPartial",
+        "crossPartial",
+        "inheritedSame",
+        "inheritedOther",
+        "inheritedProperty",
+        "propertyDirect",
+        "argumentDistinct",
+        "argumentSame",
+        "boundedRead",
+        "invariantNestedRead",
+        "covariantNestedRead",
+        "contravariantNestedRead",
+        "combined",
+    ];
+    let classes =
+        common::classes_against_kotlinc_module(&[("CapturedResultProjections.kt", SOURCE)]);
+    let expected = method_signatures(&classes.reference["CapturedResultProjectionsKt"], METHODS);
+    let emitted = &classes.krusty["CapturedResultProjectionsKt"];
+    assert_eq!(expected.len(), METHODS.len());
+    assert_eq!(method_signatures(emitted, METHODS), expected);
+}
+
+#[test]
+fn compiled_callees_keep_the_provenance_of_captured_result_arguments() {
+    const LIBRARY: &str = r#"package sample
+
+class Wrapper<T>(val value: T)
+class Consumer<in T>
+class Box<T : CharSequence>(val value: T) {
+    fun same(): Box<T> = this
+    fun member(): Wrapper<T> = Wrapper(value)
+    val property: Wrapper<T> get() = Wrapper(value)
+}
+fun <T : CharSequence> Box<T>.extension(): Wrapper<T> = Wrapper(value)
+val <T : CharSequence> Box<T>.extensionProperty: Wrapper<T> get() = Wrapper(value)
+fun <T : CharSequence> ordinary(value: Box<T>): Wrapper<T> = Wrapper(value.value)
+fun <T : CharSequence> nested(value: Box<T>): Wrapper<Wrapper<T>?> = Wrapper(Wrapper(value.value))
+fun <T : CharSequence> sink(value: Box<T>): Consumer<Wrapper<T>?> = Consumer()
+"#;
+    const CLIENT: &str = r#"import sample.*
+
+fun member(value: Box<*>) = value.member()
+fun kept(value: Box<*>) = value.same()
+fun property(value: Box<*>) = value.property
+fun extension(value: Box<*>) = value.extension()
+fun extensionProperty(value: Box<*>) = value.extensionProperty
+fun readOrdinary(value: Box<*>) = ordinary(value)
+fun readNested(value: Box<*>) = nested(value)
+fun readSink(value: Box<*>) = sink(value)
+"#;
+    const METHODS: &[&str] = &[
+        "member",
+        "kept",
+        "property",
+        "extension",
+        "extensionProperty",
+        "readOrdinary",
+        "readNested",
+        "readSink",
+    ];
+    let classes = common::classes_against_kotlinc_lib("Client", &[("Library.kt", LIBRARY)], CLIENT)
+        .expect("reference kotlinc is provisioned");
+    let expected = method_signatures(&classes.reference["ClientKt"], METHODS);
+    assert_eq!(expected.len(), METHODS.len());
+    assert_eq!(
+        method_signatures(&classes.krusty["ClientKt"], METHODS),
+        expected
+    );
+}

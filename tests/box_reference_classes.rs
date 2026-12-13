@@ -45,6 +45,15 @@ pub fn checked_box(src: &str, stem: &str) -> Result<ReferenceClasses, String> {
     checked_prepared_box(&prepared, stem)
 }
 
+/// Check the JVM oracle for a focused platform test when its fixture applies to the pinned release.
+pub(super) fn check_box_if_applicable(src: &str, stem: &str) -> Result<(), String> {
+    let release = krusty::kotlin_version::environment_release();
+    if krusty::conformance::kotlinc_release_applicable(src, release)? {
+        checked_box(src, stem)?;
+    }
+    Ok(())
+}
+
 /// Establish the JVM result of source already prepared by the JVM corpus runner. Preparation
 /// cannot run twice: directives such as CHECK_TYPE_WITH_EXACT inject support declarations.
 pub fn checked_prepared_box(src: &str, stem: &str) -> Result<ReferenceClasses, String> {

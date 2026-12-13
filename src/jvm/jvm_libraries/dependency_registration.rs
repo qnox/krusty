@@ -124,9 +124,8 @@ impl JvmLibraries {
     /// Kotlin property metadata names the accessor's exact physical method, but its type-name
     /// annotation inventory lives on that method header. Publish it before interning the accessor
     /// so property-first and method-first discovery carry the same declaration evidence. A field
-    /// or property annotation marker is never an accessor method. Ordinary Kotlin accessor
-    /// factories require this exact header before publishing a callable; compiler intrinsic
-    /// declarations without a physical method keep their existing semantic evidence.
+    /// or property annotation marker is never an accessor method. Keep semantic annotations
+    /// the property provider has already projected onto this accessor.
     fn publish_accessor_method_annotations(&self, callable: &mut LibraryCallable) {
         if !matches!(callable.origin, crate::libraries::Origin::Library) {
             return;
@@ -137,7 +136,11 @@ impl JvmLibraries {
         let Some(method) = class.method(callable.physical_name(), &callable.descriptor) else {
             return;
         };
-        callable.annotations = method.annotations.to_vec();
+        for &annotation in method.annotations.iter() {
+            if !callable.annotations.contains(&annotation) {
+                callable.annotations.push(annotation);
+            }
+        }
     }
 
     pub(super) fn register_external_property(
@@ -233,6 +236,7 @@ impl JvmLibraries {
             &property.name,
             getter,
             setter,
+            declares_accessors,
             property.compile_time_constant.clone(),
         );
         property.getter.external_property_identity = Some(identity);

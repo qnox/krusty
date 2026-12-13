@@ -106,7 +106,7 @@ fun box(): String {\n\
 fn common_ir_keeps_the_unsigned_identity_and_chooses_no_carrier() {
     use krusty::ir::{IrConst, IrExpr};
 
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
     ]));

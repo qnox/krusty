@@ -753,6 +753,37 @@ fn a_string_constant_lowers_as_the_source_constant_does() {
     );
 }
 
+/// kotlinc keeps `"a" + "b"` as a concatenation of its one folded literal; checked FIR lowering
+/// folds it to that constant.
+#[test]
+fn a_concatenation_of_literals_lowers_as_its_folded_source_does() {
+    let shapes: [Shape; 2] = [("f", &[T::Int], T::String), ("g", &[T::Int], T::String)];
+    let demo = demo(&shapes, |name, body| {
+        let value = if name == "f" {
+            let folded = body.string("ab");
+            body.concat(vec![folded])
+        } else {
+            let first = body.string("a");
+            let second = body.string("b");
+            body.concat(vec![first, second])
+        };
+        Some(vec![body.ret(value)])
+    });
+    let source = "fun f(a: Int): String {\n return \"a\" + \"b\"\n}\n\
+                  fun g(a: Int): String {\n return \"a\" + \"b\"\n}\n";
+    assert_eq!(
+        lowered(&demo, "f", &[]),
+        "scope {scope {return@Some(0) String(\"ab\"): String: Nothing}: Nothing}"
+    );
+    for name in ["f", "g"] {
+        assert_eq!(
+            lowered(&demo, name, &[]),
+            source_body(source, name, 1),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_string_template_checked_fir_folds_declines() {
     let demo = demo(&[("f", &[T::Int], T::String)], |_, body| {

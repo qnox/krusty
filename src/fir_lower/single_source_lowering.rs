@@ -76,7 +76,7 @@ fn jvm_stdlib_platform() -> Box<dyn crate::libraries::SemanticPlatform> {
         classpath.push(jdk);
     }
     Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),
@@ -162,7 +162,19 @@ fn lower_single_source_then(
     sink.accept_inline_bodies(&index, &inline_bodies).unwrap();
     sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)
         .unwrap();
-    if let Err(error) = sink.finish(&index) {
+    let backend_module_facts = crate::backend::BackendModuleFacts::from_resolved_index(&index)
+        .expect("backend facts of the lowered module");
+    let backend_classifiers = crate::backend::CheckedBackendClassifiers::new(
+        &backend_module_facts,
+        analysis.symbols.semantic_platform(),
+    );
+    if let Err(error) = sink.finish(&index, |classifier| {
+        crate::backend::BackendClassifierSource::redeclared_dependency_module(
+            &backend_classifiers,
+            classifier,
+        )
+        .is_some()
+    }) {
         panic!(
             "common FIR sink failed: {error:?}; callable realizations={:?}; declarations={:?}",
             ir.checked_callable_functions,
@@ -259,6 +271,19 @@ pub fn lower_source_from_set(sources: &[(&str, &str)], active_source: usize) -> 
     sink.accept_inline_bodies(&index, &inline_bodies).unwrap();
     sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)
         .unwrap();
-    sink.finish(&index).unwrap();
+    let backend_module_facts = crate::backend::BackendModuleFacts::from_resolved_index(&index)
+        .expect("backend facts of the lowered module");
+    let backend_classifiers = crate::backend::CheckedBackendClassifiers::new(
+        &backend_module_facts,
+        analysis.symbols.semantic_platform(),
+    );
+    sink.finish(&index, |classifier| {
+        crate::backend::BackendClassifierSource::redeclared_dependency_module(
+            &backend_classifiers,
+            classifier,
+        )
+        .is_some()
+    })
+    .unwrap();
     ir
 }

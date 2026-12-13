@@ -215,17 +215,36 @@ impl BodyFirChecker<'_> {
             let operand = self.expression(target)?;
             (self.incremented(site, decrement, operand)?, None)
         } else {
+            // The old value has the type the read proved, which is narrower than the receiver
+            // `inc` was selected on when that is an extension of the declared type.
+            let old_ty = self.expression_type(expression)?;
+            let (read_ty, conversion) = if old_ty == receiver_ty {
+                (receiver_ty, None)
+            } else {
+                let conversion = self
+                    .selected_type_conversion(storage_ty, old_ty, origin)
+                    .or_else(|| {
+                        (storage_ty != old_ty).then_some(FirConversion {
+                            origin,
+                            kind: super::arguments::checked_smart_cast(storage_ty, old_ty),
+                        })
+                    });
+                (storage_ty, conversion)
+            };
             let (declaration, temporary) =
-                self.increment_temporary(storage, (receiver_ty, receiver_ty), None, origin)?;
+                self.increment_temporary(storage, (read_ty, old_ty), conversion, origin)?;
             statements.push(declaration);
             let operand = self.body.add_expr(FirExpr {
                 origin,
-                ty: receiver_ty,
+                ty: old_ty,
                 kind: FirExprKind::ValueRead(temporary),
             });
             (self.incremented(site, decrement, operand)?, Some(temporary))
         };
-        let updated = self.add_expression(expression, updated_kind)?;
+        // The call's own result is what `inc`/`dec` returns; a postfix expression's type is the
+        // old value's, which may be narrower than that.
+        let updated_ty = self.resolved_type(span, resolution.updated_ty)?;
+        let updated = self.add_expression_with_type(expression, updated_ty, updated_kind)?;
         statements.push(self.increment_write(storage, storage_ty, updated, origin)?);
         let result_kind = match old_value {
             Some(old_value) => FirExprKind::ValueRead(old_value),

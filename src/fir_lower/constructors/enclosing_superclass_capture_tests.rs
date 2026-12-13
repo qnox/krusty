@@ -137,6 +137,7 @@ fn explicit_projection() -> (IrFile, crate::ir::IrCheckedConstructorBody, u32, u
         class: child,
         ordinal: 0,
         annotations: Default::default(),
+        parameter_annotations: Vec::new(),
         parameters: Vec::new(),
         defaults: Vec::new(),
         delegation: None,

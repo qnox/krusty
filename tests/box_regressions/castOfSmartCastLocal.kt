@@ -5,7 +5,15 @@ fun describe(value: Any?): String {
     return (value as String).uppercase()
 }
 
+fun asMutable(list: List<String>?): MutableList<String> {
+    if (list !is MutableList<*>) return mutableListOf()
+    return list as MutableList<String>
+}
+
 fun box(): String {
+    val shared = arrayListOf("O")
+    asMutable(shared).add("K")
+    if (shared[0] + shared[1] != "OK") return "FAIL nullable parameter"
     val list: List<String> = mutableListOf("O")
     if (list !is MutableList<*>) return "FAIL not a MutableList"
     (list as MutableList<String>).add("K")

@@ -37,3 +37,44 @@ fun box(): String {\n\
 }\n";
     common::expect_box_ok_with_stdlib(src, "BranchingProperty");
 }
+
+#[test]
+fn suppressed_property_accessors_do_not_annotate_same_slot_methods() {
+    let source = r#"class PropertySlots {
+    private var value: String? = null
+
+    fun getValue(): String = value ?: ""
+
+    fun setValue(value: String) {
+        this.value = value
+    }
+
+    var publicValue: String? = null
+}
+
+class PrivateSetter {
+    var value: String? = null
+        private set
+
+    fun setValue(value: String) {
+        this.value = value
+    }
+}
+
+class ExposedField {
+    @JvmField
+    var value: String? = null
+
+    fun getValue(): String = value ?: ""
+
+    fun setValue(value: String) {
+        this.value = value
+    }
+}
+"#;
+    for class in ["PropertySlots", "PrivateSetter", "ExposedField"] {
+        common::class_bytes_diff_against_kotlinc("PropertySlots", &[], source, class, "setValue")
+            .expect("reference compiler available")
+            .expect("explicit methods and default accessors retain their own nullability");
+    }
+}

@@ -83,9 +83,7 @@ impl Translation<'_> {
             return None;
         }
         let function = *ir.checked_callable_functions.get(&callable)?;
-        let (signature, None) = self.scope.declarations.get(function)? else {
-            return None;
-        };
+        let (signature, _) = self.scope.declarations.get(function)?;
         let TyKind::Fun(shape) = reference.function_type.kind() else {
             return None;
         };

@@ -13,10 +13,33 @@ use crate::fx_hash::{HashMap, HashSet};
 
 use crate::libraries::{KlibBodyCallable, KlibDependencyCallable};
 
+/// The admitted superclasses already planned for these facts, by superclass constructor.
+///
+/// Admission reads the facts it is memoized in, so a copy that adds declarations starts empty.
+#[derive(Default)]
+struct SuperclassAdmissions(
+    std::cell::RefCell<
+        HashMap<
+            KlibDependencyCallable,
+            Result<
+                Option<super::class_initialization::AdmittedSuperclass>,
+                super::decline::KlibBodyDeclineReason,
+            >,
+        >,
+    >,
+);
+
+impl Clone for SuperclassAdmissions {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 /// Frozen dependency declarations by their exact module-qualified KLIB identity.
 #[derive(Clone, Default)]
 pub struct KlibCalleeFacts<'a> {
     callables: HashMap<&'a KlibDependencyCallable, IndexedKlibCallee<'a>>,
+    superclass_admissions: SuperclassAdmissions,
     /// Builtin dispatch facts derived for each exact member identity before common-IR lowering.
     builtin_implementation_facts:
         Rc<HashMap<crate::fir::ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>>,
@@ -430,11 +453,7 @@ impl<'a> KlibCalleeFacts<'a> {
         identity: &KlibDependencyCallable,
         bodies: &crate::klib_libraries::KlibDeclarationBodies,
     ) -> Result<Option<Vec<KlibDependencyCallable>>, super::decline::KlibBodyDeclineReason> {
-        super::class_initialization::constructor_initialization_callees(
-            self.initialized_class_member(identity)?,
-            bodies,
-            self,
-        )
+        self.constructor_initialization(identity, bodies)?.callees()
     }
 
     /// The edges of the statements every caller of the constructor `identity` of a class the
@@ -480,11 +499,48 @@ impl<'a> KlibCalleeFacts<'a> {
         Vec<crate::metadata::id_signature::KlibPublicIdSignature>,
         super::decline::KlibBodyDeclineReason,
     > {
-        super::class_initialization::constructor_initialization_objects(
+        self.constructor_initialization(identity, bodies)?.objects()
+    }
+
+    /// The admitted superclass the constructor `identity` initializes, planned once per fact table
+    /// however many subclasses delegate to it.
+    pub(super) fn admitted_superclass(
+        &self,
+        identity: &KlibDependencyCallable,
+        plan: impl FnOnce() -> Result<
+            Option<super::class_initialization::AdmittedSuperclass>,
+            super::decline::KlibBodyDeclineReason,
+        >,
+    ) -> Result<
+        Option<super::class_initialization::AdmittedSuperclass>,
+        super::decline::KlibBodyDeclineReason,
+    > {
+        if let Some(admitted) = self.superclass_admissions.0.borrow().get(identity) {
+            return admitted.clone();
+        }
+        let admitted = plan();
+        self.superclass_admissions
+            .0
+            .borrow_mut()
+            .insert(identity.clone(), admitted.clone());
+        admitted
+    }
+
+    /// The class initialization the constructor `identity` selects, planned once for every fact a
+    /// caller reads of it.
+    pub(crate) fn constructor_initialization<'s, 'b>(
+        &'s self,
+        identity: &KlibDependencyCallable,
+        bodies: &'b crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<
+        super::class_initialization::ConstructorInitialization<'a, 'b, 's, 'a>,
+        super::decline::KlibBodyDeclineReason,
+    > {
+        Ok(super::class_initialization::ConstructorInitialization::new(
             self.initialized_class_member(identity)?,
             bodies,
             self,
-        )
+        ))
     }
 
     fn initialized_class_member(
@@ -493,47 +549,6 @@ impl<'a> KlibCalleeFacts<'a> {
     ) -> Result<KlibBodyCallable<'a>, super::decline::KlibBodyDeclineReason> {
         match self.get(identity) {
             Some(KlibCalleeFact::Selected(callables)) => Ok(callables[0]),
-            _ => Err(super::decline::KlibBodyDeclineReason::SignatureMismatch(
-                "an initializer has no unique selected constructor declaration".to_owned(),
-            )),
-        }
-    }
-
-    /// The members dispatch reaches of the class `identity` constructs.
-    pub(crate) fn constructor_dispatched_members(
-        &self,
-        identity: &KlibDependencyCallable,
-        bodies: &crate::klib_libraries::KlibDeclarationBodies,
-    ) -> Result<Vec<KlibDependencyCallable>, super::decline::KlibBodyDeclineReason> {
-        match self.get(identity) {
-            Some(KlibCalleeFact::Selected(callables)) => {
-                super::class_initialization::constructor_dispatched_members(
-                    callables[0],
-                    bodies,
-                    self,
-                )
-            }
-            _ => Err(super::decline::KlibBodyDeclineReason::SignatureMismatch(
-                "an initializer has no unique selected constructor declaration".to_owned(),
-            )),
-        }
-    }
-
-    /// The declarations the initialization of the class `identity` constructs names without
-    /// emitting their bodies.
-    pub(crate) fn constructor_declaration_evidence(
-        &self,
-        identity: &KlibDependencyCallable,
-        bodies: &crate::klib_libraries::KlibDeclarationBodies,
-    ) -> Result<Vec<KlibDependencyCallable>, super::decline::KlibBodyDeclineReason> {
-        match self.get(identity) {
-            Some(KlibCalleeFact::Selected(callables)) => {
-                super::class_initialization::constructor_declaration_evidence(
-                    callables[0],
-                    bodies,
-                    self,
-                )
-            }
             _ => Err(super::decline::KlibBodyDeclineReason::SignatureMismatch(
                 "an initializer has no unique selected constructor declaration".to_owned(),
             )),
@@ -582,29 +597,6 @@ impl<'a> KlibCalleeFacts<'a> {
         super::decline::KlibBodyDeclineReason,
     > {
         super::class_initialization::object_inherited_defaults(class, bodies, self)
-    }
-
-    /// The interface defaults the class `identity` constructs inherits, with what each implements.
-    pub(crate) fn constructor_inherited_defaults(
-        &self,
-        identity: &KlibDependencyCallable,
-        bodies: &crate::klib_libraries::KlibDeclarationBodies,
-    ) -> Result<
-        Vec<super::class_initialization::InheritedDefault>,
-        super::decline::KlibBodyDeclineReason,
-    > {
-        match self.get(identity) {
-            Some(KlibCalleeFact::Selected(callables)) => {
-                super::class_initialization::constructor_inherited_defaults(
-                    callables[0],
-                    bodies,
-                    self,
-                )
-            }
-            _ => Err(super::decline::KlibBodyDeclineReason::SignatureMismatch(
-                "an initializer has no unique selected constructor declaration".to_owned(),
-            )),
-        }
     }
 
     /// The declarations the overrides of the object or enum class `class` override.

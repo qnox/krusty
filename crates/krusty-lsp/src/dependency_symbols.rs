@@ -700,7 +700,7 @@ pub struct LocatedDependency {
 /// because it exists. Rendering is cheap per class -- 20.7 µs measured -- but a project's
 /// dependencies hold tens of thousands of them, and a reader asked about a handful.
 pub fn locate(
-    classpath: &std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    classpath: &std::sync::Arc<krusty::jvm::classpath::Classpath>,
     cache_root: &std::path::Path,
     candidates: Vec<DependencyCandidate>,
     use_sources: bool,

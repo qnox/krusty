@@ -104,6 +104,36 @@ fn a_removed_holder_class_moves_to_its_inner_classes_row() {
 }
 
 #[test]
+fn an_inner_class_orphan_precedes_the_source_file_value() {
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    writer.set_source_file(Some("T.kt".to_string()));
+    writer.seed_class("pkg/Ref");
+    writer.cp.utf8("LongRef");
+    writer.add_inner_class(crate::jvm::classfile::InnerClassSpec {
+        inner: "pkg/Ref$LongRef".to_string(),
+        outer: Some("pkg/Ref".to_string()),
+        name: Some("LongRef".to_string()),
+        access: ACC_PUBLIC | ACC_STATIC,
+    });
+    let desc = "(Lpkg/Ref$LongRef;)Ljava/lang/Object;";
+    writer.reserve_method_pool("f", desc, None, &[]);
+    add_static(&mut writer, "f", desc, |code, writer| {
+        code.aload(0);
+        code.checkcast(writer.class_ref("pkg/Ref$LongRef"));
+        code.areturn();
+    });
+    let entries = pool(&writer.finish());
+    let position = |entry: &str| {
+        entries
+            .iter()
+            .position(|candidate| candidate == entry)
+            .unwrap_or_else(|| panic!("{entry} in {entries:?}"))
+    };
+    assert!(position("Class pkg/Ref$LongRef") < position("T.kt"));
+    assert!(position("T.kt") < position("SourceFile"));
+}
+
+#[test]
 fn a_constant_only_later_code_still_names_moves_to_that_code() {
     // `fun f(s: String): Any = s as String` interned `java/lang/String` for a cast its rewrite
     // removes; `g` names the class between its casts to `B` and `C`, which is where ASM interns it.
@@ -222,6 +252,43 @@ fn an_orphaned_descriptor_keeps_name_and_type_component_order() {
     };
     assert!(position("outer") < position("()V"));
     assert!(position("()V") < position("tag 12"));
+}
+
+#[test]
+fn an_orphaned_descriptor_settles_after_the_header_of_a_method_without_code_entries() {
+    // A removed instruction originally interned `()V`. Its first remaining user is the descriptor
+    // of `g`, whose body (a lone `return`) names no entry of its own, so no code visit follows the
+    // header to settle it. ASM interns the descriptor right after `g`'s name, ahead of the
+    // entries a class attribute interns after the methods.
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    let before = writer.cp.slot_count();
+    writer.reserve_descriptor("()V");
+    add_static(&mut writer, "f", "()I", |code, writer| {
+        code.push_int(1, writer);
+        code.ireturn();
+    });
+    let after = writer.cp.slot_count();
+    writer.reserve_method_name("g");
+    add_static(&mut writer, "g", "()V", |code, _| code.ret_void());
+    writer.set_source_file(Some("T.kt".to_string()));
+    let class = writer.finish();
+    let relaid = [RelaidMethod {
+        index: 0,
+        added: before + 1..after + 1,
+        leading: Vec::new(),
+        interned: after + 1..after + 1,
+    }];
+    let laid_out = relaid_class(&class, &relaid, Unnamed::Dropped, &[], &[])
+        .expect("the class reads")
+        .expect("the orphan moves behind `g`");
+    let entries = pool(&laid_out);
+    let position = |entry: &str| {
+        entries
+            .iter()
+            .position(|candidate| candidate == entry)
+            .unwrap_or_else(|| panic!("{entry} in {entries:?}"))
+    };
+    assert_eq!(position("g") + 1, position("()V"), "{entries:?}");
 }
 
 #[test]
@@ -633,4 +700,23 @@ fn tied_inner_class_rows_follow_their_classes_pool_order() {
         },
     );
     assert_eq!(mixed, table(&[(9, 1), (4, 2), (7, 3), (5, 4)]));
+}
+
+#[test]
+fn the_default_constructor_descriptor_follows_the_primary_pool_range() {
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    add_static(&mut writer, "primary", "()V", |code, _| code.ret_void());
+    let last_primary_local = writer.cp.utf8("primaryLocal");
+    let descriptor = "(ILkotlin/jvm/internal/DefaultConstructorMarker;)V";
+
+    writer.seed_plain_constructor_tail(Some(descriptor));
+
+    let primary_end = writer.methods[0]
+        .rewrite_source
+        .as_ref()
+        .and_then(|source| source.pool_end)
+        .expect("primary method pool range");
+    // A method's range ends at the last slot it interned; the default stub's header follows it.
+    assert_eq!(primary_end, last_primary_local);
+    assert_eq!(primary_end + 1, writer.cp.utf8(descriptor));
 }

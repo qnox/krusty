@@ -87,6 +87,18 @@ pub(super) fn check_class(
     {
         return;
     }
+    // A class-level runtime annotation (`@TypeParceler`, `@WriteWith`) chooses a serializer the port
+    // does not implement. It has source retention, so only the declared annotations show it.
+    if ctx.annotations.iter().any(|&annotation| {
+        super::is_runtime_annotation(annotation) && !super::is_parcelize_annotation(annotation)
+    }) {
+        diagnostics.push(FrontendPluginDiagnostic::refusal(
+            ctx.name_span,
+            "krusty's Parcelize compiler plugin does not support a parcelized class with a \
+             Parcelize annotation other than @Parcelize yet; compile this module with kotlinc"
+                .to_string(),
+        ));
+    }
     for property in ctx.properties {
         if property
             .type_annotations

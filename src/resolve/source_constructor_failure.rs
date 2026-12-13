@@ -67,7 +67,12 @@ impl Checker<'_> {
                         return true;
                     }
                 }
-                self.report_argument_mapping_errors(site, args, failure);
+                self.report_argument_mapping_errors(
+                    site,
+                    args,
+                    failure,
+                    CallArgMappingError::finding,
+                );
                 true
             }
             None => false,

@@ -9,7 +9,7 @@ use crate::types::{type_name, Ty};
 fn stdlib_libraries() -> Option<JvmLibraries> {
     let stdlib = crate::toolchain::stdlib_jar()?;
     Some(
-        JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        JvmLibraries::new(std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             vec![stdlib],
         )))
         .expect("JVM provider initialization"),

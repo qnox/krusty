@@ -356,12 +356,18 @@ impl super::Emitter<'_> {
                     self.bail_descriptor_arity(&mismatch, self.value_ty(e), code);
                     return;
                 }
+                let in_place = crate::line_numbers::is_in_place_expansion(self.ir, e);
                 if args.iter().any(|&a| self.spills_operand_prefix(a)) {
                     // An argument that enters a handler, suspends, or leaves for a loop target can't
                     // run with `[new, dup]` on the stack. Evaluate all args into temps first (clean
                     // stack), then build. An ordinary branch keeps them, as kotlinc does. Each
                     // supplied argument is evaluated against the parameter slot it fills.
-                    let temps = match self.spill_operands_at_slots(&args, &supplied_slots, code) {
+                    let temps = match self.spill_operands_at_slots(
+                        &args,
+                        &supplied_slots,
+                        in_place,
+                        code,
+                    ) {
                         Ok(temps) => temps,
                         Err(mismatch) => {
                             self.bail_descriptor_arity(&mismatch, self.value_ty(e), code);
@@ -472,7 +478,13 @@ impl super::Emitter<'_> {
                             {
                                 Some(erased) => erased,
                                 None => {
-                                    self.emit_value(argument, code);
+                                    if in_place {
+                                        self.with_inline_operand_lines(argument, |emitter| {
+                                            emitter.emit_value(argument, code);
+                                        });
+                                    } else {
+                                        self.emit_value(argument, code);
+                                    }
                                     self.value_ty(argument)
                                 }
                             };
@@ -1646,6 +1658,10 @@ impl super::Emitter<'_> {
                 );
             }
             IrExpr::UnitInstance => {
+                if self.has_retained_mapped_inline_unit_line(e) {
+                    self.mark_expression_start(e, code);
+                    code.nop();
+                }
                 let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
                 code.getstatic(f, 1);
             }

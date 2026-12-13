@@ -341,6 +341,7 @@ pub(super) fn complete(
             module_name_bridge: false,
             target_name: None,
             property_implementation: None,
+            suspends: false,
         },
         crate::ir::Bridge {
             kind: crate::ir::BridgeKind::Function,
@@ -362,6 +363,7 @@ pub(super) fn complete(
             module_name_bridge: false,
             target_name: None,
             property_implementation: None,
+            suspends: false,
         },
     ];
 
@@ -828,6 +830,7 @@ fn declare_type_serializer_constructor(
             signature_span: None,
         },
         annotations: crate::ir::DeclarationAnnotations::default(),
+        parameter_annotations: Vec::new(),
         source_order: u32::MAX,
         prefix_params: Vec::new(),
         vararg_index: None,

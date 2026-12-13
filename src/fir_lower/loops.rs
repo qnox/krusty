@@ -671,6 +671,7 @@ impl BodyLowering<'_> {
             extension_receiver,
             &arguments,
             &context_parameter_types,
+            &call.substitutions,
         )?;
         let Some(check) = call.result_check else {
             return Ok(result);
@@ -695,6 +696,7 @@ impl BodyLowering<'_> {
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
         context_parameter_types: &[Ty],
+        substitutions: &[crate::fir::FirTypeSubstitution],
     ) -> Result<ExprId, FirLoweringFailure> {
         match target {
             // A loop protocol is never reached through `super`.
@@ -711,7 +713,7 @@ impl BodyLowering<'_> {
                     extension_receiver,
                     arguments,
                     specialized_parameters: context_parameter_types,
-                    substitutions: &[],
+                    substitutions,
                     source_line: None,
                 })
                 .unwrap_or(Err(FirLoweringFailure::MissingCallable(*target))),
@@ -728,6 +730,7 @@ impl BodyLowering<'_> {
                 overridden_results,
                 semantic_role,
                 intrinsic_const: _,
+                numeric_unary: _,
                 overridden_declarations,
                 suspend,
                 inline,
@@ -750,7 +753,7 @@ impl BodyLowering<'_> {
                     suspend: *suspend,
                     inline: *inline,
                     inline_plan: inline_plan.as_deref(),
-                    substitutions: &[],
+                    substitutions,
                     extension_receiver_parameter: *extension_receiver_parameter,
                     dispatch_receiver,
                     dispatch_class: Self::static_class(*receiver),

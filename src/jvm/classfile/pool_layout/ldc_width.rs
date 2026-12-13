@@ -365,13 +365,7 @@ impl Offsets {
                     }
                 },
                 64..=127 | 247 => {
-                    match u8::try_from(new_delta) {
-                        Ok(delta) if delta < 64 => out.push(64 + delta),
-                        _ => {
-                            out.push(247);
-                            out.extend_from_slice(&new_delta.to_be_bytes());
-                        }
-                    }
+                    super::super::stack_maps::write_single_stack_frame_header(&mut out, new_delta);
                     self.verification_types(&mut cursor, 1, &mut out)?;
                 }
                 248..=250 => {
@@ -467,5 +461,25 @@ impl<'a> Cursor<'a> {
             self.skip(length)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_stack_item_switches_to_the_extended_form_at_63_after_relocation() {
+        let compact = [0, 1, 126, 1];
+        let extended = [0, 1, 247, 0, 63, 1];
+
+        let mut code = vec![0; 64];
+        code[..2].copy_from_slice(&[LDC, 1]);
+        let widened = Offsets::of(&code, &[(0, 256)].into_iter().collect()).unwrap();
+        assert_eq!(widened.frames(&compact).unwrap(), extended);
+
+        code[..3].copy_from_slice(&[LDC_W, 1, 0]);
+        let narrowed = Offsets::of(&code, &[(0, 1)].into_iter().collect()).unwrap();
+        assert_eq!(narrowed.frames(&extended).unwrap(), compact);
     }
 }

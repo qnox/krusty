@@ -3,12 +3,11 @@
 use super::*;
 
 mod argument_completion;
+mod argument_mapping_rejections;
 mod rejection_plan;
 mod top_level_rejections;
 
-pub(super) use top_level_rejections::{
-    report_competing_missing_context, report_inapplicable_callable_candidates,
-};
+pub(super) use top_level_rejections::report_competing_missing_context;
 
 use rejection_plan::{
     MappedRejectionCandidate, MappedRejectionPlan, RejectedArgumentInput, RejectedArgumentSite,
@@ -1228,6 +1227,7 @@ impl Checker<'_> {
         let receiver_type_mismatch = candidate.is_extension()
             && declared_receiver.is_some_and(|declared| {
                 !self.receiver_is_assignable(constraints.receiver, declared)
+                    && !self.numeric_class_receiver_converts(constraints.receiver, declared)
             });
         let receiver_bound_mismatch = matches!(phase, ReceiverAdmissionPhase::AfterArguments)
             && candidate.is_extension()

@@ -194,7 +194,7 @@ impl BodyFirChecker<'_> {
             constructor_prefix_capture_access: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: self.construction_site_receiver_frames.clone(),
-            range_builder_expression: None,
+            operator_selection: None,
         };
         for (ordinal, (parameter, ty)) in function
             .params
@@ -295,6 +295,7 @@ impl BodyFirChecker<'_> {
                 declaration,
                 callable,
                 suspend: function.is_suspend(),
+                operator: function.is_operator(),
                 tailrec: function.is_tailrec(),
                 body: Box::new(nested.body),
             },

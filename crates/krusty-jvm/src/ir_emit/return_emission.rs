@@ -7,7 +7,32 @@ use krusty::jvm::classfile::CodeBuilder;
 use super::frame_map::TempRole;
 use super::{emit_return, load, slot_words, store, Emitter};
 
+/// The parts of an abrupt transfer that follow frames it has already left.
+pub(super) struct FinalizerTransfer {
+    pub(super) survives: bool,
+    cuts: Vec<(u64, usize)>,
+}
+
+impl FinalizerTransfer {
+    pub(super) fn finish(self, code: &mut CodeBuilder) {
+        let end = code.bytes.len();
+        for (frame, start) in self.cuts {
+            code.exclude_inline_local_range(frame, start..end);
+        }
+    }
+}
+
 impl Emitter<'_> {
+    pub(super) fn emit_transfer_finalizers(
+        &mut self,
+        floor: usize,
+        code: &mut CodeBuilder,
+    ) -> FinalizerTransfer {
+        let mut cuts = Vec::new();
+        let survives = self.emit_finalizer_chain(floor, &mut cuts, code);
+        FinalizerTransfer { survives, cuts }
+    }
+
     /// Emit the active `finally` bodies down to `floor`, inner to outer, before a control transfer.
     ///
     /// `floor` is how many finalizers the transfer does NOT leave: `0` for a `return`, which leaves
@@ -15,9 +40,10 @@ impl Emitter<'_> {
     /// `try`s opened inside that loop. The active entry is popped while its body emits, so a
     /// transfer *inside* that finalizer overrides the pending one through this same operation
     /// instead of re-entering the finalizer. Returns whether the original transfer survives.
-    pub(super) fn emit_transfer_finalizers(
+    fn emit_finalizer_chain(
         &mut self,
         floor: usize,
+        cuts: &mut Vec<(u64, usize)>,
         code: &mut CodeBuilder,
     ) -> bool {
         if self.return_finalizers.len() <= floor {
@@ -31,6 +57,16 @@ impl Emitter<'_> {
         // every region nested in it that the transfer has left. Close their open segments ahead of
         // it; the caller reopens once the whole transfer is emitted.
         self.close_left_regions(finalizer, code);
+        let first_body_frame = self.finalizer_first_body_frame(finalizer);
+        let start = code.bytes.len();
+        cuts.extend(
+            self.open_locals
+                .iter()
+                .filter(|local| local.opens_inline_frame)
+                .filter_map(|local| local.inline_frame)
+                .filter(|&frame| frame >= first_body_frame)
+                .map(|frame| (frame, start)),
+        );
         self.emit_finalizer_copy(finalizer, code);
         let survives = if self.discarding_diverges(finalizer) {
             // kotlinc still inlines the outer finalizers behind a diverging one, as dead code its
@@ -41,15 +77,10 @@ impl Emitter<'_> {
             }
             false
         } else {
-            self.emit_transfer_finalizers(floor, code)
+            self.emit_finalizer_chain(floor, cuts, code)
         };
         self.return_finalizers.push(finalizer);
         survives
-    }
-
-    /// Every active `finally`, for a `return` — which leaves them all.
-    fn emit_return_finalizers(&mut self, code: &mut CodeBuilder) -> bool {
-        self.emit_transfer_finalizers(0, code)
     }
 
     /// A suspend result a return reshapes (see [`SuspendedResultReturn`]): the callee's
@@ -144,7 +175,14 @@ impl Emitter<'_> {
         // marks its closing line before the return materializes its value. The `nop` kotlinc
         // writes there always shares that line with the value's load or the `return` and is
         // cleaned up, so it is not written.
-        if let Some(line) = self.ir.fallthrough_return_line(returned) {
+        // An inlined expansion that ended on its own closing `nop` keeps the `Unit` it produced
+        // under that line; the return takes its line at the physical return after it.
+        let after_frame_nop = code.ends_on_discarded_unit_after_anchor_nop();
+        let fallthrough_line = self.ir.fallthrough_return_line(returned);
+        let deferred_line = fallthrough_line
+            .or_else(|| value.and_then(|value| self.ir.source_line(value)))
+            .filter(|_| after_frame_nop);
+        if let Some(line) = fallthrough_line.filter(|_| !after_frame_nop) {
             code.mark_line(line);
         }
         let Some(value) = value else {
@@ -158,11 +196,12 @@ impl Emitter<'_> {
             }
             // The return marks its line after the finalizers even when one of them leaves no way
             // back: kotlinc generates the dead return, and its mark still moves the mapper.
-            let survives = self.emit_return_finalizers(code);
+            let transfer = self.emit_transfer_finalizers(0, code);
             self.mark_return(returned, code);
-            if survives {
+            if transfer.survives {
                 code.ret_void();
             }
+            transfer.finish(code);
             self.reopen_finally_segments(code);
             return;
         };
@@ -187,13 +226,17 @@ impl Emitter<'_> {
         if let Some(&result) = self.suspended_result_returns.get(&returned) {
             self.emit_suspended_result_return(result, code);
         }
-        let survives = self.emit_finalizers_before_return(code);
+        if let Some(line) = deferred_line {
+            code.mark_line(line);
+        }
+        let transfer = self.emit_finalizers_before_return(code);
         if !completes_without_result {
             self.mark_return(returned, code);
         }
-        if survives {
+        if transfer.survives {
             emit_return(ret, code);
         }
+        transfer.finish(code);
         self.reopen_finally_segments(code);
     }
 
@@ -201,7 +244,10 @@ impl Emitter<'_> {
     /// returns whether the return survives them. The caller writes the return and then reopens
     /// the protected regions ([`Self::reopen_finally_segments`]). A lambda's non-local return
     /// inlined from a body's node takes the same path (kotlinc's `generateAndInsertFinallyBlocks`).
-    pub(super) fn emit_finalizers_before_return(&mut self, code: &mut CodeBuilder) -> bool {
+    pub(super) fn emit_finalizers_before_return(
+        &mut self,
+        code: &mut CodeBuilder,
+    ) -> FinalizerTransfer {
         self.emit_finalizers_with_value(self.ret, 0, code)
     }
 
@@ -213,7 +259,7 @@ impl Emitter<'_> {
         ret: krusty::types::Ty,
         floor: usize,
         code: &mut CodeBuilder,
-    ) -> bool {
+    ) -> FinalizerTransfer {
         if self.return_finalizers.len() <= floor || slot_words(ret) == 0 {
             return self.emit_transfer_finalizers(floor, code);
         }
@@ -230,11 +276,11 @@ impl Emitter<'_> {
         let slot = temp.slot();
         store(ret, slot, code);
         let parked = self.lease_frame_temporary(temp, ret);
-        let survives = self.emit_transfer_finalizers(floor, code);
-        if survives {
+        let transfer = self.emit_transfer_finalizers(floor, code);
+        if transfer.survives {
             load(ret, slot, code);
         }
         self.release_temporary(parked);
-        survives
+        transfer
     }
 }
