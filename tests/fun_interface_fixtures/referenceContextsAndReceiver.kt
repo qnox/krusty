@@ -1,4 +1,3 @@
-// FIX_KOTLINC_DEFECTS: JvmContextualReferenceBindingSeveralValuesCrashes
 // LANGUAGE: +ContextParameters +CallableReferencesToContextual
 
 fun interface F {

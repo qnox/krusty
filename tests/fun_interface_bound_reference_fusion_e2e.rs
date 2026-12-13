@@ -149,11 +149,15 @@ fn a_value_class_context_reference_matches_stored_delegate() {
 
 /// Context arguments and a receiver bound by one reference share the fused class: the receiver is
 /// stored first, numbered after the contexts, and the delegate passes the contexts as an array.
+///
+/// PLATFORM-SPECIFIC: kotlinc 2.4.21 crashes lowering a reference that binds a receiver and a context
+/// (`JvmContextualReferenceBindingSeveralValuesCrashes`), so there is no 2.4.21 oracle for the
+/// program and it cannot be a shared box regression; the comparison runs on the default release.
 #[test]
 fn a_reference_with_contexts_and_a_receiver_is_one_class() {
     common::assert_classes_identical_to_kotlinc(
         "FunInterfaceReferenceContextsAndReceiver",
-        include_str!("box_regressions/funInterfaceReferenceContextsAndReceiver.kt"),
+        include_str!("fun_interface_fixtures/referenceContextsAndReceiver.kt"),
         &[
             "FunInterfaceReferenceContextsAndReceiverKt",
             "FunInterfaceReferenceContextsAndReceiverKt$box$f1$1$1",
