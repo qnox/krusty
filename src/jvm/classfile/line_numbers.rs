@@ -292,6 +292,12 @@ impl CodeBuilder {
 
     /// Whether label `index`, bound at `pc`, was bound after that offset's first line entry, so
     /// that it stands after the line number rather than in the run of labels ahead of it.
+    pub(crate) fn bound_after_its_line(&self, index: usize) -> Option<u16> {
+        let pc = u16::try_from(*self.labels.get(index)?).ok()?;
+        self.bound_after_line(index, pc).then_some(pc)
+    }
+
+    /// [`Self::bound_after_its_line`] for a label known to stand at `pc`.
     pub(crate) fn bound_after_line(&self, index: usize, pc: u16) -> bool {
         self.line_binds
             .get(&pc)
@@ -305,11 +311,7 @@ impl CodeBuilder {
             .fixups
             .iter()
             .filter(|(_, label)| label.builder == self.id)
-            .filter_map(|&(_, label)| {
-                let index = label.index as usize;
-                let pc = u16::try_from(*self.labels.get(index)?).ok()?;
-                self.bound_after_line(index, pc).then_some(pc)
-            })
+            .filter_map(|&(_, label)| self.bound_after_its_line(label.index as usize))
             .collect();
         offsets.sort_unstable();
         offsets.dedup();
