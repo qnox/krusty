@@ -1101,10 +1101,16 @@ impl BodyLowering<'_> {
                 },
                 _ => None,
             };
+            // A lambda the call supplies runs inside the default entry kotlinc inlines; a default
+            // lambda belongs to the callee, and its frame keeps the callee's own name.
+            let supplied = consumed.is_some_and(|(implementation, ..)| {
+                !default_lambda_implementation_set.contains(&implementation)
+            });
             self.splice_inline_lambda(
                 invocation,
                 LambdaParameterBinding::Declared {
                     callee: Some(&callee),
+                    default_entry: callee_default_entry && supplied,
                     specialization: Some(&bindings),
                 },
             )
@@ -1663,6 +1669,7 @@ impl BodyLowering<'_> {
         // callable it was passed to.
         if let LambdaParameterBinding::Declared {
             callee: Some(callee),
+            default_entry,
             ..
         } = binding
         {
@@ -1671,6 +1678,7 @@ impl BodyLowering<'_> {
                 IrDebugLocalProvenance::LambdaFrameMarker {
                     implementation: impl_fn,
                     depth: 0,
+                    default_entry,
                 },
             ));
         }

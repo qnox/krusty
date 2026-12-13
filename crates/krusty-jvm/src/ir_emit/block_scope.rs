@@ -2472,6 +2472,7 @@ mod tests {
             IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation: 0,
                 depth: 1,
+                default_entry: false,
             },
         );
         let value = ir.add_expr(IrExpr::UnitInstance);

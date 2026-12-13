@@ -1017,6 +1017,7 @@ impl BodyLowering<'_> {
                     crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
                         implementation,
                         depth: 0,
+                        default_entry: false,
                     },
                 );
                 // A `Unit` lambda falls off its closing brace, which kotlinc marks on a `nop` while
@@ -1763,6 +1764,7 @@ impl BodyLowering<'_> {
             crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation,
                 depth: 0,
+                default_entry: false,
             },
         );
         if let Some(line) = call_line {

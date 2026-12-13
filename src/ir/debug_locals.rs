@@ -98,10 +98,12 @@ pub enum IrDebugLocalProvenance {
     /// The inline-depth marker a spliced lambda body opens with, after its parameters are bound.
     /// The retained source name is the inline callable the lambda was passed to; `implementation`
     /// leads to the lambda's [`IrLambdaOrigin`]. `depth` counts the enclosing expansions the
-    /// splice was cloned into, as an ordinary inline value's does.
+    /// splice was cloned into, as an ordinary inline value's does. `default_entry` records that the
+    /// call ran the callable's default entry, which kotlinc names its frames after.
     LambdaFrameMarker {
         implementation: FunId,
         depth: u32,
+        default_entry: bool,
     },
 }
 
@@ -125,9 +127,11 @@ impl IrDebugLocalProvenance {
             Self::LambdaFrameMarker {
                 implementation,
                 depth,
+                default_entry,
             } => Self::LambdaFrameMarker {
                 implementation,
                 depth: depth.saturating_add(1),
+                default_entry,
             },
             Self::InlineLambdaParameter { depth } => Self::InlineLambdaParameter {
                 depth: depth.saturating_add(1),
