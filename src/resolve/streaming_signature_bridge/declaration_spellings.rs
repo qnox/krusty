@@ -397,6 +397,78 @@ fn bound_spellings(
         .collect()
 }
 
+fn source_facts(reference: &crate::ast::TypeRef, annotations: &RecordedTypeAnnotations) -> Spelled {
+    let args = if !reference.fun_params.is_empty() || reference.name == "<fun>" {
+        let mut args = reference
+            .fun_params
+            .iter()
+            .map(|argument| source_facts(argument, annotations))
+            .collect::<Vec<_>>();
+        if !reference.fun_suspend() {
+            args.push(
+                reference
+                    .arg
+                    .as_deref()
+                    .map(|result| source_facts(result, annotations))
+                    .unwrap_or_default(),
+            );
+        }
+        args
+    } else {
+        reference
+            .targs
+            .iter()
+            .map(|argument| source_facts(argument, annotations))
+            .collect()
+    };
+    Spelled {
+        args,
+        annotations: annotations.at(reference.span.lo).to_vec(),
+        parameter_name: annotations
+            .parameter_name_at(reference.span.lo)
+            .map(Into::into),
+        ..Spelled::default()
+    }
+}
+
+/// The spelling of each type parameter's bounds where some bound is still owned by the active
+/// declaration: such a bound keeps the facts the source states until Pass 2 selects it.
+fn partial_bound_spellings(
+    semantics: &super::ProductionSignatureSemantics<'_>,
+    scope_owner: DeclarationId,
+    range: HeaderTypeBoundRange,
+    parameters: &[String],
+    scope: &TParams,
+    context: &SpellingContext,
+    deferred: &crate::fx_hash::HashSet<HeaderTypeId>,
+) -> Option<Vec<Vec<Spelled>>> {
+    let headers = semantics.headers;
+    parameters
+        .iter()
+        .map(|parameter| {
+            headers
+                .syntax
+                .bounds(range)
+                .iter()
+                .filter(|bound| headers.lookup_names.get(bound.parameter) == Some(parameter))
+                .map(|bound| {
+                    if deferred.contains(&headers.syntax.written_type_id(bound.ty)) {
+                        let written = headers
+                            .syntax
+                            .transient_written_type_ref(bound.ty, &headers.lookup_names)?;
+                        let annotations = context
+                            .annotations
+                            .get(&headers.declarations.anchor(scope_owner)?.source)?;
+                        Some(source_facts(&written, annotations))
+                    } else {
+                        spelling(headers, semantics, scope_owner, bound.ty, scope, context)
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn partial_spelling(
     headers: &StreamedHeaderModule,
     semantics: &super::ProductionSignatureSemantics<'_>,
@@ -413,42 +485,6 @@ fn partial_spelling(
         let annotations = context
             .annotations
             .get(&headers.declarations.anchor(scope_owner)?.source)?;
-        fn source_facts(
-            reference: &crate::ast::TypeRef,
-            annotations: &RecordedTypeAnnotations,
-        ) -> Spelled {
-            let args = if !reference.fun_params.is_empty() || reference.name == "<fun>" {
-                let mut args = reference
-                    .fun_params
-                    .iter()
-                    .map(|argument| source_facts(argument, annotations))
-                    .collect::<Vec<_>>();
-                if !reference.fun_suspend() {
-                    args.push(
-                        reference
-                            .arg
-                            .as_deref()
-                            .map(|result| source_facts(result, annotations))
-                            .unwrap_or_default(),
-                    );
-                }
-                args
-            } else {
-                reference
-                    .targs
-                    .iter()
-                    .map(|argument| source_facts(argument, annotations))
-                    .collect()
-            };
-            Spelled {
-                args,
-                annotations: annotations.at(reference.span.lo).to_vec(),
-                parameter_name: annotations
-                    .parameter_name_at(reference.span.lo)
-                    .map(Into::into),
-                ..Spelled::default()
-            }
-        }
         return Some(crate::spelling::DeferredSpellingRole::Active(source_facts(
             &written,
             annotations,
@@ -561,8 +597,8 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                                 )?,
                                 None => selected_empty_spelling(),
                             },
-                            type_param_bounds: bound_spellings(
-                                semantics, stub.id, bounds, &own, &scope, &context,
+                            type_param_bounds: partial_bound_spellings(
+                                semantics, stub.id, bounds, &own, &scope, &context, deferred,
                             )?,
                         })
                     }
@@ -613,8 +649,8 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                                 )?,
                                 None => selected_empty_spelling(),
                             },
-                            type_param_bounds: bound_spellings(
-                                semantics, stub.id, bounds, &own, &scope, &context,
+                            type_param_bounds: partial_bound_spellings(
+                                semantics, stub.id, bounds, &own, &scope, &context, deferred,
                             )?,
                         })
                     }
