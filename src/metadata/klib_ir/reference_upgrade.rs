@@ -9,8 +9,9 @@
 //!
 //! Only a plain reference is upgraded: one without an adaptation origin, whose type is a
 //! non-suspend reflective function type (`KFunctionN`) with every type argument given, and which
-//! binds at most one receiver and no regular argument. Any other reference keeps its serialized
-//! form, which the consumers decline as before.
+//! binds at most one receiver and no regular argument. A constructor also requires an exact
+//! reflection symbol and one unbound slot per invocation parameter. Other references keep their
+//! serialized form.
 
 use crate::libraries::function_classifiers;
 
@@ -35,11 +36,21 @@ pub(super) fn upgrade(
     reflection_target: Option<&KlibIrSymbol>,
     local: &mut impl FnMut() -> KlibIrSignature,
 ) -> Option<KlibIrExprKind> {
-    if access.origin.is_some() || access.symbol.kind != KlibIrSymbolKind::Function {
+    if access.origin.is_some() {
         return None;
     }
     let (overridden, parameter_types, result) = reference_type(arena, ty?)?;
-    let bound = bound_values(&access.arguments)?;
+    let bound = match access.symbol.kind {
+        KlibIrSymbolKind::Function => bound_values(&access.arguments)?,
+        KlibIrSymbolKind::Constructor
+            if reflection_target == Some(&access.symbol)
+                && access.type_arguments.is_empty()
+                && unbound_constructor_arguments(&access.arguments, parameter_types.len()) =>
+        {
+            Vec::new()
+        }
+        _ => return None,
+    };
     let mut parameters = Vec::with_capacity(bound.len() + parameter_types.len());
     for value in &bound {
         parameters.push((arena.expr(*value).ty?, "receiver".to_owned()));
@@ -136,6 +147,19 @@ fn bound_values(arguments: &KlibIrArguments) -> Option<Vec<KlibIrExprId>> {
     }
 }
 
+fn unbound_constructor_arguments(arguments: &KlibIrArguments, arity: usize) -> bool {
+    let values = match arguments {
+        KlibIrArguments::Flat(values)
+        | KlibIrArguments::Split {
+            dispatch_receiver: None,
+            extension_receiver: None,
+            values,
+        } => values,
+        _ => return false,
+    };
+    values.len() == arity && values.iter().all(Option::is_none)
+}
+
 /// `fun <name>(parameters): result = target(parameters)`: the function the rich reference
 /// invokes, forwarding every parameter in order (in Kotlin 2.4's one-argument-per-parameter
 /// layout, which places a receiver first).
@@ -179,19 +203,24 @@ fn invoke_function(
             ))
         })
         .collect();
-    let call = push(
-        arena,
-        Some(result),
+    let forwarding = KlibIrMemberAccess {
+        symbol: access.symbol.clone(),
+        arguments: KlibIrArguments::Flat(forwarded),
+        type_arguments: access.type_arguments.clone(),
+        origin: None,
+    };
+    let kind = if access.symbol.kind == KlibIrSymbolKind::Constructor {
+        KlibIrExprKind::ConstructorCall {
+            access: forwarding,
+            constructor_type_arguments: 0,
+        }
+    } else {
         KlibIrExprKind::Call {
-            access: KlibIrMemberAccess {
-                symbol: access.symbol.clone(),
-                arguments: KlibIrArguments::Flat(forwarded),
-                type_arguments: access.type_arguments.clone(),
-                origin: None,
-            },
+            access: forwarding,
             super_qualifier: None,
-        },
-    );
+        }
+    };
+    let call = push(arena, Some(result), kind);
     let nothing = nothing_type(arena);
     let returned = push(
         arena,
@@ -201,8 +230,11 @@ fn invoke_function(
             value: call,
         },
     );
-    let name = match &access.symbol.signature {
-        KlibIrSignature::Public(signature) => signature.declaration().segments().last().cloned(),
+    let name = match (&access.symbol.kind, &access.symbol.signature) {
+        (KlibIrSymbolKind::Constructor, _) => Some("invoke".to_owned()),
+        (_, KlibIrSignature::Public(signature)) => {
+            signature.declaration().segments().last().cloned()
+        }
         _ => None,
     };
     let id = KlibIrFunctionId(u32::try_from(arena.functions.len()).expect("arena fits u32"));

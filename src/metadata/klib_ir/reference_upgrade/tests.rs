@@ -432,3 +432,108 @@ fn an_upgraded_reference_forwards_arguments_like_the_serialized_rich_form() {
         ["hidden", "step", "step", "top", "twice", "twice"]
     );
 }
+
+#[test]
+fn an_unbound_constructor_reference_forwards_to_the_exact_constructor() {
+    let Fixture {
+        mut arena,
+        target: other_target,
+        int,
+        ..
+    } = fixture("KFunction", 1);
+    let result = simple(&mut arena, "fixture/Box", Vec::new());
+    let reference = simple(
+        &mut arena,
+        "kotlin/reflect/KFunction1",
+        vec![argument(int), argument(result)],
+    );
+    let target = KlibIrSymbol {
+        kind: KlibIrSymbolKind::Constructor,
+        signature: KlibIrSignature::Public(
+            KlibPublicIdSignature::classifier(crate::types::type_name("fixture/Box"))
+                .member_function("<init>", "<init>(kotlin.Int){}"),
+        ),
+    };
+    let value = arena.push_expr(Some(int), KlibIrExprKind::Missing);
+    let legacy = access(&target, split(None, None, vec![None]));
+    let rejected = [
+        access(&target, split(None, None, Vec::new())),
+        access(&target, split(None, None, vec![None, None])),
+        access(&target, split(None, None, vec![Some(value)])),
+        access(&target, split(Some(value), None, vec![None])),
+    ];
+    for bad in rejected {
+        assert!(upgrade(
+            &mut arena,
+            Some(reference),
+            &bad,
+            Some(&target),
+            &mut locals()
+        )
+        .is_none());
+    }
+    for reflection in [None, Some(&other_target)] {
+        assert!(upgrade(
+            &mut arena,
+            Some(reference),
+            &legacy,
+            reflection,
+            &mut locals()
+        )
+        .is_none());
+    }
+
+    let Some(KlibIrExprKind::RichFunctionReference {
+        bound_values,
+        reflection_target,
+        invoke,
+        ..
+    }) = upgrade(
+        &mut arena,
+        Some(reference),
+        &legacy,
+        Some(&target),
+        &mut locals(),
+    )
+    else {
+        panic!("plain constructor reference must upgrade");
+    };
+    assert!(bound_values.is_empty());
+    assert_eq!(reflection_target.as_ref(), Some(&target));
+    let function = arena.function(invoke);
+    let Some(KlibIrBody::Block(statements)) = &function.body else {
+        panic!("constructor wrapper has a body");
+    };
+    let [KlibIrStatement::Expression(returned)] = statements.as_slice() else {
+        panic!("constructor wrapper returns its call");
+    };
+    let KlibIrExprKind::Return {
+        target: owner,
+        value,
+    } = &arena.expr(*returned).kind
+    else {
+        panic!("constructor wrapper returns its call");
+    };
+    assert_eq!(owner, &function.base.symbol);
+    let KlibIrExprKind::ConstructorCall {
+        access,
+        constructor_type_arguments: 0,
+    } = &arena.expr(*value).kind
+    else {
+        panic!("constructor wrapper must forward a constructor call");
+    };
+    assert_eq!(arena.expr(*value).ty, Some(result));
+    assert_eq!(access.symbol, target);
+    let KlibIrArguments::Flat(arguments) = &access.arguments else {
+        panic!("constructor wrapper uses positional slot order");
+    };
+    let [Some(argument)] = arguments.as_slice() else {
+        panic!("constructor wrapper forwards its value argument");
+    };
+    assert_eq!(arena.expr(*argument).ty, Some(int));
+    assert!(matches!(
+        &arena.expr(*argument).kind,
+        KlibIrExprKind::GetValue { symbol, .. }
+            if symbol == &function.regular_parameters[0].base.symbol
+    ));
+}
