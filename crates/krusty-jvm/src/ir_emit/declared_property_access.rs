@@ -209,6 +209,37 @@ impl Emitter<'_> {
         }
     }
 
+    /// The local access of a property read, retaining a generated declaration's explicit ordinal.
+    pub(super) fn declared_property_operation_read(
+        &self,
+        operation: &PropertyOperation<'_>,
+        selected_accessor: Option<&str>,
+        receiver: Option<TypeName>,
+    ) -> Option<krusty::jvm::inline::PropertyAccess> {
+        if let Some((class, property)) = self.ir.generated_member_property(operation.expression) {
+            let declaration = &self.ir.classes[class as usize];
+            return Some(
+                self.declared_property_read_access(
+                    declaration.fq_name_id(),
+                    &declaration.properties[property as usize].name,
+                    Some(property as usize),
+                    selected_accessor,
+                    operation.interface,
+                    receiver,
+                )
+                .expect("a generated property read has its exact access"),
+            );
+        }
+        self.declared_property_read_access(
+            operation.owner,
+            operation.name,
+            None,
+            selected_accessor,
+            operation.interface,
+            receiver,
+        )
+    }
+
     /// How to read property `name` of a class THIS compilation declares — there is no class file to ask,
     /// the IR is the declaration. Inside the declaring class the private backing field is loaded directly,
     /// which is what kotlinc emits there; from outside, the read goes through the accessor. `None` when

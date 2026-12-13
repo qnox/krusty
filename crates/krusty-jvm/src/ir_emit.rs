@@ -4878,12 +4878,9 @@ impl<'a> Emitter<'a> {
         }
         // A source declaration from this compilation supplies the invocation shape; a checker-selected
         // spelling refines only its otherwise-conventional accessor name.
-        if let Some(mut access) = self.declared_property_read_access(
-            operation.owner,
-            operation.name,
-            None,
+        if let Some(mut access) = self.declared_property_operation_read(
+            &operation,
             selected.map(|(name, _)| name.as_str()),
-            operation.interface,
             receiver_class,
         ) {
             self.retarget_explicit_backing_read(&operation, &mut access);
