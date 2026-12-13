@@ -4279,17 +4279,12 @@ struct Emitter<'a> {
     /// currently being emitted. The checked class identity keeps physical field realization from
     /// recovering the class through its rendered JVM owner name.
     constructor_initializer_class: Option<ClassId>,
-    /// This physical body realizes source class initialization and therefore renders the exact
-    /// anonymous-initializer block identities recorded by common IR. Ordinary functions derived
-    /// from the same source body (notably a value class's `constructor-impl`) keep the provenance
-    /// but do not render constructor boundary entries.
+    /// This body realizes source class initialization, so it renders the recorded initializer blocks.
     render_initializer_boundaries: bool,
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
-    /// The left value of an elvis over a safe call is being emitted. kotlinc folds that elvis's null
-    /// test into the safe call's, so a bytecode-inlined selector in it restores its caller line as
-    /// soon as its body ends, as inside a condition.
+    /// The left value of an elvis over a safe call is being emitted (`restores_line_after_inline`).
     inside_folded_elvis_safe_call: bool,
     /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
