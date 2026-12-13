@@ -17,6 +17,8 @@ pub(super) enum FunctionReferenceRealizationTarget {
     External(ExternalCallableId),
     Module(krusty::fir::CallableId),
     Adapter(krusty::ir::FunId),
+    /// kotlinc's JVM lowering fails on this reference ([`kotlinc_cannot_lower_bound_values`]).
+    KotlincLoweringFails,
     Invalid,
 }
 
@@ -332,6 +334,13 @@ fn realize_adapter_reference(
         own_invoke,
         fuse,
     } = site;
+    if kotlinc_cannot_lower_bound_values(
+        ir,
+        reference.bound_contexts as usize,
+        reference.bound_receiver.is_some(),
+    ) {
+        return Err(FunctionReferenceRealizationTarget::KotlincLoweringFails);
+    }
     // Nodes that carry one source reference's name are copies of it (an inline splice copies the
     // node and its adapter, and a lambda keeps a template beside its implementation). They are one
     // class, which each copy instantiates with its own captures. The first copy's own `invoke` may
@@ -730,6 +739,17 @@ pub(crate) fn context_uses_receiver_slot(ir: &IrFile, contexts: usize, bound: bo
         && ir
             .reference
             .has(krusty::kotlin_version::Quirk::ContextualFunctionReferenceUsesReceiverSlot)
+}
+
+/// Whether kotlinc 2.4's JVM lowering fails on a reference binding `contexts` context arguments and
+/// a receiver when `bound`: its carrier has one object slot, which holds a single context or the
+/// receiver, never both and never several contexts.
+pub(crate) fn kotlinc_cannot_lower_bound_values(ir: &IrFile, contexts: usize, bound: bool) -> bool {
+    contexts > 0
+        && contexts + usize::from(bound) > 1
+        && ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::JvmContextualReferenceBindingSeveralValuesCrashes)
 }
 
 /// What instantiating a reference's carrier class takes.
@@ -1556,6 +1576,7 @@ pub(super) fn realize(
             }
         }
         if let Some(&conversion) = fused.get(&raw).filter(|_| sole) {
+            let binds_receiver = reference.bound_receiver.is_some();
             let template = ir.reference_as_lambda_implementation(raw as ExprId);
             let (internal, func_ref) = realize_adapter_reference(
                 ir,
@@ -1571,16 +1592,23 @@ pub(super) fn realize(
                 *reference,
             )?
             .expect("a fused reference returns its identity");
-            if let Some((implementation, _, arity)) = template {
-                fuse_conversion(ir, conversion, raw, implementation, arity);
+            if let Some((implementation, captures, arity)) = template {
+                let constructed = fuse_conversion(
+                    ir,
+                    conversion,
+                    raw,
+                    implementation,
+                    captures,
+                    arity,
+                    binds_receiver,
+                );
                 // The class the source naming walk gave the reference is the conversion's.
-                ir.callable_reference_names
-                    .insert(conversion as u32, internal);
+                ir.callable_reference_names.insert(constructed, internal);
                 if let Some(enclosure) =
                     ir.callable_reference_enclosures.get(&(raw as u32)).copied()
                 {
                     ir.callable_reference_enclosures
-                        .insert(conversion as u32, enclosure);
+                        .insert(constructed, enclosure);
                 }
                 fused_delegates.insert(implementation, func_ref);
                 continue;
@@ -1644,9 +1672,9 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             && !target.source_suspend
             && !target.nullable
             && function_target
-            && candidate.captures.is_empty()
-            && candidate.bound_receiver.is_none()
-            && candidate.bound_contexts == 0
+            // The bound values a fused class stores are the contexts, or the receiver, alone.
+            && candidate.captures.len() == candidate.bound_contexts as usize
+            && (candidate.bound_contexts == 0 || candidate.bound_receiver.is_none())
             && !candidate.declaration_suspend
             && ir.callable_reference_inline_template(*reference).is_some()
         {
@@ -1663,8 +1691,10 @@ fn fuse_conversion(
     conversion: usize,
     reference: usize,
     implementation: krusty::ir::FunId,
+    mut captures: Vec<ExprId>,
     arity: usize,
-) {
+    binds_receiver: bool,
+) -> u32 {
     let IrExpr::Lambda { sam, .. } = ir.exprs[conversion].clone() else {
         unreachable!("a fusable conversion is a lambda");
     };
@@ -1675,15 +1705,57 @@ fn fuse_conversion(
         implementation,
         (target.declared_parameters.clone(), target.declared_result),
     );
-    ir.exprs[conversion] = IrExpr::Lambda {
+    // kotlinc's `FunctionReferenceLowering` evaluates a bound receiver that is not already a local
+    // read or a constant into a local before it constructs the fused class. The receiver leads the
+    // captures; the conversion's own expression becomes the block that stores it and constructs.
+    let spilled = binds_receiver
+        .then(|| captures.first().copied())
+        .flatten()
+        .filter(|&receiver| {
+            !matches!(
+                ir.exprs[receiver as usize],
+                IrExpr::GetValue(_) | IrExpr::Const(_)
+            )
+        })
+        .and_then(|receiver| ir.logical_type(receiver).map(|ty| (receiver, ty)));
+    let declaration = spilled.map(|(receiver, ty)| {
+        let slot = ir.next_value_slot();
+        let declaration = ir.add_expr(IrExpr::Variable {
+            index: slot,
+            ty,
+            init: Some(receiver),
+            named: false,
+        });
+        let read = ir.add_expr(IrExpr::GetValue(slot));
+        ir.copy_types(receiver, read);
+        captures[0] = read;
+        declaration
+    });
+    let construction = IrExpr::Lambda {
         impl_fn: implementation,
         arity,
-        captures: Vec::new(),
+        captures,
         sam: Some(target),
         inline_body: None,
     };
+    let constructed = match declaration {
+        None => {
+            ir.exprs[conversion] = construction;
+            conversion as u32
+        }
+        Some(declaration) => {
+            let lambda = ir.add_expr(construction);
+            ir.copy_types(conversion as u32, lambda);
+            ir.exprs[conversion] = IrExpr::Block {
+                stmts: vec![declaration],
+                value: Some(lambda),
+            };
+            lambda
+        }
+    };
     // The reference is now part of the class, not a value of its own.
     ir.exprs[reference] = IrExpr::UnitInstance;
+    constructed
 }
 
 /// Whether `operand`, through its representation coercions, reads one of the adapter's parameters.

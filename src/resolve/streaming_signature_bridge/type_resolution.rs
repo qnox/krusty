@@ -231,4 +231,36 @@ impl ProductionSignatureSemantics<'_> {
             project_children: true,
         })
     }
+
+    /// Report a type reference that bound to no single classifier: kotlinc lists the equally
+    /// visible classifiers of an ambiguous name, and names the unbound segment otherwise.
+    pub(super) fn record_failed_type_reference(
+        &self,
+        diagnostic_scope: crate::fir::SignatureScope,
+        lookup_scope: crate::fir::SignatureScope,
+        span: crate::diag::Span,
+        spelling: &str,
+    ) -> crate::fir::DiagnosticId {
+        let miss = self
+            .qualified_type_classifier_binding(lookup_scope, spelling)
+            .1;
+        let owner = (diagnostic_scope.owner, diagnostic_scope.source);
+        if let Some(crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates)) = &miss {
+            let message = match self.with_resolver(lookup_scope, |resolver| {
+                Some(super::super::ambiguous_classifier_message(
+                    candidates,
+                    |candidate| resolver.classifier(candidate),
+                ))
+            }) {
+                Ok(message) => message,
+                Err(diagnostic) => return diagnostic,
+            };
+            return self.record_source_diagnostic_at(owner.0, owner.1, span, message);
+        }
+        let segment = match miss {
+            Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)) => segment,
+            _ => spelling.to_string(),
+        };
+        self.record_unresolved_reference_at(owner.0, owner.1, span, &segment)
+    }
 }

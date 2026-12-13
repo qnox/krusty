@@ -132,8 +132,10 @@ pub fn compare_classes(reference: &[u8], candidate: &[u8]) -> Option<ClassDiffer
     if reference == candidate {
         return None;
     }
-    let (Ok(reference), Ok(candidate)) = (ClassNode::read(reference), ClassNode::read(candidate))
-    else {
+    let (Ok(reference), Ok(candidate)) = (
+        ClassNode::read_for_comparison(reference),
+        ClassNode::read_for_comparison(candidate),
+    ) else {
         return Some(ClassDifference::new(DifferenceKind::Unreadable, None));
     };
     Some(
@@ -147,7 +149,7 @@ pub fn compare_classes(reference: &[u8], candidate: &[u8]) -> Option<ClassDiffer
 /// A class this comparison cannot read is judged by whether its constant pool names the
 /// annotation.
 pub fn is_kotlin_class(bytes: &[u8]) -> bool {
-    match ClassNode::read(bytes) {
+    match ClassNode::read_for_comparison(bytes) {
         Ok(class) => annotation(&class.visible_annotations, KOTLIN_METADATA).is_some(),
         Err(_) => read_constant_pool(bytes).is_ok_and(|(pool, _)| {
             pool.iter()
@@ -284,6 +286,7 @@ fn same_class_declaration(left: &ClassNode, right: &ClassNode) -> bool {
         && left.source_file == right.source_file
         && left.outer_class == right.outer_class
         && left.inner_classes == right.inner_classes
+        && left.permitted_subclasses == right.permitted_subclasses
         && left.deprecated == right.deprecated
 }
 
@@ -513,5 +516,36 @@ impl<'a> PositionedCode<'a> {
                 end: self.at(local.end),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::jvm::classfile::ClassWriter;
+
+    #[test]
+    fn permitted_subclasses_are_a_class_declaration_difference() {
+        let class = |names: &[&str], source| {
+            let mut writer = ClassWriter::new("sample/Parent", "java/lang/Object");
+            writer.set_major(61);
+            writer.set_permitted_subclasses(names.iter().copied().map(String::from).collect());
+            if let Some(source) = source {
+                writer.set_source_file(Some(String::from(source)));
+            }
+            writer.finish()
+        };
+        let names = ["sample/First", "sample/Second"];
+        let reference = class(&names, None);
+        let reordered = class(&["sample/Second", "sample/First"], None);
+        let different_source = class(&names, Some("Different.kt"));
+        assert_eq!(
+            compare_classes(&reference, &reordered),
+            Some(ClassDifference::new(DifferenceKind::Declarations, None)),
+        );
+        assert_eq!(
+            compare_classes(&reference, &different_source),
+            Some(ClassDifference::new(DifferenceKind::Declarations, None)),
+        );
     }
 }

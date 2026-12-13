@@ -323,10 +323,9 @@ pub struct FnParamInfo {
     /// The registered `defaults` serve only the `$default` stub. A call site must not reuse them to
     /// fill an omitted argument. This is set for extensions whose defaults are not all constant.
     pub stub_only: bool,
-    /// The checked declaration whose default contract supplied at least one registered expression.
-    /// `None` means this declaration owns every default itself. Kotlin forbids an override to write
-    /// a default value, so consumers that emit declaration-owned entries must preserve this exact
-    /// identity rather than treating inherited defaults as if the implementation declared them.
+    /// The checked provider of an inherited default contract, including overrides that register
+    /// no default expression of their own. `None` leaves any attached defaults owned by this
+    /// declaration.
     pub inherited_default_provider: Option<crate::fir::ResolvedFunctionOverrideTarget>,
     /// Parallel to `identities` for a source declaration; empty for one the source did not write.
     pub inline_modifiers: Vec<crate::types::InlineParameterModifier>,

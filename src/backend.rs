@@ -76,8 +76,9 @@ pub use entry::ProgramEntry;
 pub use entry::{Entry, BOX_RESULT_FRAME};
 
 pub use module_facts::{
-    BackendClassifierFact, BackendClassifierSource, BackendFactError, BackendModuleFacts,
-    CheckedBackendClassifiers, DependencyImplementor, EnumEntriesAccessor, UndeterminedType,
+    AnnotationConstructorFact, BackendClassifierFact, BackendClassifierSource, BackendFactError,
+    BackendModuleFacts, CheckedBackendClassifiers, DependencyImplementor, EnumEntriesAccessor,
+    UndeterminedType,
 };
 pub use source_class_members::{
     SourceClassMembers, SourceFunctionSignature, SourceMemberFunction, SourceMemberProperty,
@@ -125,6 +126,10 @@ pub struct CheckedIrFile<'a> {
     /// these, so a declaration the frontend published is realized and no unrequested one appears.
     pub native_plugins: &'a crate::plugins::registry::NativePlugins,
     pub module_name: &'a str,
+    /// The module whose declarations this unit's module records name: a source file's own module,
+    /// or the program module a dependency-support unit is lowered into, which a library body's
+    /// reference to a class that module redeclares reaches.
+    pub program_module_name: &'a str,
     pub stems: &'a [String],
     /// Where each checked node came from. A backend that declines a construct reports it at the
     /// source span of the node it declined, which common IR identifies by origin.
@@ -170,9 +175,11 @@ pub enum CommonIrPreparationError {
     Invariant(String),
 }
 
-pub trait Backend {
+/// A target's lowering of checked files. One backend lowers the files of a module from several
+/// threads, each against a state of its own, so both are shareable.
+pub trait Backend: Sync {
     /// Cross-file state accumulated while lowering.
-    type State: Default;
+    type State: Default + Send + Sync;
 
     /// The platform this backend emits for. The analysis it consumes must have been checked under
     /// the same platform's rules.
@@ -293,8 +300,8 @@ pub trait Backend {
     /// common lowering keeps for the file, which is how it decides what the target lays out.
     fn dependency_classifier_representation(
         &self,
-    ) -> std::rc::Rc<dyn Fn(DependencyClassifier) -> bool> {
-        std::rc::Rc::new(|_| false)
+    ) -> std::sync::Arc<dyn Fn(DependencyClassifier) -> bool + Send + Sync> {
+        std::sync::Arc::new(|_| false)
     }
 
     /// The dependency classes this target lays out itself (each one it
@@ -365,6 +372,17 @@ pub trait Backend {
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> Vec<Artifact>;
+
+    /// The state one source file lowers against on its own, for a backend whose files are
+    /// independent: lowering a file reads what the module fixed before its first file and never
+    /// what lowering another file recorded. `None` when every file lowers into one shared program.
+    fn file_state(&self, _module: &Self::State) -> Option<Self::State> {
+        None
+    }
+
+    /// Fold what one file recorded in its [`Backend::file_state`] into the module's state. Files
+    /// are joined in source order, whatever order they were lowered in.
+    fn join_file_state(&self, _module: &mut Self::State, _file: Self::State) {}
 
     /// Acknowledge only a defined initializer in the target's canonical physical registry after
     /// file emission. This never grants allocation, and artifact presence is not evidence.

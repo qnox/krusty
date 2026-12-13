@@ -457,9 +457,13 @@ fn java_sam_arguments_keep_rigid_and_platform_callback_inputs_distinct() {
             "Callbacks.java",
             "package sample;\n\
              import org.checkerframework.checker.nullness.qual.NonNull;\n\
+             import java.util.function.*;\n\
              public interface Callbacks {\n\
-                 void listen(java.util.function.Consumer<@NonNull String> callback);\n\
-                 void listenFlexible(java.util.function.Consumer<String> callback);\n\
+                 void listen(Consumer<@NonNull String> callback);\n\
+                 void listenNonNull(@NonNull Consumer<@NonNull String> callback);\n\
+                 void listenPair(BiConsumer<@NonNull String, String> callback);\n\
+                 void listenNonNullFlexible(@NonNull Consumer<String> callback);\n\
+                 void listenFlexible(Consumer<String> callback);\n\
                  <T> void listenGeneric(T value, java.util.function.Consumer<T> callback);\n\
                  static <T> void listenStatic(T value, java.util.function.Consumer<T> callback) {}\n\
              }\n",
@@ -471,6 +475,9 @@ fn java_sam_arguments_keep_rigid_and_platform_callback_inputs_distinct() {
 
 fun attach(callbacks: Callbacks, receiver: (String) -> Unit) {
     callbacks.listen { response -> receiver(response) }
+    callbacks.listenNonNull { response -> receiver(response) }
+    callbacks.listenPair { first, second -> receiver(first); receiver(second) }
+    callbacks.listenNonNullFlexible { response -> receiver(response) }
     callbacks.listenFlexible { response -> receiver(response) }
     callbacks.listenGeneric("inferred") { response -> receiver(response) }
     callbacks.listenGeneric<String>("explicit") { response -> receiver(response) }

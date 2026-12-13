@@ -34,7 +34,10 @@ fn folder_releases(folder: &str) -> impl Iterator<Item = u8> + '_ {
 
 fn global_cache() -> &'static Mutex<HashMap<EntryKey, Arc<CtSymIndex>>> {
     static CACHE: OnceLock<Mutex<HashMap<EntryKey, Arc<CtSymIndex>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::default()))
+    CACHE.get_or_init(|| {
+        super::process_caches::track(&CACHE);
+        Mutex::new(HashMap::default())
+    })
 }
 
 /// The release view of the `ct.sym` at `path`, or `None` when it has none. A failure is returned

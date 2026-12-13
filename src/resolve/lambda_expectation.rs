@@ -431,34 +431,35 @@ pub(super) fn functional_argument_expectation(
                 })
             }
             _ => {
-                let function = crate::symbol_resolver::function_shape(sam_source, param)?;
-                let TyKind::Fun(shape) = function.kind() else {
-                    return None;
+                let target = param.non_null();
+                if let TyKind::Fun(shape) = target.kind() {
+                    let (context_types, receiver, value_params) = shape.split();
+                    return Some(FunctionalArgumentExpectation {
+                        context_types,
+                        value_params,
+                        receiver,
+                        result: Some(shape.ret),
+                        callable_type: Some(target),
+                        sam_conversion: false,
+                        inlined,
+                        callee_formals,
+                    });
+                }
+                let sam = crate::symbol_resolver::semantic_sam_signature(sam_source, target)?;
+                let rigid = sam.argument_function_shape();
+                let TyKind::Fun(rigid_shape) = rigid.kind() else {
+                    unreachable!("a SAM signature always produces a function type");
                 };
-                let sam_conversion = !param.non_null().is_fun();
-                let (context_types, receiver, value_params) = shape.split();
-                // A Java SAM lambda's body binds the rigid input its target's type arguments
-                // wrote, while the callable type keeps the flexible view applicability used.
-                let (context_types, receiver, value_params) = if sam_conversion {
-                    let sam = crate::symbol_resolver::semantic_sam_signature(sam_source, param)?;
-                    let mut inputs = sam.argument_parameters();
-                    if sam.has_receiver {
-                        let value_params = inputs.split_off(sam.context_count + 1);
-                        let receiver = inputs.pop();
-                        (inputs, receiver, value_params)
-                    } else {
-                        (Vec::new(), None, inputs)
-                    }
-                } else {
-                    (context_types, receiver, value_params)
-                };
+                let (context_types, receiver, value_params) = rigid_shape.split();
+                let result = Some(sam.ret);
+                let callable_type = Some(sam.function_shape());
                 Some(FunctionalArgumentExpectation {
                     context_types,
                     value_params,
                     receiver,
-                    result: Some(shape.ret),
-                    callable_type: Some(function),
-                    sam_conversion,
+                    result,
+                    callable_type,
+                    sam_conversion: true,
                     inlined,
                     callee_formals,
                 })

@@ -1003,3 +1003,29 @@ fn an_interface_property_override_is_dispatched_with_its_class() {
 mod shape_gating;
 #[path = "constructor_exports/storage_authentication.rs"]
 mod storage_authentication;
+
+#[test]
+fn an_admitted_superclass_is_planned_once_per_fact_table() {
+    use super::super::class_initialization::AdmittedSuperclass;
+    let f = fixture_with_root(false, RootCase::Absent);
+    let selected = f.constructor.klib_body_callable().unwrap();
+    let facts = KlibCalleeFacts::new([selected]);
+    let mut planned = 0;
+    let mut admit = |facts: &KlibCalleeFacts<'_>| {
+        facts
+            .admitted_superclass(selected.identity(), || {
+                planned += 1;
+                Ok(Some(AdmittedSuperclass {
+                    classifier: crate::types::wk::any(),
+                    is_final: false,
+                }))
+            })
+            .unwrap()
+            .map(|superclass| superclass.classifier)
+    };
+    assert_eq!(admit(&facts), Some(crate::types::wk::any()));
+    assert_eq!(admit(&facts), Some(crate::types::wk::any()));
+    // A copy may add declarations the admission reads, so it plans again.
+    assert_eq!(admit(&facts.clone()), Some(crate::types::wk::any()));
+    assert_eq!(planned, 2);
+}

@@ -210,7 +210,7 @@ impl Checker<'_> {
             .filter(|path| path.segments.is_empty())
             .filter(|path| match path.root {
                 PathRoot::Value(_) => true,
-                PathRoot::TopLevel(_) => top_level,
+                PathRoot::TopLevel(_) | PathRoot::BackingField { .. } => top_level,
                 PathRoot::Receiver(_) => false,
             })
     }

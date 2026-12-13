@@ -154,29 +154,12 @@ impl ProductionSignatureSemantics<'_> {
             return Ok(None);
         };
         let receiver = member.receiver;
-        if let Some(declaration) = member.member.stable_declaration {
-            if self
-                .headers
-                .stub(declaration)
-                .is_some_and(|stub| stub.signature_inference.is_some())
-            {
-                let signature = demand(declaration)?;
-                return self
-                    .apply_demanded_member(
-                        receiver,
-                        &member.member,
-                        &signature,
-                        &argument_types,
-                        &resolved_type_arguments,
-                    )
-                    .map(Some);
-            }
-        }
         if let Some(signature) =
             self.demanded_member_signature(member.member.stable_declaration, demand)?
         {
             return self
                 .apply_demanded_member(
+                    scope,
                     receiver,
                     &member.member,
                     &signature,
@@ -387,13 +370,15 @@ impl ProductionSignatureSemantics<'_> {
                     self.record_scoped_argument_constraints(scope, &parameters, &argument_types);
                     return self
                         .apply_demanded_source_callable(
+                            scope,
                             source,
-                            None,
-                            &signature,
-                            &argument_types,
-                            None,
-                            &resolved_type_arguments,
-                            expected,
+                            super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                                None,
+                                &signature,
+                                &argument_types,
+                                &resolved_type_arguments,
+                                expected,
+                            ),
                         )
                         .map(AssociatedSignatureCall::Selected);
                 }

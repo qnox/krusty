@@ -64,7 +64,10 @@ pub(super) fn global_plan_cache(key: &[EntryKey]) -> PlanCache {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<Vec<EntryKey>, PlanCache>>> =
         std::sync::OnceLock::new();
     let mut cache = CACHE
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .get_or_init(|| {
+            super::process_caches::track(&CACHE);
+            std::sync::Mutex::new(HashMap::new())
+        })
         .lock()
         .unwrap();
     cache

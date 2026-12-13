@@ -415,7 +415,11 @@ pub(crate) fn transform_named_function(
     let continuation_index = data_index + 1;
     method.method.max_locals += 2;
     let machine = Machine {
-        state_class: function.continuation_class,
+        state_class: function
+            .continuation_class
+            .ok_or(CoroutineError::Unsupported(
+                "a state machine for a generated suspend overload",
+            ))?,
         line_number: function.line_number.ok_or(CoroutineError::Unsupported(
             "a state machine for a function with no declaration line",
         ))?,
