@@ -106,7 +106,21 @@ fn lambda_result_refines(
     let (Some(lambda), None) = (lambdas.next(), lambdas.next()) else {
         return false;
     };
-    let inputs = |candidate: usize| match lambda_parameter(candidate, lambda)?.non_null().kind() {
+    let inputs: Vec<Option<LambdaInputs>> = tied
+        .iter()
+        .map(|&candidate| lambda_inputs(lambda_parameter(candidate, lambda)?))
+        .collect();
+    tied.iter()
+        .any(|&candidate| refines_by_lambda_result(candidates[candidate]))
+        && same_lambda_inputs(&inputs)
+}
+
+/// What a lambda's function type fixes before its body is analyzed: parameters, context count,
+/// receiver and suspendness.
+pub(crate) type LambdaInputs = (Vec<Ty>, usize, bool, bool);
+
+pub(crate) fn lambda_inputs(parameter: Ty) -> Option<LambdaInputs> {
+    match parameter.non_null().kind() {
         TyKind::Fun(signature) => Some((
             signature.params.clone(),
             signature.context_count,
@@ -114,15 +128,13 @@ fn lambda_result_refines(
             signature.suspend,
         )),
         _ => None,
-    };
-    let Some((&first, others)) = tied.split_first() else {
-        return false;
-    };
-    tied.iter()
-        .any(|&candidate| refines_by_lambda_result(candidates[candidate]))
-        && inputs(first).is_some_and(|first| {
-            others
-                .iter()
-                .all(|&candidate| inputs(candidate).as_ref() == Some(&first))
-        })
+    }
+}
+
+/// Whether tied candidates take their lambda with identical inputs, the shared condition of
+/// refining a tie by the lambda's result.
+pub(crate) fn same_lambda_inputs(inputs: &[Option<LambdaInputs>]) -> bool {
+    inputs
+        .split_first()
+        .is_some_and(|(first, others)| first.is_some() && others.iter().all(|other| other == first))
 }

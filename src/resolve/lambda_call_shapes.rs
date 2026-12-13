@@ -1731,7 +1731,23 @@ impl Checker<'_> {
             && shaped
                 .iter()
                 .any(|(overload, _)| crate::symbol_resolver::refines_by_lambda_result(overload));
+        // Only candidates taking the lambda with identical inputs are a tie its result can refine
+        // (the shared `@OverloadResolutionByLambdaReturnType` condition).
+        let tie = |position: usize| {
+            let inputs = shaped
+                .iter()
+                .map(|(_, shape)| {
+                    crate::symbol_resolver::lambda_inputs(
+                        shape.expected_types.as_ref()?.get(position).copied()??,
+                    )
+                })
+                .collect::<Vec<_>>();
+            crate::symbol_resolver::same_lambda_inputs(&inputs)
+        };
         if let (true, &[position]) = (refinable, lambdas.as_slice()) {
+            if !tie(position) {
+                return Ok(shaped.into_iter().next().map(|(_, shape)| shape));
+            }
             let expectations = shaped
                 .iter()
                 .map(|(_, shape)| {
