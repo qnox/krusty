@@ -52,12 +52,14 @@ impl PreparedProperty {
 
     pub(super) fn set_accessor_annotations(
         &mut self,
-        getter: Vec<super::annotation_ir::PreparedAnnotation>,
-        setter: Vec<super::annotation_ir::PreparedAnnotation>,
+        annotations: super::annotation_ir::PreparedAccessorAnnotations,
     ) {
-        self.getter.annotations = getter;
+        self.getter.annotations = annotations.getter;
         if let Some(own) = &mut self.setter {
-            own.annotations = setter;
+            own.annotations = annotations.setter;
+            if let Some(value) = own.parameters.last_mut() {
+                value.annotations = annotations.setter_parameter;
+            }
         }
     }
 }
@@ -188,6 +190,7 @@ pub(super) fn default_property(
                 ty,
                 default: None,
                 vararg_element: None,
+                annotations: Vec::new(),
             }],
             Ty::Unit,
             overridden_setters,
@@ -406,11 +409,12 @@ fn package_property(
             + accessor_sites.map_or(0, |sites| {
                 sites.getter.declared_applications().len()
                     + sites.setter.declared_applications().len()
+                    + sites.setter_parameter.declared_applications().len()
             }),
         facts,
     )?;
     let field_annotations = super::annotation_ir::prepare_field(field_site, facts)?;
-    let (getter_annotations, setter_annotations) = super::annotation_ir::prepare_accessors(
+    let accessor_annotations = super::annotation_ir::prepare_accessors(
         ir.accessor_annotations.get(&property.property),
         property.mutable,
         facts,
@@ -433,7 +437,7 @@ fn package_property(
     );
     prepared.annotations = annotations;
     prepared.set_field_annotations(field_annotations);
-    prepared.set_accessor_annotations(getter_annotations, setter_annotations);
+    prepared.set_accessor_annotations(accessor_annotations);
     Some(prepared)
 }
 

@@ -466,9 +466,16 @@ pub(super) fn splice_lifted_body(
         .function_parameter_identities(lambda.impl_fn)
         .map(<[crate::ir::IrParameterIdentity]>::to_vec);
     let temporary = ir.next_value_slot();
-    let mut declarations = Vec::with_capacity(args.len());
+    let suspends = ir.suspend_funs.contains(&lambda.impl_fn);
+    let receiver_parameter = ir
+        .lambda_origins
+        .get(&lambda.impl_fn)
+        .and_then(|origin| origin.receiver_parameter);
+    let mut declarations = Vec::with_capacity(args.len() + usize::from(suspends));
     for (ordinal, argument) in args.iter().copied().enumerate() {
         let position = lambda.capture_count + ordinal;
+        let is_receiver = receiver_parameter
+            .is_some_and(|receiver| usize::try_from(receiver).is_ok_and(|r| r == position));
         let source_name = identities
             .as_ref()
             .and_then(|identities| identities.get(position))
@@ -479,10 +486,20 @@ pub(super) fn splice_lifted_body(
                 + u32::try_from(ordinal).map_err(|_| malformed(class_name))?,
             ty: parameter_types[position],
             init: Some(argument),
-            named: source_name.is_some(),
+            named: is_receiver || source_name.is_some(),
         });
-        ir.call_operand_bindings.insert(declaration);
-        if let Some(name) = source_name {
+        ir.copy_position(invocation, declaration);
+        ir.copy_inline_copy_mark(invocation, declaration);
+        if is_receiver {
+            // The receiver is the lambda's `$this$<callable>$lambda$N` local, as an ordinary
+            // splice declares it.
+            ir.set_debug_local_provenance(
+                declaration,
+                crate::ir::IrDebugLocalProvenance::InlineLambdaReceiver {
+                    implementation: lambda.impl_fn,
+                },
+            );
+        } else if let Some(name) = source_name {
             ir.value_names.insert(declaration, name);
             ir.set_debug_local_provenance(
                 declaration,
@@ -496,7 +513,8 @@ pub(super) fn splice_lifted_body(
     let formal_slots = (0..formal_count)
         .map(|index| temporary + index)
         .collect::<Vec<_>>();
-    let local_base = temporary + formal_count;
+    let continuation_slot = temporary + formal_count;
+    let local_base = continuation_slot + u32::from(suspends);
     super::super::super::source_calls::rehome_inline_body_values(
         ir,
         spliced,
@@ -513,25 +531,53 @@ pub(super) fn splice_lifted_body(
         class,
         field_base,
     );
+    if suspends {
+        // A suspend lambda's invoke takes the caller's continuation last; the splice binds it to a
+        // continuation parameter of the lambda's own, as an ordinary splice does.
+        declarations.push(spliced_continuation_binding(
+            ir,
+            invocation,
+            continuation_slot,
+        ));
+    }
+    ir.call_operand_bindings
+        .extend(declarations.iter().copied());
+    ir.invocation_operand_bindings
+        .extend(declarations.iter().copied());
     ir.exprs[invocation as usize] =
         spliced_lambda_frame(ir, spliced, lambda.impl_fn, inline_callee, declarations);
     // The closing `nop` is the lambda literal's last line (its `}`), as an ordinary splice marks.
     if let Some(end) = ir.end_line(lambda.expression) {
         ir.set_end_line(invocation, end);
     }
-    // The call now ends an inlined body, after which kotlinc forgets the line it ran under.
-    if let Some(origin) = ir.fir_origins.get(&invocation).copied() {
-        ir.fir_origins.insert(
-            invocation,
-            crate::ir::IrNodeOrigin::Synthetic {
-                cause: origin.fir_origin(),
-                kind: crate::fir::SyntheticOriginKind::InlinedCall,
-            },
-        );
-    }
     ir.suspend_calls.remove(&invocation);
     ir.suspend_call_overridden_results.remove(&invocation);
     Ok(())
+}
+
+fn spliced_continuation_binding(
+    ir: &mut crate::ir::IrFile,
+    invocation: ExprId,
+    slot: u32,
+) -> ExprId {
+    let continuation = ir.add_expr(IrExpr::CurrentContinuation);
+    ir.copy_position(invocation, continuation);
+    ir.copy_inline_copy_mark(invocation, continuation);
+    let ty = Ty::obj("kotlin/coroutines/Continuation");
+    ir.set_logical_type(continuation, ty);
+    let declaration = ir.add_expr(IrExpr::Variable {
+        index: slot,
+        ty,
+        init: Some(continuation),
+        named: true,
+    });
+    ir.set_debug_local_provenance(
+        declaration,
+        crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 0 },
+    );
+    ir.copy_position(invocation, declaration);
+    ir.copy_inline_copy_mark(invocation, declaration);
+    declaration
 }
 
 /// A lambda body spliced into a regenerated object opens its own inline frame, as an inlined

@@ -3,7 +3,7 @@
 
 use crate::fx_hash::HashSet;
 
-use crate::ir::{ExprId, IrCheckedOperation, IrExpr};
+use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrWhenOrigin};
 
 /// The value indices `expression` declares, reads or writes.
 pub(crate) fn value_indices(expression: &IrExpr) -> Vec<u32> {
@@ -17,6 +17,10 @@ pub(crate) fn value_indices(expression: &IrExpr) -> Vec<u32> {
         {
             vec![*variable]
         }
+        IrExpr::When {
+            origin: IrWhenOrigin::SafeCallGuard { guarded_local },
+            ..
+        } => vec![*guarded_local],
         _ => Vec::new(),
     }
 }
@@ -74,6 +78,12 @@ pub(crate) fn rebase_values(
                 rebase_index(variable, parameter_count, operands, local_base)?;
             }
         }
+        IrExpr::When {
+            origin: IrWhenOrigin::SafeCallGuard { guarded_local },
+            ..
+        } => {
+            rebase_index(guarded_local, parameter_count, operands, local_base)?;
+        }
         _ => {}
     }
     Some(())
@@ -91,6 +101,7 @@ mod value_rebasing_tests {
         let mut expression = IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
             variable: 4,
             variable_name: Some("element".into()),
+            destructuring_container: false,
             counter: Ty::Int,
             source: crate::ir::IrProgressionSource::Literal {
                 operation: FirRangeOperation::Until,

@@ -9,7 +9,7 @@ use crate::types::Ty;
 use super::constant_evaluation::selected_scalar_operation;
 use super::{
     checked_constant_expression, BuiltinUnaryOperation, CallArgKind, CheckedConstantExpression,
-    ResolvedCall, SyntheticOperatorCall,
+    SyntheticOperatorCall,
 };
 use crate::libraries::builtin_member_realization::ScalarMemberOperation;
 
@@ -130,6 +130,12 @@ pub(super) fn checked_integer_constant(
     }
 
     let ty = *context.expression_types.get(expression.0 as usize)?;
+    if contains_compare_member(context, expression) || contains_character_code(context, expression)
+    {
+        // The `Int` result of `compareTo` or of `Char.code` is an ordinary value, not an integer
+        // literal.
+        return None;
+    }
     if let Some(constant) = checked_constant_expression(context, expression, ty) {
         return match (ty.non_null(), constant.value) {
             (Ty::Int, LibConst::Int(_))
@@ -156,25 +162,98 @@ pub(super) fn checked_integer_constant(
         .flatten()
 }
 
-/// Whether the operator tree under `expression` contains an explicit call of a builtin arithmetic
-/// member (`1.plus(1)`). Such a call is an ordinary `Int` value, unlike the operator `1 + 1`: it
-/// does not carry integer-literal provenance, so `fooByte(1.plus(1))` is a type mismatch.
+/// Whether the operator/call tree under `expression` contains a `compareTo` call.
+fn contains_compare_member(context: CheckedConstantExpression<'_>, expression: ExprId) -> bool {
+    contains_scalar_member_operation(context, expression, |operation| {
+        matches!(
+            operation,
+            ScalarMemberOperation::Compare | ScalarMemberOperation::StringCompare
+        )
+    })
+}
+
+/// Whether the expression tree under `expression` reads `kotlin.Char.code`.
+fn contains_character_code(context: CheckedConstantExpression<'_>, expression: ExprId) -> bool {
+    if super::constant_evaluation::selected_character_code_receiver(context, expression).is_some() {
+        return true;
+    }
+    match context.file.expr(expression) {
+        Expr::Member { receiver, .. } => contains_character_code(context, *receiver),
+        Expr::Call { callee, args } => {
+            let receiver_matches = matches!(
+                context.file.expr(*callee),
+                Expr::Member { receiver, .. } if contains_character_code(context, *receiver)
+            );
+            receiver_matches
+                || args
+                    .iter()
+                    .any(|&arg| contains_character_code(context, arg))
+        }
+        Expr::Unary { operand, .. } => contains_character_code(context, *operand),
+        Expr::Binary { lhs, rhs, .. } => {
+            contains_character_code(context, *lhs) || contains_character_code(context, *rhs)
+        }
+        _ => integer_constant_branches(context.file, expression).is_some_and(|branches| {
+            branches
+                .into_iter()
+                .any(|branch| contains_character_code(context, branch))
+        }),
+    }
+}
+
+/// Whether the operator/call tree under `expression` contains an explicit call of a builtin
+/// arithmetic member (`1.plus(1)`, `1.unaryMinus()`). Such a call is an ordinary `Int` value,
+/// unlike the operator `1 + 1`: it does not carry integer-literal provenance, so `fooByte(1.plus(1))`
+/// and `fooByte(1.unaryMinus())` are type mismatches while `Long` widening still applies.
 fn contains_explicit_member_arithmetic(
     context: CheckedConstantExpression<'_>,
     expression: ExprId,
 ) -> bool {
+    contains_scalar_member_operation(context, expression, |operation| {
+        matches!(
+            operation,
+            ScalarMemberOperation::Binary(_) | ScalarMemberOperation::Unary(_)
+        )
+    })
+}
+
+fn contains_scalar_member_operation(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+    predicate: fn(ScalarMemberOperation) -> bool,
+) -> bool {
     match context.file.expr(expression) {
-        Expr::Call { .. } => context
-            .resolved_calls
-            .get(&expression)
-            .and_then(selected_scalar_operation)
-            .is_some_and(|operation| matches!(operation, ScalarMemberOperation::Binary(_))),
-        Expr::Unary { operand, .. } => contains_explicit_member_arithmetic(context, *operand),
-        Expr::Binary { lhs, rhs, .. } => {
-            contains_explicit_member_arithmetic(context, *lhs)
-                || contains_explicit_member_arithmetic(context, *rhs)
+        Expr::Call { callee, args } => {
+            if context
+                .resolved_calls
+                .get(&expression)
+                .and_then(selected_scalar_operation)
+                .is_some_and(predicate)
+            {
+                return true;
+            }
+            let receiver_matches = matches!(
+                context.file.expr(*callee),
+                Expr::Member { receiver, .. }
+                    if contains_scalar_member_operation(context, *receiver, predicate)
+            );
+            receiver_matches
+                || args
+                    .iter()
+                    .any(|&arg| contains_scalar_member_operation(context, arg, predicate))
         }
-        _ => false,
+        Expr::Unary { operand, .. } => {
+            contains_scalar_member_operation(context, *operand, predicate)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            contains_scalar_member_operation(context, *lhs, predicate)
+                || contains_scalar_member_operation(context, *rhs, predicate)
+        }
+        _ => integer_constant_branches(context.file, expression).is_some_and(|branches| {
+            branches
+                .into_iter()
+                .any(|branch| contains_scalar_member_operation(context, branch, predicate))
+        }),
     }
 }
 
@@ -292,7 +371,7 @@ fn primitive_int_arithmetic(
     match context
         .resolved_operator_calls
         .get(&(expression, operator))
-        .map(ResolvedCall::compiler_intrinsic)
+        .map(|target| target.compiler_intrinsic())
     {
         None => true,
         Some(Some(CompilerIntrinsic::PrimitiveBinary(intrinsic, _))) => intrinsic == expected,

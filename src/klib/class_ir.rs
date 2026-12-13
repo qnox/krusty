@@ -861,7 +861,7 @@ fn prepared_property(
             .map(|field| &field.annotations),
         facts,
     )?;
-    let (getter_annotations, setter_annotations) = super::annotation_ir::prepare_accessors(
+    let accessor_annotations = super::annotation_ir::prepare_accessors(
         ir.accessor_annotations.get(&id),
         property.is_var,
         facts,
@@ -884,7 +884,7 @@ fn prepared_property(
     );
     prepared.annotations = annotations;
     prepared.set_field_annotations(field_annotations);
-    prepared.set_accessor_annotations(getter_annotations, setter_annotations);
+    prepared.set_accessor_annotations(accessor_annotations);
     Some(prepared)
 }
 
@@ -915,6 +915,7 @@ fn member_annotations(
         ir.accessor_annotations.get(&id).map_or(0, |accessors| {
             accessors.getter.declared_applications().len()
                 + accessors.setter.declared_applications().len()
+                + accessors.setter_parameter.declared_applications().len()
         }) + field
             .filter(|_| field_written)
             .map_or(0, |field| field.annotations.declared_applications().len()),

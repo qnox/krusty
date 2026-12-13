@@ -210,6 +210,7 @@ pub(crate) fn inherited_default_bridges(
             special: false,
             module_name_bridge: false,
             property_implementation: None,
+            suspends: false,
         });
     }
     bridges

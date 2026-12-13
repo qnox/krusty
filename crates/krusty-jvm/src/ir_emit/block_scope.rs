@@ -358,11 +358,11 @@ impl Emitter<'_> {
                 // builder's linear counter and can leave `cur_stack` drifted above the real,
                 // verified-balanced height. Later emission still relies on accurate physical stack
                 // accounting even though final-body analysis owns verifier frames.
-                let base = code.stack_height();
+                let base = code.stack_snapshot();
                 bound_operands = self.emit_invocation_operand_bindings(&stmts[index..], code);
                 if bound_operands > 0 {
                     bound_operands -= 1;
-                    code.set_stack(base.max(0) as u16);
+                    code.restore_stack(&base);
                     continue;
                 }
                 self.operand_lines.binds_external_operand = enclosing_operands.is_some()
@@ -374,7 +374,7 @@ impl Emitter<'_> {
                     dead = true;
                     break;
                 }
-                code.set_stack(base.max(0) as u16);
+                code.restore_stack(&base);
             }
             if !dead {
                 if let Some(value) = value {
@@ -385,9 +385,9 @@ impl Emitter<'_> {
                         if let Some((effects, unit)) = self.unit_after_lambda_effects(stmts, value)
                         {
                             for effect in effects {
-                                let base = code.stack_height();
+                                let base = code.stack_snapshot();
                                 self.emit(effect, code);
-                                code.set_stack(base.max(0) as u16);
+                                code.restore_stack(&base);
                             }
                             self.close_lambda_value_frame(block, code);
                             self.bind_unit_lambda_braces(brace_join_depth, code);
@@ -691,9 +691,10 @@ impl Emitter<'_> {
     /// The active safe-call selector may retain result coercions around its copied inline body.
     /// Follow only those transparent coercions to identify that exact body.
     fn active_safe_call_selector_contains(&self, block: u32) -> bool {
-        let Some(mut selector) = self.active_safe_call_selector else {
+        let Some(active) = &self.active_safe_call_selector else {
             return false;
         };
+        let mut selector = active.expression;
         loop {
             if selector == block {
                 return true;
@@ -1063,7 +1064,15 @@ impl Emitter<'_> {
                 .inline_copy_provenance(block)
                 .is_some_and(|frames| frames.len() > 1)
         {
-            self.mark_expression_line(block, line, code);
+            // The brace is the caller's lambda literal's: it maps as the lambda's body does, under
+            // the caller, not under the declaration whose body the frame sits in.
+            let lambda_body = match self.ir.expr(block) {
+                IrExpr::Block {
+                    value: Some(body), ..
+                } => *body,
+                _ => block,
+            };
+            self.mark_expression_line(lambda_body, line, code);
         } else {
             code.mark_line(line);
         }
@@ -1796,6 +1805,9 @@ impl Emitter<'_> {
             return;
         } else {
             self.mark_frame_resumption_line(block, marks_line, code);
+            if self.binds_inlined_suspend_lambda(stmts) {
+                self.mark_after_inlined_suspend_lambda(block, code);
+            }
         }
         code.nop();
     }
@@ -1922,14 +1934,14 @@ impl Emitter<'_> {
                 ));
                 normalize_at_frame = None;
             }
-            let base = code.stack_height();
+            let base = code.stack_snapshot();
             self.terminal_statement_target = (value.is_none() && Some(index) == last_statement)
                 .then_some(terminal_target)
                 .flatten();
             bound_operands = self.emit_invocation_operand_bindings(&stmts[index..], code);
             if bound_operands > 0 {
                 bound_operands -= 1;
-                code.set_stack(base.max(0) as u16);
+                code.restore_stack(&base);
                 continue;
             }
             // A statement block's last `when` is its value: kotlinc pops a switch's joined `Unit`
@@ -1963,7 +1975,7 @@ impl Emitter<'_> {
                 dead = true;
                 break;
             }
-            code.set_stack(base.max(0) as u16);
+            code.restore_stack(&base);
         }
         let mut discard_after_frame_close = None;
         let mut discard_after_scope = None;
@@ -1989,9 +2001,9 @@ impl Emitter<'_> {
                         .take()
                         .expect("the Unit lambda-frame shape was identified above");
                     for effect in effects {
-                        let base = code.stack_height();
+                        let base = code.stack_snapshot();
                         self.emit(effect, code);
-                        code.set_stack(base.max(0) as u16);
+                        code.restore_stack(&base);
                     }
                     close_lambda_before_locals = true;
                     emit_after_frame_close = Some(unit);
@@ -2140,7 +2152,7 @@ impl Emitter<'_> {
                 "the operand stack at an inline lambda boundary exceeds the JVM limit".to_string(),
             );
             code.inline_call_marker_with_reserved_locals();
-            code.set_stack_height(0);
+            code.save_inline_stack_prefix();
             return Vec::new();
         };
         let mut reserved = Vec::with_capacity(usize::from(words));
@@ -2148,7 +2160,7 @@ impl Emitter<'_> {
             reserved.push(self.frame.enter_temp(TempRole::InlineStackSpill, Ty::Int));
         }
         code.inline_call_marker_with_reserved_locals();
-        code.set_stack_height(0);
+        code.save_inline_stack_prefix();
         reserved
     }
 
@@ -2524,15 +2536,14 @@ mod tests {
 /// after this one.
 fn open_inline_stack(code: &mut CodeBuilder) {
     code.inline_call_marker(true);
-    code.set_stack_height(0);
+    code.save_inline_stack_prefix();
 }
 
 /// Close the bracket [`open_inline_stack`] opened when the caller had `saved` words on the stack:
 /// FixStack puts them back under the expansion's result.
 fn close_inline_stack(saved: i32, code: &mut CodeBuilder) {
-    let result = code.stack_height();
     code.inline_call_marker(false);
-    code.set_stack((saved + result).max(0) as u16);
+    code.restore_inline_stack_prefix(saved);
 }
 
 /// The value map after a lexical scope closes: `snapshot`, the map the scope opened with, keeping

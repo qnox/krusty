@@ -26,6 +26,10 @@ __declspec(dllimport) int32_t VirtualFree(void *address, size_t size, uint32_t t
 __declspec(dllimport) int32_t VirtualProtect(void *address, size_t size, uint32_t protection,
                                             uint32_t *previous);
 __declspec(dllimport) __attribute__((noreturn)) void ExitProcess(uint32_t status);
+__declspec(dllimport) int32_t WaitOnAddress(volatile void *address, void *compare, size_t size,
+                                           uint32_t milliseconds);
+__declspec(dllimport) void WakeByAddressSingle(void *address);
+__declspec(dllimport) void WakeByAddressAll(void *address);
 __declspec(dllimport) int32_t QueryPerformanceCounter(int64_t *ticks);
 __declspec(dllimport) int32_t QueryPerformanceFrequency(int64_t *ticks_per_second);
 
@@ -170,6 +174,24 @@ static inline int64_t kt_os_monotonic_ns(void) {
     int64_t remainder = ticks % frequency;
     int64_t nanos = (int64_t)((double)remainder * 1000000000.0 / (double)frequency);
     return seconds * INT64_C(1000000000) + nanos;
+}
+
+/* Sleep while `*word` still holds `expected`, and wake sleepers on `word`. A wait can return early,
+   so a caller re-checks its condition. A negative count waits without limit; a timeout is rounded up
+   to whole milliseconds and cut at the longest finite one. */
+static inline void kt_sys_futex_wait_micros(uint32_t *word, uint32_t expected, int64_t micros) {
+    uint32_t milliseconds = micros < 0 ? UINT32_MAX /* INFINITE */
+                            : micros > INT64_C(4294967294) * 1000
+                                ? UINT32_MAX - 1
+                                : (uint32_t)((micros + 999) / 1000);
+    WaitOnAddress(word, &expected, sizeof(expected), milliseconds);
+}
+
+static inline void kt_sys_futex_wake(uint32_t *word, int count) {
+    if (count == 1)
+        WakeByAddressSingle(word);
+    else
+        WakeByAddressAll(word);
 }
 
 #endif /* KRUSTY_WINDOWS_SYS_H */

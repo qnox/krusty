@@ -577,13 +577,23 @@ pub(super) enum ConstructorRole {
 /// constructs and its declared value parameters, and, when the linking unit materializes that
 /// class, the constructor of the materialized class the call selects.
 pub(super) struct LinkedConstructor {
-    pub(super) target: crate::fir::ExternalCallableId,
+    pub(super) target: ConstructorTarget,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
     /// The function this unit runs as an allocation of a class the target lays out itself, whose
     /// constructor runs statements of its own after its delegation: the target's class has no
     /// place for them, as kotlinc's has.
     pub(super) body: Option<crate::ir::FunId>,
+}
+
+/// Where a linked constructor call constructs.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ConstructorTarget {
+    /// The dependency constructor the provider realizes.
+    External(crate::fir::ExternalCallableId),
+    /// The constructor of a class the module being compiled redeclares, which the program links
+    /// the library's constructor signature to.
+    Program(crate::fir::DeclarationId),
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of
@@ -664,6 +674,15 @@ pub(super) enum LinkedAccessorCall {
     /// The accessor function this unit emits, called as any function of the unit is: a member of
     /// a class the unit materializes, or a top-level accessor, generic ones among them.
     Function(LinkedCallee),
+    /// The property `property` of `owner`, a class the module being compiled redeclares, which
+    /// the program links the library's accessor to: read or written, as `write` says, as another
+    /// file of the module accesses it. `ty` is the property's type.
+    Program {
+        property: crate::fir::PropertyId,
+        write: bool,
+        owner: TypeName,
+        ty: Ty,
+    },
 }
 
 /// The function a body is lowered into: its serialized symbol, the only target its `return`s may
@@ -855,7 +874,7 @@ impl<'a> BodyLowering<'a> {
                 let ty = expression
                     .ty
                     .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
-                let ty = self.semantic(call_result_types::call_result_type(arena, ty, access))?;
+                let ty = self.call_result_semantic(arena, ty, access)?;
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
@@ -1640,6 +1659,19 @@ impl<'a> BodyLowering<'a> {
             return self.non_local_return(target, value);
         }
         let expected = self.member_result.unwrap_or(self.header.body_result());
+        // A compiler plugin may return the call of an inline function it generated, typed `Unit`,
+        // whose expansion never ends (an atomicfu `loop` whose action returns from the caller).
+        // kotlinc inlines the call before it emits the return, which the expansion never
+        // reaches, so the call stands in the return's place and no value converts. A call
+        // already typed as the result returns as any value does.
+        if matches!(self.arena.expr(value).kind, KlibIrExprKind::Call { .. })
+            && self.terminates(value)
+            && self
+                .ty(self.arena.expr(value), "`return` value")
+                .is_ok_and(|ty| !is_value_of(ty, expected))
+        {
+            return self.expression(value);
+        }
         let mut value = if !member && self.header.erases_result() {
             // An erased body leaves the smart cast of its result to a type parameter out with the
             // parameter (`checkNotNull` returns its `value: T?` as `T` after its `null` test), and

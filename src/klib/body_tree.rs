@@ -1151,7 +1151,8 @@ impl Translation<'_> {
                 origin: match origin {
                     crate::ir::IrWhenOrigin::If => Some("IF"),
                     crate::ir::IrWhenOrigin::When => Some("WHEN"),
-                    crate::ir::IrWhenOrigin::Synthesized => None,
+                    crate::ir::IrWhenOrigin::Synthesized
+                    | crate::ir::IrWhenOrigin::SafeCallGuard { .. } => None,
                 },
             },
         )
@@ -1810,6 +1811,7 @@ impl Translation<'_> {
             IrCheckedOperation::RangeLoop {
                 variable,
                 variable_name,
+                destructuring_container: false,
                 counter,
                 source,
                 unsigned_compare: None,

@@ -263,13 +263,13 @@ impl Emitter<'_> {
         let merge = emission.terminal_target.unwrap_or(emission.end);
         for (label, body) in branch_labels.iter().zip(&plan.bodies) {
             self.bind(*label, code);
-            code.set_stack(emission.entry_height);
+            code.restore_stack(&emission.entry_stack);
             if self.emit_switch_body(*body, coerces_to_unit, &emission, code) {
                 code.goto(merge);
             }
         }
         self.bind(default, code);
-        code.set_stack(emission.entry_height);
+        code.restore_stack(&emission.entry_stack);
         match plan.default {
             Some(body) => {
                 if self.emit_switch_body(body, coerces_to_unit, &emission, code)
@@ -338,7 +338,7 @@ impl Emitter<'_> {
         emit_int_switch(&cases, default, code);
         for ((_, entries), label) in strings.buckets.iter().zip(bucket_labels) {
             self.bind(label, code);
-            let height = code.stack_height().max(0) as u16;
+            let bucket_stack = code.stack_snapshot();
             for &(constant, branch) in entries {
                 // Neither read carries a source line: the bucket belongs to the `when`'s line.
                 self.emit_switch_subject(subject, code);
@@ -350,7 +350,7 @@ impl Emitter<'_> {
                 code.ifne(branch_labels[branch]);
             }
             code.goto(default);
-            code.set_stack(height);
+            code.restore_stack(&bucket_stack);
         }
     }
 

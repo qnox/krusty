@@ -273,6 +273,8 @@ pub enum FirIntrinsic {
     },
     PrimitiveCompare {
         operand: ResolvedTy,
+        /// A comparison of operands whose source types select the direct primitive operator.
+        direct_relational: bool,
     },
     CoroutineContext,
     /// The selected stdlib coroutine primitive. Its function block is checked as an ordinary
@@ -1507,6 +1509,7 @@ pub enum FirIteratorReceiver {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FirIteratorCall {
     pub target: FirCallTarget,
+    pub substitutions: Box<[FirTypeSubstitution]>,
     pub receiver: FirIteratorReceiver,
     /// Checker-selected implicit context operands for this convention call. Iterator protocol
     /// calls have no source value arguments, but their declarations may have context parameters.

@@ -36,8 +36,8 @@ mod frame_objects;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
+use declared_capabilities::implemented_collections;
 pub use declared_capabilities::ProgramDeclarations;
-use declared_capabilities::{implemented_collections, overrides_a_throwable_accessor};
 mod atomic_accesses;
 mod functions;
 mod implementor_dispatch;
@@ -176,6 +176,9 @@ pub struct FileInput<'a> {
     /// include it because stable callable/source ids restart for every independently analyzed
     /// module in one emission session.
     pub module_name: &'a str,
+    /// The module whose declarations this file's module records name: its own module, or the
+    /// program module a support unit is lowered into.
+    pub program_module_name: &'a str,
     /// Support units expose only their exact dependency exports; their internal functions are
     /// object-local and never enter the source module's C ABI.
     pub unit_kind: krusty::backend::CheckedIrUnitKind,
@@ -238,6 +241,7 @@ pub fn lower_file(
         imported_abis,
         source,
         module_name,
+        program_module_name,
         unit_kind,
         dependency_exports,
         dependency_signatures,
@@ -261,6 +265,7 @@ pub fn lower_file(
         slot_plan,
         &mut dependency_interface_numbers.extended,
         laid_out,
+        callables,
     )?;
     let extended = extended_elsewhere(
         ir,
@@ -358,7 +363,6 @@ pub fn lower_file(
         dependency_properties,
         dependency_property_skips: HashMap::default(),
         implemented_collections: implemented_collections(ir, classifiers),
-        overrides_a_throwable_accessor: overrides_a_throwable_accessor(ir),
         // Filled once the class model can be consulted: which classes are walkable is which ones
         // a thunk could be emitted for, and only the model knows that.
         unwalkable_collections: krusty::fx_hash::HashSet::default(),
@@ -367,6 +371,7 @@ pub fn lower_file(
         implemented_dependencies: program_declarations
             .implemented_dependencies_with(ir, |owner| laid_out.get(owner).is_some()),
         module_name,
+        program_module_name,
         unit_kind,
         dependency_signatures,
         dependency_symbols,
@@ -636,9 +641,6 @@ struct FileLowering<'a> {
         &'a krusty::fx_hash::HashMap<u32, super::super::dependency_references::DependencyProperty>,
     /// Why a dependency-property reference was left without an object, keyed by expression site.
     dependency_property_skips: HashMap<u32, String>,
-    /// Whether this file redeclares `Throwable.message` or `Throwable.cause`; see
-    /// [`overrides_a_throwable_accessor`].
-    overrides_a_throwable_accessor: bool,
     /// The classes of THIS FILE the runtime can walk, by their runtime collection shape.
     ///
     /// A class implementing `kotlin.collections.Iterable` or `Iterator` records where its own
@@ -658,6 +660,9 @@ struct FileLowering<'a> {
     declares_its_own_comparable: bool,
     /// Exact source-module identity used only for collision-free target symbol realization.
     module_name: &'a str,
+    /// The module whose declarations the module records of this file name, which defines their
+    /// symbols: [`Self::module_name`] for a source file, the program's module for a support unit.
+    program_module_name: &'a str,
     unit_kind: krusty::backend::CheckedIrUnitKind,
     /// The KLIB identities this file publishes: what its interface members are named by in the
     /// modules that implement them.
@@ -924,6 +929,7 @@ impl<'a> FileLowering<'a> {
                     values: HashMap::default(),
                     declared_value_types: HashMap::default(),
                     erased_value_types: HashMap::default(),
+                    guarded_inline_primitive_boxes: HashMap::default(),
                     lowering_depth: 0,
                     result: carried,
                     result_type: result,
@@ -1107,6 +1113,8 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The slots an inlined declaration stores at a type parameter's erasure, known before the
     /// declaration is lowered: an operand's physical type is asked before the operand is.
     erased_value_types: HashMap<u32, Ty>,
+    /// Inline call-operand slots rewritten to keep a guarded primitive box under Native's quirk.
+    guarded_inline_primitive_boxes: HashMap<u32, Ty>,
     /// Nesting of the statement/expression walkers. A root inventories all of its declarations;
     /// recursive walks are already covered and do not rescan their subtrees.
     lowering_depth: usize,
@@ -1348,6 +1356,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .extend(self.file.ir.declared_value_slot_types(id));
             self.erased_value_types
                 .extend(self.file.ir.erased_inline_value_slot_types(id));
+            self.record_guarded_inline_primitive_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.statement_effect(id);
@@ -1473,6 +1482,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         .file
                         .ir
                         .erased_inline_declaration_type(id)
+                        .or_else(|| self.guarded_inline_primitive_boxes.get(&index).copied())
                         .unwrap_or(ty),
                 };
                 if self.carrier(ty) == Carrier::Void {
@@ -1671,7 +1681,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.expression(cond)?;
+        let condition = self.coerce(cond, Ty::Boolean)?;
         if self.terminated {
             return Ok(());
         }
@@ -1783,7 +1793,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.expression(*condition)?;
+                    let condition = self.coerce(*condition, Ty::Boolean)?;
                     if self.terminated {
                         break;
                     }
@@ -1898,6 +1908,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .extend(self.file.ir.declared_value_slot_types(id));
             self.erased_value_types
                 .extend(self.file.ir.erased_inline_value_slot_types(id));
+            self.record_guarded_inline_primitive_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.expression_value(id);
@@ -2212,23 +2223,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
                     target,
+                    dispatch,
                     receiver: Some(receiver),
                     ..
                 } = &**checked_op
                     && self.throwable_field(*target).is_some() =>
             {
-                let symbol = self.throwable_field(*target).expect("just matched");
-                if self.file.overrides_a_throwable_accessor {
-                    return Err(declined!(
-                        "a read of `Throwable.{}` in a file that overrides one",
-                        if symbol == "kt_throwable_cause" {
-                            "cause"
-                        } else {
-                            "message"
-                        }
-                    ));
-                }
-                self.throwable_field_read(symbol, *receiver)
+                let member = self.throwable_field(*target).expect("just matched");
+                // A `super` read names the base's own accessor, so what the file overrides does
+                // not change which storage it reads; every other read dispatches, since a class
+                // may override the accessor.
+                let nonvirtual = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
+                self.throwable_field_read(member, nonvirtual, *receiver)
             }
             // A getter the provider realizes as an exact operation reads as its call does.
             IrExpr::Checked(ref checked_op)

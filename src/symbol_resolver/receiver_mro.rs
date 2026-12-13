@@ -399,6 +399,11 @@ impl ReceiverMro {
                 return Some((rung, binding_receiver));
             }
         }
+        // A `@kotlin.NumericClass` receiver converts to the builtin integer its every
+        // actualization fits into, below every receiver it is a subtype of.
+        if crate::numeric_class::receiver_converts(src, self.recv, decl_recv) {
+            return Some((u32::MAX - 2, decl_recv));
+        }
         // A universal `Any`-receiver extension (`<T> T.let`) applies to every receiver — arrays included
         // — at lowest precedence.
         want.is_some_and(|name| crate::types::same(name, crate::types::wk::any()))

@@ -31,9 +31,14 @@ pub(super) fn discard_joined_value(keeps_value: bool, result_ty: Ty, code: &mut 
 /// implicit `NoWhenBranchMatchedException`, an `else throw`, a safe call's throwing null path) it
 /// is back at the entry height, and a consumer that discards by the counter would leave the joined
 /// value behind.
-fn land_joined_value(is_stmt: bool, entry_height: u16, result_ty: Ty, code: &mut CodeBuilder) {
+fn land_joined_value(
+    is_stmt: bool,
+    entry_stack: &StackSnapshot,
+    result_ty: Ty,
+    code: &mut CodeBuilder,
+) {
     if !is_stmt && !code.is_dead() {
-        code.set_stack(entry_height + slot_words(result_ty));
+        code.restore_stack_with_result(entry_stack, slot_words(result_ty) as u8);
     }
 }
 
@@ -41,7 +46,7 @@ fn land_joined_value(is_stmt: bool, entry_height: u16, result_ty: Ty, code: &mut
 pub(super) struct Emission {
     is_stmt: bool,
     result_ty: Ty,
-    entry_height: u16,
+    entry_stack: StackSnapshot,
     end: Label,
     terminal_target: Option<Label>,
     /// Whether the join's value is only popped, never read.
@@ -52,14 +57,14 @@ impl Emission {
     pub(super) fn new(
         is_stmt: bool,
         result_ty: Ty,
-        entry_height: u16,
+        entry_stack: StackSnapshot,
         end: Label,
         terminal_target: Option<Label>,
     ) -> Self {
         Self {
             is_stmt,
             result_ty,
-            entry_height,
+            entry_stack,
             end,
             terminal_target,
             discarded_join: false,
@@ -118,6 +123,7 @@ impl Emitter<'_> {
         expression: u32,
         (guard, null_result, selector): (u32, u32, u32),
         emission: Emission,
+        selector_to_unit: bool,
         code: &mut CodeBuilder,
     ) {
         let exit = self.safe_call_null_exits.remove(&expression);
@@ -127,7 +133,8 @@ impl Emitter<'_> {
         let always_null = self.emit_cond_branch(guard, null_path, true, code);
         let emit_arm =
             |emitter: &mut Self, arm: u32, after_diverging: bool, code: &mut CodeBuilder| {
-                if emission.is_stmt {
+                let materializes_unit = selector_to_unit && arm == selector;
+                if emission.is_stmt || materializes_unit {
                     // A discarded value is never materialized: its implicit conversion (boxing into the
                     // safe call's nullable result) is not written, and a discarded constant is nothing
                     // at all, not a push and a `pop`.
@@ -154,7 +161,14 @@ impl Emitter<'_> {
                         IrExpr::UnitInstance => {}
                         _ => emitter.emit(arm, code),
                     }
-                    emitter.discarding_diverges(arm)
+                    let diverges = emitter.discarding_diverges(arm);
+                    if materializes_unit && !diverges {
+                        let unit = emitter
+                            .cw
+                            .fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                        code.getstatic(unit, 1);
+                    }
+                    diverges
                 } else {
                     emitter.emit_value(arm, code);
                     emitter.adapt_physical_operand_for(
@@ -167,8 +181,19 @@ impl Emitter<'_> {
                 }
             };
         let selector_boundary = super::safe_calls::safe_call_selector_boundary(self.ir, selector);
+        let non_null_local = match self.ir.expr(expression) {
+            IrExpr::When {
+                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { guarded_local },
+                ..
+            } => Some(*guarded_local),
+            _ => None,
+        };
         let enclosing_safe_call_selector =
-            self.active_safe_call_selector.replace(selector_boundary);
+            self.active_safe_call_selector
+                .replace(super::safe_calls::ActiveSafeCallSelector {
+                    expression: selector_boundary,
+                    non_null_local,
+                });
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
         self.active_safe_call_selector = enclosing_safe_call_selector;
         if matches!(exit, Some((_, false))) {
@@ -192,7 +217,7 @@ impl Emitter<'_> {
         if let Some(temporaries) = self.safe_call_exit_temporaries.remove(&null_path) {
             self.unassigned_values.extend(temporaries);
         }
-        code.set_stack(emission.entry_height);
+        code.restore_stack(&emission.entry_stack);
         if self.ir.elvis_safe_call_guards.contains(&expression) {
             // kotlinc emits the folded Elvis condition before the fallback's line. Keep that
             // boundary so folding the null test puts its pop before the fallback line mark.
@@ -202,7 +227,7 @@ impl Emitter<'_> {
         self.bind(emission.end, code);
         land_joined_value(
             emission.is_stmt,
-            emission.entry_height,
+            &emission.entry_stack,
             emission.result_ty,
             code,
         );
@@ -258,7 +283,7 @@ impl Emitter<'_> {
         let end = code.new_label();
         // Each branch starts at the pre-condition height, not the linear counter left by the prior
         // body. Resetting at `next` prevents a phantom operand in later branch bodies.
-        let entry_height = code.stack_height().max(0) as u16;
+        let entry_stack = code.stack_snapshot();
         let has_else = branches.iter().any(|(c, _)| c.is_none());
         let exhaustive_result = self.ir.whens.exhaustive.get(&expression).copied();
         // A no-`else` or `Unit` `when` is a statement, so nothing reaches the stack at `end`.
@@ -269,7 +294,7 @@ impl Emitter<'_> {
         if self.emit_safe_call_when(
             expression,
             branches,
-            Emission::new(is_stmt, result_ty, entry_height, end, None),
+            Emission::new(is_stmt, result_ty, entry_stack.clone(), end, None),
             code,
         ) {
             return;
@@ -308,12 +333,18 @@ impl Emitter<'_> {
             self.emit_switch(
                 &plan,
                 coerces_to_unit,
-                Emission::new(is_stmt, result_ty, entry_height, end, terminal_target)
-                    .discarding_join(keeps_value),
+                Emission::new(
+                    is_stmt,
+                    result_ty,
+                    entry_stack.clone(),
+                    end,
+                    terminal_target,
+                )
+                .discarding_join(keeps_value),
                 code,
             );
             if terminal_target.is_none() {
-                land_joined_value(is_stmt, entry_height, result_ty, code);
+                land_joined_value(is_stmt, &entry_stack, result_ty, code);
             }
             discard_joined_value(keeps_value, result_ty, code);
             return;
@@ -335,7 +366,7 @@ impl Emitter<'_> {
                     expression,
                     line,
                     (*null_test, *rhs, *lhs),
-                    Emission::new(is_stmt, result_ty, entry_height, end, None),
+                    Emission::new(is_stmt, result_ty, entry_stack.clone(), end, None),
                     code,
                 );
                 discard_joined_value(keeps_value, result_ty, code);
@@ -351,7 +382,7 @@ impl Emitter<'_> {
                     // unframed body. Suspend flattening produces this shape for some do-while loops.
                     if self.emit_when_condition(*c, next, false, code) {
                         self.bind(next, code);
-                        code.set_stack(entry_height);
+                        code.restore_stack(&entry_stack);
                         continue;
                     }
                     self.mark_line_before_converted_arm(*body, code);
@@ -374,7 +405,7 @@ impl Emitter<'_> {
                     // `next` is reached only via the conditional jump above, where the stack is back at the
                     // pre-branch baseline — reset the linear counter (the just-emitted branch body left its
                     // value on the counter, but not on this control path).
-                    code.set_stack(entry_height);
+                    code.restore_stack(&entry_stack);
                 }
                 None => {
                     // The else is last — it falls through to `end` (no goto needed).
@@ -391,7 +422,7 @@ impl Emitter<'_> {
             self.emit_no_when_branch_matched(code);
         }
         self.bind(end, code);
-        land_joined_value(is_stmt, entry_height, result_ty, code);
+        land_joined_value(is_stmt, &entry_stack, result_ty, code);
         discard_joined_value(keeps_value, result_ty, code);
     }
 
@@ -451,7 +482,7 @@ impl Emitter<'_> {
             code.goto(emission.end);
         }
         self.bind(null_path, code);
-        code.set_stack(emission.entry_height);
+        code.restore_stack(&emission.entry_stack);
         if line != 0 {
             self.mark_expression_line(expression, line, code);
             code.nop();
@@ -466,7 +497,7 @@ impl Emitter<'_> {
         self.bind(emission.end, code);
         land_joined_value(
             emission.is_stmt,
-            emission.entry_height,
+            &emission.entry_stack,
             emission.result_ty,
             code,
         );

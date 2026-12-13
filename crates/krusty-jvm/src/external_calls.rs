@@ -1614,6 +1614,17 @@ fn realize_expressions(
                         target: Some(selected),
                     };
                 }
+                krusty::libraries::MemberRealization::RangeConstruction { .. }
+                    if callable.inline.can_inline() =>
+                {
+                    args.insert(0, dispatch_receiver.take().ok_or(target)?);
+                    **callee = Callee::Static {
+                        owner: callable.physical_owner,
+                        name: physical_name.clone(),
+                        descriptor,
+                        inline: callable.inline,
+                    };
+                }
                 krusty::libraries::MemberRealization::Intrinsic(_)
                 | krusty::libraries::MemberRealization::RangeConstruction { .. } => {
                     return Err(target.into());
@@ -1629,12 +1640,7 @@ fn realize_expressions(
         }
         if extension_receiver_at.is_none() && kind == ExternalCallableKind::Member {
             if let Some(position) = extension_receiver_parameter {
-                let consumes_dispatch = matches!(
-                    member_realization,
-                    krusty::libraries::MemberRealization::Direct {
-                        pass_receiver: true
-                    }
-                );
+                let consumes_dispatch = member_realization_consumes_dispatch(member_realization);
                 extension_receiver_at = Some(position + u32::from(consumes_dispatch));
             }
         }
@@ -1999,6 +2005,17 @@ pub(super) fn bridge_external_result(
     call
 }
 
+fn member_realization_consumes_dispatch(
+    member_realization: krusty::libraries::MemberRealization,
+) -> bool {
+    matches!(
+        member_realization,
+        krusty::libraries::MemberRealization::Direct {
+            pass_receiver: true
+        } | krusty::libraries::MemberRealization::RangeConstruction { .. }
+    )
+}
+
 /// Attach the selected declaration's parameter shape to the realized call. The provider shape omits
 /// an ordinary dispatch receiver; static member realizations that consume it prepend the receiver type
 /// already recorded by checked lowering. Default stubs do the same independently of the member's normal
@@ -2017,13 +2034,7 @@ fn publish_declared_call_params(
     };
     let mut declared = declared.into_vec();
     let consumes_dispatch = kind == ExternalCallableKind::Member
-        && (default_call
-            || matches!(
-                member_realization,
-                krusty::libraries::MemberRealization::Direct {
-                    pass_receiver: true
-                }
-            ));
+        && (default_call || member_realization_consumes_dispatch(member_realization));
     if consumes_dispatch {
         let Some(receiver) = ir.ext_call_source_receiver.get(&expression).copied() else {
             return;
@@ -2077,13 +2088,7 @@ fn publish_inline_modifiers(
         return Ok(());
     }
     let consumes_dispatch = kind == ExternalCallableKind::Member
-        && (default_call
-            || matches!(
-                member_realization,
-                krusty::libraries::MemberRealization::Direct {
-                    pass_receiver: true
-                }
-            ));
+        && (default_call || member_realization_consumes_dispatch(member_realization));
     let extension_receiver = ir
         .static_extension_receivers
         .get(&expression)
