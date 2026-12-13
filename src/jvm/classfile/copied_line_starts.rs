@@ -116,6 +116,7 @@ mod tests {
             max_locals: code.max_locals,
             locals: &[],
             handlers: &[],
+            jump_labels_after_line: &[],
         };
         let node = writer
             .read_emitted_code(ACC_STATIC, "f", "()V", &input, &code)
@@ -162,6 +163,7 @@ mod tests {
             max_locals: code.max_locals,
             locals: &[],
             handlers: &[],
+            jump_labels_after_line: &[],
         };
         let node = writer
             .read_emitted_code(ACC_STATIC, "f", "()V", &input, &code)

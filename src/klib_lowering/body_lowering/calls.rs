@@ -1040,7 +1040,13 @@ impl BodyLowering<'_> {
                 _ => unreachable!("only a unit function or a dependency declares defaults"),
             }
         }
-        let (dispatch_receiver, args) = (operands.receiver, operands.args);
+        let (mut dispatch_receiver, mut args) = (operands.receiver, operands.args);
+        if matches!(&callee, Callee::Local(function) if self.ir.js_externals.contains_key(function))
+        {
+            if let Some(receiver) = dispatch_receiver.take() {
+                args.insert(0, receiver);
+            }
+        }
         // The dependency declaration keeps what it overrides, also when a `super` call runs it.
         let external = match &callee {
             Callee::External { target, .. } => Some(*target),

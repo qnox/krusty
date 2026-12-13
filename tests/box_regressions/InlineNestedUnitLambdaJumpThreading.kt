@@ -1,7 +1,6 @@
 // An inline function inlined into another inline function that is inlined in turn: kotlinc copies
-// the inner body's finished code, where the then branch's jump already goes past the else branch's
-// return `nop`. The jump threads through the one `goto` it leads into, not through the outer
-// return's.
+// the inner function's method node, whose jump target for the then branch stands behind the
+// closing line number of the frame, so the jump lands past the frame's closing `nop`.
 
 inline fun <R> pick(v: Int, o: (Int) -> R, p: (Int, Int) -> R): R = if (v == 0) o(v) else p(v, v)
 

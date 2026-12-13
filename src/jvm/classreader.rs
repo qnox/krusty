@@ -676,6 +676,9 @@ pub struct MethodCode {
     /// constant pool, so relocating the instruction into another class means re-interning the entry
     /// there too. Empty when the class declares none.
     pub bootstrap_methods: Vec<(u16, Vec<u16>)>,
+    /// The offsets where a jump target was bound after that offset's line entry: kotlinc's method
+    /// node stands the target label behind the line number there, and the reader keeps it so.
+    pub jump_labels_after_line: Vec<u16>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -994,6 +997,7 @@ impl ClassBodies {
             defining_class: self.defining_class.clone(),
             dependency_source_map: self.dependency_source_map.clone(),
             bootstrap_methods: self.bootstrap_methods.clone(),
+            jump_labels_after_line: Vec::new(),
         })
     }
 }

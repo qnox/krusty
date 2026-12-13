@@ -82,6 +82,7 @@ mod tests {
             defining_class: "T".into(),
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
+            jump_labels_after_line: Vec::new(),
         };
         let mut cw = ClassWriter::new("T", "java/lang/Object");
         let bs = super::super::splice_unified(&body, "(I)I", 3, &[], 0, &mut cw)
@@ -111,6 +112,7 @@ mod tests {
             defining_class: "T".into(),
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
+            jump_labels_after_line: Vec::new(),
         };
         let mut cw = ClassWriter::new("T", "java/lang/Object");
         let splice = super::super::splice_unified(&body, "()Ljava/lang/Void;", 0, &[], 0, &mut cw)

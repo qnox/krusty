@@ -350,8 +350,16 @@ impl<'t> Parser<'t> {
                 let Type::Function(function) = self.declarations.ty(function) else {
                     return None;
                 };
-                let result = function.result;
-                self.skip_group().ok()?;
+                let (result, params, variadic, prototyped) = (
+                    function.result,
+                    function.params.len(),
+                    function.variadic,
+                    function.prototyped,
+                );
+                let arguments = self.skip_call_arguments().ok()?;
+                if prototyped && (arguments < params || (!variadic && arguments > params)) {
+                    return None;
+                }
                 operand = Operand {
                     ty: result,
                     number: None,
