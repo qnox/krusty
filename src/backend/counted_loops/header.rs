@@ -77,8 +77,9 @@ impl ProgressionHeader {
         if let Some(can_overflow) = self.can_overflow {
             return can_overflow;
         }
-        // kotlinc reads constants through `constLongValue`, which sees no unsigned constant.
-        if is_unsigned(self.ty) {
+        // kotlinc reads constants through `constLongValue`, which sees neither unsigned constants
+        // nor negated-call steps produced by `StepHandler`.
+        if is_unsigned(self.ty) || self.step_is_negated_call {
             return true;
         }
         let (Some(step), Some(last)) = (
@@ -201,11 +202,7 @@ fn step_type(ty: Ty) -> Ty {
 impl Realizer<'_> {
     fn exclusive_bound(&mut self, last: ExprId, direction: Direction, ty: Ty) -> Option<ExprId> {
         let moved = self.moved_bound(last, direction)?;
-        Some(self.ir.add_expr(IrExpr::type_op(
-            crate::ir::IrTypeOp::ImplicitCoercion,
-            moved,
-            ty,
-        )))
+        Some(self.range_bound(moved, ty))
     }
 
     /// `convertToExclusiveUpperBound`/`convertToExclusiveLowerBound` of a constant bound: the
@@ -574,8 +571,11 @@ impl Realizer<'_> {
         }
         prelude.extend(nested_step_statements);
         prelude.extend(step_statements);
-        let unit_step =
-            constant_value(self.ir, final_step.value).is_some_and(|step| step.abs() == 1);
+        let step_is_negated_call = matches!(nested.direction, Direction::Decreasing)
+            && step_argument_slot.is_none()
+            && step_argument_constant.is_some();
+        let unit_step = !step_is_negated_call
+            && constant_value(self.ir, final_step.value).is_some_and(|step| step.abs() == 1);
         let last = if unit_step {
             Operand::stable(last)
         } else {
@@ -605,9 +605,6 @@ impl Realizer<'_> {
         };
         // The induction variable is a fresh copy of the (possibly stored) first element.
         let first = self.reread(first);
-        let step_is_negated_call = matches!(nested.direction, Direction::Decreasing)
-            && step_argument_slot.is_none()
-            && step_argument_constant.is_some();
         ProgressionHeader {
             first: Operand::stable(first),
             last,

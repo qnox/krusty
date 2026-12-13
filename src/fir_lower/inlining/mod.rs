@@ -184,6 +184,20 @@ impl BodyLowering<'_> {
         false
     }
 
+    /// The code-free statement standing where the stub stored a default lambda that is spliced in
+    /// place of its call.
+    fn default_lambda_branch(
+        &mut self,
+        default: ExprId,
+        function: crate::ir::FunId,
+        frame: &inline_callee::InlineFrame,
+    ) -> ExprId {
+        let branch = self.dead_default_branch(default, function, frame);
+        self.ir
+            .set_debug_local_provenance(branch, IrDebugLocalProvenance::DefaultLambdaBranch);
+        branch
+    }
+
     /// The code-free statement standing where a supplied parameter's default branch was.
     fn dead_default_branch(
         &mut self,
@@ -673,8 +687,16 @@ impl BodyLowering<'_> {
             }
         }
         let mut default_lambda_implementations = Vec::new();
+        // The declaration's own lambda each spliced default copies.
+        let mut default_lambda_origin = HashMap::default();
         let mut default_copies = Vec::new();
         for &index in &default_lambdas {
+            let IrExpr::Lambda {
+                impl_fn: declared, ..
+            } = *self.ir.expr(defaults[index]?)
+            else {
+                return None;
+            };
             let lambda = self.inline_default_lambda(
                 defaults[index]?,
                 &operand_slots[..index],
@@ -684,11 +706,33 @@ impl BodyLowering<'_> {
                 return None;
             };
             default_lambda_implementations.push(impl_fn);
+            default_lambda_origin.insert(impl_fn, declared);
+            // The lambda's body is the callee's code of the lambda's own class.
+            if let IrExpr::Lambda {
+                inline_body: Some(body),
+                ..
+            } = *self.ir.expr(lambda)
+            {
+                let mut body_copies = HashSet::default();
+                mark_subtree(self.ir, body, &mut body_copies);
+                let mut body_copies = body_copies.into_iter().collect::<Vec<_>>();
+                body_copies.sort_unstable();
+                for copy in body_copies {
+                    frame.record_copy(self.ir, copy, declared);
+                }
+            }
             inline_lambdas[index] = Some(lambda);
         }
         let mut defaulted = defaulted.into_iter().peekable();
         for index in 0..operands.len() {
             let Some((_, slot)) = defaulted.next_if(|&(defaulted, _)| defaulted == index) else {
+                // kotlinc's `$default` stub still holds the branch that stores a default lambda,
+                // which its inliner expands in place.
+                if default_lambdas.contains(&index) {
+                    let branch = self.default_lambda_branch(defaults[index]?, function, &frame);
+                    operand_declarations.push(branch);
+                    continue;
+                }
                 if let Some(default) = supplied_defaults[index]
                     .filter(|&default| self.restates_line_after_inline_call(default))
                 {
@@ -934,7 +978,7 @@ impl BodyLowering<'_> {
                 self.ir.exprs.get_mut(copy as usize)?,
                 parameter_count,
                 &operand_slots,
-                local_base,
+                &|index| local_base.checked_add(index - parameter_count),
             )?;
 
             let returned = match self.ir.expr(copy).clone() {
@@ -1111,6 +1155,15 @@ impl BodyLowering<'_> {
                 LambdaParameterBinding::Declared {
                     callee: Some(&callee),
                     default_entry: callee_default_entry && supplied,
+                    default_lambda: (!supplied)
+                        .then(|| {
+                            consumed
+                                .and_then(|(implementation, ..)| {
+                                    default_lambda_origin.get(&implementation)
+                                })
+                                .map(|_| (&frame, function))
+                        })
+                        .flatten(),
                     specialization: Some(&bindings),
                 },
             )
@@ -1670,17 +1723,47 @@ impl BodyLowering<'_> {
         if let LambdaParameterBinding::Declared {
             callee: Some(callee),
             default_entry,
+            default_lambda,
             ..
         } = binding
         {
-            declarations.push(self.inline_marker(
+            let marker = self.inline_marker(
                 callee.to_owned(),
                 IrDebugLocalProvenance::LambdaFrameMarker {
                     implementation: impl_fn,
                     depth: 0,
                     default_entry,
                 },
-            ));
+            );
+            // kotlinc separates a default lambda's frame from the callee's body with its synthetic
+            // inline line, the lambda being code of another class.
+            if let Some((frame, callee)) = default_lambda {
+                if let Some(line) = self.ir.source_line(func).filter(|line| *line != 0) {
+                    self.ir.set_statement_line(marker, line);
+                    // The stub's store of the lambda leaves its line on a `nop` before the frame.
+                    let store = self.ir.add_expr(IrExpr::UnitInstance);
+                    self.ir.set_source_line(store, line);
+                    self.ir.set_statement_line(store, line);
+                    self.ir.retain_inline_unit_line(store);
+                    self.ir.set_debug_local_provenance(
+                        store,
+                        IrDebugLocalProvenance::DefaultLambdaBranch,
+                    );
+                    frame.record_copy(self.ir, store, callee);
+                    // It precedes the operands the lambda binds: their evaluation carries its line.
+                    declarations.insert(operand_declarations, store);
+                }
+                // Only a body that starts on the line of the call that invokes it needs one.
+                if self
+                    .ir
+                    .source_line(invocation)
+                    .zip(super::inline_body::first_body_line(self.ir, inline_body))
+                    .is_some_and(|(call, lambda)| call == lambda)
+                {
+                    self.ir.inline_synthetic_lines.insert(marker);
+                }
+            }
+            declarations.push(marker);
         }
         let (body, _) = crate::ir::clone_expression_dag(self.ir, inline_body);
         // An empty spliced body has no instruction after its parameter/frame locals begin. Keep

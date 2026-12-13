@@ -210,7 +210,8 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
         | IrDebugLocalProvenance::InlineLambdaContextParameter { .. }
         | IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
-        | IrDebugLocalProvenance::DeadDefaultBranch => None,
+        | IrDebugLocalProvenance::DeadDefaultBranch
+        | IrDebugLocalProvenance::DefaultLambdaBranch => None,
     }
 }
 
@@ -338,6 +339,7 @@ pub(super) fn render(
         // A marker is named by [`marker_name`], which knows the class it is emitted into.
         Some(
             IrDebugLocalProvenance::DeadDefaultBranch
+            | IrDebugLocalProvenance::DefaultLambdaBranch
             | IrDebugLocalProvenance::FunctionFrameMarker
             | IrDebugLocalProvenance::AccessorFrameMarker { .. }
             | IrDebugLocalProvenance::LambdaFrameMarker { .. },

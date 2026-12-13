@@ -350,7 +350,6 @@ controlStructures/tryCatchInExpressions/tryInsideCatch.kt
 controlStructures/tryCatchInExpressions/tryInsideTry.kt
 controlflow/for_loops_array_nullable.kt
 controlflow/for_loops_let_with_nullable.kt
-controlflow/for_loops_types.kt
 coroutines/32defaultParametersInSuspend.kt
 coroutines/accessorForSuspend.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
@@ -1282,7 +1281,6 @@ ranges/forInIndices/forInArrayListIndices.kt
 ranges/forInIndices/forNullableIntInArrayIndices.kt
 ranges/forInIndices/forNullableIntInCollectionIndices.kt
 ranges/forInIndices/kt43159_GenericArray.kt
-ranges/forInRangeLiteralWithMixedTypeBounds.kt
 ranges/forInUntil/forInUntilChar.kt
 ranges/forInUntil/forInUntilInt.kt
 ranges/forInUntil/forInUntilLong.kt
@@ -1316,8 +1314,6 @@ ranges/stepped/literal/downTo/illegalStepNegative.kt
 ranges/stepped/literal/downTo/illegalStepThenLegalStep.kt
 ranges/stepped/literal/downTo/illegalStepZero.kt
 ranges/stepped/literal/downTo/legalStepThenIllegalStep.kt
-ranges/stepped/literal/downTo/nestedStep/stepToSameLastThenStepOne.kt
-ranges/stepped/literal/downTo/nestedStep/stepToSmallerLastThenStepOne.kt
 ranges/stepped/literal/rangeTo/illegalStepNegative.kt
 ranges/stepped/literal/rangeTo/illegalStepThenLegalStep.kt
 ranges/stepped/literal/rangeTo/illegalStepZero.kt
@@ -1344,8 +1340,6 @@ ranges/stepped/unsigned/literal/downTo/illegalStepNegative.kt
 ranges/stepped/unsigned/literal/downTo/illegalStepThenLegalStep.kt
 ranges/stepped/unsigned/literal/downTo/illegalStepZero.kt
 ranges/stepped/unsigned/literal/downTo/legalStepThenIllegalStep.kt
-ranges/stepped/unsigned/literal/downTo/nestedStep/stepToSameLastThenStepOne.kt
-ranges/stepped/unsigned/literal/downTo/nestedStep/stepToSmallerLastThenStepOne.kt
 ranges/stepped/unsigned/literal/rangeTo/illegalStepNegative.kt
 ranges/stepped/unsigned/literal/rangeTo/illegalStepThenLegalStep.kt
 ranges/stepped/unsigned/literal/rangeTo/illegalStepZero.kt
@@ -1675,4 +1669,3 @@ when/noElseExhaustiveUnitExpected.kt
 when/nullableWhen.kt
 when/stringOptimization/temporaryVarInWhenByStringIsDisposedProperly.kt
 when/whenSubjectVariable/ieee754EqualityWithSmartCast.kt
-when/whenSubjectVariable/kt33641_inlineClass.kt
