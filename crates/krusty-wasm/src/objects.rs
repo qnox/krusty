@@ -72,6 +72,11 @@ pub(super) struct ObjectRoot {
     pub(super) enum_base: u32,
     /// The function types of `kotlin.Any`'s three slots, in slot order.
     pub(super) any_slot_types: [u32; 3],
+    /// `$ThrowableTable`: `$AnyTable` plus the getters of `kotlin.Throwable`'s `message` and
+    /// `cause`, the table of every runtime exception class and of every class extending one.
+    pub(super) exception_table: u32,
+    /// The function types of `kotlin.Throwable`'s two table slots, in slot order.
+    pub(super) throwable_slot_types: [u32; 2],
     /// `kotlin.Any.equals`'s default: identity.
     pub(super) identity_equals: u32,
     /// A function that traps, per function type: what an abstract slot holds.
@@ -126,6 +131,29 @@ impl ObjectRoot {
             supertype: Some(any_table),
             open: true,
         });
+        let throwable_slot_types = [
+            module.func_type(vec![REFERENCE], vec![string]),
+            module.func_type(vec![REFERENCE], vec![REFERENCE]),
+        ];
+        let exception_table = module.subtype(SubType {
+            composite: CompositeType::Struct(
+                any_slot_types
+                    .iter()
+                    .map(|ty| immutable(ValType::reference(*ty)))
+                    .chain([
+                        immutable(ValType::nullable(itable)),
+                        immutable(ValType::nullable(type_infos.ty)),
+                    ])
+                    .chain(
+                        throwable_slot_types
+                            .iter()
+                            .map(|ty| immutable(ValType::reference(*ty))),
+                    )
+                    .collect(),
+            ),
+            supertype: Some(any_table),
+            open: true,
+        });
         let object = module.subtype(SubType {
             composite: CompositeType::Struct(vec![immutable(ValType::reference(any_table))]),
             supertype: None,
@@ -168,6 +196,8 @@ impl ObjectRoot {
             identified,
             enum_base,
             any_slot_types,
+            exception_table,
+            throwable_slot_types,
             identity_equals,
             traps: HashMap::default(),
             interfaces: InterfaceDispatch::default(),

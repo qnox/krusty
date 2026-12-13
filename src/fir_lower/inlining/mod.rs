@@ -34,10 +34,25 @@ mod escaping_reified_lambda;
 #[cfg(test)]
 mod escaping_reified_object;
 
+/// Record an inline-depth frame boundary named `callee`, live to the end of the block that
+/// declares it. It is not a value: the JVM debug boundary materializes the slot, the zero
+/// store, and the spelling.
+fn inline_marker(
+    ir: &mut crate::ir::IrFile,
+    callee: String,
+    provenance: IrDebugLocalProvenance,
+) -> ExprId {
+    let declaration = ir.add_expr(IrExpr::InlineFrameMarker);
+    ir.value_names.insert(declaration, callee);
+    ir.set_debug_local_provenance(declaration, provenance);
+    declaration
+}
+
 pub(super) fn splice_inline_property_accessors(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
 ) -> Result<(), super::FirFileLoweringFailure> {
-    property_accessors::splice_inline_property_accessors(ir)
+    property_accessors::splice_inline_property_accessors(index, ir)
 }
 
 pub(super) fn publish_reified_anonymous_accessors(
@@ -167,6 +182,20 @@ impl BodyLowering<'_> {
             crate::ir::for_each_child(&self.ir.exprs, expression, &mut |child| pending.push(child));
         }
         false
+    }
+
+    /// The code-free statement standing where the stub stored a default lambda that is spliced in
+    /// place of its call.
+    fn default_lambda_branch(
+        &mut self,
+        default: ExprId,
+        function: crate::ir::FunId,
+        frame: &inline_callee::InlineFrame,
+    ) -> ExprId {
+        let branch = self.dead_default_branch(default, function, frame);
+        self.ir
+            .set_debug_local_provenance(branch, IrDebugLocalProvenance::DefaultLambdaBranch);
+        branch
     }
 
     /// The code-free statement standing where a supplied parameter's default branch was.
@@ -559,10 +588,25 @@ impl BodyLowering<'_> {
             .iter()
             .any(|plan| matches!(plan, InlineOperandPlan::Default))
         {
+            let member = self
+                .ir
+                .functions
+                .get(function as usize)?
+                .dispatch_receiver
+                .is_some();
             for operand in &mut parameter_names {
-                if operand.local_role == IrInlineLocalRole::ExtensionReceiver {
-                    operand.local_role = IrInlineLocalRole::DefaultBodyExtensionReceiver;
-                }
+                operand.local_role = match (operand.local_role, member) {
+                    (IrInlineLocalRole::ExtensionReceiver, false) => {
+                        IrInlineLocalRole::DefaultBodyExtensionReceiver
+                    }
+                    (IrInlineLocalRole::ExtensionReceiver, true) => {
+                        IrInlineLocalRole::DefaultBodyMemberExtensionReceiver
+                    }
+                    (IrInlineLocalRole::DispatchReceiver, _) => {
+                        IrInlineLocalRole::DefaultBodyDispatchReceiver
+                    }
+                    (role, _) => role,
+                };
             }
         }
         let mut operand_declarations = Vec::new();
@@ -643,8 +687,16 @@ impl BodyLowering<'_> {
             }
         }
         let mut default_lambda_implementations = Vec::new();
+        // The declaration's own lambda each spliced default copies.
+        let mut default_lambda_origin = HashMap::default();
         let mut default_copies = Vec::new();
         for &index in &default_lambdas {
+            let IrExpr::Lambda {
+                impl_fn: declared, ..
+            } = *self.ir.expr(defaults[index]?)
+            else {
+                return None;
+            };
             let lambda = self.inline_default_lambda(
                 defaults[index]?,
                 &operand_slots[..index],
@@ -654,11 +706,33 @@ impl BodyLowering<'_> {
                 return None;
             };
             default_lambda_implementations.push(impl_fn);
+            default_lambda_origin.insert(impl_fn, declared);
+            // The lambda's body is the callee's code of the lambda's own class.
+            if let IrExpr::Lambda {
+                inline_body: Some(body),
+                ..
+            } = *self.ir.expr(lambda)
+            {
+                let mut body_copies = HashSet::default();
+                mark_subtree(self.ir, body, &mut body_copies);
+                let mut body_copies = body_copies.into_iter().collect::<Vec<_>>();
+                body_copies.sort_unstable();
+                for copy in body_copies {
+                    frame.record_copy(self.ir, copy, declared);
+                }
+            }
             inline_lambdas[index] = Some(lambda);
         }
         let mut defaulted = defaulted.into_iter().peekable();
         for index in 0..operands.len() {
             let Some((_, slot)) = defaulted.next_if(|&(defaulted, _)| defaulted == index) else {
+                // kotlinc's `$default` stub still holds the branch that stores a default lambda,
+                // which its inliner expands in place.
+                if default_lambdas.contains(&index) {
+                    let branch = self.default_lambda_branch(defaults[index]?, function, &frame);
+                    operand_declarations.push(branch);
+                    continue;
+                }
                 if let Some(default) = supplied_defaults[index]
                     .filter(|&default| self.restates_line_after_inline_call(default))
                 {
@@ -904,7 +978,7 @@ impl BodyLowering<'_> {
                 self.ir.exprs.get_mut(copy as usize)?,
                 parameter_count,
                 &operand_slots,
-                local_base,
+                &|index| local_base.checked_add(index - parameter_count),
             )?;
 
             let returned = match self.ir.expr(copy).clone() {
@@ -1071,10 +1145,25 @@ impl BodyLowering<'_> {
                 },
                 _ => None,
             };
+            // A lambda the call supplies runs inside the default entry kotlinc inlines; a default
+            // lambda belongs to the callee, and its frame keeps the callee's own name.
+            let supplied = consumed.is_some_and(|(implementation, ..)| {
+                !default_lambda_implementation_set.contains(&implementation)
+            });
             self.splice_inline_lambda(
                 invocation,
                 LambdaParameterBinding::Declared {
                     callee: Some(&callee),
+                    default_entry: callee_default_entry && supplied,
+                    default_lambda: (!supplied)
+                        .then(|| {
+                            consumed
+                                .and_then(|(implementation, ..)| {
+                                    default_lambda_origin.get(&implementation)
+                                })
+                                .map(|_| (&frame, function))
+                        })
+                        .flatten(),
                     specialization: Some(&bindings),
                 },
             )
@@ -1416,18 +1505,12 @@ impl BodyLowering<'_> {
         true
     }
 
-    /// Record an inline-depth frame boundary named `callee`, live to the end of the block that
-    /// declares it. It is not a value: the JVM debug boundary materializes the slot, the zero
-    /// store, and the spelling.
     pub(super) fn inline_marker(
         &mut self,
         callee: String,
         provenance: IrDebugLocalProvenance,
     ) -> ExprId {
-        let declaration = self.ir.add_expr(IrExpr::InlineFrameMarker);
-        self.ir.value_names.insert(declaration, callee);
-        self.ir.set_debug_local_provenance(declaration, provenance);
-        declaration
+        inline_marker(self.ir, callee, provenance)
     }
 
     pub(super) fn splice_inline_lambda(
@@ -1639,16 +1722,48 @@ impl BodyLowering<'_> {
         // callable it was passed to.
         if let LambdaParameterBinding::Declared {
             callee: Some(callee),
+            default_entry,
+            default_lambda,
             ..
         } = binding
         {
-            declarations.push(self.inline_marker(
+            let marker = self.inline_marker(
                 callee.to_owned(),
                 IrDebugLocalProvenance::LambdaFrameMarker {
                     implementation: impl_fn,
                     depth: 0,
+                    default_entry,
                 },
-            ));
+            );
+            // kotlinc separates a default lambda's frame from the callee's body with its synthetic
+            // inline line, the lambda being code of another class.
+            if let Some((frame, callee)) = default_lambda {
+                if let Some(line) = self.ir.source_line(func).filter(|line| *line != 0) {
+                    self.ir.set_statement_line(marker, line);
+                    // The stub's store of the lambda leaves its line on a `nop` before the frame.
+                    let store = self.ir.add_expr(IrExpr::UnitInstance);
+                    self.ir.set_source_line(store, line);
+                    self.ir.set_statement_line(store, line);
+                    self.ir.retain_inline_unit_line(store);
+                    self.ir.set_debug_local_provenance(
+                        store,
+                        IrDebugLocalProvenance::DefaultLambdaBranch,
+                    );
+                    frame.record_copy(self.ir, store, callee);
+                    // It precedes the operands the lambda binds: their evaluation carries its line.
+                    declarations.insert(operand_declarations, store);
+                }
+                // Only a body that starts on the line of the call that invokes it needs one.
+                if self
+                    .ir
+                    .source_line(invocation)
+                    .zip(super::inline_body::first_body_line(self.ir, inline_body))
+                    .is_some_and(|(call, lambda)| call == lambda)
+                {
+                    self.ir.inline_synthetic_lines.insert(marker);
+                }
+            }
+            declarations.push(marker);
         }
         let (body, _) = crate::ir::clone_expression_dag(self.ir, inline_body);
         // An empty spliced body has no instruction after its parameter/frame locals begin. Keep

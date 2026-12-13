@@ -87,6 +87,12 @@ impl Checker<'_> {
         self.report_opt_in_requirements(reference.span, &requirements);
     }
 
+    pub(super) fn check_annotation_classifier_opt_in(&mut self, span: Span, classifier: TypeName) {
+        let mut requirements = Vec::new();
+        self.add_classifier_requirements(classifier, &mut requirements);
+        self.report_opt_in_requirements(span, &requirements);
+    }
+
     /// The supertype references class `class` lists, each with its type as published with the
     /// class header in Pass 1. Empty when the published supertypes do not pair with the written
     /// references: an implicit superclass has no reference to report at.

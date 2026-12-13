@@ -20,7 +20,11 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # The compiler allocates and frees many short-lived vectors and strings; under glibc's allocator a
 # quarter of a large module's compile ran in malloc and free. mimalloc took a 100-package,
 # four-module build from 31.7 s to 26.4 s for about 35 MB more peak memory, with identical output.
-mimalloc = { version = "0.1", default-features = false }
+# `no_thp`: mimalloc otherwise asks the kernel to back its arena with transparent huge pages, and a
+# 2 MiB page stays resident while any 4 KiB of it is in use. Without the request, a 32-file
+# module peaked at 201 MB instead of 270 MB, and eight such compiles took the same 44 s of CPU
+# on 4 cores either way.
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 
 [features]
 # Compiler tracing (`trace_compiler!`, `KRUSTY_TRACE`) in the frontend and the JVM backend.

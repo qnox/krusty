@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use krusty::jvm::classreader::{parse_class, ClassInfo, ACC_SYNTHETIC};
 use krusty::types::type_name;
 
-use crate::digest::{digest_bytes, Digest, Hasher};
+use crate::digest::{digest_bytes, digest_debug, Digest, Hasher};
 
 /// The fingerprint of every file under `root`, keyed by its `/`-separated path relative to `root`.
 pub fn directory_fingerprint(root: &Path) -> std::io::Result<Digest> {
@@ -51,26 +51,88 @@ pub fn archive_fingerprint(path: &Path) -> std::io::Result<Digest> {
 }
 
 /// [`archive_fingerprint`] of an archive whose contents are `bytes`, already read.
+///
+/// The entries are viewed on one flat fan-out. A caller fingerprinting many archives flattens them
+/// itself with [`archive_entry_count`], [`archive_entry_views`] and [`archive_fingerprint_of`]
+/// rather than nesting this call inside its own workers.
 pub fn archive_contents_fingerprint(bytes: &[u8]) -> std::io::Result<Digest> {
-    let invalid = |error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+    let slices = archive_slices(archive_entry_count(bytes)?);
+    let views = crate::parallel::map(&slices, crate::parallel::workers(), |slice| {
+        archive_entry_views(bytes, slice.clone())
+    })
+    .into_iter()
+    .collect::<std::io::Result<Vec<_>>>()?;
+    Ok(archive_fingerprint_of(
+        views.into_iter().flatten().collect(),
+    ))
+}
+
+/// How many entries one task of a fan-out over an archive's entries views: enough to amortize
+/// opening the archive, few enough to spread one large archive over every worker.
+const ARCHIVE_SLICE: usize = 256;
+
+/// The index ranges that cover `entries` entries, in tasks of [`ARCHIVE_SLICE`].
+pub fn archive_slices(entries: usize) -> Vec<std::ops::Range<usize>> {
+    (0..entries)
+        .step_by(ARCHIVE_SLICE)
+        .map(|start| start..(start + ARCHIVE_SLICE).min(entries))
+        .collect()
+}
+
+/// One non-directory entry of an archive as the fingerprint reads it.
+pub struct EntryView {
+    name: String,
+    view: &'static str,
+    digest: Digest,
+}
+
+fn invalid(error: impl std::error::Error + Send + Sync + 'static) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, error)
+}
+
+/// The number of entries, directories included, in the archive whose contents are `bytes`. An
+/// archive the zip reader rejects is an [`InvalidData`](std::io::ErrorKind::InvalidData) error.
+pub fn archive_entry_count(bytes: &[u8]) -> std::io::Result<usize> {
+    Ok(krusty::archive::open_bytes(bytes).map_err(invalid)?.len())
+}
+
+/// The views of the non-directory entries at `range` of the archive whose contents are `bytes`.
+pub fn archive_entry_views(
+    bytes: &[u8],
+    range: std::ops::Range<usize>,
+) -> std::io::Result<Vec<EntryView>> {
     let mut archive = krusty::archive::open_bytes(bytes).map_err(invalid)?;
-    let mut files = Vec::new();
-    for index in 0..archive.len() {
+    let mut views = Vec::new();
+    let mut content = Vec::new();
+    for index in range {
         let mut entry = archive.by_index(index).map_err(invalid)?;
         if entry.is_dir() {
             continue;
         }
         let name = entry.name().map_err(invalid)?.into_owned();
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        std::io::Read::read_to_end(&mut entry, &mut bytes)?;
-        files.push((name, bytes));
+        content.clear();
+        std::io::Read::read_to_end(&mut entry, &mut content)?;
+        let (view, digest) = file_view(&name, &content);
+        views.push(EntryView { name, view, digest });
     }
-    files.sort_by(|(left, _), (right, _)| left.cmp(right));
-    let views = in_parallel(&files, |(name, bytes)| Ok(file_view(name, bytes)))?;
-    Ok(fingerprint_of(
-        files.iter().map(|(name, _)| name.as_str()),
-        views,
-    ))
+    Ok(views)
+}
+
+/// The fingerprint of an archive from the views of all of its entries, in any order: the archive's
+/// own layout (entry order, timestamps, compression) is no part of what the compilation reads.
+pub fn archive_fingerprint_of(mut views: Vec<EntryView>) -> Digest {
+    views.sort_by(|left, right| left.name.cmp(&right.name));
+    let names = views
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect::<Vec<_>>();
+    fingerprint_of(
+        names.iter().copied(),
+        views
+            .iter()
+            .map(|entry| (entry.view, entry.digest))
+            .collect(),
+    )
 }
 
 /// `view` of every item, in order. A generated client is tens of thousands of classes; each file's
@@ -79,22 +141,9 @@ fn in_parallel<T: Sync>(
     items: &[T],
     view: impl Fn(&T) -> std::io::Result<(&'static str, Digest)> + Sync,
 ) -> std::io::Result<Vec<(&'static str, Digest)>> {
-    let workers = std::thread::available_parallelism().map_or(1, usize::from);
-    let chunk = items.len().div_ceil(workers).max(1);
-    let view = &view;
-    let views = std::thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .chunks(chunk)
-            .map(|chunk| {
-                scope.spawn(move || chunk.iter().map(view).collect::<std::io::Result<Vec<_>>>())
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("a fingerprint worker panicked"))
-            .collect::<std::io::Result<Vec<_>>>()
-    })?;
-    Ok(views.into_iter().flatten().collect())
+    crate::parallel::map(items, crate::parallel::workers(), view)
+        .into_iter()
+        .collect()
 }
 
 /// The fingerprint of the files named `paths`, in that order, entering by `views`.
@@ -140,10 +189,7 @@ fn file_view(relative: &str, bytes: &[u8]) -> (&'static str, Digest) {
         if let Ok(mut class) = parse_class(bytes) {
             if !bytecode_reaches_dependents(&class) {
                 without_source_map(&mut class);
-                return (
-                    "declarations",
-                    digest_bytes(format!("{class:?}").as_bytes()),
-                );
+                return ("declarations", digest_debug(&class));
             }
         }
     }

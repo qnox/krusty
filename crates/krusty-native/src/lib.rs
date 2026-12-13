@@ -30,6 +30,7 @@ mod interop_libraries;
 mod intrinsics;
 mod laid_out_classes;
 mod linker;
+mod platform_libraries;
 mod prebuilt;
 mod runtime;
 mod runtime_quirks;
@@ -47,6 +48,7 @@ pub use linker::{
     can_link, link_program, link_program_with_libraries, runtime_symbols, Export, ExportKind,
     ImportLibrary, ProgramLinkError,
 };
+pub use platform_libraries::{PlatformLibraries, PlatformLibrariesError, PlatformLibraryMismatch};
 pub use prebuilt::{prebuilt_available, runtime_objects};
 #[cfg(feature = "test-support")]
 pub use runtime_quirks::library_quirks;

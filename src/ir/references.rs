@@ -196,9 +196,9 @@ pub struct IrCallableReference {
     pub bound_contexts: u32,
     pub bound_receiver: Option<ExprId>,
     pub function_type: Ty,
-    /// The reference's invocation inputs after applying the selected target's parameter contracts
-    /// to flexible inputs. This lists only the adapter's own parameters, excluding captures.
-    /// Empty when no target-specific refinement was recorded.
+    /// The adapter's own inputs after applying the selected declaration's type to flexible
+    /// parameters and whole-vararg arrays. Captures are excluded. Empty when no input
+    /// specialization was recorded.
     pub adapter_input_types: Box<[Ty]>,
     pub declaration_parameters: Box<[Ty]>,
     pub declaration_result: Ty,
@@ -272,6 +272,16 @@ impl IrCallableReference {
         if matches!(input.kind(), TyKind::PlatformNullable(_)) && !target.upper_bound_admits_null()
         {
             *input = input.platform_lower_bound();
+        }
+    }
+
+    /// A whole-vararg array input keeps the selected declaration's array type. The adapter's
+    /// invocation type and the checked argument plan stay independent of this input refinement.
+    pub(crate) fn apply_vararg_adapter_target_type(input: &mut Ty, target: Ty, whole_array: bool) {
+        if whole_array && input.non_null().is_reference_array() && target.is_reference_array() {
+            *input = target;
+        } else {
+            Self::apply_adapter_target_type(input, target);
         }
     }
 
@@ -480,6 +490,32 @@ impl IrFile {
         let (implementation, captures, _, arity) =
             self.callable_reference_inline_template(expression)?;
         let parameters = u8::try_from(arity).ok()?;
+        // A reference that binds values stores them as fields of the class the conversion fuses
+        // it into, named for their position.
+        if !captures.is_empty() {
+            let bound = u32::try_from(captures.len()).ok()?;
+            let identities = (0..bound)
+                .map(|ordinal| {
+                    crate::ir::IrParameterIdentity::generated(
+                        crate::ir::IrGeneratedParameterRole::SamAdapterCapture { ordinal },
+                        None,
+                    )
+                })
+                .chain((0..u32::from(parameters)).map(|ordinal| {
+                    crate::ir::IrParameterIdentity::generated(
+                        crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue { ordinal },
+                        None,
+                    )
+                }))
+                .collect();
+            self.facts_mut(implementation).params =
+                Some(crate::ir::FnParamInfo::identities(identities));
+            self.lambda_own_params_from.insert(implementation, bound);
+            self.record_lambda_class_provenance(
+                implementation,
+                crate::ir::type_reflection::LambdaClassProvenance::SynthesizedAdapter,
+            );
+        }
         // A capture-free reference has a complete generated parameter frame; it can use the
         // same typed SAM-class realization as a source lambda without inventing capture names.
         if captures.is_empty() {

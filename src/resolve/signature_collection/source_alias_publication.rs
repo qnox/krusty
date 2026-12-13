@@ -130,8 +130,23 @@ pub(in crate::resolve) fn publish_source_alias(
         scope.names.get_class(candidate)
     });
     let mut target_spellings = HashMap::default();
+    // An alias whose expansion is already an error was reported on its own right-hand side.
+    // Rewriting a use of it into that unresolved target would report the target again, including
+    // when the same type also names an unrelated unresolved classifier. Leave the use in place so
+    // resolution applies the recorded error expansion.
+    let diagnosing_aliases = scope
+        .visible_aliases
+        .iter()
+        .filter(|(name, _, _)| {
+            scope
+                .names
+                .alias_expansion(name)
+                .is_none_or(|recorded| !recorded.expansion.mentions_error())
+        })
+        .cloned()
+        .collect::<Vec<_>>();
     let expanded_target = crate::parser::expanded_type_alias_target(
-        scope.visible_aliases,
+        &diagnosing_aliases,
         alias.target,
         &mut target_spellings,
     );

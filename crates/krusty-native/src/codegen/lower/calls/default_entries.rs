@@ -18,7 +18,7 @@ impl BodyLowering<'_, '_, '_> {
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         let symbol = super::super::super::super::symbols::module_default_symbol(
-            self.file.module_name,
+            self.file.program_module_name,
             provider,
         );
         let mut frame = dispatch_receiver_ty
@@ -69,7 +69,7 @@ impl BodyLowering<'_, '_, '_> {
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         let instance = krusty::backend::instance_links::InstanceEntry::ConstructorDefaults {
-            module: self.file.module_name.into(),
+            module: self.file.program_module_name.into(),
             declaration: constructor,
         };
         let Some(symbol) = self.file.dependency_instances.get(&instance) else {

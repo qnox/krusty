@@ -153,7 +153,11 @@ fn generated_property_hash_owner(ir: &IrFile, bodies: &dyn MethodBodies, ty: Ty)
     let source_interface = semantic_owner.is_some_and(|name| {
         ir.source_classifier_kind(name) == Some(krusty::ir::IrClassifierKind::Interface)
     });
+    // The language declares `FunctionN` and `KFunctionN` as interfaces; no class file does.
+    let language_function = semantic_owner
+        .is_some_and(|name| krusty::libraries::function_classifiers::classifier(name).is_some());
     let is_interface = runtime_ty.is_fun()
+        || language_function
         || source_interface
         || semantic_owner.is_some_and(|owner| bodies.owner_is_interface_name(owner));
     if is_interface {
@@ -214,6 +218,12 @@ mod tests {
                 ),
             )
             .as_deref(),
+            Some("java/lang/Object")
+        );
+        // The language declares `KFunction1`; no class file does, yet it is an interface.
+        assert_eq!(
+            generated_property_hash_owner(&ir, &bodies, Ty::obj("kotlin/reflect/KFunction1"))
+                .as_deref(),
             Some("java/lang/Object")
         );
         assert_eq!(*bodies.seen.borrow(), vec![interface, class]);

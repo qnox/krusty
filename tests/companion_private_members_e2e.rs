@@ -303,3 +303,23 @@ fun box(): String {
         "AnnotationCompanionLoads",
     );
 }
+
+#[test]
+fn a_companion_initializer_places_its_private_function_accessor_after_the_marker_constructor() {
+    let classes = common::classes_against_kotlinc_module(&[(
+        "Holder.kt",
+        r#"
+class Holder {
+    fun read(): String = shared()
+
+    companion object {
+        private fun shared(): String = "O"
+        private fun value(): String = "K"
+        val values = listOf(shared(), value())
+    }
+}
+"#,
+    )]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}

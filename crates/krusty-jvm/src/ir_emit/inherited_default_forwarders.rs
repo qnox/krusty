@@ -283,11 +283,19 @@ fn forwarder(
             value_class_ret = None;
         }
     }
+    // A suspend member's descriptor keeps its declared CPS shape, but its generic signature names
+    // the member as the class's applied supertype substitutes it, as any other forwarder's does.
+    let signed = default
+        .suspend
+        .then(|| crate::value_classes::specialized_member_types(ir, callables, default));
     let signature = forwarder_signature(
         formatter,
         class_type_params,
         &default.type_parameters,
-        (&semantic_params, semantic_ret),
+        match &signed {
+            Some(applied) => (&applied.semantic_params, applied.semantic_ret),
+            None => (&semantic_params, semantic_ret),
+        },
         (&param_tys, ret),
         default.suspend,
     );

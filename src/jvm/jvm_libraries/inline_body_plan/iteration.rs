@@ -32,6 +32,10 @@ pub(super) enum RecognizedTraversal<'a> {
         prepare: Vec<MethodTarget<'a>>,
         has_next: MethodTarget<'a>,
         next: MethodTarget<'a>,
+        /// Index of the instruction that stores the prepared iterator.
+        iterator_store: usize,
+        /// The class the body casts each `next()` to before storing it, as the body writes it.
+        element_cast: Option<&'a str>,
     },
     Array,
     Counted {
@@ -63,6 +67,18 @@ impl JvmLibraries {
             parameter_slots,
             &body.handlers,
         )?;
+        let recognized_facts = match &recognized {
+            RecognizedIteration::Plain { traversal, .. }
+            | RecognizedIteration::UncheckedIndex { traversal, .. }
+            | RecognizedIteration::CheckedIndex { traversal, .. } => match traversal {
+                RecognizedTraversal::Iterator {
+                    iterator_store,
+                    element_cast,
+                    ..
+                } => Some((*iterator_store, *element_cast)),
+                RecognizedTraversal::Array | RecognizedTraversal::Counted { .. } => None,
+            },
+        };
         let (lambda_parameter, index, traversal) = match recognized {
             RecognizedIteration::Plain {
                 lambda_parameter,
@@ -118,11 +134,15 @@ impl JvmLibraries {
         // Every recognized iteration template requires the declaration's own function-marker
         // store (`instructions[6..8]`), so these are never `@InlineOnly` bodies. The loop starts
         // right after that store; the frame closes on the body's final return.
-        let element = body
+        let name = body
             .locals
             .iter()
             .find(|local| local.slot == element_slot)
             .map(|local| local.name.as_str().into());
+        // The body proves both facts itself: where it stores the iterator, and the class it casts
+        // each erased `next()` to (`Map.forEach` stores a `Map.Entry`; `Iterable.forEach` has no
+        // cast).
+        let (iterator_store, ty) = iteration_element_facts(&recognized_facts);
         let frame = crate::libraries::InlineBodyFrame {
             callee: callable.name.as_str().into(),
             inline_only: false,
@@ -131,7 +151,8 @@ impl JvmLibraries {
                 &instructions,
                 8,
                 instructions.len() - 1,
-                element,
+                iterator_store,
+                super::RecognizedElement { name, ty },
             ),
         };
         Some(InlineBodyPlan::Iteration {
@@ -152,6 +173,7 @@ impl JvmLibraries {
                 prepare,
                 has_next,
                 next,
+                ..
             } => {
                 let prepare = prepare
                     .into_iter()
@@ -263,6 +285,8 @@ pub(super) fn recognize_collection_transform_traversal<'a>(
         prepare: prepare.iter().map(|(_, target, _)| *target).collect(),
         has_next: *has_next,
         next: *next,
+        iterator_store: prepare_index + 1,
+        element_cast: class_name(instructions.get(*next_index + 1)?, source_cp, 0xc0),
     })
 }
 
@@ -431,6 +455,8 @@ fn iterator_traversal<'a>(
             .collect::<Option<Vec<_>>>()?,
         has_next: inline::invoked_method(instructions.get(has_next)?, source_cp)?,
         next: inline::invoked_method(instructions.get(next)?, source_cp)?,
+        iterator_store: prepare.last()? + 1,
+        element_cast: class_name(instructions.get(next + 1)?, source_cp, 0xc0),
     })
 }
 
@@ -1014,6 +1040,23 @@ fn zero_argument_instance_call<'a>(
     parameters.is_empty().then_some((target, result))
 }
 
+/// The recorded iterator store and the element type the body's own cast narrows to.
+fn iteration_element_facts(facts: &Option<(usize, Option<&str>)>) -> (Option<usize>, Option<Ty>) {
+    match facts {
+        Some((store, cast)) => (
+            Some(*store),
+            cast.map(|cast| {
+                let physical = type_name(cast);
+                Ty::obj_name(
+                    crate::jvm::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(physical)
+                        .unwrap_or(physical),
+                )
+            }),
+        ),
+        None => (None, None),
+    }
+}
+
 fn erased_cast_matches_element(cast: Option<&str>, element: Ty) -> bool {
     cast.is_none_or(|cast| {
         let physical = type_name(cast);
@@ -1066,6 +1109,7 @@ fn recognize_plain_iterator<'a>(
     {
         return None;
     }
+    let iterator_store = cursor;
     cursor += 1;
 
     let loop_head = cursor;
@@ -1128,6 +1172,8 @@ fn recognize_plain_iterator<'a>(
         prepare,
         has_next,
         next,
+        iterator_store,
+        element_cast: erased_cast,
     })
 }
 
@@ -1319,9 +1365,9 @@ mod tests {
             .expect("collection-transform provider test requires the repository Kotlin stdlib");
         let jdk = crate::toolchain::jdk_modules()
             .expect("collection-transform provider test requires the repository JDK modules");
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib, jdk],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+        ))
         .expect("JVM provider initialization");
         for (
             name,
@@ -1517,7 +1563,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib]));
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib]));
         let libraries = JvmLibraries::new(classpath.clone()).expect("JVM provider initialization");
         let descriptor = "(Ljava/lang/Iterable;Lkotlin/jvm/functions/Function1;)V";
         let part = "kotlin/collections/CollectionsKt___CollectionsKt";
@@ -1554,9 +1600,9 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         assert_plan(
             &libraries,
@@ -1663,9 +1709,9 @@ mod tests {
         ) else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib, jdk],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+        ))
         .expect("JVM provider initialization");
         assert_plan(
             &libraries,
@@ -1710,9 +1756,9 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let mut declaration = callable(
             &libraries,
@@ -1762,9 +1808,9 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let plain = callable(
             &libraries,

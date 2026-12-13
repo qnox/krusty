@@ -392,3 +392,23 @@ fn source_analysis_limit_uses_kotlinc_count_with_line_numbers() {
     assert_eq!(propagate(&mut method, "T"), Ok(false));
     assert_eq!(method, emitted);
 }
+
+/// Most bodies push constants and locals and discard none of them. The source analysis is the
+/// expensive part of the pass, so such a body is answered before it runs: here it would fail, on
+/// an `iadd` with one operand.
+#[test]
+fn a_body_without_a_pop_is_not_analyzed() {
+    let unbalanced = [Var(ILOAD, 0), Op(IADD), Op(IRETURN)];
+    let mut method = body("(I)I", 1, &unbalanced);
+    let emitted = method.clone();
+    assert_eq!(propagate(&mut method, "T"), Ok(false));
+    assert_eq!(method, emitted);
+
+    // The same body with a `pop` is analyzed, and the analysis rejects it.
+    let mut method = body(
+        "(I)I",
+        1,
+        &[Var(ILOAD, 0), Op(POP), Var(ILOAD, 0), Op(IADD), Op(IRETURN)],
+    );
+    assert!(propagate(&mut method, "T").is_err());
+}

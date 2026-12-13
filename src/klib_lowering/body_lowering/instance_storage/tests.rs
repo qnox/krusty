@@ -13,6 +13,13 @@ struct NoCalls {
     atomic_field: Option<crate::libraries::AtomicOperation>,
 }
 impl CallLinker for NoCalls {
+    fn bind_foreign_type_parameters(
+        &self,
+        _: &crate::metadata::klib_ir::tree::KlibIrArena,
+        _: &mut KlibTypeParameters,
+    ) -> Lowered<()> {
+        Ok(())
+    }
     fn atomic_field(
         &self,
         _: &KlibPublicIdSignature,
@@ -384,7 +391,8 @@ impl Fixture {
             &builtins,
             &mut ir,
             &mut linker,
-        );
+        )
+        .expect("a linker without calls binds no foreign type parameter");
         if matches!(access, Access::ValueReadOnly) {
             lowering = lowering.reading_through(
                 class,
@@ -402,6 +410,7 @@ impl Fixture {
                 declaring: &self.declaring,
                 receiver: Some(self.receiver_ty),
                 access,
+                enclosing: None,
                 properties: Vec::new(),
                 fields: self
                     .fields

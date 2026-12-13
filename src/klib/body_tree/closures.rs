@@ -83,9 +83,7 @@ impl Translation<'_> {
             return None;
         }
         let function = *ir.checked_callable_functions.get(&callable)?;
-        let (signature, None) = self.scope.declarations.get(function)? else {
-            return None;
-        };
+        let (signature, _) = self.scope.declarations.get(function)?;
         let TyKind::Fun(shape) = reference.function_type.kind() else {
             return None;
         };
@@ -158,6 +156,7 @@ impl Translation<'_> {
                     }))
                     .collect(),
                 locals: HashMap::default(),
+                extra_values: HashMap::default(),
                 assigned: assigned_locals(ir, body),
                 loops: Vec::new(),
                 lambda: Some(id),
@@ -165,10 +164,7 @@ impl Translation<'_> {
             };
         let enclosing = std::mem::replace(&mut self.frame, frame);
         let statements = match ir.expr(body) {
-            IrExpr::Block { stmts, value: None } => stmts
-                .iter()
-                .map(|statement| self.statement(*statement))
-                .collect::<Option<Vec<_>>>(),
+            IrExpr::Block { stmts, value: None } => self.statements(stmts),
             _ => None,
         };
         self.frame = enclosing;
@@ -190,6 +186,130 @@ impl Translation<'_> {
                 overridden: class.member_function("invoke", &format!("invoke({operands}){{}}")),
                 reflection_target: found.reflection_target,
                 origin: found.origin,
+            })),
+        )
+    }
+
+    /// Rebuilds the continuation lambda for a spliced `suspendCoroutineUninterceptedOrReturn`
+    /// expansion from the kept declaration's block parameter type, continuation binding, and
+    /// rehomed body.
+    pub(super) fn spliced_suspension_lambda(
+        &mut self,
+        stmts: &[ExprId],
+        body: ExprId,
+        block_ty: Ty,
+    ) -> Option<BodyExprId> {
+        if matches!(block_ty.kind(), TyKind::Fun(shape) if shape.has_receiver) {
+            return None;
+        }
+        let lambda_ty = function_class(block_ty)?;
+        let TyKind::Obj(class_name, arguments) = lambda_ty.kind() else {
+            return None;
+        };
+        let (&lambda_ret, param_tys) = arguments.split_last()?;
+        let arity = param_tys.len();
+        if arity != 1 {
+            return None;
+        }
+        let ir = self.scope.ir;
+        let mut continuation_binding = None;
+        let mut implementation = None;
+        for &stmt in stmts {
+            match ir.expr(stmt) {
+                IrExpr::Variable {
+                    index,
+                    ty,
+                    init: Some(init),
+                    named: _,
+                } if matches!(ir.expr(*init), IrExpr::CurrentContinuation) => {
+                    if continuation_binding.is_some() {
+                        return None;
+                    }
+                    continuation_binding = Some((stmt, *index, *ty));
+                }
+                IrExpr::InlineFrameMarker => {
+                    if let Some(crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                        implementation: marker_fn,
+                        ..
+                    }) = ir.debug_local_provenance(stmt)
+                    {
+                        implementation = Some(marker_fn);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let (cont_stmt, cont_slot, cont_ty) = continuation_binding?;
+        if !self.supported(cont_ty) || !self.supported(lambda_ret) || !self.supported(lambda_ty) {
+            return None;
+        }
+        let cont_name = ir.value_names.get(&cont_stmt).cloned().or_else(|| {
+            implementation
+                .and_then(|fid| ir.function_parameter_identities(fid))
+                .and_then(|names| {
+                    names
+                        .last()
+                        .and_then(|identity| identity.source_name.clone())
+                })
+        })?;
+        let id = self.next_lambda;
+        self.next_lambda += 1;
+        let mut extra_values = self.frame.extra_values.clone();
+        extra_values.insert(
+            cont_slot,
+            (
+                ValueRef::LambdaParameter {
+                    lambda: id,
+                    index: 0,
+                },
+                cont_ty,
+            ),
+        );
+        let frame = Frame {
+            parameters: self.frame.parameters.clone(),
+            locals: self.frame.locals.clone(),
+            extra_values,
+            assigned: assigned_locals(ir, body),
+            loops: Vec::new(),
+            lambda: Some(id),
+            inline_return: None,
+        };
+        let enclosing = std::mem::replace(&mut self.frame, frame);
+        let statements = match ir.expr(body) {
+            IrExpr::Block { stmts, value: None } => self.statements(stmts),
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } => self.statements(stmts).and_then(|mut statements| {
+                let value = self.expr(*value)?;
+                let returned =
+                    self.push(Ty::Nothing, BodyKind::LambdaReturn { lambda: id, value })?;
+                statements.push(super::BodyStatement::Expression(returned));
+                Some(statements)
+            }),
+            _ => self.expr(body).and_then(|value| {
+                let returned =
+                    self.push(Ty::Nothing, BodyKind::LambdaReturn { lambda: id, value })?;
+                Some(vec![super::BodyStatement::Expression(returned)])
+            }),
+        };
+        self.frame = enclosing;
+        let operands = (0..arity)
+            .map(|index| format!("1:{index}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        let class = KlibPublicIdSignature::classifier(class_name);
+        self.push(
+            lambda_ty,
+            BodyKind::Lambda(Box::new(BodyLambda {
+                id,
+                name: "<anonymous>".to_owned(),
+                parameters: vec![(cont_name, cont_ty)],
+                result: lambda_ret,
+                statements: statements?,
+                overridden: class.member_function("invoke", &format!("invoke({operands}){{}}")),
+                reflection_target: None,
+                origin: Some("LAMBDA"),
             })),
         )
     }

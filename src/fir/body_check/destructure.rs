@@ -109,7 +109,7 @@ impl BodyFirChecker<'_> {
         statement: StmtId,
         receiver_source: ExprId,
         receiver: FirExprId,
-        selected: ResolvedCall,
+        selected: crate::resolve::ResolvedOperatorCall,
         origin: OriginId,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let span = self.file.stmt_spans.get(statement.0 as usize).copied();
@@ -123,7 +123,7 @@ impl BodyFirChecker<'_> {
             "fir",
             "checked destructure component statement={statement:?} selected={selected:?}",
         );
-        let (target, dispatch_receiver, extension_receiver) = match selected {
+        let (target, dispatch_receiver, extension_receiver) = match (*selected.call).clone() {
             ResolvedCall::Member(member) => {
                 let target = if let Some(declaration) = member.member.stable_declaration {
                     if let Some(property) = self.index.property_for_declaration(declaration) {
@@ -183,6 +183,10 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: super::calls::is_intrinsic_const(
                             &member.member.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                                &member.member,
+                            ),
                         overridden_declarations: member.member.overridden_declarations.clone(),
                         suspend: member.member.suspend(),
                         inline: member.member.inline,
@@ -250,6 +254,10 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: callable.semantic_role,
                         intrinsic_const: super::calls::is_intrinsic_const(&callable.annotations),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                callable,
+                            ),
                         overridden_declarations: callable.overridden_declarations.clone(),
                         suspend: callable.suspend,
                         inline: callable.inline,
@@ -338,6 +346,7 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: None,
                         intrinsic_const: false,
+                        numeric_unary: None,
                         overridden_declarations: Box::new([]),
                         suspend,
                         inline,
@@ -400,13 +409,14 @@ impl BodyFirChecker<'_> {
                 return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
             }
         };
+        let substitutions = self.operator_substitutions(span, &target, &selected)?;
         Ok(FirExprKind::Call(FirCall {
             target,
             dispatch_receiver,
             extension_receiver,
             parameter_types: Box::new([]),
             arguments: Box::new([]),
-            substitutions: Box::new([]),
+            substitutions,
         }))
     }
 

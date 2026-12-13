@@ -50,7 +50,7 @@ impl BridgeNaming<'_> {
 
     fn mangled(&self, bridge: &Bridge, params: &[Ty]) -> String {
         let key = (Some(self.owner), bridge.name.clone(), params.len());
-        let is_suspend = self.suspend.contains(&key);
+        let is_suspend = self.suspend.contains(&key) || bridge.suspends;
         vc_mangle(
             &bridge.name,
             params,

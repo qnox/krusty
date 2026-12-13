@@ -1,6 +1,6 @@
-//! The JVM emission strategies kotlinc's command line selects: `-Xlambdas`, `-Xsam-conversions`
-//! and `-jvm-default`. They are options the driver and the conformance harness parse, so they live
-//! beside the class-file model rather than inside the emitter.
+//! The JVM emission strategies kotlinc's command line selects: `-Xlambdas`, `-Xsam-conversions`,
+//! `-jvm-default` and `-Xwhen-expressions`. They are options the driver and the conformance harness
+//! parse, so they live beside the class-file model rather than inside the emitter.
 
 /// `-Xlambdas` / `-Xsam-conversions`: how a lambda and a SAM conversion are realized on the JVM.
 ///
@@ -111,5 +111,23 @@ impl JvmDefaultMode {
             Self::NoCompatibility => Some(1),
             Self::Disable => None,
         }
+    }
+}
+
+/// kotlinc's `-Xwhen-expressions` dispatch mode. JVM type switches require Java 21.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhenExpressionMode {
+    #[default]
+    TargetDefault,
+    Inline,
+    Indy,
+}
+
+impl WhenExpressionMode {
+    /// Class-file major version of Java 21, the first that has `SwitchBootstraps.typeSwitch`.
+    pub const MIN_INDY_MAJOR: u16 = 21 + 44;
+
+    pub fn uses_type_switch(self, target: Option<u16>) -> bool {
+        self != Self::Inline && target.is_some_and(|major| major >= Self::MIN_INDY_MAJOR)
     }
 }

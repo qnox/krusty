@@ -85,17 +85,29 @@ pub enum IrDebugLocalProvenance {
     /// bound. The retained source name is the expanded callable's. It never grows with nesting: a
     /// debugger reads it as the name of the frame it opens, wherever that frame was cloned to.
     FunctionFrameMarker,
+    /// The inline-depth marker a property accessor's expansion opens with. It is a
+    /// [`Self::FunctionFrameMarker`] whose frame is named by the accessor's own JVM name, which a
+    /// written `@JvmName` selects; common lowering records only which accessor was expanded.
+    AccessorFrameMarker {
+        accessor: FunId,
+    },
     /// A statement with no code that stands where an omitted-default call's `$default` stub
     /// branch for a SUPPLIED parameter was: the branch's code is gone with the supplied value, but
     /// the line it restated after the inline call its default makes stays in the stub's line table.
     DeadDefaultBranch,
+    /// A code-free statement standing where the `$default` stub of an inline callee stored a
+    /// default lambda that the expansion splices in place: it opens the callee's frame like an
+    /// omitted default does, and restates no line.
+    DefaultLambdaBranch,
     /// The inline-depth marker a spliced lambda body opens with, after its parameters are bound.
     /// The retained source name is the inline callable the lambda was passed to; `implementation`
     /// leads to the lambda's [`IrLambdaOrigin`]. `depth` counts the enclosing expansions the
-    /// splice was cloned into, as an ordinary inline value's does.
+    /// splice was cloned into, as an ordinary inline value's does. `default_entry` records that the
+    /// call ran the callable's default entry, which kotlinc names its frames after.
     LambdaFrameMarker {
         implementation: FunId,
         depth: u32,
+        default_entry: bool,
     },
 }
 
@@ -119,9 +131,11 @@ impl IrDebugLocalProvenance {
             Self::LambdaFrameMarker {
                 implementation,
                 depth,
+                default_entry,
             } => Self::LambdaFrameMarker {
                 implementation,
                 depth: depth.saturating_add(1),
+                default_entry,
             },
             Self::InlineLambdaParameter { depth } => Self::InlineLambdaParameter {
                 depth: depth.saturating_add(1),
@@ -141,7 +155,9 @@ impl IrDebugLocalProvenance {
             Self::InlineLambdaReceiver { .. }
             | Self::InlineCallableReferenceParameter { .. }
             | Self::DeadDefaultBranch
-            | Self::FunctionFrameMarker => self,
+            | Self::DefaultLambdaBranch
+            | Self::FunctionFrameMarker
+            | Self::AccessorFrameMarker { .. } => self,
         }
     }
 
@@ -150,7 +166,9 @@ impl IrDebugLocalProvenance {
     pub fn is_inline_marker(self) -> bool {
         matches!(
             self,
-            Self::FunctionFrameMarker | Self::LambdaFrameMarker { .. }
+            Self::FunctionFrameMarker
+                | Self::AccessorFrameMarker { .. }
+                | Self::LambdaFrameMarker { .. }
         )
     }
 }
@@ -172,6 +190,12 @@ pub enum IrInlineLocalRole {
     /// The receiver the inline callable extends, when the call omitted an argument and so runs
     /// the callable's default-argument body rather than its own.
     DefaultBodyExtensionReceiver,
+    /// The containing class's `this`, when the call omitted an argument and so runs the default-
+    /// argument body of a member, which takes it as a value parameter of its own.
+    DefaultBodyDispatchReceiver,
+    /// The receiver a member inline callable extends, when the call omitted an argument: the
+    /// member's default-argument body takes it as a plain value parameter.
+    DefaultBodyMemberExtensionReceiver,
 }
 
 /// Stable source identity and lexical naming context for one lowered lambda implementation. A

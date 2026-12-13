@@ -28,6 +28,7 @@ mod inherited_defaults;
 mod inherited_superclass_members;
 mod inline_body;
 mod interface_delegation;
+mod layered_tables;
 mod local_callables;
 mod local_class_capture;
 mod local_class_names;

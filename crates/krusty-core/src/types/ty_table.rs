@@ -200,6 +200,17 @@ impl Ty {
         Ty(id)
     }
 
+    /// This type with an enhanced spelling at its root replaced by the plain platform type it
+    /// spells. The enhancement only changes how diagnostics name the type; both are one value type.
+    pub fn without_enhanced_spelling(self) -> Ty {
+        match self.kind() {
+            TyKind::PlatformNullable(inner) if self.spells_enhanced_flexible() => {
+                Ty::intern(TyKind::PlatformNullable(inner))
+            }
+            _ => self,
+        }
+    }
+
     /// Whether diagnostics spell this platform type as its non-null lower bound.
     pub fn spells_enhanced_flexible(self) -> bool {
         let TyKind::PlatformNullable(inner) = self.kind() else {
