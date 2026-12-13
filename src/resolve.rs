@@ -10981,11 +10981,15 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
+                    let declared_lambda_slot = selected_lambda_shape
+                        .and_then(|shape| shape.argument_parameters.get(i))
+                        .copied();
                     if let (true, Some(inputs)) = (
                         matches!(self.file.expr(a), Expr::Lambda { .. }),
                         lambda_call_shapes::postponed_lambda_inputs(
                             selected_lambda_pts.as_deref(),
                             selected_lambda_expected.as_deref(),
+                            declared_lambda_slot,
                             i,
                         ),
                     ) {
@@ -11040,9 +11044,7 @@ impl<'a> Checker<'a> {
                                 argument: a,
                                 label: call_fn_name.as_deref(),
                                 formals: &selected_lambda_formals,
-                                declared: selected_lambda_shape
-                                    .and_then(|shape| shape.argument_parameters.get(i))
-                                    .copied(),
+                                declared: declared_lambda_slot,
                                 types: PostponedLambdaTypes {
                                     parameters: selected_params,
                                     expected: expected_type,
