@@ -3,19 +3,17 @@
 // slot. A private inline function that passes its own lambda parameter on inside a lambda it hands
 // to such a member, as kotlinx.coroutines' `notifyHandlers` does with `NodeList.forEach`, invokes
 // that parameter wherever the nested lambda is expanded.
-open class Node {
-    var next: Node? = null
-}
+open class Node
 
 class Item(val value: Int) : Node()
 
 open class Head : Node() {
+    var first: Node? = null
+    var second: Node? = null
+
     inline fun forEach(block: (Node) -> Unit) {
-        var current = next
-        while (current != null) {
-            block(current)
-            current = current.next
-        }
+        block(first!!)
+        block(second!!)
     }
 }
 
@@ -31,20 +29,17 @@ class Registry : Head() {
     }
 }
 
-fun registryOf(vararg values: Int): Registry {
+fun registryOf(first: Int, second: Int): Registry {
     val registry = Registry()
-    var tail: Node = registry
-    for (value in values) {
-        val item = Item(value)
-        tail.next = item
-        tail = item
-    }
+    registry.first = Item(first)
+    registry.second = Item(second)
     return registry
 }
 
 // MODULE: main(lib)
 fun box(): String {
     val sink = mutableListOf<Int>()
-    registryOf(1, 2, 3, 4).notifyAbove(2, sink)
+    registryOf(1, 3).notifyAbove(2, sink)
+    registryOf(4, 2).notifyAbove(2, sink)
     return if (sink == listOf(3, 4)) "OK" else "got $sink"
 }
