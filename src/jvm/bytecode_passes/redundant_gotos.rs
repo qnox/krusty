@@ -66,10 +66,14 @@ fn is_nop(node: &Node) -> bool {
 /// to a `pinned` label alone; `true` when anything changed.
 pub(crate) fn remove(method: &mut MethodNode, pinned: &BTreeSet<LabelId>) -> bool {
     // Backwards: `run` holds the labels standing in front of the next instruction that is not a
-    // `nop`; `pending` is that instruction's target when it is a `goto`.
+    // `nop`. A label leads to a `goto` for a conditional jump (`leads_to`) across `nop`s, and for
+    // a `goto` (`leads_to_goto`) across line numbers; `pending` and `pending_goto` are the target
+    // of the `goto` that instruction is, for each.
     let mut run: BTreeSet<LabelId> = BTreeSet::new();
     let mut pending: Option<LabelId> = None;
+    let mut pending_goto: Option<LabelId> = None;
     let mut leads_to: HashMap<LabelId, LabelId> = HashMap::default();
+    let mut leads_to_goto: HashMap<LabelId, LabelId> = HashMap::default();
     let mut redundant: Vec<usize> = Vec::new();
     for (at, node) in method.nodes.iter().enumerate().rev() {
         match node {
@@ -78,24 +82,34 @@ pub(crate) fn remove(method: &mut MethodNode, pinned: &BTreeSet<LabelId>) -> boo
                 if let Some(to) = pending {
                     leads_to.insert(*label, to);
                 }
+                if let Some(to) = pending_goto {
+                    leads_to_goto.insert(*label, to);
+                }
             }
             _ if goto_target(node).is_some_and(|target| !pinned.contains(&target)) => {
                 let target = goto_target(node).expect("matched a goto");
                 pending = Some(target);
+                pending_goto = Some(target);
                 if run.contains(&target) {
                     redundant.push(at);
                 } else {
                     run.clear();
                 }
             }
-            // A `nop` stands between a label and a `goto` behind it for a jump, as kotlinc's
-            // inliner leaves it in front of the `goto` that replaces a return; a line number
-            // does not, and ends only the run of labels a `goto` falls through to.
-            _ if is_nop(node) => pending = None,
-            Node::Line { .. } => run.clear(),
+            // A `nop` is no instruction for the cleanup after a conditional jump, but it stands
+            // between a label and a `goto` behind it for a `goto`, as kotlinc's inliner leaves
+            // it in front of the `goto` that replaces a return.
+            _ if is_nop(node) => pending_goto = None,
+            // A line number is the other way round: a `goto` reads through it, a conditional jump
+            // stops at it, and it ends the run of labels a `goto` falls through to.
+            Node::Line { .. } => {
+                run.clear();
+                pending = None;
+            }
             Node::Insn(_) => {
                 run.clear();
                 pending = None;
+                pending_goto = None;
             }
         }
     }
@@ -103,12 +117,18 @@ pub(crate) fn remove(method: &mut MethodNode, pinned: &BTreeSet<LabelId>) -> boo
     let mut changed = false;
     // Thread every jump through the `goto`s its target leads into.
     let mut resolved = HashMap::default();
+    let mut resolved_goto = HashMap::default();
     for node in &mut method.nodes {
-        if let Node::Insn(Insn::Jump { target, .. }) = node {
+        if let Node::Insn(Insn::Jump { op, target }) = node {
             if pinned.contains(target) {
                 continue;
             }
-            if let Some(last) = final_target(*target, &leads_to, &mut resolved) {
+            let last = if *op == GOTO {
+                final_target(*target, &leads_to_goto, &mut resolved_goto)
+            } else {
+                final_target(*target, &leads_to, &mut resolved)
+            };
+            if let Some(last) = last {
                 if last != *target {
                     *target = last;
                     changed = true;
@@ -178,10 +198,35 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_threads_through_a_goto_behind_a_line_number() {
+    fn a_goto_threads_through_a_goto_behind_a_line_number() {
+        // 0 iload_0; 1 goto 4; 2 iconst_1; 3 ireturn; 4 (line) goto 6; 5 iconst_2; 6 iconst_0;
+        // 7 ireturn. A `goto` reads through the line number in front of the `goto` it leads into.
+        let body = labelled_body(
+            &[
+                Ok(0x1a),
+                Err((GOTO, 4)),
+                Ok(0x04),
+                Ok(IRETURN),
+                Err((GOTO, 6)),
+                Ok(0x05),
+                Ok(0x03),
+                Ok(IRETURN),
+            ],
+            &[0, 4],
+            None,
+        );
+        let mut expected = ops(&[0x1a]);
+        expected.push(body.jump(GOTO, 6));
+        expected.extend(ops(&[0x04, IRETURN]));
+        expected.push(body.jump(GOTO, 6));
+        expected.extend(ops(&[0x05, 0x03, IRETURN]));
+        assert_eq!(run(body), Some(expected));
+    }
+
+    #[test]
+    fn a_conditional_jump_does_not_thread_through_a_line_number() {
         // 0 iload_0; 1 ifeq 4; 2 iconst_1; 3 ireturn; 4 (line) goto 6; 5 iconst_2; 6 iconst_0;
-        // 7 ireturn. The line number ends the run of labels a `goto` falls through to, not the
-        // jump into it.
+        // 7 ireturn. The jump stays at the line number, as it does in kotlinc's safe-call code.
         let body = labelled_body(
             &[
                 Ok(0x1a),
@@ -196,23 +241,18 @@ mod tests {
             &[0, 4],
             None,
         );
-        let mut expected = ops(&[0x1a]);
-        expected.push(body.jump(IFEQ, 6));
-        expected.extend(ops(&[0x04, IRETURN]));
-        expected.push(body.jump(GOTO, 6));
-        expected.extend(ops(&[0x05, 0x03, IRETURN]));
-        assert_eq!(run(body), Some(expected));
+        assert_eq!(run(body), None);
     }
 
     #[test]
-    fn a_jump_does_not_thread_through_a_nop_in_front_of_a_goto() {
-        // 0 iload_0; 1 ifeq 4; 2 iconst_1; 3 ireturn; 4 nop; 5 goto 7; 6 iconst_2; 7 iconst_0;
+    fn a_goto_does_not_thread_through_a_nop_in_front_of_a_goto() {
+        // 0 iload_0; 1 goto 4; 2 iconst_1; 3 ireturn; 4 nop; 5 goto 7; 6 iconst_2; 7 iconst_0;
         // 8 ireturn. The `nop` is what kotlinc's inliner leaves in front of the `goto` that
-        // replaces a return: a jump to its label stays there.
+        // replaces a return: a `goto` to its label stays there.
         let body = labelled_body(
             &[
                 Ok(0x1a),
-                Err((IFEQ, 4)),
+                Err((GOTO, 4)),
                 Ok(0x04),
                 Ok(IRETURN),
                 Ok(NOP),
@@ -224,7 +264,6 @@ mod tests {
             &[],
             None,
         );
-        // Nothing changes: the jump keeps its target and the `goto` is not redundant.
         assert_eq!(run(body), None);
     }
 
