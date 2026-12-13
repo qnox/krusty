@@ -45,7 +45,7 @@ impl KlibSignatureLink {
         )
     }
 
-    pub(in crate::klib_libraries) fn uses_whole_program_owners(self) -> bool {
+    pub(in super::super) fn uses_whole_program_owners(self) -> bool {
         matches!(
             self,
             Self::FirstLibrary | Self::FirstLibraryAfterInlineExpansion
