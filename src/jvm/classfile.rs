@@ -2061,6 +2061,10 @@ pub struct CodeBuilder {
     /// handler pc, then start pc, only after inlining. A method that was not inlined keeps
     /// emission order (the inner handler of a nested `try` stays ahead of the outer one).
     inlined_bytecode: bool,
+    /// The offsets where kotlinc's closing `InlineMarker.afterInlineCall` of a loop stands. That call sits between the label bound at the end and the line number
+    /// of the code that follows, so the line never describes an instruction a rewrite inserts
+    /// right after the label.
+    marker_ends: Vec<usize>,
 }
 
 impl CodeBuilder {
@@ -2094,6 +2098,14 @@ impl CodeBuilder {
             lines: Default::default(),
             dead_line: Default::default(),
             inlined_bytecode: false,
+            marker_ends: Vec::new(),
+        }
+    }
+
+    /// A loop ends here (see [`Self::marker_ends`]).
+    pub fn mark_marker_end(&mut self) {
+        if !self.dead {
+            self.marker_ends.push(self.bytes.len());
         }
     }
 

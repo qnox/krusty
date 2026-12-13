@@ -7,8 +7,8 @@ name: attribution
 # same runner cap as the conformance jobs.
 #
 # The comments job removes the footer an integration appends to the comments, review comments and
-# reviews it posts. Its own account cannot remove it: an edit through the integration appends it
-# again. A comment event runs master's copy of this workflow; a review event runs the pull request's
+# reviews it posts, and fails single-comment events on any remaining AI or tool attribution. Its own
+# account cannot remove it: an edit through the integration appends it again. A comment event runs master's copy of this workflow; a review event runs the pull request's
 # copy, which a stack on an older base lacks, and a fork's gets a read-only token. GitHub starts no
 # pull request run while the pull request has a merge conflict, so a body written then is not
 # cleaned by the attribution job. The hourly sweep covers all of those, pull request bodies included,
@@ -105,7 +105,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch || 'master' }}
-      - name: remove comment footers
+      - name: check and clean comments
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

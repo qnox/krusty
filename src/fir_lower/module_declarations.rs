@@ -589,7 +589,8 @@ fn referenced_property(
             }
         }
         FirPropertyReferenceTarget::Classifier { .. }
-        | FirPropertyReferenceTarget::External { .. } => {}
+        | FirPropertyReferenceTarget::External { .. }
+        | FirPropertyReferenceTarget::Emitted { .. } => {}
     }
 }
 

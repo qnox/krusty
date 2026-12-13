@@ -458,6 +458,14 @@ impl Expansion {
         let mut statements = Vec::new();
         let mut lambdas = Vec::new();
         let mut operands = Vec::new();
+        let ordinal_base = usize::from(dispatch_receiver.is_some());
+        let body = Self::body(ir, function)?;
+        let modifiers = ir
+            .facts(function)
+            .params
+            .as_ref()
+            .map(|info| info.inline_modifiers.clone())
+            .unwrap_or_default();
         // A default reads the parameters before it, so a call that omits one binds every value it
         // supplies to a local the default is rehomed onto. These are the locals, in parameter
         // order, with the dispatch receiver first.
@@ -495,6 +503,12 @@ impl Expansion {
         for (ordinal, mode) in modes.into_iter().enumerate() {
             let parameter = ir.functions[function as usize].params.get(ordinal).copied();
             let ordinal_id = u32::try_from(ordinal).expect("a parameter list fits u32");
+            // A `crossinline` parameter the body hands on as a value, as an object literal
+            // captures it, is created: only a parameter the body invokes is expanded in place.
+            let crossinline =
+                modifiers.get(ordinal) == Some(&crate::types::InlineParameterModifier::Crossinline);
+            let spliced = mode == InlineExpansionMode::Splice
+                && !(crossinline && used_as_value(ir, body, (ordinal_base + ordinal) as u32));
             let slot = if omitted.contains(&ordinal_id) {
                 let default = defaults.get(ordinal).copied().flatten().ok_or_else(|| {
                     KlibBodyDeclineReason::SignatureMismatch(
@@ -502,9 +516,7 @@ impl Expansion {
                     )
                 })?;
                 let copy = self.default_copy(ir, default, &frame, &bindings)?;
-                if mode == InlineExpansionMode::Splice
-                    && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. })
-                {
+                if spliced && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. }) {
                     self.lambda(ir, copy, &mut statements)?
                 } else {
                     let ty = parameter.ok_or_else(|| {
@@ -521,9 +533,10 @@ impl Expansion {
                             .to_owned(),
                     )
                 })?;
-                let lambda = match mode {
-                    InlineExpansionMode::Splice => self.lambda(ir, argument, &mut statements)?,
-                    InlineExpansionMode::Receiver | InlineExpansionMode::Materialize => None,
+                let lambda = if spliced {
+                    self.lambda(ir, argument, &mut statements)?
+                } else {
+                    None
                 };
                 match (lambda, omits, parameter) {
                     (Some(slot), ..) => Some(slot),
@@ -903,6 +916,36 @@ impl Expansion {
         })?;
         Ok(slot)
     }
+}
+
+/// Whether `body` reads the parameter `slot` as a value: anywhere but the callee of an invocation
+/// and the capture list of a lambda, which an expansion binds to the same lambda.
+fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
+    let mut pending = vec![body];
+    let mut seen = HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        let expected =
+            |child: ExprId| matches!(ir.expr(child), IrExpr::GetValue(read) if *read == slot);
+        match ir.expr(expression) {
+            IrExpr::InvokeFunction { func, args, .. } if expected(*func) => {
+                pending.extend(args.iter().copied());
+                continue;
+            }
+            IrExpr::Lambda { captures, .. } => {
+                pending.extend(captures.iter().copied().filter(|c| !expected(*c)));
+                continue;
+            }
+            _ => {}
+        }
+        if expected(expression) {
+            return true;
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    false
 }
 
 /// Whether the tree under `root` reads the local `slot`.
