@@ -109,7 +109,7 @@ impl Emitter<'_> {
     /// a condition, or by the elvis whose left value is a safe call (kotlinc's
     /// `markLineNumberAfterInlineIfNeeded`). Every after-inline line decision shares this rule.
     pub(super) fn restores_line_after_inline(&self) -> bool {
-        self.inside_condition || self.inside_folded_elvis_safe_call
+        self.inside_condition || self.inside_folded_elvis_safe_call.is_some()
     }
 
     /// Mark the line a catch-all finalizer copy's block emission marks first.
