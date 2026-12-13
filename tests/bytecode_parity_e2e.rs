@@ -1595,3 +1595,19 @@ fn stepped_progression_byte_parity() {
         Some(Err(error)) => panic!("{error}"),
     }
 }
+
+const LOCAL_LATEINIT_READ_PARITY_SOURCE: &str =
+    include_str!("box_regressions/localLateinitReadParity.kt");
+
+#[test]
+fn local_lateinit_read_parity() {
+    match common::byte_diff_against_kotlinc(
+        "LocalLateinitReadParity",
+        LOCAL_LATEINIT_READ_PARITY_SOURCE,
+        "LocalLateinitReadParityKt",
+    ) {
+        None => panic!("local lateinit parity: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("{error}"),
+    }
+}

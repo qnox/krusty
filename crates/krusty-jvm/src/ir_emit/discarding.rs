@@ -242,6 +242,10 @@ impl Emitter<'_> {
                     code.invokestatic(check, 1, 0);
                     return;
                 }
+                IrExpr::LateinitCheck { operand, name } => {
+                    self.emit_lateinit_local_read(*operand, name, true, code);
+                    return;
+                }
                 _ => {}
             }
         }
