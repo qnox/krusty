@@ -779,7 +779,14 @@ fn select_separately_mapped_among(
             .position(|candidate| std::ptr::eq(candidate, o))
             .expect("a ranked receiver candidate is one of the family's declarations");
         let args = &calls[index].args;
-        if !generic_function_call_admits(src, o, binding_receiver, args, type_args) {
+        if !generic_function_call_admits(
+            src,
+            o,
+            binding_receiver,
+            args,
+            type_args,
+            ext.type_variables,
+        ) {
             continue;
         }
         let arg_tys = args.iter().map(CallArgKind::ty).collect::<Vec<_>>();
@@ -961,7 +968,14 @@ fn select_among_overloads(
             };
             params
         } else {
-            if !generic_function_call_admits(src, o, binding_receiver, args, type_args) {
+            if !generic_function_call_admits(
+                src,
+                o,
+                binding_receiver,
+                args,
+                type_args,
+                ext.type_variables,
+            ) {
                 crate::trace_compiler!(
                     "resolve",
                     "  drop {name} because inferred type arguments violate declared bounds"
@@ -1161,6 +1175,7 @@ pub(super) fn generic_function_call_admits(
     receiver: Ty,
     arguments: &[CallArgKind],
     type_args: &[Ty],
+    enclosing: &[crate::types::TyParamName],
 ) -> bool {
     let signature = overload.semantic_signature();
     if !signature.admits_explicit_type_arguments(type_args.len()) {
@@ -1232,9 +1247,11 @@ pub(super) fn generic_function_call_admits(
         &overload.call_sig.only_input_type_formals,
         type_args,
         &mut bindings,
-    ) && generic_bindings_satisfy_bounds(&signature, &bindings, |actual, bound| {
-        resolution_subtype(src, actual, bound)
-    })
+    ) && {
+        let subtype = |actual: Ty, bound: Ty| resolution_subtype(src, actual, bound);
+        generic_bindings_satisfy_bounds(&signature, &bindings, subtype)
+            || generic_bound_failures_wait_on(&signature, &bindings, enclosing, subtype)
+    }
 }
 
 pub(super) fn generic_bounds_admit_slots(
@@ -1398,6 +1415,16 @@ pub(super) fn logical_call_params(
     arguments: &[CallArgKind],
     type_arguments: &[Ty],
 ) -> Vec<Ty> {
+    logical_call_parameters_and_bindings(source, overload, receiver, arguments, type_arguments).0
+}
+
+pub(super) fn logical_call_parameters_and_bindings(
+    source: &dyn SymbolSource,
+    overload: &FunctionInfo,
+    receiver: Ty,
+    arguments: &[CallArgKind],
+    type_arguments: &[Ty],
+) -> (Vec<Ty>, GSigBinds) {
     let signature = overload.semantic_signature();
     let mut bindings = seeded_gsig_binds(&signature, type_arguments);
     if let Some(declared_receiver) = signature.receiver {
@@ -1462,7 +1489,10 @@ pub(super) fn logical_call_params(
             )
         })
         .collect::<Vec<_>>();
-    parameters[overload.context_count.min(parameters.len())..].to_vec()
+    (
+        parameters[overload.context_count.min(parameters.len())..].to_vec(),
+        bindings,
+    )
 }
 
 /// Specialize a declaration for Kotlin's indexed-set operand convention. The final written operand
@@ -1897,9 +1927,7 @@ fn receiver_argument_fits(
     if arg.is_omitted_default() || arg.constructible_as(*p) {
         return true;
     }
-    let sam = p.non_null().fun_arity().is_none()
-        && (arg.is_lambda_literal() || arg.function_type().is_some())
-        && sam_arg_matches(lib, src, *p, arg.function_type().unwrap_or(arg.ty()));
+    let sam = p.non_null().fun_arity().is_none() && sam_arg_matches(src, *p, arg);
     if arg.is_lambda_literal() && arg.ty() == Ty::Error {
         return untyped_lambda_pertinent(lib, src, *p);
     }

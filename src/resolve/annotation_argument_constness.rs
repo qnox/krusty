@@ -249,7 +249,12 @@ impl<'a> Checker<'a> {
         } = self.file.expr(leaf)
         {
             if name == "class" {
-                if !self.class_literal_targets.contains_key(&leaf) {
+                if self
+                    .expr_lowers
+                    .get(&leaf)
+                    .and_then(ExprLowering::class_literal_constant)
+                    .is_none()
+                {
                     let kind = if self.expr_types[receiver.0 as usize] == Ty::Error {
                         if !self
                             .file
@@ -531,6 +536,7 @@ impl<'a> Checker<'a> {
     ) -> bool {
         self.resolved_operator_calls
             .get(&(expression, operator))
+            .map(|target| target.call.as_ref())
             .or_else(|| self.resolved_calls.get(&expression))
             .is_none_or(|call| call.compiler_intrinsic().is_some())
     }

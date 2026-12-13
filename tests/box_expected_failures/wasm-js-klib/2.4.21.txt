@@ -96,7 +96,6 @@ coroutines/inlinedTryCatchFinally.kt
 coroutines/intrinsicSemantics/intercepted.kt
 coroutines/intrinsicSemantics/releaseIntercepted.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
-coroutines/intrinsicSemantics/suspendCoroutineUninterceptedOrReturn.kt
 coroutines/kt21080.kt
 coroutines/kt28844.kt
 coroutines/kt45377.kt
@@ -104,7 +103,6 @@ coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
-coroutines/stopAfter.kt
 coroutines/suspendFunctionAsCoroutine/handleException.kt
 coroutines/suspendFunctionAsCoroutine/superCall.kt
 coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
@@ -112,14 +110,12 @@ coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
 coroutines/suspensionInsideSafeCallWithElvis.kt
 coroutines/tailCallOptimizations/crossinline.kt
-coroutines/tailCallOptimizations/innerObjectRetransformation.kt
 coroutines/tailCallOptimizations/tryCatch.kt
 coroutines/tailCallToNothing.kt
 coroutines/tryCatchFinallyWithHandleResult.kt
 coroutines/tryCatchWithHandleResult.kt
 coroutines/tryFinallyInsideInlineLambda.kt
 coroutines/tryFinallyWithHandleResult.kt
-coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 dataClasses/unitComponent.kt
 delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
@@ -176,7 +172,6 @@ inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/kt25771.kt
 inlineClasses/kt27140Generic.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
-inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
 innerClass/noPrimaryConstructor.kt
@@ -190,14 +185,11 @@ ktype/nonReified_equality.kt
 ktype/nonReified_fun.kt
 ktype/nonReified_recursionInReified.kt
 ktype/nonReified_reifiedUpperBound.kt
-lambda/lambda_kt49360_withFlow.kt
 literals/strdedup1.kt
 localClass/noPrimaryConstructor.kt
 localClasses/closureWithSelfInstantiation.kt
 localClasses/kt4174.kt
 localClasses/kt45383.kt
-multiplatform/k2/basic/expectActualIntersectionOverride2.kt
-multiplatform/k2/basic/interfaceMethodFromSuperTypeIsImplementedInOtherExpectSuperClass.kt
 multiplatform/k2/hmpp/inheritanceFromLibraryExpectClass.kt
 multiplatform/k2/hmpp/kt83572.kt
 multiplatform/k2/hmpp/mutlipleExpectsForOneActual.kt
@@ -251,7 +243,6 @@ safeCall/safeCallEqPrimitive.kt
 safeCall/safeCallNotEqPrimitive.kt
 safeCall/safeCallOnLong.kt
 sam/constructors/sameWrapperClass2.kt
-sam/funInterfaceExtendsSuspendFunction2.kt
 sam/samWithAbstractToString.kt
 sam/samWithAbstractToString2.kt
 sam/samWithAbstractToString3.kt
@@ -264,7 +255,6 @@ size/helloWorldPromise.kt
 specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
-specialBuiltins/throwableImpl.kt
 stringTrim/stringTrim.kt
 strings/charSequenceGet.kt
 strings/charSequenceSubSequence.kt

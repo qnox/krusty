@@ -221,7 +221,11 @@ impl<'a> CommonIrBodySink<'a> {
         Ok(sink)
     }
 
-    pub fn finish(mut self, index: &ResolvedModuleIndex) -> Result<(), FirFileLoweringFailure> {
+    pub fn finish(
+        mut self,
+        index: &ResolvedModuleIndex,
+        redeclares_dependency: impl Fn(crate::types::TypeName) -> bool,
+    ) -> Result<(), FirFileLoweringFailure> {
         if let Some(failure) = self.failure {
             return Err(failure);
         }
@@ -267,7 +271,7 @@ impl<'a> CommonIrBodySink<'a> {
         finalize_interface_delegations(index, self.ir)?;
         super::inherited_superclass_members::finalize_inherited_superclass_members(index, self.ir)?;
         finalize_data_classes(index, self.ir)?;
-        super::module_declarations::publish_referenced(index, self.ir)?;
+        super::module_declarations::publish_referenced(index, self.ir, redeclares_dependency)?;
         super::companion_blocks::realize_companion_block_calls(self.ir);
         super::class_activation::record(index, self.ir);
         // Equality with a safe-call operand short-circuits the other operand when the receiver is

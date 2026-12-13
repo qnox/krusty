@@ -27,6 +27,7 @@ mod facade_package_callables;
 mod mapped_builtin_faces;
 mod package_companion_extensions;
 mod symbol_source;
+mod value_class_members;
 use classpath_annotation_classes::{
     annotation_element_defaults, classpath_annotation_targets, java_annotation_parameter_list,
 };
@@ -1435,6 +1436,7 @@ impl JvmLibraries {
                         annotations: &member.annotations,
                     },
                 );
+                value_class_members::realize_hash_code_impl(&ci, m, internal_name, &mut member);
                 if ci.meta.is_data
                     && declaration.is_some_and(|declaration| {
                         declaration.is_synthesized() && declaration.kotlin_name == "copy"
@@ -4092,7 +4094,7 @@ mod tests {
         let sam = crate::symbol_resolver::semantic_sam_signature(&libraries, parameter)
             .expect("Supplier SAM declaration");
         assert!(
-            crate::symbol_resolver::sam_return_matches(&libraries, &libraries, sam.ret, Ty::Null,),
+            crate::symbol_resolver::sam_return_matches(&libraries, sam.ret, Ty::Null, false),
             "withInitial parameter={parameter:?}, SAM return={:?}",
             sam.ret,
         );

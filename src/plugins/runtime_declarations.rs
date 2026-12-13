@@ -133,6 +133,9 @@ pub struct PluginClassifier {
     pub supertypes: Vec<TypeName>,
     /// The annotations applied to it, with their arguments.
     pub annotations: Vec<ResolvedAnnotation>,
+    /// The classifier its static `CREATOR` field is declared as, for a source class that declares
+    /// one: a `@JvmField` property named `CREATOR` of its companion.
+    pub creator_field_type: Option<TypeName>,
 }
 
 impl RuntimeFunction {

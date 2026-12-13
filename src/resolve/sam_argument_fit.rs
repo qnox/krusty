@@ -22,15 +22,8 @@ impl Checker<'_> {
         signature: &crate::symbol_resolver::SamSignature,
         label: Option<&str>,
     ) -> Ty {
-        let params = signature.params.clone();
-        let TyKind::Fun(expected_function) = Ty::fun_with_shape(
-            params.clone(),
-            signature.ret,
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
-        )
-        .kind() else {
+        let params = signature.argument_parameters();
+        let TyKind::Fun(expected_function) = signature.argument_function_shape().kind() else {
             unreachable!("function shape constructor")
         };
         if Self::type_is_lexically_fixed(scope, signature.ret) {
@@ -51,6 +44,38 @@ impl Checker<'_> {
             signature.has_receiver,
             label,
         )
+    }
+
+    pub(super) fn function_value_fits_selected_sam(
+        &self,
+        argument: ExprId,
+        function: Ty,
+        sam_function: Ty,
+    ) -> bool {
+        let TyKind::Fun(signature) = function.kind() else {
+            return false;
+        };
+        let function = if sam_function.fun_ret().is_some_and(|result| {
+            crate::symbol_resolver::sam_result_is_discarded(
+                result,
+                self.sam_argument_allows_unit_coercion(argument),
+            )
+        }) {
+            signature.with_components(signature.params.clone(), Ty::Unit)
+        } else {
+            function
+        };
+        self.receiver_is_assignable(function, sam_function)
+    }
+
+    /// SAM assignability for a checked type without call-argument conversion context.
+    pub(super) fn checked_type_fits_sam(&self, expected: Ty, actual: Ty) -> bool {
+        actual.is_fun()
+            && crate::symbol_resolver::sam_arg_matches(
+                &self.fed_source(),
+                expected,
+                &crate::symbol_resolver::CallArgKind::Typed(actual),
+            )
     }
 
     /// Whether one expression can reach a semantic SAM parameter through Kotlin's function-value
@@ -76,6 +101,7 @@ impl Checker<'_> {
         if self.callable_reference_adapts_to(scope, argument, sam_function) {
             return true;
         }
+        let allows_unit_coercion = self.sam_argument_allows_unit_coercion(argument);
         let function = self
             .expression_function_type_for_sam(
                 scope,
@@ -93,10 +119,10 @@ impl Checker<'_> {
             let checked = self.expr_types[argument.0 as usize];
             let return_matches = match checked.non_null().kind() {
                 TyKind::Fun(checked) => crate::symbol_resolver::sam_return_matches(
-                    self.libraries,
                     &self.fed_source(),
                     sam.ret,
                     checked.ret,
+                    allows_unit_coercion,
                 ),
                 _ => true,
             };
@@ -106,10 +132,10 @@ impl Checker<'_> {
             && matches!(function.kind(), TyKind::Fun(signature)
             if signature.params.len() == sam.params.len()
                 && crate::symbol_resolver::sam_return_matches(
-                    self.libraries,
                     &self.fed_source(),
                     sam.ret,
                     signature.ret,
+                    allows_unit_coercion,
                 )
                 && self.written_lambda_parameters_fit(argument, signature, sam_function))
     }
