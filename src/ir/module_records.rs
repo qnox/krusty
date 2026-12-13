@@ -21,6 +21,9 @@ pub struct IrCallableTypeParameter {
     pub bounds: Box<[(Ty, bool)]>,
     pub variance: crate::types::TypeVariance,
     pub reified: bool,
+    /// The parameter belongs to a classifier enclosing the declaring one, which an inner class
+    /// captures; it is not a parameter of the classifier whose list it appears in.
+    pub captured_from_enclosing: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,6 +46,8 @@ pub struct IrModuleCallable {
     /// a target-specific dispatch receiver, continuation, default mask, or marker. Backends use it
     /// for representation ABI without reopening FIR or reverse-engineering a synthetic descriptor.
     pub parameters: Box<[Ty]>,
+    /// The position in `parameters` of the `vararg` parameter, whose type is its array type.
+    pub vararg_parameter: Option<usize>,
     /// The positions in `parameters` that declare a default value.
     pub default_parameters: Box<[usize]>,
     /// Declaration type parameters and their complete bounds. A JVM realization erases a call to

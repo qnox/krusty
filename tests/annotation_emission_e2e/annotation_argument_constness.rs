@@ -722,6 +722,40 @@ annotation class Ordinary(val name: String)
             if stable && language == "2.4" { 5 } else { 0 }
         );
     }
+    if stable {
+        for flag in [
+            "-progressive",
+            "-XXLanguage:+ForbidNonLiteralStringArgumentsForCompilerRequiredAnnotationParameters",
+        ] {
+            let arguments = [
+                "-Xallow-kotlin-package",
+                "-Xrender-internal-diagnostic-names",
+                "-language-version",
+                "2.4",
+                flag,
+            ]
+            .map(str::to_owned);
+            let result = common::compiler_diagnostics_with_shared_args(
+                &sources,
+                &[common::stdlib_jar()],
+                &arguments,
+            );
+            let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+            let reference_errors = common::compiler_errors(&result.reference_stderr);
+            let reference_warnings = common::compiler_warnings(&result.reference_stderr);
+            assert_eq!(
+                common::compiler_errors(&krusty_output),
+                reference_errors,
+                "{flag} errors",
+            );
+            assert_eq!(
+                common::compiler_warnings(&krusty_output),
+                reference_warnings,
+                "{flag} warnings",
+            );
+            assert_eq!(reference_errors.len(), 5, "{flag} error count");
+        }
+    }
 }
 
 /// A function named `Char(Int): Char` outside package `kotlin` is an ordinary function, not the

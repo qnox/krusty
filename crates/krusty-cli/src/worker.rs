@@ -22,7 +22,6 @@
 //! classes, under the same entry names the module jar uses.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -935,8 +934,6 @@ pub struct Serving {
     setup: WorkerSetup,
     compile: Compile,
     builder: Mutex<JpsBuilder>,
-    /// The ids of the requests accepted and not yet answered.
-    in_flight: Mutex<HashSet<i32>>,
 }
 
 impl Serving {
@@ -945,14 +942,7 @@ impl Serving {
             setup,
             compile,
             builder: Mutex::default(),
-            in_flight: Mutex::default(),
         })
-    }
-
-    fn in_flight(&self) -> std::sync::MutexGuard<'_, HashSet<i32>> {
-        self.in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Read `line`, one JSON object, as a work request for `request_stream::serve`: the answer
@@ -960,25 +950,16 @@ impl Serving {
     /// multiplexes compiles its requests together, and one it does not is asked for one at a
     /// time and serves one at a time.
     ///
-    /// A line that is not a request is answered, not fatal. A cancellation is answered at once
-    /// unless its request is still running: that request is not stopped, and its own response
-    /// is the one answer bazel gets for the id.
+    /// A line that is not a request is answered, not fatal. Bazel's worker protocol requires
+    /// exactly one `WorkResponse` per non-cancelling `WorkRequest`, and krusty does not abort
+    /// running requests, so any cancellation (whether the request is still running or already
+    /// finished) produces no response of its own.
     pub fn accept(self: &Arc<Serving>, line: &str) -> Option<Answer> {
         let render =
             |response: &WorkResponse| serde_json::to_string(response).expect("render response");
         let response = match serde_json::from_str::<WorkRequest>(line) {
-            Ok(request) if request.cancel => {
-                if self.in_flight().contains(&request.request_id) {
-                    return None;
-                }
-                WorkResponse {
-                    exit_code: 0,
-                    output: String::new(),
-                    request_id: request.request_id,
-                }
-            }
+            Ok(request) if request.cancel => return None,
             Ok(request) => {
-                self.in_flight().insert(request.request_id);
                 let serving = Arc::clone(self);
                 return Some(Box::new(move || {
                     let response = serve(
@@ -987,7 +968,6 @@ impl Serving {
                         &serving.builder,
                         &*serving.compile,
                     );
-                    serving.in_flight().remove(&request.request_id);
                     render(&response)
                 }));
             }
@@ -2184,8 +2164,8 @@ mod tests {
         String::from_utf8(output).expect("text responses")
     }
 
-    /// A cancellation is answered when nothing runs for its id. While its request runs it is
-    /// not answered: the request's own response is the one answer for the id.
+    /// Cancellation requests (whether in-flight or late after completion) never produce a
+    /// duplicate response for `requestId`: the running request's own response is the one answer.
     #[test]
     fn a_cancellation_never_gives_an_id_a_second_response() {
         let serving = Serving::new(WorkerSetup::default(), Arc::new(|_unit| Ok(())));
@@ -2195,8 +2175,7 @@ mod tests {
         assert!(serving.accept(cancel).is_none());
         let finished = running();
         assert!(finished.contains("\"requestId\":7"), "{finished}");
-        let late = serving.accept(cancel).expect("nothing runs for the id");
-        assert_eq!(late(), r#"{"exitCode":0,"output":"","requestId":7}"#);
+        assert!(serving.accept(cancel).is_none());
     }
 
     /// The protocol loop: one JSON object per line in, one per line out, request ids preserved.

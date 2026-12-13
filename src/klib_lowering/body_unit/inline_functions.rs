@@ -13,6 +13,7 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::inline_expansion::{InlineBodySplice, InlineOperand, SplicedResult};
 use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile};
 use crate::libraries::{KlibBodyCallable, KlibDependencyCallable};
+use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction};
 use crate::types::{stored_value_ty, InlineExpansionMode, Ty, TyKind, TypeName};
 
@@ -93,11 +94,27 @@ impl super::super::body_lowering::termination::InlineCompletion for super::Linke
     /// Whether `callee` is an inline function the unit expands whose serialized body never
     /// reaches its end, so that no expansion of it does.
     fn inline_never_completes(&self, callee: &crate::metadata::klib_ir::KlibIrSymbol) -> bool {
-        let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &callee.signature else {
-            return false;
-        };
-        let Ok(identity) = self.callee_identity(signature) else {
-            return false;
+        let identity = match &callee.signature {
+            crate::metadata::klib_ir::KlibIrSignature::Public(signature) => {
+                let Ok(identity) = self.callee_identity(signature) else {
+                    return false;
+                };
+                identity
+            }
+            // A top-level function private to its file is the declaration of its own tree, as
+            // atomicfu's generated `loop` helper of a top-level `inline` function is.
+            &crate::metadata::klib_ir::KlibIrSignature::FileLocal { file, slot } => {
+                match self.file_local_origin(file, slot) {
+                    super::KlibCalleeOrigin::Exact(
+                        identity @ super::KlibDependencyCallable {
+                            declaration: KlibDeclarationSignature::FileLocal { .. },
+                            ..
+                        },
+                    ) => identity,
+                    _ => return false,
+                }
+            }
+            _ => return false,
         };
         let Some((arena, function)) = self.sources.bodies.function(&identity) else {
             return false;

@@ -6,6 +6,8 @@
 //! the unit function, so it is unique in the unit and names nothing else.
 
 use super::super::decline::KlibBodyDeclineReason;
+use super::super::for_loops::call_reads_iterator;
+use super::super::local_values::IS_VAR;
 use super::{mismatch, unsupported, BodyLowering, Lowered};
 use crate::ir::{
     Callee, ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrIntrinsic, IrProgressionSource,
@@ -116,9 +118,27 @@ impl BodyLowering<'_> {
         if !matches!(origin.as_deref(), None | Some("FOR_LOOP_INNER_WHILE")) {
             return unsupported("a `for` loop body that does not open with its variable");
         }
-        let temporary = match self.arena.variable(*binding).base.origin.as_str() {
+        let variable = self.arena.variable(*binding);
+        let temporary = match variable.base.origin.as_str() {
             "FOR_LOOP_VARIABLE" => None,
-            "IR_TEMPORARY_VARIABLE" if self.is_loop_element(*binding, *iterator) => Some(*binding),
+            // Older Kotlin IR marks the inner block and omits the origin on its protocol calls.
+            "DEFINED"
+                if origin.as_deref() == Some("FOR_LOOP_INNER_WHILE")
+                    && variable.base.flags & IS_VAR == 0
+                    && variable.initializer.is_some_and(|initializer| {
+                        call_reads_iterator(self.arena, initializer, *iterator, None)
+                    })
+                    && call_reads_iterator(self.arena, serialized.condition, *iterator, None) =>
+            {
+                None
+            }
+            "IR_TEMPORARY_VARIABLE"
+                if variable.initializer.is_some_and(|initializer| {
+                    call_reads_iterator(self.arena, initializer, *iterator, Some("FOR_LOOP_NEXT"))
+                }) =>
+            {
+                Some(*binding)
+            }
             _ => return unsupported("a `for` loop body that does not open with its variable"),
         };
         let iterator = self.unnamed_local(*iterator)?;
@@ -353,6 +373,7 @@ impl BodyLowering<'_> {
             .add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
                 variable: local.index,
                 variable_name: Some(name.into()),
+                destructuring_container: false,
                 counter: Ty::Int,
                 source: IrProgressionSource::Literal {
                     operation,
@@ -468,6 +489,7 @@ impl BodyLowering<'_> {
             IrCheckedOperation::RangeLoop {
                 variable: local.index,
                 variable_name: Some(name.into()),
+                destructuring_container: false,
                 counter,
                 source: IrProgressionSource::Literal {
                     operation,
@@ -514,42 +536,6 @@ impl BodyLowering<'_> {
         self.locals.declare(&symbol, local)?;
         self.locals.record_name(&symbol, &name);
         Ok(self.named_local(local.index, ty, init, &name))
-    }
-
-    /// A destructured loop binding is an immutable temporary of the iterator's next element.
-    /// Its call still goes through ordinary selected-callee lowering; the serialized protocol
-    /// origin and exact receiver identity establish only this temporary's place in the loop.
-    fn is_loop_element(&self, binding: KlibIrVariableId, iterator: KlibIrVariableId) -> bool {
-        let Some(initializer) = self.arena.variable(binding).initializer else {
-            return false;
-        };
-        let KlibIrExprKind::Call {
-            access,
-            super_qualifier: None,
-        } = &self.arena.expr(initializer).kind
-        else {
-            return false;
-        };
-        if access.origin.as_deref() != Some("FOR_LOOP_NEXT") {
-            return false;
-        }
-        let receiver = match &access.arguments {
-            KlibIrArguments::Flat(arguments) => match arguments.as_slice() {
-                [Some(receiver)] => *receiver,
-                _ => return false,
-            },
-            KlibIrArguments::Split {
-                dispatch_receiver: Some(receiver),
-                extension_receiver: None,
-                values,
-            } if values.is_empty() => *receiver,
-            _ => return false,
-        };
-        matches!(
-            &self.arena.expr(receiver).kind,
-            KlibIrExprKind::GetValue { symbol, .. }
-                if symbol == &self.arena.variable(iterator).base.symbol
-        )
     }
 
     /// A loop labeled for the jumps that name `serialized`, whose body block holds `statements`.
