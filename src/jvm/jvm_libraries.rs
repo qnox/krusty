@@ -1445,38 +1445,11 @@ impl JvmLibraries {
                     member.semantic_role = Some(crate::types::SemanticCallRole::DataClassCopy);
                 }
                 if let Some(declaration) = declaration {
-                    let facts = crate::libraries::builtin_declaration::BuiltinMemberDeclaration {
-                        owner: internal_name,
-                        name: &member.name,
-                        params: &member.params,
-                        ret: member.ret,
-                        is_property: false,
-                        is_operator: declaration.is_operator(),
-                        is_infix: declaration.is_infix(),
-                        annotations: &member.annotations,
-                    };
-                    use crate::libraries::builtin_member_realization as rules;
-                    let range = rules::unsigned_range_construction(&facts);
-                    let operation = rules::unsigned_member_operation(&facts);
-                    let unsigned_bitwise = rules::unsigned_bitwise_intrinsic(&facts);
-                    if let Some(realization) =
-                        range.or_else(|| rules::primitive_iterator_next(&facts))
-                    {
-                        member.realization = realization;
-                    }
-                    if let Some((element, operation)) = operation {
-                        unsigned_intrinsics::realize_unsigned_member(
-                            element,
-                            operation,
-                            &mut member,
-                        );
-                    }
-                    if let Some(intrinsic) = unsigned_bitwise {
-                        unsigned_intrinsics::realize_unsigned_bitwise_member(
-                            intrinsic,
-                            &mut member,
-                        );
-                    }
+                    unsigned_intrinsics::realize_declared_member(
+                        internal_name,
+                        declaration,
+                        &mut member,
+                    );
                 }
                 // A concrete Kotlin interface declaration may have no body on the interface at
                 // all. Ordinary calls still dispatch through the interface method, as kotlinc's do;
