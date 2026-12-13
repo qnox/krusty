@@ -49,6 +49,8 @@ pub(super) struct Emission {
     entry_stack: StackSnapshot,
     end: Label,
     terminal_target: Option<Label>,
+    /// Whether the join's value is only popped, never read.
+    discarded_join: bool,
 }
 
 impl Emission {
@@ -65,7 +67,13 @@ impl Emission {
             entry_stack,
             end,
             terminal_target,
+            discarded_join: false,
         }
+    }
+
+    pub(super) fn discarding_join(mut self, discarded: bool) -> Self {
+        self.discarded_join = discarded;
+        self
     }
 }
 
@@ -331,7 +339,8 @@ impl Emitter<'_> {
                     entry_stack.clone(),
                     end,
                     terminal_target,
-                ),
+                )
+                .discarding_join(keeps_value),
                 code,
             );
             if terminal_target.is_none() {
@@ -377,7 +386,7 @@ impl Emitter<'_> {
                         continue;
                     }
                     self.mark_line_before_converted_arm(*body, code);
-                    if !self.emit_when_arm(*body, is_stmt, result_ty, code) {
+                    if !self.emit_when_arm(*body, is_stmt, keeps_value, result_ty, code) {
                         // Fall through only across empty ELSE branches. An empty conditional branch
                         // still evaluates its condition, which the selected arm must skip.
                         let nothing_follows = branches[index + 1..]
@@ -400,7 +409,7 @@ impl Emitter<'_> {
                 }
                 None => {
                     // The else is last — it falls through to `end` (no goto needed).
-                    let _ = self.emit_when_arm(*body, is_stmt, result_ty, code);
+                    let _ = self.emit_when_arm(*body, is_stmt, keeps_value, result_ty, code);
                 }
             }
         }
@@ -424,12 +433,15 @@ impl Emitter<'_> {
         &mut self,
         body: u32,
         is_stmt: bool,
+        discarded_join: bool,
         result_ty: Ty,
         code: &mut CodeBuilder,
     ) -> bool {
         if is_stmt {
             self.emit(body, code);
             self.discarding_diverges(body)
+        } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
+            self.diverges(body)
         } else {
             self.emit_value(body, code);
             self.adapt_physical_operand_for(body, self.value_ty(body), result_ty, code);
@@ -458,7 +470,15 @@ impl Emitter<'_> {
         let null_path = code.new_label();
         // A null test folded to a constant `true` jumps unconditionally, and the left value is dead.
         let always_null = self.emit_when_condition(null_test, null_path, true, code);
-        if !always_null && !self.emit_when_arm(lhs, emission.is_stmt, emission.result_ty, code) {
+        if !always_null
+            && !self.emit_when_arm(
+                lhs,
+                emission.is_stmt,
+                emission.discarded_join,
+                emission.result_ty,
+                code,
+            )
+        {
             code.goto(emission.end);
         }
         self.bind(null_path, code);
@@ -467,7 +487,13 @@ impl Emitter<'_> {
             self.mark_expression_line(expression, line, code);
             code.nop();
         }
-        let _ = self.emit_when_arm(rhs, emission.is_stmt, emission.result_ty, code);
+        let _ = self.emit_when_arm(
+            rhs,
+            emission.is_stmt,
+            emission.discarded_join,
+            emission.result_ty,
+            code,
+        );
         self.bind(emission.end, code);
         land_joined_value(
             emission.is_stmt,
