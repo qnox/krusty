@@ -135,6 +135,7 @@ impl<'a> SymbolResolver<'a> {
     }
 
     /// The parameter shapes a nested generic call is typed against.
+    #[cfg(test)]
     pub(crate) fn nested_call_expectations(&self, selected: &SelectedReceiverFunction) -> Vec<Ty> {
         self.nested_call_expectations_skipping(selected, &[])
     }

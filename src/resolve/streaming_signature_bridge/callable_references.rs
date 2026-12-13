@@ -12,6 +12,14 @@ use super::super::reference_context_arguments::bound_reference_contexts;
 use super::*;
 use crate::types::TyKind;
 
+pub(super) type ValueReferenceCandidates = (
+    crate::fir::ResolvedTy,
+    bool,
+    Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    Vec<crate::libraries::FunctionInfo>,
+    Vec<crate::libraries::FunctionInfo>,
+);
+
 impl ProductionSignatureSemantics<'_> {
     /// Candidate sets for a value reference's lookup steps in shared classifier-reference order.
     pub(super) fn value_reference_candidate_steps(
@@ -21,16 +29,7 @@ impl ProductionSignatureSemantics<'_> {
         unbound: bool,
         expects_function: bool,
         spelling: &str,
-    ) -> Result<
-        Vec<(
-            crate::fir::ResolvedTy,
-            bool,
-            Option<crate::symbol_resolver::ResolvedPropertyRef>,
-            Vec<crate::libraries::FunctionInfo>,
-            Vec<crate::libraries::FunctionInfo>,
-        )>,
-        crate::fir::DiagnosticId,
-    > {
+    ) -> Result<Vec<ValueReferenceCandidates>, crate::fir::DiagnosticId> {
         self.with_resolver(scope, |resolver| {
             let steps: Vec<_> = resolver
                 .value_reference_candidate_steps(

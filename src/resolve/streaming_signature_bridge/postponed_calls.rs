@@ -185,7 +185,6 @@ impl ProductionSignatureSemantics<'_> {
         call: PostponedReceiverCall<'_, '_>,
     ) -> Option<(Vec<Ty>, Vec<Option<usize>>)> {
         let PostponedReceiverCall {
-            receiver,
             arguments,
             trailing_lambda,
             ..
