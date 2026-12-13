@@ -31,6 +31,8 @@ const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependenc
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
 const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
+const PRIVATE_INLINE: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyPrivateInlineMember.kt");
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 
 /// The program's library and consumer sources, by file stem.
@@ -116,6 +118,17 @@ fn a_dependency_asserts_its_reference_atomic_read_non_null() {
 #[test]
 fn a_dependency_asserts_its_reference_atomic_read_non_null_in_a_lambda_it_passes() {
     atomicfu_consumer_runs(NOT_NULL, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A private inline member of an open class is expanded at its calls, not dispatched.
+#[test]
+fn a_dependency_private_inline_member_updates_its_atomic() {
+    atomicfu_consumer_runs(PRIVATE_INLINE, &[]);
+}
+
+#[test]
+fn a_dependency_private_inline_member_call_updates_its_atomic() {
+    atomicfu_consumer_runs(PRIVATE_INLINE, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// Produce `program`'s atomicfu library with `producer_arguments`, then compile and run its
