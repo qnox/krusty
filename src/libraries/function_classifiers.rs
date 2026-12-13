@@ -250,6 +250,7 @@ fn ensure_invoke(
     suspend: bool,
 ) {
     let role = Some(crate::types::SemanticCallRole::KotlinFunctionInvoke);
+    let suspend_declared_ret = suspend.then_some(result);
     let already_declared = shape
         .declared_callables
         .get("invoke")
@@ -272,6 +273,8 @@ fn ensure_invoke(
         callable.owner_is_interface = true;
         callable.suspend = suspend;
         callable.semantic_role = role;
+        callable.declared_params = Some(parameters.to_vec().into_boxed_slice());
+        callable.declared_ret = suspend_declared_ret;
         let mut declaration =
             FunctionInfo::plain(FnKind::Member, Some(Ty::obj_name(identity)), callable);
         declaration.call_sig = synthesized_invoke_call_sig(parameters.len());
@@ -295,6 +298,13 @@ fn ensure_invoke(
                 && candidate.callable.ret.canonical_semantic() == result
             {
                 candidate.callable.semantic_role = role;
+                candidate.callable.declared_params = candidate
+                    .callable
+                    .declared_params
+                    .take()
+                    .or_else(|| Some(parameters.to_vec().into_boxed_slice()));
+                candidate.callable.declared_ret =
+                    candidate.callable.declared_ret.or(suspend_declared_ret);
             }
         }
         *callables = Callables::from_parts(functions, properties);
@@ -575,6 +585,32 @@ mod tests {
                 "kotlin/reflect/KProperty1",
                 &[Ty::String, Ty::Int]
             ))
+        );
+    }
+
+    #[test]
+    fn suspend_invoke_records_declared_ret_and_parameters() {
+        let function =
+            classifier(type_name("kotlin/coroutines/SuspendFunction1")).expect("SuspendFunction1");
+        let shape = synthetic(function);
+        let (_, arguments, _, _) = type_parameters(1);
+        let param = arguments[0];
+        let result = arguments[1];
+        let invoke_callable = &shape.declared_callables["invoke"].functions()[0].callable;
+        assert_eq!(invoke_callable.declared_ret, Some(result));
+        assert_eq!(
+            invoke_callable.declared_params.as_deref(),
+            Some([param].as_slice())
+        );
+        let invoke_member = shape
+            .members
+            .iter()
+            .find(|member| member.name == "invoke")
+            .expect("invoke member");
+        assert_eq!(invoke_member.declared_ret, Some(result));
+        assert_eq!(
+            invoke_member.declared_params.as_deref(),
+            Some([param].as_slice())
         );
     }
 }
