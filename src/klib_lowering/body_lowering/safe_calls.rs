@@ -237,23 +237,6 @@ impl BodyLowering<'_> {
         Ok(self.definitely_non_null_view(lowered, actual, expected))
     }
 
-    /// `lowered`, of a nullable type parameter's type `actual` (`T?`), as a value of the non-null
-    /// `expected`: the declaring compilation's smart cast to `T & Any`, which kotlinc does not
-    /// serialize. kotlinc writes the `IMPLICIT_CAST` of a smart cast to a concrete type (`s` of
-    /// `String?` passed as `Any`) but none to a type parameter's definitely-non-null form, as
-    /// `compareValues` passes its `b: T?` to `Comparable<Any>.compareTo` after `if (b == null)`.
-    pub(super) fn type_parameter_smart_cast(
-        &mut self,
-        lowered: ExprId,
-        actual: Ty,
-        expected: Ty,
-    ) -> Option<ExprId> {
-        if !actual.is_nullable() || !actual.non_null().is_ty_param() {
-            return None;
-        }
-        self.definitely_non_null_view(lowered, actual, expected)
-    }
-
     /// `lowered`, of the nullable `actual`, under the smart cast checked FIR lowering places to
     /// its definitely-non-null form, as a value of the non-null `expected`. `None` when `expected`
     /// is nullable or no supertype of that form.

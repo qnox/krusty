@@ -204,6 +204,45 @@ fn a_nullable_read_with_no_null_proof_does_not_pass_as_its_smart_cast() {
 }
 
 #[test]
+fn a_nullable_type_parameter_cannot_be_returned_as_non_null_without_evidence() {
+    let unguarded = demo(&[("f", &[T::NullableP], T::Any)], |_, body| {
+        let value = body.param(0);
+        Some(vec![body.ret(value)])
+    });
+    assert_eq!(
+        unguarded.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
+}
+
+#[test]
+fn a_guarded_nullable_type_parameter_can_supply_a_non_null_operand() {
+    let guarded = demo(&[("f", &[T::NullableP, T::Any], T::Any)], |_, body| {
+        let value = body.param(0);
+        let condition = null_test(body, value);
+        let fallback = body.param(1);
+        let leave = body.return_(fallback);
+        let guard = body.expr(
+            T::Unit,
+            KlibIrExprKind::When {
+                branches: vec![KlibIrBranch {
+                    condition,
+                    result: leave,
+                }],
+                origin: Some("IF".to_owned()),
+            },
+        );
+        let value = body.param(0);
+        Some(vec![KlibIrStatement::Expression(guard), body.ret(value)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    let _ = guarded
+        .lower(&mut unit, "f", &[])
+        .expect("the guard proves the operand");
+    validated(unit.ir());
+}
+
+#[test]
 fn a_null_test_proves_a_stable_read_in_the_branch_it_guards() {
     let guarded = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
         let condition = non_null_test(body);

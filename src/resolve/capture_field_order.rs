@@ -395,7 +395,7 @@ impl super::Checker<'_> {
             receiver_expression_uses: HashMap::default(),
             delegate_reads: HashMap::default(),
             unordered: None,
-            construction: false,
+            use_site: CaptureUseSite::Body,
             stored: HashSet::default(),
             construction_reads: Vec::new(),
         };
@@ -516,8 +516,8 @@ pub struct LocalClassCaptureLayouts {
     pub orders: HashMap<DeclId, Box<[u32]>>,
     /// By capture field, whether code that runs after construction uses it, so it needs a field.
     pub stored: HashMap<DeclId, Box<[bool]>>,
-    /// Capture reads that run while their class is constructed, which read the constructor
-    /// parameter.
+    /// Reads that take a captured value from the constructor parameter, either directly or
+    /// through a lambda created in the constructor.
     pub construction_reads: HashSet<ExprId>,
 }
 
@@ -644,6 +644,8 @@ enum Closure<'w> {
     Callable(Vec<ExprId>),
     /// Constructor code of the local class: its direct reads are construction reads.
     Construction(Vec<ExprId>, CaptureReadNamespace),
+    /// A lambda whose lexical values come from the constructor that creates it.
+    ConstructorLambda(ExprId, CaptureReadNamespace),
     /// A local function or classifier, included where it is used.
     Included(Inclusion),
     /// Dispatch receiver of a local delegated-property accessor. The accessor is a local
@@ -667,6 +669,13 @@ enum Owner {
 enum CaptureReadNamespace {
     OwnStorage,
     ConstructionStorage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureUseSite {
+    Body,
+    Constructor,
+    ConstructorLambda,
 }
 
 /// The captures (local class fields or local function captures) in the order kotlinc's closure
@@ -703,8 +712,7 @@ struct FirstUses<'w, 'c> {
     delegate_reads: HashMap<ExprId, u32>,
     /// An included local function whose captures have no complete first-use order.
     unordered: Option<UnorderedCapture>,
-    /// Whether the walk is in the local class's own constructor code, outside any nested closure.
-    construction: bool,
+    use_site: CaptureUseSite,
     /// Fields some use other than a construction read names.
     stored: HashSet<u32>,
     construction_reads: Vec<ExprId>,
@@ -830,7 +838,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             receiver_expression_uses,
             delegate_reads,
             unordered: None,
-            construction: false,
+            use_site: CaptureUseSite::Body,
             stored: HashSet::default(),
             construction_reads: Vec::new(),
         }
@@ -852,11 +860,17 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             }
             Closure::Construction(roots, namespace) => {
                 self.read_namespace = namespace;
-                self.construction = true;
+                self.use_site = CaptureUseSite::Constructor;
                 for root in roots {
                     self.expression(root, &mut closure_uses);
                 }
-                self.construction = false;
+                self.use_site = CaptureUseSite::Body;
+            }
+            Closure::ConstructorLambda(body, namespace) => {
+                self.read_namespace = namespace;
+                self.use_site = CaptureUseSite::ConstructorLambda;
+                self.expression(body, &mut closure_uses);
+                self.use_site = CaptureUseSite::Body;
             }
             Closure::Included(inclusion) => {
                 if !self.included.insert(inclusion) {
@@ -940,7 +954,11 @@ impl<'w, 'c> FirstUses<'w, 'c> {
     ) {
         // Only the local class itself is under construction: an inner class's code reads this
         // class's storage through its outer instance.
-        self.construction = declaration.is_some();
+        self.use_site = if declaration.is_some() {
+            CaptureUseSite::Constructor
+        } else {
+            CaptureUseSite::Body
+        };
         if let Some(declaration) = declaration {
             self.inner_classes = self
                 .statement
@@ -992,7 +1010,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 ClassInit::Block(body) => self.expression(*body, uses),
             }
         }
-        self.construction = false;
+        self.use_site = CaptureUseSite::Body;
         // The primary constructor is the class's first declaration. Its superclass constructor
         // call includes a local superclass.
         let primary = class
@@ -1285,7 +1303,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         if let Some(&object) = file.anonymous_object_classes.get(&expression) {
             // A forwarded super-constructor argument runs at the construction site, which binds it
             // as the object's argument, not as a read of this class's constructor parameter.
-            let construction = std::mem::replace(&mut self.construction, false);
+            let use_site = std::mem::replace(&mut self.use_site, CaptureUseSite::Body);
             for &argument in checker
                 .discovered_anonymous_super_forwards
                 .get(&object)
@@ -1294,7 +1312,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             {
                 self.expression(argument, uses);
             }
-            self.construction = construction;
+            self.use_site = use_site;
             // Interface delegates execute at this enclosing site too. Preserve its construction
             // lifetime: an initializer can use its parameter, while a later method needs storage.
             if let Decl::Class(class) = file.decl(object) {
@@ -1304,7 +1322,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             }
             // An object constructed in constructor code takes the values it captures from this
             // class's constructor parameters, as kotlinc's constructor code does.
-            if self.construction {
+            if self.use_site == CaptureUseSite::Constructor {
                 self.constructed_classifier(object, expression, uses);
                 return;
             }
@@ -1338,7 +1356,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         if let Some(read) = read {
             match (self.storage_use(read), read) {
                 (Some(field), _)
-                    if self.construction
+                    if self.use_site != CaptureUseSite::Body
                         && self
                             .captures
                             .get(field as usize)
@@ -1355,7 +1373,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         // constructor code it reads the constructor parameter, like a direct read of the name.
         let context = self.context_uses.get(&expression).cloned();
         for capture in context.into_iter().flatten() {
-            if self.construction {
+            if self.use_site == CaptureUseSite::Constructor {
                 uses.direct.push(capture);
             } else {
                 self.stored_use(capture, uses);
@@ -1363,7 +1381,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         }
         let receivers = self.receiver_expression_uses.get(&expression).cloned();
         for capture in receivers.into_iter().flatten() {
-            if self.construction {
+            if self.use_site == CaptureUseSite::Constructor {
                 uses.direct.push(capture);
             } else {
                 self.stored_use(capture, uses);
@@ -1396,7 +1414,13 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             uses.nested.push((position, classifier));
         }
         if let Expr::Lambda { body, .. } = file.expr(expression) {
-            uses.nested.push((position, Closure::Callable(vec![*body])));
+            let lambda = match self.use_site {
+                CaptureUseSite::Body => Closure::Callable(vec![*body]),
+                CaptureUseSite::Constructor | CaptureUseSite::ConstructorLambda => {
+                    Closure::ConstructorLambda(*body, self.read_namespace)
+                }
+            };
+            uses.nested.push((position, lambda));
             return;
         }
         // The child walk takes two closures at once, so they share the list through a `RefCell`.
