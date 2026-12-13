@@ -2776,7 +2776,11 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     unbound.then(|| receiver.get()),
                     expected_function,
                     |actual, target| {
-                        crate::assignable::is_subtype(&context, &oracle, actual, target)
+                        crate::symbol_resolver::contextual_call_parameters::integer_literal_aware_subtype(
+                            actual,
+                            target,
+                            |a, b| crate::assignable::is_subtype(&context, &oracle, a, b),
+                        )
                     },
                     |left_params: &[Ty], right_params: &[Ty]| {
                         left_params.len() == right_params.len()
