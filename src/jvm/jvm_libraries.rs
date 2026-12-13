@@ -376,18 +376,7 @@ impl JvmLibraries {
                 false,
                 &|name| self.metadata_value_class_underlying(name),
             );
-            // Kotlin metadata is authoritative for Kotlin file/multifile facades. Bytecode-only
-            // statics with no metadata declaration (such as Java-facing `@JvmOverloads` bridges)
-            // are not Kotlin overloads and must not shadow the real declaration's `$default` call.
-            if meta.source_name.is_none()
-                && self
-                    .cp
-                    .find_name(c.owner)
-                    .is_some_and(|ci| ci.meta.is_present())
-            {
-                continue;
-            }
-            if self.hides_callable(meta.deprecated_hidden, meta.hidden_since, meta.since_kotlin) {
+            if self.excludes_callable(c.owner, &meta) {
                 continue;
             }
             let source_name = meta.source_name.clone().unwrap_or_else(|| name.to_string());
@@ -419,7 +408,7 @@ impl JvmLibraries {
                 params.clone_from(declared);
             }
             let inline = meta.is_inline;
-            let call_sig = meta.call_sig;
+            let call_sig = meta.call_sig.clone();
             let contract = meta.contract.clone();
             let context_count = meta.context_count;
             // Context parameters' metadata nullability rides `platform_nullable_params`; matching
@@ -468,12 +457,7 @@ impl JvmLibraries {
                     *parameter = *declared;
                 }
             }
-            let declared_params = Some(
-                meta.declared_params
-                    .clone()
-                    .unwrap_or_else(|| params.clone())
-                    .into_boxed_slice(),
-            );
+            let declared_params = Some(meta.declared_or(&params));
             let inline_kind = metadata_inline(inline, meta.has_reified_type_params, c.public);
             let generic_sig_for_callable = meta.generic_sig.clone().or_else(|| {
                 self.callable_generic_sig(

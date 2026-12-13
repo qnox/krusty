@@ -1,4 +1,6 @@
 // TARGET_BACKEND: JVM_IR
+// PLATFORM-SPECIFIC: `@JvmOverloads` bridge statics on a Kotlin file facade exist only in JVM class
+// files, and the classfile provider that reads them is JVM only.
 // WITH_STDLIB
 // Java-facing `@JvmOverloads` stubs on a library facade must not shadow the Kotlin metadata
 // declaration or strip its default-argument contract across module boundaries.
