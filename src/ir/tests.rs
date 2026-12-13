@@ -179,6 +179,7 @@ fn shift_value_indices_shifts_lambda_captures_not_inline_body() {
     let range = f.add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
         variable: 1,
         variable_name: Some("item".into()),
+        destructuring_container: false,
         counter: Ty::Int,
         source: crate::ir::IrProgressionSource::Literal {
             operation: crate::fir::FirRangeOperation::Through,
@@ -596,6 +597,7 @@ fn a_checked_range_declaration_reserves_its_value_slot() {
     ir.add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
         variable: 7,
         variable_name: None,
+        destructuring_container: false,
         counter: crate::types::Ty::UInt,
         source: IrProgressionSource::Literal {
             operation: crate::fir::FirRangeOperation::Through,
