@@ -21,7 +21,7 @@ mod callable_shapes;
 mod candidate_access;
 mod classifier_associated;
 mod classifier_reference;
-pub(crate) use classifier_reference::ClassifierReferenceStep;
+pub(crate) use classifier_reference::{ClassifierReferenceStep, ValueReferenceCandidateStep};
 mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
