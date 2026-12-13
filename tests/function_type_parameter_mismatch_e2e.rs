@@ -23,6 +23,11 @@ fun parameter(q: (Int) -> Int): Any {
     val bad: (String) -> Int = q
     return bad
 }
+
+fun nothingResult(q: (Int) -> Int): Any {
+    val bad: (Int) -> Nothing = q
+    return bad
+}
 "#;
 
 #[test]
