@@ -842,20 +842,12 @@ impl SignatureConstraintExtractor {
                         .lexical_values
                         .get(binding.scope)
                         .and_then(|values| values.get(binding.name.as_ref()))
+                        .filter(|value| !self.narrowing_hidden_by_receiver(binding.scope, **value))
                     {
                         return Ok(*value);
                     }
                 }
-                if let Some((binding_scope, value)) =
-                    self.lexical_values.iter().enumerate().rev().find_map(
-                        |(binding_scope, values)| {
-                            values
-                                .get(spelling.as_str())
-                                .copied()
-                                .map(|value| (binding_scope, value))
-                        },
-                    )
-                {
+                if let Some((binding_scope, value)) = self.lexical_value(spelling) {
                     self.resolved_name_bindings.insert(
                         expression,
                         CompactBindingIdentity {
