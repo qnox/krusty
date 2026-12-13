@@ -332,7 +332,7 @@ impl CodeBuilder {
     /// next mark of any line is written.
     pub fn line_after_inline(&mut self, register: bool) {
         if let Some(line) = self.lines.after_inline(register) {
-            self.inlined_line(line);
+            self.restore_inlined_caller_line(line);
         }
     }
 
@@ -457,7 +457,7 @@ impl CodeBuilder {
                 self.inlined_line_marks.remove(position);
             }
         }
-        self.inlined_line(line);
+        self.restore_inlined_caller_line(line);
     }
 
     /// The recorded `LineNumberTable` marks (empty for a body emitted without line info).
@@ -572,6 +572,17 @@ mod tests {
             code.inlined_line_marks().collect::<Vec<_>>(),
             [(0, 4), (1, 4)]
         );
+    }
+
+    #[test]
+    fn resuming_an_inlined_line_after_its_anchor_puts_that_line_in_effect() {
+        let mut code = CodeBuilder::new(0);
+        code.mark_line(4);
+        code.nop();
+        code.forget_line();
+        code.resume_inlined_line_after_trailing_nop(4);
+        code.mark_line(4);
+        assert_eq!(code.line_marks(), &[(0, 4), (1, 4)]);
     }
 
     #[test]
