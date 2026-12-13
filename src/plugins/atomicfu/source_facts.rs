@@ -66,6 +66,9 @@ struct ExtensionReceiver {
     /// Whether the read is in a lambda's implementation function, which copies of the extension's
     /// body do not map expression by expression.
     implementation: bool,
+    /// Whether a lambda enclosing the read is passed where the callee does not inline it, so it
+    /// stays a function value that keeps the atomicfu runtime's wrapper.
+    materialized: bool,
 }
 
 /// One update function an atomic extension applies to its receiver.
@@ -1121,6 +1124,10 @@ refusal: false,
                     ExtensionReceiver {
                         extension,
                         read: read.read,
+                        materialized: read
+                            .lambdas
+                            .iter()
+                            .any(|&lambda| !lambda_is_inlined(ir, &parents, lambda)),
                         lambdas: read.lambdas,
                         implementation: read.implementation,
                     },
@@ -1591,6 +1598,10 @@ refusal: false,
         if at.implementation {
             return;
         }
+        if at.materialized {
+            self.reject(span, "an atomic operation in a lambda that is not inlined");
+            return;
+        }
         let ExtensionReceiver {
             extension,
             read: receiver,
@@ -1640,6 +1651,10 @@ refusal: false,
     ) {
         // The same call is lowered where the lambda's body is inlined.
         if at.implementation {
+            return;
+        }
+        if at.materialized {
+            self.reject(span, "an atomic operation in a lambda that is not inlined");
             return;
         }
         let what = format!("the atomic operation `{name}`");
@@ -1961,6 +1976,26 @@ fn live_expressions(ir: &IrFile) -> Vec<bool> {
         for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     live
+}
+
+/// Whether the call that receives `lambda` inlines it. kotlinc's plugin fails on an atomic read in
+/// a lambda that is not inlined, which stays a function value. A callee whose inline-ness the call
+/// does not carry (another module's declaration) is taken to inline it.
+fn lambda_is_inlined(ir: &IrFile, parents: &HashMap<ExprId, ExprId>, lambda: ExprId) -> bool {
+    let Some(&parent) = parents.get(&lambda) else {
+        return true;
+    };
+    let IrExpr::Call { callee, args, .. } = &ir.exprs[parent as usize] else {
+        return true;
+    };
+    if !args.contains(&lambda) {
+        return true;
+    }
+    match &**callee {
+        Callee::Static { inline, .. } => *inline != crate::libraries::InlineKind::None,
+        Callee::Local(function) => ir.inline_fns.contains(function),
+        _ => true,
+    }
 }
 
 /// The reads in `body`, an atomic extension's body, of the extension's receiver, each with the

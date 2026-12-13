@@ -1109,6 +1109,14 @@ fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
          outside a member function of the atomic's class yet",
         26,
     );
+    // kotlinc's plugin fails on an atomic extension whose receiver a lambda reads when that lambda
+    // is not inlined: the lambda stays a function value and keeps the runtime's wrapper.
+    assert_atomicfu_rejects(
+        "atomicfu-extension-materialized-lambda",
+        "fun consume(block: () -> Int): Int = block()\nprivate inline fun AtomicInt.next(): Int = consume { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next()\n}\n",
+        "4:54: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
 }
 
 /// The line an error names, and a run of `width` carets under it, as kotlinc's renderer prints a
