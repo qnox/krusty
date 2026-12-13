@@ -1036,20 +1036,14 @@ fn own_delegation_callees(
         .chain(delegation.arguments.iter().flatten().copied())
         .chain(arena.statement_expression_roots(delegation.statements))
         .collect();
-    Ok(Some(
-        arena
-            .emitted_callable_symbols_from(roots, super::EMITTED_CALL_FORMS)
-            .into_iter()
-            .filter_map(|symbol| crate::klib_libraries::member_signature(&symbol.signature))
-            .filter_map(|signature| {
-                match bodies.linked_origin(&delegation.header.contract.module, &signature) {
-                    KlibCalleeOrigin::Exact(identity) => Some(identity),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                }
-            })
-            .chain(delegation.target_selected.map(|_| delegation.target))
-            .collect(),
-    ))
+    let mut reached = bodies.emitted_roots_callables(
+        &delegation.header.contract.module,
+        arena,
+        roots,
+        super::EMITTED_CALL_FORMS,
+    );
+    reached.extend(delegation.target_selected.map(|_| delegation.target));
+    Ok(Some(reached))
 }
 
 /// A constructor that delegates to another constructor of its own class and then runs statements
