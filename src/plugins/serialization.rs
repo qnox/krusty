@@ -49,7 +49,7 @@ mod use_serializers;
 mod value_class_body;
 mod value_class_types;
 
-use crate::ir::{Callee, ClassId, ExprId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
+use crate::ir::{Callee, ClassId, ExprId, FunId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
 use crate::kt_string::KtString;
 use crate::libraries::InlineKind;
 use crate::names::property_getter_name;
@@ -370,137 +370,76 @@ fn complete_frontend_serializer_accessor(ir: &mut IrFile, owner: TypeName, body:
     function
 }
 
-#[derive(Clone, Copy)]
 enum GeneratedSerializerReceiver {
-    Static,
     SourceObject(ClassId),
-    Companion(crate::types::TypeName),
+    Companion(TypeName),
 }
 
 struct GeneratedSerializerAccessor {
+    function: FunId,
     receiver: GeneratedSerializerReceiver,
-    params: Vec<Ty>,
-    ret: Ty,
 }
 
-/// Find the exact accessor declaration generated for a serializable classifier. Signature
-/// discovery and call realization deliberately share this record: a Kotlin `object` owns an
-/// instance accessor on its singleton value, while an ordinary class owns one on its companion.
+/// The frontend publishes one serializer accessor on the selected singleton owner. Its parameter
+/// count validates this use of the declaration.
 fn generated_serializer_accessor(
     ir: &IrFile,
-    classifier: crate::types::TypeName,
+    classifier: TypeName,
     arity: usize,
 ) -> Option<GeneratedSerializerAccessor> {
-    let (class_id, class) = ir
-        .classes
-        .iter()
-        .enumerate()
-        .find(|(_, class)| class.fq_name_id() == classifier)?;
-    let direct = class.methods.iter().find_map(|&method| {
-        let function = &ir.functions[method as usize];
-        if function.name != "serializer" || function.params.len() != arity {
-            return None;
-        }
-        let receiver = if function.is_static {
-            GeneratedSerializerReceiver::Static
-        } else if class.is_object && function.dispatch_receiver == Some(classifier) {
-            GeneratedSerializerReceiver::SourceObject(class_id as ClassId)
-        } else {
-            return None;
-        };
-        Some(GeneratedSerializerAccessor {
-            receiver,
-            params: function.params.clone(),
-            ret: function.ret,
-        })
-    });
-    if direct.is_some() {
-        return direct;
-    }
-    let companion = class.companion_class?;
-    ir.classes
-        .iter()
-        .find(|class| class.fq_name_id() == companion)?
-        .methods
-        .iter()
-        .find_map(|&method| {
-            let function = &ir.functions[method as usize];
-            (function.name == "serializer" && !function.is_static && function.params.len() == arity)
-                .then(|| GeneratedSerializerAccessor {
-                    receiver: GeneratedSerializerReceiver::Companion(companion),
-                    params: function.params.clone(),
-                    ret: function.ret,
-                })
-        })
+    let class_id = ir.class_id_by_name(classifier)?;
+    let class = &ir.classes[class_id as usize];
+    let (owner, receiver) = if class.is_object {
+        (
+            classifier,
+            GeneratedSerializerReceiver::SourceObject(class_id),
+        )
+    } else {
+        let companion = class.companion_class?;
+        (companion, GeneratedSerializerReceiver::Companion(companion))
+    };
+    let function = frontend_serializer_accessor(ir, owner)?;
+    (ir.functions[function as usize].params.len() == arity)
+        .then_some(GeneratedSerializerAccessor { function, receiver })
 }
 
 fn call_generated_serializer(
     ir: &mut IrFile,
-    classifier: crate::types::TypeName,
+    classifier: TypeName,
     accessor: GeneratedSerializerAccessor,
     args: Vec<ExprId>,
     instantiated_signature: Option<(Vec<Ty>, Ty)>,
 ) -> ExprId {
-    let GeneratedSerializerAccessor {
-        receiver,
-        params: declared_params,
-        ret: declared_ret,
-    } = accessor;
-    // The declaration owns dispatch identity. A generic use owns its already-solved parameter and
-    // result types; substituting those is not another overload/owner selection.
-    let (params, ret) = instantiated_signature.unwrap_or((declared_params, declared_ret));
-    let declared = params.clone();
-    let call = match receiver {
-        GeneratedSerializerReceiver::Static => ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::CrossFile {
-                facade: classifier,
-                name: "serializer".to_string(),
-                params,
-                ret,
-                module_target: None,
-                module_default_call: false,
-            }),
-            dispatch_receiver: None,
-            args,
+    let GeneratedSerializerAccessor { function, receiver } = accessor;
+    let (params, ret) = instantiated_signature.unwrap_or_else(|| {
+        let declaration = &ir.functions[function as usize];
+        (declaration.params.clone(), declaration.ret)
+    });
+    let receiver = match receiver {
+        GeneratedSerializerReceiver::SourceObject(class) => ir.add_expr(IrExpr::StaticInstance {
+            owner: class,
+            ty: class,
+            field: "INSTANCE",
         }),
-        GeneratedSerializerReceiver::SourceObject(class) => {
-            let receiver = ir.add_expr(IrExpr::StaticInstance {
-                owner: class,
-                ty: class,
-                field: "INSTANCE",
-            });
-            ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::realized_virtual(
-                    classifier,
-                    "serializer".to_string(),
-                    String::new(),
-                    Some((params, ret)),
-                    false,
-                )),
-                dispatch_receiver: Some(receiver),
-                args,
-            })
-        }
         GeneratedSerializerReceiver::Companion(companion) => {
-            let receiver = ir.add_expr(IrExpr::ExternalStaticInstance {
+            ir.add_expr(IrExpr::ExternalStaticInstance {
                 owner: classifier,
                 ty: companion,
                 field: "Companion".to_string(),
-            });
-            ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::realized_virtual(
-                    companion,
-                    "serializer".to_string(),
-                    String::new(),
-                    Some((params, ret)),
-                    false,
-                )),
-                dispatch_receiver: Some(receiver),
-                args,
             })
         }
     };
-    declare_runtime_call(ir, call, &declared);
+    let (class, index) = ir
+        .method_slot(function)
+        .expect("a frontend-declared serializer is a method of its singleton owner");
+    let call = ir.add_expr(IrExpr::MethodCall {
+        class,
+        index,
+        receiver,
+        args: args.into_iter().map(Some).collect(),
+    });
+    ir.set_logical_type(call, ret);
+    declare_runtime_call(ir, call, &params);
     call
 }
 
@@ -710,6 +649,9 @@ fn specialize_expression_placeholders(ir: &mut IrFile, ctx: &PluginContext) {
             ir.exprs[mid] = ir.exprs[realized as usize].clone();
             if let Some(declared) = ir.call_declared_params.get(&realized).cloned() {
                 ir.call_declared_params.insert(mid as u32, declared);
+            }
+            if let Some(result) = ir.logical_type(realized) {
+                ir.set_logical_type(mid as ExprId, result);
             }
             continue;
         }
@@ -1613,6 +1555,29 @@ mod tests {
                     crate::types::ReturnValueStatus::Unspecified,
                 ),
             )
+    }
+
+    #[test]
+    fn a_generated_serializer_call_keeps_the_frontend_accessor_identity() {
+        let (mut ir, ctx, id) = serializable_class("demo/Holder", &["kotlin/Int"]);
+        declare_frontend_accessors(&mut ir, &ctx);
+        let owner = serializer_accessor_owner(&ir, id);
+        let declared = frontend_serializer_accessor(&ir, owner).unwrap();
+        let unrelated = ir.functions[declared as usize].clone();
+        let unrelated = ir.add_fun(unrelated);
+        let class = ir.class_id_by_name(owner).unwrap();
+        ir.classes[class as usize].methods.insert(0, unrelated);
+
+        let classifier = ir.classes[id as usize].fq_name_id();
+        let accessor = generated_serializer_accessor(&ir, classifier, 0).unwrap();
+        let call = call_generated_serializer(&mut ir, classifier, accessor, vec![], None);
+        let IrExpr::MethodCall { class, index, .. } = ir.expr(call) else {
+            panic!("a generated serializer call");
+        };
+        assert_eq!(
+            ir.classes[*class as usize].methods[*index as usize],
+            declared
+        );
     }
 
     #[test]

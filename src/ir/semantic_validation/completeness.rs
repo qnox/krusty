@@ -71,7 +71,8 @@ impl IrFile {
                             *property
                         }
                         FirPropertyReferenceTarget::Classifier { .. }
-                        | FirPropertyReferenceTarget::External { .. } => continue,
+                        | FirPropertyReferenceTarget::External { .. }
+                        | FirPropertyReferenceTarget::Emitted { .. } => continue,
                     }
                 }
                 _ => continue,
