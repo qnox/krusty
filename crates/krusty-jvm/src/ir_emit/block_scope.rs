@@ -146,6 +146,15 @@ impl Emitter<'_> {
                 .and_then(|value| self.discarded_copied_frame_tail(block, stmts, value)),
         };
         let brace_join_depth = self.unit_lambda_brace_depth();
+        let frame_depth = copied_caller.is_some().then(|| self.block_depth + 1);
+        if let Some(depth) = frame_depth {
+            self.function_frame_depths.push(depth);
+        }
+        let emitted = self.emit_open_block(input, terminal_target, entry, true, code);
+        if let Some(depth) = frame_depth {
+            self.function_frame_depths.pop();
+            self.record_frame_body_locals(depth, code);
+        }
         let EmittedBlock {
             discard_after_close,
             retains_postfix_temporary,
@@ -156,7 +165,7 @@ impl Emitter<'_> {
             load_after_brace,
             close_discarded_provider_frame,
             discard_after_scope,
-        } = self.emit_open_block(input, terminal_target, entry, true, code);
+        } = emitted;
         let mut discard_after_frame = discard_after_frame;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.
@@ -2309,6 +2318,19 @@ impl Emitter<'_> {
                 i += 1;
             }
         }
+        // The body of a copied inline function ends where its frame does: kotlinc closes the
+        // callee's own locals at the end of the callee's method, after the `nop` that stands for
+        // its return, which the frame's block writes once this block is closed.
+        if let Some(&frame) = self.function_frame_depths.last() {
+            if frame + 1 == depth {
+                let (held, now): (Vec<_>, Vec<_>) = closed
+                    .into_iter()
+                    .partition(|local| !local.opens_inline_frame && local.explicit_end.is_none());
+                self.frame_body_locals
+                    .extend(held.into_iter().map(|local| (frame, local)));
+                closed = now;
+            }
+        }
         self.record_open_locals(
             closed,
             |local| {
@@ -2319,6 +2341,20 @@ impl Emitter<'_> {
                         .saturating_sub(local.start),
                 )
             },
+            code,
+        );
+    }
+
+    /// Record the body locals held for the frame at `frame` depth, ending with that frame.
+    fn record_frame_body_locals(&mut self, frame: usize, code: &mut CodeBuilder) {
+        let (held, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.frame_body_locals)
+            .into_iter()
+            .partition(|(owner, _)| *owner == frame);
+        self.frame_body_locals = rest;
+        let end = code.bytes.len().min(u16::MAX as usize) as u16;
+        self.record_open_locals(
+            held.into_iter().map(|(_, local)| local).collect(),
+            |local| Some(end.saturating_sub(local.start)),
             code,
         );
     }

@@ -4301,6 +4301,10 @@ struct Emitter<'a> {
     /// innermost last. A default evaluated ahead of the marker can run an inline call of its own,
     /// so each expansion keeps its own entry.
     copied_frames: block_scope::CopiedFrames,
+    /// The block depth of each copied inline-function frame being emitted, innermost last.
+    function_frame_depths: Vec<usize>,
+    /// Locals of a copied inline function's body, held by the depth of the frame they end with.
+    frame_body_locals: Vec<(usize, block_scope::OpenLocal)>,
     operand_lines: debug_lines::OperandLines,
     /// Slot 0 remains the verifier's special uninitialized receiver until the constructor delegates.
     this_uninitialized: bool,
@@ -4435,6 +4439,8 @@ impl<'a> Emitter<'a> {
             receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
             copied_frames: Default::default(),
+            function_frame_depths: Vec::new(),
+            frame_body_locals: Vec::new(),
             operand_lines: Default::default(),
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
