@@ -516,9 +516,7 @@ impl Expansion {
                     )
                 })?;
                 let copy = self.default_copy(ir, default, &frame, &bindings)?;
-                if spliced
-                    && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. })
-                {
+                if spliced && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. }) {
                     self.lambda(ir, copy, &mut statements)?
                 } else {
                     let ty = parameter.ok_or_else(|| {
