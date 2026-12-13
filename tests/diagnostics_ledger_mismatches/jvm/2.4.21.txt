@@ -1576,7 +1576,6 @@ compiler/testData/diagnostics/tests/delegatedProperty/wrongCountOfParametersInGe
 compiler/testData/diagnostics/tests/delegatedProperty/wrongCountOfParametersInSet.kt
 compiler/testData/diagnostics/tests/delegatedProperty/wrongCountOfParametersInSetForbidden.kt
 compiler/testData/diagnostics/tests/delegates/delegatedPropertyInsideLocalClass.kt
-compiler/testData/diagnostics/tests/delegates/kt41982.kt
 compiler/testData/diagnostics/tests/delegatingConstructorCall.kt
 compiler/testData/diagnostics/tests/delegation/DelegationAndOverriding.kt
 compiler/testData/diagnostics/tests/delegation/DelegationNotTotrait.kt

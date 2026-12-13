@@ -420,13 +420,13 @@ fn check_body_unit_with_parameters_and_defaults(
         .body
         .publish_inline_parameter_contract(inline_modifiers, inline_expansion_modes);
     if let Some(member) = capture_environment_of {
-        let active = checker.session.active_source.clone().ok_or_else(|| {
-            checker.failure(
-                Some(root_span),
-                BodyCheckFailureKind::MissingStableCallTarget,
-            )
-        })?;
-        checker.bind_signature_constructor_capture_prefix(&active, member, root_span)?;
+        // Only a class member has a capture environment to bind, and only a source with active
+        // declarations can hold a body-local class.
+        if checker.index.enclosing_classifier(member).is_some() {
+            if let Some(active) = checker.session.active_source.clone() {
+                checker.bind_signature_constructor_capture_prefix(&active, member, root_span)?;
+            }
+        }
     }
     bind_parameters_and_check_defaults(&mut checker, parameters, defaults, receiver_shape)?;
     if let Some(root) = root {
