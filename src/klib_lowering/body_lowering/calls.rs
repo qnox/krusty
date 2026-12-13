@@ -798,7 +798,7 @@ impl BodyLowering<'_> {
             KlibIrSignature::Accessor(accessor) => {
                 qualifier_declares(member_owner(accessor.property())?)?;
                 let LinkedAccessorCall::Function(linked) =
-                    self.linker.link_accessor(self.ir, accessor)?
+                    self.linker.link_super_accessor(self.ir, accessor)?
                 else {
                     return unsupported(
                         "a `super` call of an accessor this unit does not implement",

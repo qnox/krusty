@@ -1678,6 +1678,12 @@ fn prepare_bodyless_externals(
             }
             match emitted_roots::is_external_member(platform, bodies, capabilities.callees, &callee)
             {
+                // A released interface default supplies a body for a class or a qualified
+                // super call, even though its interface has no materialized storage.
+                Ok(true) if capabilities.callees.is_object_default(&callee) => {
+                    pending.push_back(callee);
+                    continue;
+                }
                 // A target realizing bodyless declarations realizes an abstract member of a class
                 // no unit materializes from its provider handle, as it does any bodyless leaf. On
                 // every target, an abstract member that dispatches on its receiver is called

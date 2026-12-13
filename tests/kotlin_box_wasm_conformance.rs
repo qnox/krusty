@@ -2014,6 +2014,8 @@ mod value_class_equality;
 
 #[path = "wasm_dependency_constructor_exports.rs"]
 mod dependency_constructor_exports;
+#[path = "wasm_interface_default_accessor_call.rs"]
+mod interface_default_accessor_call;
 
 // PLATFORM-SPECIFIC: the whole portable programs also exercise selected stdlib member calls
 // through each Wasm target's real KLIB provider, registry and executable runtime.

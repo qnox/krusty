@@ -51,6 +51,7 @@ pub(crate) use fake_overrides::emitted_body;
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
+mod member_accessors;
 mod metadata_functions;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
@@ -1643,73 +1644,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         ir: &mut IrFile,
         callee: &KlibAccessorIdSignature,
     ) -> Result<LinkedAccessorCall, KlibBodyDeclineReason> {
-        let unsupported = || {
-            KlibBodyDeclineReason::UnsupportedOperation(
-                "a call through a property accessor signature",
-            )
-        };
-        let identity = self.accessor_identity(callee)?;
-        if let Some(linked) = self.program_accessor(ir, &identity)? {
-            return Ok(linked);
-        }
-        if let Some(linked) = self.js_external(ir, &identity) {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
-        // An accessor the unit emits is called as any function of the unit is: a member of a class
-        // it materializes, as the class's other members are, or a top-level accessor.
-        if let Some(linked) = self.installed_member(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
-        if let Some(linked) = self.materialized_member_accessor(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
-        if let Some(linked) = self.private_class_member(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
-        if let Some(linked) = self.top_level_accessor(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
-        // A complete retained export or positive target plan owns this edge. Other accessors
-        // retain the explicit unsupported boundary instead of acquiring a header-only body path.
-        if !self
-            .sources
-            .externals
-            .get(&identity)
-            .is_some_and(|external| external.realizes_accessor())
-            && !self.is_earlier_abstract_accessor(&identity)
-        {
-            return Err(unsupported());
-        }
-        let (selected, mut linked) = self.provider_accessor(&identity)?;
-        // The exact external callable names an accessor's own formals in the substitutions its
-        // read carries; an accessor without formals of its own needs no such name.
-        if linked.type_parameters.is_empty() {
-            return Ok(LinkedAccessorCall::Property(linked));
-        }
-        let (callable, realization) = self
-            .sources
-            .declarations
-            .external_callable_by_dependency(&identity)
-            .ok_or(KlibBodyDeclineReason::Unjoined)?;
-        let selected_accessor = selected.accessor().ok_or_else(|| {
-            KlibBodyDeclineReason::SignatureMismatch(
-                "the selected accessor has no property identity".to_owned(),
-            )
-        })?;
-        let realized_accessor = realization.klib_body_accessor.as_ref().ok_or_else(|| {
-            KlibBodyDeclineReason::SignatureMismatch(
-                "the selected external callable is not a property accessor".to_owned(),
-            )
-        })?;
-        if realized_accessor.property != selected_accessor.property
-            || realized_accessor.role != selected_accessor.role
-        {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "the external callable resolves another accessor of the property".to_owned(),
-            ));
-        }
-        linked.callable = Some(callable);
-        Ok(LinkedAccessorCall::Property(linked))
+        self.link_accessor_call(ir, callee)
     }
 
     fn link_emitted_property(
@@ -1789,6 +1724,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         callee: &KlibPublicIdSignature,
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
         self.link_super_call(ir, callee)
+    }
+
+    fn link_super_accessor(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibAccessorIdSignature,
+    ) -> Result<LinkedAccessorCall, KlibBodyDeclineReason> {
+        self.link_super_accessor_call(ir, callee)
     }
 
     fn link(
@@ -2039,56 +1982,6 @@ impl<'s> Linker<'_, 's> {
         })
     }
 
-    /// The accessor of a property of a class whose members the unit emits, when it has a body or
-    /// is abstract.
-    fn materialized_member_accessor(
-        &mut self,
-        ir: &mut IrFile,
-        identity: &KlibDependencyCallable,
-    ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
-        if self.sources.externals.contains_key(identity) {
-            return Ok(None);
-        }
-        let Some(KlibCalleeFact::Selected(callables)) = self.sources.callees.get(identity) else {
-            return Ok(None);
-        };
-        let selected = callables[0];
-        if selected.accessor().is_none()
-            || !selected
-                .class_contract()
-                .is_some_and(crate::libraries::KlibBodyClassContract::emits_members)
-        {
-            return Ok(None);
-        }
-        let Some((arena, declaration)) = self.sources.bodies.function(identity) else {
-            return Ok(None);
-        };
-        // An abstract accessor is declared with its class, as an abstract member function is,
-        // and a call of it dispatches to the instance's override.
-        let abstract_ = is_abstract_member(declaration);
-        if !abstract_ && !matches!(declaration.body, Some(KlibIrBody::Block(_))) {
-            return Ok(None);
-        }
-        // An abstract accessor of a class an earlier unit realized is that unit's dispatch slot,
-        // which no body here implements.
-        if abstract_
-            && !self.functions.contains_key(identity)
-            && self.class_realized_earlier(selected)
-        {
-            return Ok(None);
-        }
-        let selected = selected_callable_for_header_purpose(
-            Some(SelectedKlibCallables::Variants(callables)),
-            HeaderPurpose::Body(None),
-            arena,
-            declaration,
-            Some(self.sources.bodies),
-        )?
-        .expect("a selected bucket holds a callable");
-        self.value_member(ir, identity, selected, arena, declaration)
-            .map(Some)
-    }
-
     /// Whether this unit materializes the class declaring the member `candidate`: a value class,
     /// or an ordinary class whose primary constructor's initialization the class plan admits.
     fn materializes_class_of(
@@ -2290,21 +2183,6 @@ impl<'s> Linker<'_, 's> {
                 Box::new(getter.property().clone()),
             )),
         }
-    }
-
-    /// Whether `identity` is an abstract accessor of a class an earlier unit realized and this
-    /// unit does not declare: a call of it dispatches through the member's frozen declaration.
-    fn is_earlier_abstract_accessor(&self, identity: &KlibDependencyCallable) -> bool {
-        let Some(KlibCalleeFact::Selected(callables)) = self.sources.callees.get(identity) else {
-            return false;
-        };
-        let Some((_, declaration)) = self.sources.bodies.function(identity) else {
-            return false;
-        };
-        is_abstract_member(declaration)
-            && !self.functions.contains_key(identity)
-            && self.class_realized_earlier(callables[0])
-            && self.sources.callees.reference_target(identity).is_some()
     }
 
     /// A call of the value class member `selected`, which this unit emits as a member of its
@@ -2790,50 +2668,6 @@ fn parameter_defaults(declaration: &KlibIrFunction) -> Vec<bool> {
         .chain(&declaration.regular_parameters)
         .map(|parameter| parameter.default_value.is_some())
         .collect()
-}
-
-impl<'s> Linker<'_, 's> {
-    /// The declaration an accessor signature of the active module's body names.
-    fn accessor_identity(
-        &self,
-        callee: &KlibAccessorIdSignature,
-    ) -> Result<KlibDependencyCallable, KlibBodyDeclineReason> {
-        let signature = KlibDeclarationSignature::Accessor(callee.clone());
-        match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => Ok(identity),
-            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a call through a property accessor signature",
-            )),
-            KlibCalleeOrigin::Ambiguous => Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(
-                Box::new(callee.property().clone()),
-            )),
-        }
-    }
-
-    /// The accessor the provider selected for `identity`, with its authenticated contract.
-    fn provider_accessor(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Result<(KlibBodyCallable<'s>, LinkedAccessor), KlibBodyDeclineReason> {
-        let selected = match self.sources.callees.get(identity) {
-            Some(KlibCalleeFact::Selected(callables)) => callables[0],
-            Some(KlibCalleeFact::Ambiguous) => {
-                return Err(KlibBodyDeclineReason::SignatureMismatch(
-                    "conflicting provider contracts for a getter declaration".to_owned(),
-                ))
-            }
-            None => return Err(KlibBodyDeclineReason::Unjoined),
-        };
-        let linked = super::accessor_calls::authenticate_export(selected, self.sources.bodies)?
-            .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-                "a dependency property accessor without an exact accessor contract",
-            ))?;
-        Ok((selected, linked))
-    }
 }
 
 impl Linker<'_, '_> {
