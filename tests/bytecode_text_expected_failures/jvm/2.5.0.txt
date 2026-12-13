@@ -80,7 +80,6 @@ kt82651_before.kt
 localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
 mapGetOrDefault.kt
-nullCheckOptimization/localLateinit/checkedOnce.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
 optimizedDelegatedProperties/definedInSources.kt
 optimizedDelegatedProperties/withNonNullMetadataParameter.kt
