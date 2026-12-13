@@ -54,6 +54,7 @@ fn consuming_lowering_materializes_common_ir_roots() {
             lhs: one,
             rhs: two,
             zero_divisor: None,
+            source_operator: true,
         },
     });
     let local = body.add_statement(FirStatement {
@@ -122,6 +123,7 @@ fn an_operation_over_constants_lowers_to_its_value() {
             lhs: one,
             rhs: two,
             zero_divisor: None,
+            source_operator: true,
         },
     });
     let local = body.add_statement(FirStatement {

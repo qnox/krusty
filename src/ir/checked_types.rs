@@ -165,7 +165,7 @@ impl IrFile {
         let zero_divisor = op
             .primitive_arithmetic()
             .and_then(|operation| super::ZeroDivisorCheck::for_primitive(operation, result));
-        self.add_checked_arithmetic(op, lhs, rhs, result, zero_divisor)
+        self.add_checked_arithmetic(op, lhs, rhs, result, zero_divisor, false)
     }
 
     pub(crate) fn add_checked_arithmetic(
@@ -175,6 +175,7 @@ impl IrFile {
         rhs: ExprId,
         result: Ty,
         zero_divisor: Option<super::ZeroDivisorCheck>,
+        source_operator: bool,
     ) -> ExprId {
         debug_assert!(
             !op.yields_boolean(),
@@ -185,6 +186,7 @@ impl IrFile {
             lhs,
             rhs,
             zero_divisor,
+            source_operator,
         ));
         self.set_logical_type(id, result);
         id

@@ -1758,6 +1758,7 @@ impl BodyFirChecker<'_> {
                 rhs,
                 zero_divisor: primitive_operation
                     .and_then(crate::libraries::CompilerIntrinsic::zero_divisor_check),
+                source_operator: false,
             });
         }
         if primitive_operation == Some(crate::libraries::CompilerIntrinsic::PrimitiveCompare) {

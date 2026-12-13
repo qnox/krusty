@@ -14,10 +14,11 @@
 
 use crate::fir::FirRangeOperation;
 use crate::ir::{
-    ExprId, IrBinOp, IrConcatForm, IrConst, IrExpr, IrFile, IrProgressionSource,
-    IrRuntimeConstruction, IrRuntimeFunction, IrShortCircuitKind,
+    Callee, ExprId, IrBinOp, IrCheckedOperation, IrConcatForm, IrConst, IrExpr, IrFile,
+    IrIntrinsic, IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction, IrShortCircuitKind,
 };
-use crate::types::Ty;
+use crate::libraries::ExternalCallableKind;
+use crate::types::{prim_array_element, wk, SemanticCallableOwner, Ty, TypeName};
 
 use super::{
     constant_bound, constant_node, constant_value, is_unsigned, step_constant, CounterLoopStyle,
@@ -201,8 +202,119 @@ fn step_type(ty: Ty) -> Ty {
 
 impl Realizer<'_> {
     fn exclusive_bound(&mut self, last: ExprId, direction: Direction, ty: Ty) -> Option<ExprId> {
-        let moved = self.moved_bound(last, direction)?;
-        Some(self.range_bound(moved, ty))
+        if let Some(moved) = self.moved_bound(last, direction) {
+            return Some(self.range_bound(moved, ty));
+        }
+        if direction == Direction::Increasing {
+            if let Some(size) = self.size_minus_one_bound(last) {
+                return Some(self.range_bound(size, ty));
+            }
+        }
+        None
+    }
+
+    /// kotlinc's `RangeToHandler` optimizes `start..x.size - 1` / `start..x.length - 1` into
+    /// `start until x.size` / `x.length` when the subtraction is a source `-` operator over `Int`
+    /// with a literal/const `Int(1)` RHS and a non-negative `size`/`length` property of a signed
+    /// primitive array, `List`/`Set`/`Map` (or mutable counterparts), `CharSequence`, or `String`.
+    fn size_minus_one_bound(&self, last: ExprId) -> Option<ExprId> {
+        if self.ir.checked_type(last) != Some(Ty::Int) {
+            return None;
+        }
+        let IrExpr::PrimitiveBinOp {
+            op: IrBinOp::Sub,
+            lhs,
+            rhs,
+            source_operator: true,
+            ..
+        } = *self.ir.expr(last)
+        else {
+            return None;
+        };
+        if !matches!(self.ir.expr(rhs), IrExpr::Const(IrConst::Int(1))) {
+            return None;
+        }
+        self.is_non_negative_size_read(lhs).then_some(lhs)
+    }
+
+    fn is_non_negative_size_read(&self, expr: ExprId) -> bool {
+        match self.ir.expr(expr) {
+            IrExpr::Checked(checked) => {
+                let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: Some(receiver),
+                    arguments,
+                    ..
+                } = &**checked
+                else {
+                    return false;
+                };
+                if !arguments.is_empty() {
+                    return false;
+                }
+                let Some(property) = self.callables.property(*target) else {
+                    return false;
+                };
+                let Some(getter) = self.callables.callable(property.getter) else {
+                    return false;
+                };
+                if getter.kind != ExternalCallableKind::Member
+                    || !getter.params.is_empty()
+                    || getter.ret != Ty::Int
+                {
+                    return false;
+                }
+                // kotlinc's `RangeToHandler` keys on the fake-override owner of
+                // `dispatchReceiver.symbol.owner`, whereas krusty providers return direct
+                // declarations without fake overrides. Authenticate the stdlib declaration
+                // identity first, then match the static dispatch class against kotlinc's
+                // `allowedMethods` receiver set so `Collection`, `ArrayList`, and user
+                // subtypes stay unoptimized.
+                let Some(SemanticCallableOwner::Classifier(declaration_owner)) =
+                    getter.declaration_owner
+                else {
+                    return false;
+                };
+                if !is_non_negative_size_owner(declaration_owner, &property.name, true) {
+                    return false;
+                }
+                let Some(receiver_class) =
+                    self.ir.dispatch_classes.get(&expr).copied().or_else(|| {
+                        self.ir
+                            .checked_type(*receiver)
+                            .and_then(|ty| ty.non_null().kotlin_class_internal())
+                    })
+                else {
+                    return false;
+                };
+                is_non_negative_size_owner(receiver_class, &property.name, false)
+            }
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: Some(receiver),
+                args,
+            } if args.is_empty() => {
+                let Some(receiver_class) = self
+                    .ir
+                    .checked_type(*receiver)
+                    .and_then(|ty| ty.non_null().kotlin_class_internal())
+                else {
+                    return false;
+                };
+                match &**callee {
+                    Callee::Intrinsic {
+                        operation: IrIntrinsic::ArraySize,
+                        ..
+                    } => prim_array_element(receiver_class).is_some_and(|elem| !elem.is_unsigned()),
+                    Callee::Intrinsic {
+                        operation: IrIntrinsic::StringLength,
+                        ..
+                    } => receiver_class == wk::string(),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
     }
 
     /// `convertToExclusiveUpperBound`/`convertToExclusiveLowerBound` of a constant bound: the
@@ -694,5 +806,25 @@ impl Realizer<'_> {
         let value = self.reread(value);
         let zero = self.add(IrExpr::Const(step_constant(step_ty, 0)));
         self.add(IrExpr::primitive_bin_op(op, value, zero))
+    }
+}
+
+fn is_non_negative_size_owner(owner: TypeName, name: &str, include_collection: bool) -> bool {
+    if name == wk::SIZE {
+        prim_array_element(owner).is_some_and(|elem| !elem.is_unsigned())
+            || (include_collection && owner == wk::collection())
+            || [
+                wk::list(),
+                wk::mutable_list(),
+                wk::set(),
+                wk::mutable_set(),
+                wk::map(),
+                wk::mutable_map(),
+            ]
+            .contains(&owner)
+    } else if name == wk::CHAR_SEQUENCE_LENGTH {
+        [wk::string(), wk::char_sequence()].contains(&owner)
+    } else {
+        false
     }
 }
