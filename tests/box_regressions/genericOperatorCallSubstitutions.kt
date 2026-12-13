@@ -4,10 +4,6 @@ private class Cell<T>(val value: T) {
 
 private fun erase(value: Any?): Any? = value
 
-fun verify(condition: Boolean) {
-    if (!condition) throw IllegalStateException()
-}
-
 private inline operator fun <reified T> Cell<T>.plusAssign(value: T) { if (erase(value) is T) operations += 1 }
 private inline operator fun <reified T> Cell<T>.minusAssign(value: T) { if (erase(value) is T) operations += 2 }
 private inline operator fun <reified T> Cell<T>.timesAssign(value: T) { if (erase(value) is T) operations += 4 }
@@ -15,54 +11,54 @@ private inline operator fun <reified T> Cell<T>.divAssign(value: T) { if (erase(
 private inline operator fun <reified T> Cell<T>.remAssign(value: T) { if (erase(value) is T) operations += 16 }
 
 private inline operator fun <reified T> Cell<T>.get(index: Int): T {
-    verify(index == 0 && erase(value) is T)
+    check(index == 0 && erase(value) is T)
     operations += 32
     return value
 }
 private inline operator fun <reified T> Cell<T>.set(index: Int, value: T) {
-    verify(index == 0 && erase(value) is T)
+    check(index == 0 && erase(value) is T)
     operations += 64
 }
 
 private inline operator fun <reified T> Cell<T>.inc(): Cell<T> {
-    verify(erase(value) is T)
+    check(erase(value) is T)
     return Cell(value).also { it.operations = operations + 128 }
 }
 private inline operator fun <reified T> Cell<T>.unaryMinus(): T {
-    verify(erase(value) is T)
+    check(erase(value) is T)
     return value
 }
 
 private inline operator fun <reified T> Cell<T>.component1(): T {
-    verify(erase(value) is T)
+    check(erase(value) is T)
     return value
 }
 private inline infix fun <reified T> Cell<T>.holds(probe: Any?): Boolean = probe is T
 private inline operator fun <reified T> Cell<T>.plus(count: Int): T {
-    verify(count == 1 && erase(value) is T)
+    check(count == 1 && erase(value) is T)
     return value
 }
 
 private class Interval<T>(val ends: List<T>)
 private inline operator fun <reified T> Cell<T>.rangeTo(other: Cell<T>): Interval<T> {
-    verify(erase(value) is T && erase(other.value) is T)
+    check(erase(value) is T && erase(other.value) is T)
     return Interval(listOf(value, other.value))
 }
 private inline operator fun <reified T> Interval<T>.contains(value: T): Boolean =
     erase(value) is T && ends.contains(value)
 private inline operator fun <reified T> Interval<T>.iterator(): Iterator<T> {
-    verify(erase(ends.first()) is T)
+    check(erase(ends.first()) is T)
     return ends.iterator()
 }
 
 private inline operator fun <reified T> Cell<T>.rangeTo(end: Int): Interval<Int> {
-    verify(erase(value) is T)
+    check(erase(value) is T)
     return Interval(listOf(end))
 }
 
 private fun localOperator(value: String): String {
     operator fun <T> List<T>.get(key: String): T {
-        verify(key == "first")
+        check(key == "first")
         return first()
     }
     return listOf(value)["first"]
@@ -70,17 +66,17 @@ private fun localOperator(value: String): String {
 
 private class IndexedScope {
     private inline operator fun <reified T> Cell<T>.get(vararg indices: Int): T {
-        verify(indices.size == 2 && indices[0] == 3 && indices[1] == 4 && erase(value) is T)
+        check(indices.size == 2 && indices[0] == 3 && indices[1] == 4 && erase(value) is T)
         return value
     }
 
     private inline operator fun <reified T> Cell<T>.set(vararg indices: Int, value: T) {
-        verify(indices.size == 2 && indices[0] == 3 && indices[1] == 4 && erase(value) is T)
+        check(indices.size == 2 && indices[0] == 3 && indices[1] == 4 && erase(value) is T)
         operations++
     }
 
     private inline operator fun <reified T> Cell<T>.rangeTo(end: Long): Interval<Long> {
-        verify(erase(value) is T)
+        check(erase(value) is T)
         return Interval(listOf(end))
     }
 
@@ -99,11 +95,11 @@ private class IndexedScope {
 private class Counter<T>(val value: T, val count: Int)
 private class Counters(var item: Counter<String>) {
     operator fun get(index: Int): Counter<String> {
-        verify(index == 0)
+        check(index == 0)
         return item
     }
     operator fun set(index: Int, value: Counter<String>) {
-        verify(index == 0)
+        check(index == 0)
         item = value
     }
 }
@@ -111,7 +107,7 @@ private class SafeCounters(val cells: Counters)
 
 private class IncrementScope {
     private inline operator fun <reified T> Counter<T>.inc(): Counter<T> {
-        verify(erase(value) is T)
+        check(erase(value) is T)
         return Counter(value, count + 1)
     }
 

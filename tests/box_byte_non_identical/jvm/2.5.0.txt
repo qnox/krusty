@@ -178,7 +178,6 @@ callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
 callableReference/serializability/referenceToCompanionFunction.kt
 casts/asForConstants.kt
-casts/asToNothing.kt
 casts/castToDefinitelyNotNullType.kt
 casts/dontCreateInconsistentTypeDuringStarProjectionSubstitution.kt
 casts/functions/reifiedAsFunKSmall.kt
@@ -490,7 +489,6 @@ coroutines/inlineClasses/resumeWithException/genericOverrideSuspendFun_Any_Nulla
 coroutines/inlineClasses/resumeWithException/invokeOperator.kt
 coroutines/inlineClasses/resumeWithException/overrideSuspendFun_Int.kt
 coroutines/inlineClasses/resumeWithException/returnResult.kt
-coroutines/inlineFunInGenericClass.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlineSuspendFunction.kt
 coroutines/inlineSuspendLambdaNonLocalReturn.kt
@@ -549,7 +547,6 @@ coroutines/stackUnwinding/exception.kt
 coroutines/stackUnwinding/inlineSuspendFunction.kt
 coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
 coroutines/stackUnwinding/suspendInCycle.kt
-coroutines/stopAfter.kt
 coroutines/suspendConversion/onInlineArgument.kt
 coroutines/suspendConversion/suspendConversionBetweenFunInterfaces.kt
 coroutines/suspendCoroutineFromStateMachine.kt
