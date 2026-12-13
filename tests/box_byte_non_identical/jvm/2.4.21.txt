@@ -637,7 +637,6 @@ enum/enumEntriesNameClashes.kt
 enum/enumEntryReferenceFromInnerClassConstructor1.kt
 enum/enumEntryReferenceFromInnerClassConstructor2.kt
 enum/enumEntryReferenceFromInnerClassConstructor3.kt
-enum/enumInheritedFromTrait.kt
 enum/kt18731_2.kt
 enum/kt20651.kt
 enum/kt20651_inlineLambda.kt
