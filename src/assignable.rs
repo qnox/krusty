@@ -592,12 +592,32 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
     match (sub.kind(), sup.kind()) {
         // A nominal function value reaches the declared FunctionN/SuspendFunctionN application
         // of the requested signature through the same applied hierarchy and variance relation.
-        (TyKind::Obj(_, _), TyKind::Fun(_)) => obj_assignable(
-            cx,
-            oracle,
-            sub,
-            crate::libraries::function_classifiers::supertype_classifier(sup),
-        ),
+        (TyKind::Obj(_, _), TyKind::Fun(target)) => {
+            obj_assignable(
+                cx,
+                oracle,
+                sub,
+                crate::libraries::function_classifiers::supertype_classifier(sup),
+            ) || (
+                // A value of a class that implements a regular function type converts to the
+                // suspend function type at an assignment or call site, as the function type does.
+                cx.allow_suspend_conversion && target.suspend && {
+                    let regular = Ty::fun_with_shape(
+                        target.params.clone(),
+                        target.ret,
+                        target.context_count,
+                        target.has_receiver,
+                        false,
+                    );
+                    obj_assignable(
+                        cx,
+                        oracle,
+                        sub,
+                        crate::libraries::function_classifiers::supertype_classifier(regular),
+                    )
+                }
+            )
+        }
         (TyKind::Fun(a), TyKind::Fun(b)) => {
             a.params.len() == b.params.len()
                 // Suspend conversion can admit a value at an assignment or call site.

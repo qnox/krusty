@@ -4833,7 +4833,6 @@ compiler/testData/diagnostics/tests/suppressInWhen.kt
 compiler/testData/diagnostics/tests/suspendConflictingOverloads.kt
 compiler/testData/diagnostics/tests/suspendConversion/basicSuspendConversionForCallableReference.kt
 compiler/testData/diagnostics/tests/suspendConversion/complexCases.kt
-compiler/testData/diagnostics/tests/suspendConversion/implicitInvoke.kt
 compiler/testData/diagnostics/tests/suspendConversion/overloadResolutionBySuspendModifier.kt
 compiler/testData/diagnostics/tests/suspendConversion/suspendAnonymousAsNonSuspend.kt
 compiler/testData/diagnostics/tests/suspendConversion/suspendCallFromAnonymousSuspend.kt
