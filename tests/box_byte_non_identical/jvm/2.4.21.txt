@@ -1463,7 +1463,6 @@ regressions/multimodule/multimoduleOverriddenAnyMemberOnAliasActualizedBase.kt
 regressions/multimodule/multimoduleReifiedCallableOrigins.kt
 regressions/multimodule/sourceLibraryClassIdentity.kt
 regressions/multimodule/sourceLibraryClassLayout.kt
-regressions/multimodule/suspendStateMachineExternalCps.kt
 regressions/multimodule/valueClassBoxedInAnotherModule.kt
 regressions/multimodule/valueClassConstructedInAnotherModule.kt
 regressions/namedInterfaceDelegateOrder.kt
