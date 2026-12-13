@@ -2255,9 +2255,13 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     Some(signature) => signature.result.get(),
                     None => property.ty,
                 };
-                if let Some(contextual) =
-                    self.contextual_callable_reference_type(scope, &[], result, Some(expected_ty))?
-                {
+                if let Some(contextual) = self.contextual_callable_reference_type(
+                    scope,
+                    &[],
+                    result,
+                    Some(expected_ty),
+                    true,
+                )? {
                     return Ok(contextual);
                 }
             }
@@ -2599,7 +2603,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 let ret = Ty::obj_args_name(nested, ret_args);
                 let rest = if compat { &arguments[own..] } else { &[] };
                 let function = self
-                    .contextual_callable_reference_type(scope, &parameters, ret, expected)?
+                    .contextual_callable_reference_type(scope, &parameters, ret, expected, true)?
                     .map(|ty| restore(ty.get(), nested, own, rest))
                     .unwrap_or_else(|| Ty::fun(parameters, result));
                 let ty = if unbound {
@@ -2695,27 +2699,18 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     )
                     .ok_or_else(Self::failure)?;
                 if expected.is_some_and(|expected| expected.get().non_null().is_fun()) {
-                    if let Ok(Some(contextual)) = self.contextual_callable_reference_type(
+                    if let Some(contextual) = self.contextual_callable_reference_type(
                         scope,
                         &natural_parameters,
                         result,
                         expected,
-                    ) {
+                        false,
+                    )? {
                         return Ok(contextual);
                     }
                 }
                 if let Some(expected) = expected {
-                    use crate::{assignable, module_symbols::ModuleSymbols, symbol_resolver};
-                    let module = ModuleSymbols::for_file(self.table, scope.source.raw());
-                    let source = self.source_over(&module);
-                    let oracle = symbol_resolver::SourceOracle(&source);
-                    let ok = assignable::is_subtype(
-                        &assignable::TyCtx::new(),
-                        &oracle,
-                        natural,
-                        expected.get(),
-                    );
-                    if ok {
+                    if self.with_scope_subtype(scope, |subtype| subtype(natural, expected.get())) {
                         return Ok(expected);
                     }
                 } else {

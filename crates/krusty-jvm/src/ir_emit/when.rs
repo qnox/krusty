@@ -196,20 +196,22 @@ impl Emitter<'_> {
                 });
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
         self.active_safe_call_selector = enclosing_safe_call_selector;
+        if !selector_diverges
+            && (self.inside_condition || matches!(exit, Some((_, false))))
+            && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
+        {
+            // In a condition or safe-call chain, execution after an inlined selector resumes
+            // on the caller's line at the jump or outer null check, after the inline frame's
+            // provisional resumption nop.
+            let line = code.line_marks().last().map(|&(_, line)| line);
+            if let Some(line) = line {
+                code.resume_inlined_line_after_trailing_nop(line);
+            }
+        }
         if matches!(exit, Some((_, false))) {
             return;
         }
         if !selector_diverges {
-            if self.inside_condition
-                && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
-            {
-                // In a condition the safe-call join resumes on the caller's line. Keep that
-                // mark at the jump, after the inline frame's provisional resumption nop.
-                let line = code.line_marks().last().map(|&(_, line)| line);
-                if let Some(line) = line {
-                    code.resume_inlined_line_after_trailing_nop(line);
-                }
-            }
             code.goto(emission.end);
         }
         self.bind(null_path, code);
