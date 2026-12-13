@@ -22,7 +22,14 @@ class Impl : Context {
 
 fun <T : Output<*>> checked(name: String, resolve: () -> Call<T>?) = Unchecked(name, resolve)
 
+class Holder<T>
+
+fun <T> make(transform: (T) -> T): Holder<T> = Holder()
+
 fun box(): String {
+    val projected: Holder<out String> = make { it.uppercase() }
+    if (projected == null) return "projected"
+
     val impl = Impl()
     if (impl.resolveUnchecked("a").resolve() == null) return "declared"
     if (impl.inferred().resolve() == null) return "inferred"

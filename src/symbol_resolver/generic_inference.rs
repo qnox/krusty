@@ -2239,16 +2239,26 @@ fn without_projected_arguments(expected: Ty) -> Ty {
     }
 }
 
-/// Whether a function-typed value parameter returns something mentioning `formal`: its evidence
-/// arrives only once the lambda body is analyzed.
+/// Whether a function-typed value parameter returns something mentioning `formal` and none takes
+/// it as a parameter: its evidence arrives only once the lambda body is analyzed, and nothing in
+/// the lambda needs it beforehand.
 fn formal_is_lambda_result(signature: &GenericSig, formal: &str) -> bool {
     let formal = [crate::types::TyParamName::new(formal)];
-    signature
-        .params
-        .iter()
-        .any(|ty| match ty.non_null().kind() {
-            TyKind::Fun(function) => crate::types::ty_mentions_param(function.ret, &formal),
-            _ => false,
+    let functions = || {
+        signature
+            .params
+            .iter()
+            .filter_map(|ty| match ty.non_null().kind() {
+                TyKind::Fun(function) => Some(function),
+                _ => None,
+            })
+    };
+    functions().any(|function| crate::types::ty_mentions_param(function.ret, &formal))
+        && !functions().any(|function| {
+            function
+                .params
+                .iter()
+                .any(|ty| crate::types::ty_mentions_param(*ty, &formal))
         })
 }
 
