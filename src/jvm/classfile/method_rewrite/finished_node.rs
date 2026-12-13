@@ -84,6 +84,16 @@ impl ClassWriter {
             let at = offsets.partition_point(|&at| at < usize::from(pc));
             (at, node.new_label())
         });
+        let reader_labels = reader_label_offsets(&node, &offsets, code_len);
+        for &exit in &source.builder.marker_ends {
+            let mut here: Vec<LabelId> = reader_labels
+                .iter()
+                .filter(|&(_, &offset)| offset == exit)
+                .map(|(&label, _)| label)
+                .collect();
+            here.sort();
+            node.marker_ends.extend(here.first().copied());
+        }
         let mut builder_labels = builder_labels(&mut node, source, &offsets, code_len);
         open_regions_after_their_lines(&mut node, source, &offsets, code_len, &mut builder_labels);
         for (range, first_local) in source.builder.inline_local_ranges() {

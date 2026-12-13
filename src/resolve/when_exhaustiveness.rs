@@ -3,7 +3,7 @@
 
 use super::for_loop_iteration::RuntimeFunction;
 use super::receiver_flow::ReceiverNarrowing;
-use super::scope::FlowExclusion;
+use super::scope::{FlowExclusion, PathRoot};
 use super::{
     conditional_branch, control_flow_join, Checker, CheckerScope, CompletedFlow,
     DeclinedFlowNarrowing, ExprLowering, NarrowPath, ScopeKind, Wanted,
@@ -57,6 +57,7 @@ impl Checker<'_> {
                 fallthrough_declined: Vec<DeclinedFlowNarrowing>,
                 arm_casts: Vec<(NarrowPath, Ty)>,
                 arm_declined: Vec<DeclinedFlowNarrowing>,
+                written_bindings: HashSet<u32>,
                 this_narrow: Option<ReceiverNarrowing>,
             }
             let mut arm_results = Vec::with_capacity(arms.len());
@@ -83,15 +84,24 @@ impl Checker<'_> {
             let mut arm_exits = Vec::with_capacity(arms.len());
             let mut fallthrough_casts: Vec<(NarrowPath, Ty)> = Vec::new();
             let mut fallthrough_declined: Vec<DeclinedFlowNarrowing> = Vec::new();
+            let mut condition_written_bindings: HashSet<u32> = HashSet::default();
             let mut completing_flows = Vec::new();
+            let strip_written = |casts: &mut Vec<(NarrowPath, Ty)>, written: &HashSet<u32>| {
+                if !written.is_empty() {
+                    casts.retain(|(path, _)| {
+                        !matches!(path.root, PathRoot::Value(id) if written.contains(&id))
+                    });
+                }
+            };
             for arm in &arms {
-                let incoming_fallthrough_casts = fallthrough_casts.clone();
+                let mut incoming_fallthrough_casts = fallthrough_casts.clone();
                 let incoming_fallthrough_declined = fallthrough_declined.clone();
                 // Keep accumulated false-branch facts in the arm's child scope. Subject-form
                 // equality conditions need this too: after a `null` arm fails, a stable nullable
                 // subject is non-null in every later condition and in `else`.
                 let arm_scope = scope.child(ScopeKind::Block);
                 self.apply_narrowings(&arm_scope, &fallthrough_casts, &fallthrough_declined, false);
+                self.clear_written_when_bindings(&arm_scope, &condition_written_bindings);
                 let cond_scope = &arm_scope;
                 for &condition in &arm.conditions {
                     let cnd = condition.expression();
@@ -137,22 +147,47 @@ impl Checker<'_> {
                         _ => {}
                     }
                 }
+                if subject.is_some() {
+                    for &condition in &arm.conditions {
+                        self.collect_direct_written_bindings(
+                            condition.expression(),
+                            &mut condition_written_bindings,
+                        );
+                    }
+                }
+                let proof_site = arm
+                    .conditions
+                    .iter()
+                    .map(|condition| self.span(condition.expression()).hi)
+                    .max()
+                    .map(|hi| Span { lo: hi, hi })
+                    .unwrap_or(keyword_span);
                 // Accumulate this arm's false-branch facts for every later arm. Conditions joined
                 // by commas are alternatives, so reaching the next arm means each one was false.
                 if arm.guard.is_none() {
-                    let (mut casts, mut declined) =
-                        self.when_fallthrough_narrowings(cond_scope, subject, &arm.conditions);
+                    let (mut casts, mut declined) = self.when_fallthrough_narrowings(
+                        cond_scope,
+                        subject,
+                        &arm.conditions,
+                        proof_site,
+                    );
                     fallthrough_casts.append(&mut casts);
                     fallthrough_declined.append(&mut declined);
                 }
                 // A single condition establishes its true-branch facts in the arm body. Conditions
                 // separated by commas are alternatives: only what every one of them proves holds.
                 let (mut arm_casts, mut arm_declined) = match arm.conditions.as_slice() {
-                    [condition] => {
-                        self.when_condition_narrowings(cond_scope, subject, *condition, true)
-                    }
-                    conditions => self.when_alternative_narrowings(cond_scope, subject, conditions),
+                    [condition] => self.when_condition_narrowings(
+                        cond_scope, subject, *condition, true, proof_site,
+                    ),
+                    conditions => self
+                        .when_alternative_narrowings(cond_scope, subject, conditions, proof_site),
                 };
+                if subject.is_some() && !condition_written_bindings.is_empty() {
+                    strip_written(&mut fallthrough_casts, &condition_written_bindings);
+                    strip_written(&mut incoming_fallthrough_casts, &condition_written_bindings);
+                    strip_written(&mut arm_casts, &condition_written_bindings);
+                }
                 // `when (this) { is B -> … }` narrows the implicit receiver to `B` in that arm's
                 // body (the `when`-subject analog of `if (this is B)`).
                 let arm_this_narrow = match arm.conditions.as_slice() {
@@ -163,6 +198,9 @@ impl Checker<'_> {
                 };
                 let (bt, arm_this_narrow) = {
                     let scope = &arm_scope;
+                    if subject.is_some() {
+                        self.clear_written_when_bindings(scope, &condition_written_bindings);
+                    }
                     self.apply_narrowings(scope, &arm_casts, &arm_declined, false);
                     self.with_this_narrow(arm_this_narrow, |c| {
                         let mut this_narrow = arm_this_narrow;
@@ -188,6 +226,7 @@ impl Checker<'_> {
                     fallthrough_declined: incoming_fallthrough_declined,
                     arm_casts,
                     arm_declined,
+                    written_bindings: condition_written_bindings.clone(),
                     this_narrow: arm_this_narrow,
                 });
                 let reads = self.local_edge_reads(&arm_scope, &locals, &entry_reads);
@@ -218,6 +257,7 @@ impl Checker<'_> {
                     let fallthrough_declined = record.fallthrough_declined.clone();
                     let arm_casts = record.arm_casts.clone();
                     let arm_declined = record.arm_declined.clone();
+                    let written_bindings = record.written_bindings.clone();
                     let this_narrow = record.this_narrow;
                     let mut replaced_exit = None;
                     let rebound =
@@ -231,6 +271,7 @@ impl Checker<'_> {
                                     false,
                                 );
                                 c.apply_narrowings(&arm_scope, &arm_casts, &arm_declined, false);
+                                c.clear_written_when_bindings(&arm_scope, &written_bindings);
                                 let ty = c.with_this_narrow(this_narrow, |c2| {
                                     c2.expr_result(&arm_scope, body, Some(exp), value_required)
                                 });
@@ -337,6 +378,19 @@ impl Checker<'_> {
             }
         }
         self.set(e, t)
+    }
+
+    fn clear_written_when_bindings(&mut self, scope: &CheckerScope<'_>, written: &HashSet<u32>) {
+        for &identity in written {
+            scope.forget_paths_rooted_at(&PathRoot::Value(identity));
+            self.forget_implied_facts(scope, identity);
+            if let Some((name, local)) = self.visible_flow_value(scope, identity) {
+                scope.narrow_local(&name, None);
+                if local.ty != local.declared_ty {
+                    self.declare_narrowing_shadow(scope, &name, local.declared_ty);
+                }
+            }
+        }
     }
 
     /// Record that the checker proved `when` exhaustive. Without an `else`, a subject `when` under
