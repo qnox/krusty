@@ -250,6 +250,10 @@ impl Emitter<'_> {
             }) => true,
             _ => false,
         };
+        let default_lambda_parameter = matches!(
+            provenance,
+            Some(krusty::ir::IrDebugLocalProvenance::DefaultLambdaParameter { .. })
+        );
         let inline_frame = if marker {
             let frame = self.next_inline_frame_identity;
             self.next_inline_frame_identity = self.next_inline_frame_identity.wrapping_add(1);
@@ -306,6 +310,13 @@ impl Emitter<'_> {
             self.open_locals
                 .iter()
                 .position(|open| open.depth >= self.block_depth)
+                .unwrap_or(self.open_locals.len())
+        } else if let Some(frame) = inline_frame.filter(|_| default_lambda_parameter) {
+            // kotlinc lists a default lambda's own parameter, a local of the frame, ahead of the
+            // marker that opened it.
+            self.open_locals
+                .iter()
+                .position(|open| open.opens_inline_frame && open.inline_frame == Some(frame))
                 .unwrap_or(self.open_locals.len())
         } else if let Some(frame) = inline_frame.filter(|_| !inline_operand) {
             // The copied declaration's own locals are visited before the parameters that bind its

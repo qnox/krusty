@@ -1584,6 +1584,17 @@ impl BodyLowering<'_> {
             .ir
             .function_parameter_identities(impl_fn)
             .map(<[crate::ir::IrParameterIdentity]>::to_vec);
+        // A default lambda is code of its own class, inlined from the callee's `$default` entry:
+        // its captures and operands are stored before the frame opens, and the lambda's parameters
+        // are stored again, under their names, once it has.
+        let default_lambda_frame = matches!(
+            binding,
+            LambdaParameterBinding::Declared {
+                default_lambda: Some(_),
+                ..
+            }
+        );
+        let mut frame_parameters: Vec<(u32, Ty, String)> = Vec::new();
         for (parameter, (value, ty)) in captures
             .into_iter()
             .chain(args)
@@ -1631,6 +1642,33 @@ impl BodyLowering<'_> {
                         .flatten()
                 };
                 match (self.ir.expr(value), &source_name, binding) {
+                    // A default lambda's capture is a local of the stub that builds the lambda.
+                    (IrExpr::GetValue(_), None, _) if default_lambda_frame => {
+                        let slot = self.allocate_temporary();
+                        let declaration = self.ir.add_expr(IrExpr::Variable {
+                            index: slot,
+                            ty,
+                            init: Some(value),
+                            named: false,
+                        });
+                        self.ir.call_operand_bindings.insert(declaration);
+                        declarations.push(declaration);
+                        slot
+                    }
+                    // A default lambda's parameter is an unnamed local until its frame opens.
+                    (_, Some(_), _) if default_lambda_frame && !indexed_parameters => {
+                        let slot = self.allocate_temporary();
+                        let declaration = self.ir.add_expr(IrExpr::Variable {
+                            index: slot,
+                            ty,
+                            init: Some(value),
+                            named: false,
+                        });
+                        self.ir.call_operand_bindings.insert(declaration);
+                        declarations.push(declaration);
+                        frame_parameters.extend(source_name.map(|name| (slot, ty, name)));
+                        slot
+                    }
                     // An operand of a reference invoked in place is read once by the call it
                     // adapts: it waits for that read instead of taking a local.
                     (expression, None, _)
@@ -1764,6 +1802,22 @@ impl BodyLowering<'_> {
                 }
             }
             declarations.push(marker);
+            for (slot, ty, name) in frame_parameters {
+                let value = self.ir.add_expr(IrExpr::GetValue(slot));
+                self.ir.set_logical_type(value, ty);
+                let declaration = self.ir.add_expr(IrExpr::Variable {
+                    index: slot,
+                    ty,
+                    init: Some(value),
+                    named: true,
+                });
+                self.ir.value_names.insert(declaration, name);
+                self.ir.set_debug_local_provenance(
+                    declaration,
+                    IrDebugLocalProvenance::DefaultLambdaParameter { depth: 0 },
+                );
+                declarations.push(declaration);
+            }
         }
         let (body, _) = crate::ir::clone_expression_dag(self.ir, inline_body);
         // An empty spliced body has no instruction after its parameter/frame locals begin. Keep
