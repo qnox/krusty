@@ -285,11 +285,8 @@ fn class_lambdas_cached_serializers_round_trip_at_runtime() {
         \x20   val bBack = Json.decodeFromString(Base.serializer(), Json.encodeToString(Base.serializer(), b))\n\
         \x20   return if (hBack == h && sBack === Solo && cBack == Color.BLUE && bBack == b) \"OK\" else \"FAIL\"\n\
         }\n";
-    let Some(json) = gradle_module_jar("org.jetbrains.kotlinx", "kotlinx-serialization-json-jvm")
-    else {
-        eprintln!("skipping: kotlinx-serialization-json is not in the gradle cache");
-        return;
-    };
+    let json = krusty::toolchain::serialization_json_jar()
+        .expect("kotlinx-serialization-json must be available to this regression");
     let (_, mut cp) = plugin_and_runtime()
         .expect("the serialization plugin and runtime must be available to this regression");
     cp.push(json);
