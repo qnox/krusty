@@ -929,6 +929,7 @@ impl<'a> FileLowering<'a> {
                     values: HashMap::default(),
                     declared_value_types: HashMap::default(),
                     erased_value_types: HashMap::default(),
+                    guarded_inline_primitive_boxes: HashMap::default(),
                     lowering_depth: 0,
                     result: carried,
                     result_type: result,
@@ -1112,6 +1113,8 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The slots an inlined declaration stores at a type parameter's erasure, known before the
     /// declaration is lowered: an operand's physical type is asked before the operand is.
     erased_value_types: HashMap<u32, Ty>,
+    /// Inline call-operand slots rewritten to keep a guarded primitive box under Native's quirk.
+    guarded_inline_primitive_boxes: HashMap<u32, Ty>,
     /// Nesting of the statement/expression walkers. A root inventories all of its declarations;
     /// recursive walks are already covered and do not rescan their subtrees.
     lowering_depth: usize,
@@ -1353,6 +1356,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .extend(self.file.ir.declared_value_slot_types(id));
             self.erased_value_types
                 .extend(self.file.ir.erased_inline_value_slot_types(id));
+            self.record_guarded_inline_primitive_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.statement_effect(id);
@@ -1478,6 +1482,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         .file
                         .ir
                         .erased_inline_declaration_type(id)
+                        .or_else(|| self.guarded_inline_primitive_boxes.get(&index).copied())
                         .unwrap_or(ty),
                 };
                 if self.carrier(ty) == Carrier::Void {
@@ -1676,7 +1681,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.expression(cond)?;
+        let condition = self.coerce(cond, Ty::Boolean)?;
         if self.terminated {
             return Ok(());
         }
@@ -1788,7 +1793,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.expression(*condition)?;
+                    let condition = self.coerce(*condition, Ty::Boolean)?;
                     if self.terminated {
                         break;
                     }
@@ -1903,6 +1908,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .extend(self.file.ir.declared_value_slot_types(id));
             self.erased_value_types
                 .extend(self.file.ir.erased_inline_value_slot_types(id));
+            self.record_guarded_inline_primitive_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.expression_value(id);

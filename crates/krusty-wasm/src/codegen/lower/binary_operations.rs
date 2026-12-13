@@ -33,22 +33,30 @@ impl Body<'_> {
         let identity_operand = |ty: Ty| -> Result<bool, Unsupported> {
             Ok(ty == Ty::Unit || matches!(carrier(ty)?, Some(ValType::Ref { .. })))
         };
-        if (matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) || null_guard)
-            && identity_operand(left)?
-            && identity_operand(right)?
-        {
-            for (operand, ty) in [(lhs, left), (rhs, right)] {
-                self.expression(operand)?;
-                if ty == Ty::Unit {
-                    let unit = self.runtime.unit_object(self.module);
-                    self.code.global_get(unit);
+        if matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) || null_guard {
+            let (lhs, left) = self.smart_cast_ref_operand(lhs)?.unwrap_or((lhs, left));
+            let (rhs, right) = self.smart_cast_ref_operand(rhs)?.unwrap_or((rhs, right));
+            let identity = if matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) {
+                identity_operand(left)? || identity_operand(right)?
+            } else {
+                identity_operand(left)? && identity_operand(right)?
+            };
+            if identity {
+                for (operand, ty) in [(lhs, left), (rhs, right)] {
+                    if ty == Ty::Unit {
+                        self.expression(operand)?;
+                        let unit = self.runtime.unit_object(self.module);
+                        self.code.global_get(unit);
+                    } else {
+                        self.value(operand, objects::any())?;
+                    }
                 }
+                self.code.ref_eq();
+                if matches!(op, IrBinOp::Ne | IrBinOp::RefNe) {
+                    self.code.op(EQZ32);
+                }
+                return Ok(());
             }
-            self.code.ref_eq();
-            if matches!(op, IrBinOp::Ne | IrBinOp::RefNe) {
-                self.code.op(EQZ32);
-            }
-            return Ok(());
         }
         let shift = matches!(op, IrBinOp::Shl | IrBinOp::Shr | IrBinOp::Ushr);
         let unsigned = if shift {

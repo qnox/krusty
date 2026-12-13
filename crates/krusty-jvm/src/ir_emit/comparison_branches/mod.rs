@@ -290,12 +290,12 @@ impl Emitter<'_> {
         // reset to this height at `bind(f)`; otherwise the linear counter carries the fall-through's
         // `push 1` past the `goto`, drifting `cur_stack` +1 (harmless for max_stack, but it makes
         // `stack_height()` over-report, which the branchy-inline baseline check relies on).
-        let merged = code.stack_height().max(0) as u16;
+        let merged = code.stack_snapshot();
         let end = code.new_label();
         code.push_int(1, self.cw);
         code.goto(end);
         self.bind(f, code);
-        code.set_stack(merged);
+        code.restore_stack(&merged);
         code.push_int(0, self.cw);
         self.bind(end, code);
     }
