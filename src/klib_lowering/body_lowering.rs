@@ -765,6 +765,7 @@ pub(super) struct BodyLowering<'a> {
     /// The declarations enclosing this closure whose `return`s its body may name, innermost last,
     /// with their result types: a non-local return, valid only where the closure is inlined.
     enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
+    constructed_return: Option<blocks::ConstructedReturn>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
 }
@@ -802,6 +803,7 @@ impl<'a> BodyLowering<'a> {
             member_result: None,
             object_members: HashMap::default(),
             enclosing_returns: Vec::new(),
+            constructed_return: None,
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
@@ -1690,15 +1692,18 @@ impl<'a> BodyLowering<'a> {
         {
             return self.expression(value);
         }
-        let mut value = if !member && self.header.erases_result() {
-            // An erased body leaves the smart cast of its result to a type parameter out with the
-            // parameter (`checkNotNull` returns its `value: T?` as `T` after its `null` test), and
-            // Kotlin's inliner casts the inlined result to the call's result type implicitly.
-            let lowered = self.expression(value)?;
-            self.implicit_cast_of(lowered, expected, expected)?
-        } else {
-            self.operand(value, expected)?
-        };
+        let mut value =
+            if let Some(value) = self.constructed_return_value(target, value, expected)? {
+                value
+            } else if !member && self.header.erases_result() {
+                // An erased body leaves the smart cast of its result to a type parameter out with the
+                // parameter (`checkNotNull` returns its `value: T?` as `T` after its `null` test), and
+                // Kotlin's inliner casts the inlined result to the call's result type implicitly.
+                let lowered = self.expression(value)?;
+                self.implicit_cast_of(lowered, expected, expected)?
+            } else {
+                self.operand(value, expected)?
+            };
         if !member && self.header.body_result() != self.header.result() {
             value = self.declared_value(value, self.header.result());
         }
@@ -1721,7 +1726,10 @@ impl<'a> BodyLowering<'a> {
         else {
             return Err(KlibBodyDeclineReason::ForeignReturnTarget);
         };
-        let value = self.operand(value, result)?;
+        let value = match self.constructed_return_value(target, value, result)? {
+            Some(value) => value,
+            None => self.operand(value, result)?,
+        };
         let returned = self.ir.add_expr(IrExpr::Return(Some(value)));
         let depth = u32::try_from(frames + 1).expect("a closure nesting fits u32");
         self.ir.checked_return_depths.insert(returned, depth);

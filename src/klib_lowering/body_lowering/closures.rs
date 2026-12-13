@@ -134,7 +134,14 @@ impl<'a> BodyLowering<'a> {
     ) -> Lowered<ClosureInputs> {
         let mut inputs = ClosureInputs::default();
         let mut seen = HashSet::default();
-        for symbol in self.lexical_inputs(self.arena.lexical_references_in_body(function)) {
+        let return_value = self
+            .constructed_return
+            .as_ref()
+            .map(|returned| (&returned.target, &returned.instance));
+        let references = self
+            .arena
+            .lexical_references_with_return_value(function, return_value);
+        for symbol in self.lexical_inputs(references) {
             if !seen.insert(symbol.clone()) {
                 continue;
             }
@@ -321,6 +328,15 @@ impl<'a> BodyLowering<'a> {
             .instance_storage
             .as_ref()
             .and_then(super::instance_storage::InstanceStorageFrame::nested);
+        lowering.constructed_return = self
+            .constructed_return
+            .as_ref()
+            .filter(|constructed| {
+                enclosing_returns
+                    .iter()
+                    .any(|(target, _)| target == &constructed.target)
+            })
+            .cloned();
         lowering.enclosing_returns = enclosing_returns;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
