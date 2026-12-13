@@ -621,7 +621,8 @@ impl Expansion {
         )
         .map_err(|failure| {
             KlibBodyDeclineReason::SignatureMismatch(format!(
-                "an inline function body cannot be expanded at its call: {failure:?}"
+                "an inline function body cannot be expanded at its call: {failure:?} {}",
+                ir.functions[function as usize].name
             ))
         })?;
         statements.extend(spliced.statements);
