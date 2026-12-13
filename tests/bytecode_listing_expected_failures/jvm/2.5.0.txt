@@ -35,7 +35,6 @@ collectionStubs/inheritingFromAbstractCollections.kt
 collectionStubs/inheritingFromAbstractMap.kt
 collectionStubs/inheritingFromAbstractMutableList.kt
 collectionStubs/intArrayList.kt
-collectionStubs/noStubsInJavaSuperClass.kt
 collectionStubs/stubForAbstractFunInAbstractClassWithCovariantOverride.kt
 collectionStubs/stubLikeMethodSignatures.kt
 collectionStubs/stubsFromSuperclassNoBridges.kt
