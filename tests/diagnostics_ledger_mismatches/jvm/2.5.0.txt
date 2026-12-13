@@ -443,7 +443,6 @@ compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSy
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax3.kt
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax4.kt
 compiler/testData/diagnostics/tests/callableReference/callableReferenceInWhenExpression.kt
-compiler/testData/diagnostics/tests/callableReference/callableReferencesToCompanionMembers.kt
 compiler/testData/diagnostics/tests/callableReference/classVsPackage.kt
 compiler/testData/diagnostics/tests/callableReference/companionBlockInInnerClass.kt
 compiler/testData/diagnostics/tests/callableReference/compatibilityResolveWithVarargAndOperatorCall.kt
@@ -2655,7 +2654,6 @@ compiler/testData/diagnostics/tests/inference/nothingType/implicitInferenceTToFl
 compiler/testData/diagnostics/tests/inference/nothingType/kt34335.kt
 compiler/testData/diagnostics/tests/inference/nothingType/notEnoughInformationAndNothing.kt
 compiler/testData/diagnostics/tests/inference/nothingType/notEnoughInformationFromNullabilityConstraint.kt
-compiler/testData/diagnostics/tests/inference/nothingType/platformNothingAsUsefulConstraint.kt
 compiler/testData/diagnostics/tests/inference/nothingType/reportImplicitNothingOnlyForOwnTypeParameters.kt
 compiler/testData/diagnostics/tests/inference/nothingType/returnAsLastStatementInLambda.kt
 compiler/testData/diagnostics/tests/inference/nullableArgumentForDnn.kt
@@ -4208,8 +4206,6 @@ compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/throw.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/uselessElvisInCall.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/uselessElvisRightIsNull.kt
 compiler/testData/diagnostics/tests/platformTypes/override.kt
-compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexible.kt
-compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexibleLowerConstraintDisabled.kt
 compiler/testData/diagnostics/tests/platformTypes/rawOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawSamOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/errorType.kt

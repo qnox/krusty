@@ -137,7 +137,9 @@ impl BodyLowering<'_> {
         let selector = self.coercion(selector?, ty);
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],
-            origin: crate::ir::IrWhenOrigin::Synthesized,
+            origin: crate::ir::IrWhenOrigin::SafeCallGuard {
+                guarded_local: local.index,
+            },
         });
         self.ir.whens.exhaustive.insert(guarded, ty);
         self.ir.set_logical_type(guarded, ty);

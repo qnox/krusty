@@ -692,10 +692,8 @@ impl Emitter<'_> {
         // There is deliberately no fallback to the innermost loop: a label no open loop carries
         // means the transfer and its loop disagree about which loop this is, and jumping to the
         // innermost one would emit a program that branches somewhere the source never wrote.
-        let (cont, end, depth) = match self.loop_transfer_target(label) {
-            Some(super::non_local_jumps::LoopTransferTarget::Own(cont, end, depth)) => {
-                (cont, end, depth)
-            }
+        let open = match self.loop_transfer_target(label) {
+            Some(super::non_local_jumps::LoopTransferTarget::Own(open)) => open,
             Some(super::non_local_jumps::LoopTransferTarget::Outer(position)) => {
                 self.emit_non_local_loop_jump(transfer, position, brk, code);
                 return;
@@ -716,16 +714,23 @@ impl Emitter<'_> {
             label
                 .as_deref()
                 .and_then(|frame| self.unit_return_fallthrough(transfer, frame))
-                .unwrap_or(end)
+                .unwrap_or(open.end)
         } else {
-            cont
+            open.cont
         };
         self.mark_expression_start(transfer, code);
         let transfer_line = code.current_line();
         code.nop();
-        let cleanup = self.emit_transfer_finalizers(depth, code);
+        let cleanup = self.emit_transfer_finalizers(open.finalizer_depth, code);
         if cleanup.survives {
-            self.finish_loop_transfer(label, target, brk, transfer_line, code);
+            self.finish_loop_transfer(
+                label,
+                target,
+                brk,
+                transfer_line,
+                open.entry_stack_height,
+                code,
+            );
         }
         cleanup.finish(code);
         self.reopen_finally_segments(code);
@@ -739,8 +744,15 @@ impl Emitter<'_> {
         target: Label,
         brk: bool,
         transfer_line: Option<u16>,
+        entry_stack_height: i32,
         code: &mut CodeBuilder,
     ) {
+        if !code.is_dead() {
+            if let Some(line) = transfer_line {
+                code.mark_line(u32::from(line));
+            }
+            code.pop_stack_to(entry_stack_height);
+        }
         // Every break to an inline-return frame leaves that result on the stack. A path that
         // skips `finally` and a path that never entered it (`setup() ?: return false` beside
         // `return block()`) meet at the same label, and kotlinc's landing use is the store, not
@@ -771,16 +783,6 @@ impl Emitter<'_> {
                         }
                     }
                 }
-            }
-        }
-        // A transfer's finalizer copies run under their own source lines. Restore the line
-        // `mark_expression_start` already checked — the mapped output line of an inline copy —
-        // at the physical jump, as return emission restores it at `xreturn`. A dead jump is
-        // the finalizer's own exit; marking it lets goto cleanup thread this transfer into
-        // that copy.
-        if !code.is_dead() {
-            if let Some(line) = transfer_line {
-                code.mark_line(u32::from(line));
             }
         }
         code.goto(target);

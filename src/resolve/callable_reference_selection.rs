@@ -35,11 +35,25 @@ pub(super) struct AdaptedReferenceSpecificity<'a> {
     pub(super) is_vararg: bool,
 }
 
-/// The type each input mapped onto a vararg of type `declared` must supply: the whole array, or
-/// one element read from it.
+/// The type each input mapped onto a vararg of type `declared` must supply: the whole array
+/// (covariant `Array<out T>` for reference arrays), or one element read from it.
 pub(super) fn vararg_input_type(declared: Ty, whole_array: bool) -> Ty {
     if whole_array {
-        declared
+        match declared.kind() {
+            TyKind::Obj(name, args)
+                if name == crate::types::wk::array()
+                    && args.len() == 1
+                    && !matches!(
+                        args[0].kind(),
+                        TyKind::OutProjection(_)
+                            | TyKind::InProjection(_)
+                            | TyKind::StarProjection(_)
+                    ) =>
+            {
+                Ty::obj_args_name(name, &[Ty::out_projection(args[0])])
+            }
+            _ => declared,
+        }
     } else {
         declared.array_read_elem().unwrap_or(declared)
     }
@@ -735,6 +749,7 @@ pub(super) fn is_compatible(
     if (suspend && !expected.suspend) || params.len() != expected.params.len() {
         return false;
     }
+    let subst = crate::symbol_resolver::ty_subst_keep_unbound;
     let mut result_bindings = crate::symbol_resolver::GSigBinds::default();
     crate::symbol_resolver::unify_inferred_ty(expected.ret, ret, &mut result_bindings);
     expected
@@ -742,10 +757,21 @@ pub(super) fn is_compatible(
         .iter()
         .zip(params)
         .all(|(expected, actual)| {
-            let expected =
-                crate::symbol_resolver::ty_subst_keep_unbound(*expected, &result_bindings);
+            let expected = subst(*expected, &result_bindings);
             match expected.non_null().kind() {
-                TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => is_assignable(*actual, bound),
+                TyKind::TyParam(name, bound) => {
+                    let bound = if bound.mentions_ty_param() {
+                        let self_bind = crate::symbol_resolver::GSigBinds::from_iter([(
+                            name,
+                            actual.non_null(),
+                        )]);
+                        subst(bound, &self_bind)
+                    } else {
+                        bound
+                    };
+                    is_assignable(*actual, bound)
+                }
+                TyKind::Var(_, bound) => is_assignable(*actual, bound),
                 _ => is_assignable(expected, *actual),
             }
         })
@@ -835,14 +861,20 @@ pub(super) fn realize_expected_shape(
         crate::symbol_resolver::unify_inferred_ty(shape, actual, &mut bindings);
         crate::symbol_resolver::ty_subst_keep_unbound(shape, &bindings)
     };
-    // An inferred intersection constrains which declaration may be selected. The selected
-    // declaration still owns the adapter input. Erasing the intersection itself would turn a
-    // primitive input into an Object bridge parameter, for example.
+    // kotlinc types each reference input as the declaration's own specialized parameter type
+    // (or vararg element type for collected varargs), not a narrower expected subtype such as
+    // `Int` for a declared `Number` or `Array<String>` for a declared `vararg Any`. Only when
+    // the declaration parameter still carries an unresolved type parameter/variable does the
+    // expected shape supply it.
     let realize_input = |shape: Ty, actual: Ty| {
         if matches!(shape.non_null().kind(), TyKind::Intersection(_)) {
             actual
-        } else {
+        } else if actual.mentions_ty_param()
+            || matches!(actual.non_null().kind(), TyKind::Error | TyKind::Pending)
+        {
             specialize_occurrence(shape, actual)
+        } else {
+            actual
         }
     };
     let mut parameters = expected.params.clone();
@@ -1571,6 +1603,30 @@ mod tests {
     }
 
     #[test]
+    fn declared_parameter_is_kept_under_a_narrower_expected_subtype() {
+        let number = Ty::obj("kotlin/Number");
+        let TyKind::Fun(expected) = Ty::fun(vec![Ty::Int], Ty::String).kind() else {
+            unreachable!()
+        };
+        let realized = realize_expected_shape(
+            expected,
+            &[number],
+            Ty::String,
+            &[AdaptedRefArgument::Value(0)],
+        );
+        assert_eq!(realized, Ty::fun(vec![number], Ty::String));
+    }
+
+    #[test]
+    fn whole_array_vararg_input_preserves_reference_array_covariance() {
+        let number = Ty::obj("kotlin/Number");
+        assert_eq!(
+            vararg_input_type(Ty::obj_args("kotlin/Array", &[number]), true),
+            Ty::obj_args("kotlin/Array", &[Ty::out_projection(number)]),
+        );
+    }
+
+    #[test]
     fn whole_array_vararg_input_is_an_identity_mapping() {
         let whole = |values| AdaptedRefArgument::Vararg {
             values,
@@ -1580,5 +1636,24 @@ mod tests {
         };
         assert!(plan_is_identity_from(&[whole(vec![0])], 0));
         assert!(!plan_is_identity_from(&[whole(vec![1])], 0));
+    }
+
+    #[test]
+    fn f_bounded_parameter_substitutes_itself_before_checking_bound() {
+        let param_ref = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let bounded = Ty::ty_param("T", Ty::obj_args("kotlin/Enum", &[param_ref]));
+        let TyKind::Fun(expected) = Ty::fun(vec![bounded], Ty::String).kind() else {
+            unreachable!()
+        };
+        let animal = Ty::obj("Animal");
+        let enum_animal = Ty::obj_args("kotlin/Enum", &[animal]);
+        assert!(is_compatible(
+            &[animal],
+            Ty::String,
+            false,
+            expected,
+            true,
+            |actual, target| actual == target || (actual == animal && target == enum_animal),
+        ));
     }
 }
