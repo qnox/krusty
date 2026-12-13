@@ -413,6 +413,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         dependency_methods: _,
         callable_semantic_roles: _,
         lambda_own_params_from: _,
+        consumed_lambda_bodies: _,
         lambda_inferred_results: _,
         lambda_sam_signature: _,
         lambda_sam_jvm_signature: _,

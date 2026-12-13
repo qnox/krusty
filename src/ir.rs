@@ -2618,6 +2618,10 @@ pub struct IrFile {
     /// BOXED there — the value-class pass reads this to type such a slot as the boxed value class (so
     /// `it.getOrThrow()` unboxes it), without the lowerer probing value-class-ness itself.
     pub lambda_own_params_from: crate::fx_hash::HashMap<u32, u32>,
+    /// The body each lambda implementation an inline expansion consumed had, by implementation. An
+    /// expansion clears a consumed implementation's body, so no backend emits an orphan, while the
+    /// shared inline template that creates the lambda is expanded again by later calls.
+    pub consumed_lambda_bodies: crate::fx_hash::HashMap<u32, ExprId>,
     /// Lambda implementation id → the body's own inferred result when the selected language
     /// level keeps that type as the implementation signature (before 2.4). Absence at current
     /// levels is the checked decision to use the caller-facing result. A backend consumes this
