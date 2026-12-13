@@ -102,8 +102,9 @@ impl<'a> SymbolResolver<'a> {
     }
 
     /// Parameter expectations while the receiver call still has postponed references. Use the
-    /// selected call's inputs, but let each unresolved covariant reference result contribute its
-    /// own lower bound before the call result is finalized.
+    /// selected call's inputs (including bare type-parameter bounds for nested generic calls), while
+    /// letting each unresolved covariant reference slot keep its own reopened expectation before the
+    /// call result is finalized.
     pub(crate) fn receiver_parameter_expectations(
         &self,
         receiver: Ty,
@@ -113,25 +114,59 @@ impl<'a> SymbolResolver<'a> {
         callables: &Callables,
         reference_slots: impl Iterator<Item = usize>,
     ) -> CandidateSelection<Vec<Ty>> {
-        let mut reference_slots = reference_slots.peekable();
-        let reference_slots = reference_slots
-            .peek()
-            .is_some()
-            .then_some(&mut reference_slots as &mut dyn Iterator<Item = usize>);
+        let reference_slots = reference_slots.collect::<Vec<_>>();
+        let mut reference_slot_iter = reference_slots.iter().copied();
+        let slots = (!reference_slots.is_empty())
+            .then_some(&mut reference_slot_iter as &mut dyn Iterator<Item = usize>);
         match self.apply_receiver_function(
             receiver,
             name,
             arguments,
             type_arguments,
             callables,
-            (None, reference_slots),
+            (None, slots),
         ) {
-            ReceiverFunctionSelection::Selected(selected) => {
-                CandidateSelection::Selected(selected.params)
-            }
+            ReceiverFunctionSelection::Selected(selected) => CandidateSelection::Selected(
+                self.nested_call_expectations_skipping(&selected, &reference_slots),
+            ),
             ReceiverFunctionSelection::None => CandidateSelection::None,
             ReceiverFunctionSelection::Ambiguous(_) => CandidateSelection::Ambiguous,
         }
+    }
+
+    /// The parameter shapes a nested generic call is typed against. A non-reference parameter
+    /// that is still a bare type-parameter formal (`destination: C` with `C : MutableCollection<in T>`)
+    /// shapes it through the formal's bound under the solved bindings (`MutableCollection<in String>`
+    /// once the receiver fixed `T`); the formal is then solved to the nested call's result.
+    /// Reopened reference slots keep their own unexpanded expectation.
+    fn nested_call_expectations_skipping(
+        &self,
+        selected: &SelectedReceiverFunction,
+        skipped_slots: &[usize],
+    ) -> Vec<Ty> {
+        selected
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                if skipped_slots.contains(&index) {
+                    return *parameter;
+                }
+                match parameter.kind() {
+                    TyKind::TyParam(_, bound) if bound != Ty::nullable(Ty::obj("kotlin/Any")) => {
+                        instantiate_slot(
+                            &self.src,
+                            None,
+                            bound,
+                            &selected.bindings,
+                            TypePosition::In,
+                            UnboundSpecialization::Preserve,
+                        )
+                    }
+                    _ => *parameter,
+                }
+            })
+            .collect()
     }
 
     /// Delegate conventions additionally need the receiver application inferred by their ordinary

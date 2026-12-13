@@ -229,7 +229,7 @@ impl ProductionSignatureSemantics<'_> {
                 crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
                 type_arguments,
                 projected.callables(),
-                super::super::lambda_call_shapes::postponed_reference_slots(arguments, &slots),
+                postponed_reference_slots(arguments, &slots),
             ) {
                 CandidateSelection::Selected(parameters) => parameters,
                 // Typed arguments need no shape: an ambiguous family leaves a nested call open.
@@ -344,7 +344,7 @@ impl ProductionSignatureSemantics<'_> {
                     crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
                     type_arguments,
                     projected.callables(),
-                    super::super::lambda_call_shapes::postponed_reference_slots(arguments, &slots),
+                    postponed_reference_slots(arguments, &slots),
                 ) {
                     crate::symbol_resolver::CandidateSelection::Selected(parameters) => parameters,
                     _ => {
@@ -733,6 +733,20 @@ impl ProductionSignatureSemantics<'_> {
             &source, active, bindings,
         );
     }
+}
+
+/// Argument slot indices carrying a postponed callable reference.
+fn postponed_reference_slots<'a>(
+    arguments: &'a [crate::fir::SigCallArgumentProbe<'_>],
+    slots: &'a [Option<usize>],
+) -> impl Iterator<Item = usize> + 'a {
+    slots.iter().enumerate().filter_map(|(slot, source)| {
+        matches!(
+            source.map(|source| &arguments[source]),
+            Some(crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
+        )
+        .then_some(slot)
+    })
 }
 
 #[cfg(test)]

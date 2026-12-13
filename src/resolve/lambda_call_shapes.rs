@@ -2523,17 +2523,3 @@ impl Checker<'_> {
         }
     }
 }
-
-/// Argument slot indices carrying a postponed callable reference.
-pub(super) fn postponed_reference_slots<'a>(
-    arguments: &'a [crate::fir::SigCallArgumentProbe<'_>],
-    slots: &'a [Option<usize>],
-) -> impl Iterator<Item = usize> + 'a {
-    slots.iter().enumerate().filter_map(|(slot, source)| {
-        matches!(
-            source.map(|source| &arguments[source]),
-            Some(crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
-        )
-        .then_some(slot)
-    })
-}
