@@ -2371,7 +2371,36 @@ pub(super) struct CallLambdaShaping {
     pub(super) provider_parameters: Option<Vec<Option<Ty>>>,
 }
 
+/// Whether receiver member shaping includes standalone inner-classifier constructors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ValueMemberFamilyScope {
+    MemberLevel,
+    ExplicitReceiver,
+}
+
 impl Checker<'_> {
+    /// The member family `receiver.name(...)` selects from: the receiver's member overloads, joined
+    /// by the inner-classifier constructors `family_scope` exposes beside them.
+    pub(super) fn value_member_family(
+        &self,
+        receiver: Ty,
+        name: &str,
+        family_scope: ValueMemberFamilyScope,
+    ) -> ProviderMemberFamily {
+        let mut members = self.resolver().member_overloads(receiver, name);
+        if family_scope == ValueMemberFamilyScope::ExplicitReceiver || !members.is_empty() {
+            members.splice(
+                0..0,
+                self.member_level_constructor_candidates(receiver, name),
+            );
+        }
+        ProviderMemberFamily {
+            result_constraint: CallResultConstraint::None,
+            receiver,
+            members,
+        }
+    }
+
     /// Decide, ONCE, where each lambda argument of a member call gets its shape — including the
     /// safe-call arguments typed from the selected receiver callable.
     ///
@@ -2383,7 +2412,7 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,
-        (receiver, name): (Ty, &str),
+        (receiver, name, family_scope): (Ty, &str, ValueMemberFamilyScope),
         untyped: UntypedLambdaCall<'_>,
         result_constraint: CallResultConstraint,
         module_member: Option<(&crate::libraries::LibraryMember, Option<&GenericMemberPlan>)>,
@@ -2425,7 +2454,7 @@ impl Checker<'_> {
                     call,
                     ProviderMemberFamily {
                         result_constraint,
-                        ..self.value_member_family(receiver, name)
+                        ..self.value_member_family(receiver, name, family_scope)
                     },
                     name,
                     (args, partial),

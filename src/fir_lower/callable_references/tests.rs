@@ -1851,13 +1851,20 @@ fn function_typed_enum_value_of_reference_stays_a_lambda() {
         expression,
         IrExpr::Lambda { captures, .. } if captures.is_empty()
     )));
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        IrExpr::EnumValueOf {
-            declaration: crate::ir::EnumValueOfDeclaration::Member,
-            ..
-        }
-    )));
+    let value_of_id = ir
+        .exprs
+        .iter()
+        .position(|expression| {
+            matches!(
+                expression,
+                IrExpr::EnumValueOf {
+                    declaration: crate::ir::EnumValueOfDeclaration::Member,
+                    ..
+                }
+            )
+        })
+        .expect("synthesized enum valueOf call") as u32;
+    assert_eq!(ir.checked_type(value_of_id), Some(Ty::obj("E")));
 }
 
 #[test]

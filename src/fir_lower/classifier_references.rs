@@ -684,7 +684,7 @@ impl BodyLowering<'_> {
             result,
         } = callable;
         let failed = || FirLoweringFailure::UnsupportedClassifierCallableReference(classifier);
-        Ok(match (operation, arguments) {
+        let lowered = match (operation, arguments) {
             (FirClassifierCallable::EnumValues, []) => {
                 self.ir.add_expr(IrExpr::EnumValues { classifier })
             }
@@ -719,6 +719,10 @@ impl BodyLowering<'_> {
                 .sam_function_value_adapter(&conversion, *function)
                 .ok_or_else(failed)?,
             _ => return Err(failed()),
-        })
+        };
+        // Classifier callable adapters lower outside `BodyLowering::expression`, so record their
+        // checked result here before enum realization or backend lowering rewrites the node in place.
+        self.ir.set_logical_type_if_absent(lowered, result.get());
+        Ok(lowered)
     }
 }

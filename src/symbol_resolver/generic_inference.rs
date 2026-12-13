@@ -1551,6 +1551,10 @@ pub(super) fn unify_inferred_ty_impl(
                 for (argument, actual) in arguments.iter().zip(actual_arguments.iter()) {
                     unify_inferred_ty_impl(source, *argument, *actual, binds);
                 }
+            } else if actual.is_fun() {
+                if let Some(sam) = source.and_then(|src| semantic_sam_signature(src, sig)) {
+                    unify_inferred_ty_impl(source, sam.function_shape(), actual, binds);
+                }
             }
         }
         TyKind::Nullable(inner) => {

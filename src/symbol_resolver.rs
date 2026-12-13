@@ -215,99 +215,7 @@ impl crate::assignable::TypeOracle for SourceOracle<'_> {
 
 pub(crate) use crate::types::{ty_subst, ty_subst_keep_unbound};
 
-fn specialized_constructor_params(
-    src: &dyn SymbolSource,
-    member: &LibraryMember,
-    classifier: &crate::libraries::LibraryType,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Vec<Ty> {
-    let Some(mut signature) = member
-        .generic_sig
-        .clone()
-        .filter(|signature| signature.params.len() == member.params.len())
-    else {
-        return member.params.clone();
-    };
-    // A constructor's JVM/Kotlin callable signature generally lists only constructor-owned
-    // formals; occurrences of the owning CLASS's parameters remain in its value-parameter types.
-    // Make those finalized classifier declarations explicit to the shared solver. Otherwise it
-    // correctly treats `T` as an enclosing, non-inferable variable and leaves `Box(1)` at `T`.
-    let mut formals = TyParamName::all(&classifier.type_parameters.type_params);
-    let mut formal_bounds = classifier.type_parameters.type_param_bounds.clone();
-    for (ordinal, formal) in signature.formals.iter().enumerate() {
-        if formals.contains(formal) {
-            continue;
-        }
-        formals.push(*formal);
-        formal_bounds.push(
-            signature
-                .formal_bounds
-                .get(ordinal)
-                .cloned()
-                .unwrap_or_default(),
-        );
-    }
-    signature.formals = formals;
-    signature.formal_bounds = formal_bounds;
-    let mut bindings = seeded_gsig_binds(&signature, type_args);
-    let inference_inputs = signature.params.iter().zip(args).enumerate().filter_map(
-        |(parameter_index, (&parameter, argument))| {
-            let mapped_whole_vararg_array = member.call_sig.vararg_index == Some(parameter_index)
-                && argument.ty().array_elem().is_some()
-                && parameter.array_elem().is_some()
-                && !argument.is_spread();
-            (argument.contributes_type_to_inference() && !mapped_whole_vararg_array).then(|| {
-                (
-                    parameter_index,
-                    argument.inference_type(src, parameter),
-                    argument.is_spread(),
-                )
-            })
-        },
-    );
-    let inferred = infer_generic_call_bindings_from_symbols(
-        src,
-        &signature,
-        inference_inputs,
-        member.call_sig.vararg_index,
-    );
-    // Signature-graph constructor calls and Pass-2 body calls consume the same lower/upper
-    // constraint solution. A pairwise common-supertype join loses declaration bounds and variance:
-    // `C("x", StringBuilder())` under `T : CharSequence` became `C<Any>`, while a contravariant
-    // `(T) -> Unit` input incorrectly widened an independent covariant `T = String` constraint.
-    // Explicit arguments remain fixed through the shared merge operation.
-    merge_generic_bindings_from(Some(src), &signature, type_args, &mut bindings, inferred);
-    // A mapped named argument at a vararg slot is a whole-array input even without `*`. The compact
-    // mapper currently retains spread provenance but not the name bit, so preserve the established
-    // structural merge for that one ambiguous carrier until the mapper publishes the distinction.
-    if member.call_sig.vararg_index.is_some() {
-        for (&parameter, argument) in signature.params.iter().zip(args) {
-            if argument.is_omitted_default() || argument.is_lambda_literal() {
-                continue;
-            }
-            if argument.ty().array_elem().is_some()
-                && parameter.array_elem().is_some()
-                && !argument.is_spread()
-            {
-                unify_inferred_ty_with_source(
-                    src,
-                    parameter,
-                    argument.type_for(parameter),
-                    &mut bindings,
-                );
-            }
-        }
-    }
-    signature
-        .params
-        .iter()
-        // A postponed lambda may be the only source for a classifier type argument. Preserve its
-        // still-unbound formal in the contextual function shape; erasing it to the upper bound here
-        // coerces the lambda result to `Any` before the checked call can contribute its constraint.
-        .map(|parameter| ty_subst_keep_unbound(*parameter, &bindings))
-        .collect()
-}
+use selected_constructor::specialized_constructor_params;
 
 /// Kotlin's internal `@Exact` is a declaration-site applicability constraint. After the callable's
 /// type parameters are fixed (explicitly, or inferred from this call), an annotated parameter admits
@@ -790,40 +698,14 @@ impl<'a> SymbolResolver<'a> {
                 .zip(type_args.iter().copied())
                 .collect::<GSigBinds>();
             if let Some(signature) = declaration.generic_sig.as_ref() {
-                // Overload selection has already specialized the constructor parameters. Recover
-                // the corresponding classifier arguments from that selected semantic shape; this
-                // preserves inference from integer literals, expected lambdas, named/default
-                // mapping, and explicit type arguments without rerunning constructor selection.
-                for (declared, applied) in signature.params.iter().zip(&declaration.params) {
-                    unify_inferred_ty(*declared, *applied, &mut bindings);
-                }
-                // A lambda is postponed while its expected function shape is established, so the
-                // selected parameter above can still contain the classifier formal (`(Int) -> T`).
-                // Once the compact expression has produced the lambda's checked shape, collect its
-                // result constraint as well. Keep already-selected/explicit bindings authoritative:
-                // this second channel fills only formals that the selection shape left unresolved.
-                let mut completed_argument_bindings = GSigBinds::default();
-                for ((declared, applied), argument) in
-                    signature.params.iter().zip(&declaration.params).zip(args)
-                {
-                    if argument.is_omitted_default() || argument.ty() == Ty::Error {
-                        continue;
-                    }
-                    unify_inferred_ty(
-                        *declared,
-                        argument.type_for(*applied),
-                        &mut completed_argument_bindings,
-                    );
-                }
-                for formal in &classifier.type_parameters.type_params {
-                    if !bindings.contains_key(formal.as_str()) {
-                        if let Some(argument) =
-                            completed_argument_bindings.get(formal.as_str()).copied()
-                        {
-                            bindings.insert(TyParamName::new(formal), argument);
-                        }
-                    }
-                }
+                selected_constructor::complete_constructor_result_bindings(
+                    &self.src,
+                    declaration,
+                    signature,
+                    &classifier,
+                    args,
+                    &mut bindings,
+                );
             }
             let arguments = completed_constructor_result_arguments(
                 internal,
