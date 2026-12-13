@@ -792,7 +792,10 @@ fn emit_jvm_interface_companion_surface(
                 facade,
             },
             Ty::Unit,
-            clinit_statics.iter().map(|&(_, _, init)| init),
+            clinit_statics
+                .iter()
+                .map(|&(_, _, init)| init)
+                .chain(ir.companion_clinit_body(c.fq_name)),
         );
         emitter.enter_class_initializer(env.signature_symbols);
         let mut clinit = CodeBuilder::new(0);
