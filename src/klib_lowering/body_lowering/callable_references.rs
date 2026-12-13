@@ -6,12 +6,18 @@ use crate::ir::{IrCallableReference, IrCallableReferenceTarget};
 use crate::metadata::klib_ir::KlibIrSymbolKind;
 use crate::types::TyKind;
 
-use super::super::callable_references::DeclarationReference;
+use super::super::callable_references::{DeclarationReference, DeclarationTarget};
 use super::super::function_lowering::FunctionHeader;
 
-struct FunctionReferenceInvocation {
-    callee: LinkedCallee,
-    identity: IrCallableReferenceTarget,
+enum FunctionReferenceInvocation {
+    Linked {
+        callee: LinkedCallee,
+        identity: IrCallableReferenceTarget,
+    },
+    PrivateGeneric {
+        callee: LinkedCallee,
+        function: crate::ir::FunId,
+    },
 }
 
 impl BodyLowering<'_> {
@@ -88,9 +94,22 @@ impl BodyLowering<'_> {
                 self.linker,
             )?;
             let (call, identity) = match function_invocation {
-                Some(FunctionReferenceInvocation { callee, identity }) => (
+                Some(FunctionReferenceInvocation::Linked { callee, identity }) => (
                     lowering.linked_call(callee, reference.access, declaration_result)?,
                     identity,
+                ),
+                Some(FunctionReferenceInvocation::PrivateGeneric { callee, function }) => (
+                    lowering.linked_private_reference_call(
+                        callee,
+                        reference.access,
+                        header.params(),
+                        declaration_result,
+                    )?,
+                    IrCallableReferenceTarget::Local {
+                        owner: None,
+                        name: lowering.ir.functions[function as usize].name.clone().into(),
+                        function,
+                    },
                 ),
                 None => lowering.constructor_reference_call(
                     reference.access,
@@ -139,7 +158,22 @@ impl BodyLowering<'_> {
         header: &FunctionHeader,
     ) -> Lowered<(FunctionReferenceInvocation, Box<[Ty]>)> {
         let bound_count = usize::from(reference.receiver.is_some());
-        let linked = self.linker.link_reference(self.ir, reference.target)?;
+        let target = match reference.target {
+            DeclarationTarget::Public(target) => target,
+            DeclarationTarget::PrivateGeneric { file, slot } => {
+                let callee = self
+                    .linker
+                    .link_file_private_reference(self.ir, file, slot)?;
+                let Callee::Local(function) = callee.callee else {
+                    return Err(mismatch("a private reference has no local declaration"));
+                };
+                return Ok((
+                    FunctionReferenceInvocation::PrivateGeneric { callee, function },
+                    header.params().into(),
+                ));
+            }
+        };
+        let linked = self.linker.link_reference(self.ir, target)?;
         let declared = &linked.call;
         let member = linked.kind == crate::libraries::ExternalCallableKind::Member;
         let kind_matches = reference.dispatch.is_none_or(|dispatch| dispatch == member)
@@ -233,7 +267,7 @@ impl BodyLowering<'_> {
             },
         };
         Ok((
-            FunctionReferenceInvocation {
+            FunctionReferenceInvocation::Linked {
                 callee: linked.call,
                 identity,
             },

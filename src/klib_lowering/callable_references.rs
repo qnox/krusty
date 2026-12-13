@@ -10,9 +10,15 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::{Ty, TyKind};
 
+#[derive(Clone, Copy)]
+pub(super) enum DeclarationTarget<'a> {
+    Public(&'a KlibPublicIdSignature),
+    PrivateGeneric { file: u32, slot: u32 },
+}
+
 pub(super) struct DeclarationReference<'a> {
     pub(super) invoke: KlibIrFunctionId,
-    pub(super) target: &'a KlibPublicIdSignature,
+    pub(super) target: DeclarationTarget<'a>,
     pub(super) access: &'a KlibIrMemberAccess,
     pub(super) arity: usize,
     pub(super) receiver: Option<BoundReceiver<'a>>,
@@ -54,9 +60,19 @@ pub(super) fn declaration_reference<'a>(
     {
         return None;
     }
-    let KlibIrSignature::Public(target_signature) = &target.signature else {
-        return None;
+    let declaration = match &target.signature {
+        KlibIrSignature::Public(signature) => DeclarationTarget::Public(signature),
+        KlibIrSignature::FileLocal { file, slot }
+            if !constructor && bound_values.is_empty() && origin.is_none() =>
+        {
+            DeclarationTarget::PrivateGeneric {
+                file: *file,
+                slot: *slot,
+            }
+        }
+        _ => return None,
     };
+    let private_generic = matches!(declaration, DeclarationTarget::PrivateGeneric { .. });
     let KlibIrType::Simple {
         classifier,
         nullability,
@@ -124,7 +140,7 @@ pub(super) fn declaration_reference<'a>(
         KlibIrExprKind::Call {
             access,
             super_qualifier: None,
-        } if !constructor => access,
+        } if !constructor && (!private_generic || call.ty == Some(function.return_type)) => access,
         KlibIrExprKind::ConstructorCall {
             access,
             constructor_type_arguments: 0,
@@ -133,7 +149,15 @@ pub(super) fn declaration_reference<'a>(
         }
         _ => return None,
     };
-    if &access.symbol != target || !access.type_arguments.is_empty() {
+    if &access.symbol != target
+        || if private_generic {
+            access.origin.is_some()
+                || access.type_arguments.is_empty()
+                || access.type_arguments.iter().any(Option::is_none)
+        } else {
+            !access.type_arguments.is_empty()
+        }
+    {
         return None;
     }
     let receiver = bound_values.first().map(|operand| BoundReceiver {
@@ -164,9 +188,10 @@ pub(super) fn declaration_reference<'a>(
             dispatch_receiver: Some(value),
             extension_receiver: None,
             values,
-        } if all
-            .first()
-            .is_some_and(|first| reads_parameter(arena, *value, first)) =>
+        } if !private_generic
+            && all
+                .first()
+                .is_some_and(|first| reads_parameter(arena, *value, first)) =>
         {
             (values, &all[1..], Some(true))
         }
@@ -178,14 +203,14 @@ pub(super) fn declaration_reference<'a>(
     for (value, parameter) in values.iter().zip(parameters) {
         let value = (*value)?;
         if !reads_parameter(arena, value, parameter)
-            || constructor && arena.expr(value).ty != Some(parameter.ty)
+            || (constructor || private_generic) && arena.expr(value).ty != Some(parameter.ty)
         {
             return None;
         }
     }
     Some(DeclarationReference {
         invoke: *invoke,
-        target: target_signature,
+        target: declaration,
         access,
         arity: family.arity(),
         receiver,

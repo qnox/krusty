@@ -132,6 +132,17 @@ impl KlibIrModuleTrees {
             .then(|| (&tree.arena, tree.arena.function(function)))
     }
 
+    /// The exact top-level function root, excluding top-level property accessors.
+    pub(crate) fn file_private_function_root(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        let (tree, function) = *self.local_functions.get(signature)?;
+        let tree = &self.trees[tree];
+        matches!(tree.declaration, KlibIrMember::Function(root) if root == function)
+            .then(|| (&tree.arena, tree.arena.function(function)))
+    }
+
     /// The serialized file whose top-level declaration, or top-level property accessor, is the
     /// function this module serializes under `signature`. `None` for a member, a local function
     /// or a signature the module does not serialize.
