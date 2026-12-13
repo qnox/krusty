@@ -5893,7 +5893,6 @@ compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/ty
 compiler/testData/diagnostics/testsWithStdLib/resolve/hidesMembers.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/hidesMembers2.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/javaStaticMembers.kt
-compiler/testData/diagnostics/testsWithStdLib/resolve/kt10103.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/kt4711.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/samAgainstFunctionalType.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/samOverloadsWithGenerics.kt

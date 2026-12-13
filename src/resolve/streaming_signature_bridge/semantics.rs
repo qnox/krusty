@@ -2728,6 +2728,45 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             {
                 candidates.retain(|candidate| candidate.kind == crate::libraries::FnKind::Member);
             }
+            // Candidates of one rung that remain apart are ordered by specificity like any overload
+            // set: `String::reversed` selects the `String` extension over the `CharSequence` one.
+            if candidates.len() > 1 {
+                let module =
+                    crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+                let source = self.source_over(&module);
+                let mut contenders = candidates
+                    .iter()
+                    .map(|candidate| {
+                        let generic = candidate
+                            .generic_sig
+                            .as_ref()
+                            .is_some_and(|signature| !signature.formals.is_empty());
+                        (
+                            candidate.clone(),
+                            candidate.semantic_params().into_owned(),
+                            generic,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                crate::symbol_resolver::retain_most_specific_declarations(
+                    &source,
+                    None,
+                    &mut contenders,
+                    |(candidate, parameters, generic)| {
+                        let receiver = candidate
+                            .is_extension()
+                            .then(|| candidate.semantic_receiver())
+                            .flatten();
+                        let member_owner = (candidate.kind == crate::libraries::FnKind::Member)
+                            .then_some(candidate.callable.owner);
+                        (receiver, parameters.as_slice(), *generic, member_owner)
+                    },
+                );
+                candidates = contenders
+                    .into_iter()
+                    .map(|(candidate, _, _)| candidate)
+                    .collect();
+            }
             let selected = match candidates.as_slice() {
                 [selected] => selected.clone(),
                 [] => continue,
