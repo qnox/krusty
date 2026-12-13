@@ -400,7 +400,7 @@ impl Backend for CraneliftBackend {
                 &file.ir,
                 &file.classifiers,
                 &|classifier| {
-                    krusty::backend::address_carriers::native_pointed_carrier(
+                    krusty::backend::address_carriers::native_pointed_class(
                         &file.classifiers,
                         classifier,
                     )
@@ -436,7 +436,7 @@ impl Backend for CraneliftBackend {
                 classes.carried_types(),
                 &file.classifiers,
                 &|classifier| {
-                    krusty::backend::address_carriers::native_pointed_carrier(
+                    krusty::backend::address_carriers::native_pointed_class(
                         &file.classifiers,
                         classifier,
                     )
