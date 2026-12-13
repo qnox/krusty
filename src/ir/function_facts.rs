@@ -105,6 +105,7 @@ impl FunctionFacts {
             type_variable_parameters
         );
         self.debug_locals |= source.debug_locals;
+        self.inlined_by_callee |= source.inlined_by_callee;
     }
 }
 
@@ -178,6 +179,7 @@ mod tests {
         column.get_mut(2).source_name = Some("declared".to_string());
         column.get_mut(2).source_order = Some(40);
         column.get_mut(2).debug_locals = true;
+        column.get_mut(2).inlined_by_callee = true;
         column.get_mut(5).source_name = Some("own".to_string());
         let source = column.get(2).clone();
         column.get_mut(5).inherit_from(&source);
@@ -185,6 +187,7 @@ mod tests {
         assert_eq!(copy.source_name.as_deref(), Some("declared"));
         assert_eq!(copy.source_order, Some(40));
         assert!(copy.debug_locals);
+        assert!(copy.inlined_by_callee);
         let mut kept = FunctionFacts {
             contract: None,
             source_name: Some("own".to_string()),
