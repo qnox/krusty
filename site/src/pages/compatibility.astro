@@ -3,10 +3,11 @@
 // the quirks of every supported Kotlin release, read from the quirk table at build time
 // (scripts/quirks.mjs). Neither has a copy here, so the page changes with the table.
 import Base from "../layouts/Base.astro";
-import { Content as Policy } from "../../../docs/COMPATIBILITY.md";
 import { readQuirks, QUIRKS_RS } from "../../scripts/quirks.mjs";
 
 const repo = "https://github.com/qnox/krusty";
+const release = `${repo}/releases/latest`;
+const blob = (path: string) => `${repo}/blob/master/${path}`;
 const title = "krusty compatibility: kotlinc's behavior and its quirks per Kotlin release";
 const description =
   "What krusty reproduces from each platform's kotlinc, which kotlinc quirks every supported Kotlin release has, and the switches that fix them.";
@@ -27,14 +28,109 @@ const docHtml = (text: string) =>
     .map((part, i) => (i % 2 === 1 ? `<code>${escape(part)}</code>` : escape(part).replace(/\bKT-\d+\b/g, (id) => `<a href="https://youtrack.jetbrains.com/issue/${id}">${id}</a>`)))
     .join("");
 const span = (q: { since: string | null; fixedIn: string | null }) =>
-  q.fixedIn ? `fixed in ${q.fixedIn}${q.since ? `; since ${q.since}` : ""}` : q.since ? `since ${q.since}; not fixed yet` : "not fixed yet";
+  q.fixedIn ? `Fixed in ${q.fixedIn}${q.since ? ` · since ${q.since}` : ""}` : q.since ? `Since ${q.since} · awaiting a fix` : "Awaiting a fix";
+type Level = "yes" | "partial" | "no";
+const levelLabel: Record<Level, string> = { yes: "Supported", partial: "Partial", no: "Not supported" };
+
+const buildSystems: { name: string; level: Level; html: string }[] = [
+  {
+    name: "Command line",
+    level: "yes",
+    html: "kotlinc-compatible flags for the supported subset; output to a class directory or a jar. Compiler plugins come in through <code>-Xplugin</code>/<code>-P</code>/<code>-Xcompiler-plugin</code> as for kotlinc.",
+  },
+  {
+    name: "Gradle",
+    level: "yes",
+    html: `<code>id("dev.krustythecompiler")</code> plugin, shipped as <code>krusty-gradle-plugin-&lt;version&gt;.zip</code> in each <a href="${release}">release</a>. Replaces the Kotlin/JVM compile tasks of source sets and of Android variants (AGP 9's built-in Kotlin or <code>kotlin("android")</code>). Supports Gradle 8.14 and newer, validated with 8.14.8 and 9.9.2. <code>kotlin-dsl</code> builds such as <code>buildSrc</code> and compile tasks outside a source set stay with kotlinc, logged per task.`,
+  },
+  {
+    name: "Kotlin Toolchain (project.yaml/module.yaml)",
+    level: "partial",
+    html: `<code>krusty-toolchain</code>, built from source, as a drop-in for JetBrains' <code>kotlin</code> command. JVM modules only; a module with Java sources, a compiler setting it does not pass yet or an artifact to download is refused by name. See <a href="${blob("docs/KOTLIN_TOOLCHAIN.md")}">docs/KOTLIN_TOOLCHAIN.md</a>.`,
+  },
+  {
+    name: "Kotlin Build Tools API",
+    level: "partial",
+    html: `<code>krusty-build-tools-&lt;version&gt;-kotlin-&lt;kotlin&gt;.jar</code> in each release stands in for <code>kotlin-build-tools-impl</code> in a build tool that loads the API from a classpath. JVM toolchain only, under the in-process or daemon execution policy. See <a href="${blob("tools/krusty-build-tools/README.md")}">tools/krusty-build-tools</a>.`,
+  },
+  {
+    name: "Bazel",
+    level: "yes",
+    html: `<code>krusty_jvm_library</code> rule from the <code>krusty</code> Bazel module each release publishes, with the release's compiler as a toolchain per host and a <code>--persistent_worker</code>. The worker accepts no compiler plugins. See <a href="${blob("tools/krusty-bazel/README.md")}">tools/krusty-bazel</a>.`,
+  },
+  {
+    name: "Maven",
+    level: "partial",
+    html: `Verification only: the <code>krusty-maven-plugin</code> <code>verify</code> goal compiles each compilation with krusty beside kotlinc's output and reports how krusty fares. kotlinc still builds what Maven ships. See <a href="${blob("tools/krusty-maven/README.md")}">tools/krusty-maven</a>.`,
+  },
+];
+
+const plugins: { name: string; level: Level; html: string }[] = [
+  { name: "kotlinx.serialization", level: "yes", html: "Conformance is measured against the plugin's own box-test corpus." },
+  { name: "all-open (plugin.allopen, plugin.spring, plugin.jpa)", level: "yes", html: "Including the <code>spring</code> and <code>jpa</code> presets." },
+  { name: "no-arg (plugin.noarg, plugin.jpa)", level: "partial", html: "Including the <code>jpa</code> preset; <code>invokeInitializers=true</code> is not implemented." },
+  { name: "sam-with-receiver", level: "yes", html: "" },
+  {
+    name: "KSP (KSP2)",
+    level: "partial",
+    html: "Through a build system. Under Gradle, KSP's own <code>kspKotlin</code> task runs the processors and krusty compiles what they generate (Gradle 8 or newer). Under the Kotlin Toolchain, krusty compiles the generated Kotlin sources and picks up generated classes and resources; generated Java sources are not compiled yet. The plain command line rejects KSP.",
+  },
+  {
+    name: "kapt",
+    level: "partial",
+    html: "Under Gradle: kapt's own tasks run the annotation processors with kotlinc, then krusty compiles the module. kapt options on the command line fail with an error.",
+  },
+  {
+    name: "Compose, Parcelize, assignment and every other FIR/IR plugin",
+    level: "no",
+    html: "The released build integration leaves these Gradle tasks on kotlinc. The homepage demo runs experimental Compose Runtime in the browser.",
+  },
+  { name: "Kotlin scripts (.kts)", level: "no", html: "" },
+];
 ---
 <Base title={title} description={description}>
   <section class="band">
     <div class="wrap">
-      <div class="prose policy">
-        <Policy />
+      <div class="section-head">
+        <h1>Compatibility</h1>
+        <p>Use krusty for supported Kotlin/JVM and Android builds. Gradle keeps unsupported compile tasks on kotlinc and logs why.</p>
       </div>
+      <nav class="jump-links" aria-label="On this page">
+        <a href="#build-systems">Build systems</a>
+        <a href="#plugins">Compiler plugins</a>
+        <a href="#kotlin-quirks">Kotlin quirks</a>
+      </nav>
+    </div>
+  </section>
+
+  {[
+    { id: "build-systems", title: "Build systems", rows: buildSystems },
+    { id: "plugins", title: "Compiler plugins", rows: plugins },
+  ].map((group) => (
+    <section class="band" id={group.id}>
+      <div class="wrap">
+        <h2>{group.title}</h2>
+        <dl class="support-list">
+          {group.rows.map((row) => (
+            <div class="support-row">
+              <dt>{row.name}</dt>
+              <dd><span class={`support-status ${row.level}`}>{levelLabel[row.level]}</span>{row.html && <p set:html={row.html} />}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </section>
+  ))}
+
+  <section class="band" id="kotlin-quirks">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Kotlinc quirks by version</h2>
+        <p>Compiler behavior follows the selected Kotlin release. See the <a href={blob("docs/COMPATIBILITY.md")}>compatibility policy</a> and <a href={blob(QUIRKS_RS)}>source table</a>.</p>
+      </div>
+      <nav class="jump-links" aria-label="Kotlin releases">
+        {byRelease.map(({ version }) => <a href={`#kotlin-${version}`}>{version}</a>)}
+      </nav>
     </div>
   </section>
 
@@ -42,24 +138,28 @@ const span = (q: { since: string | null; fixedIn: string | null }) =>
     <section class="band" id={`kotlin-${release.version}`}>
       <div class="wrap">
         <div class="section-head">
-          <p class="eyebrow">Supported release · generated from the quirk table</p>
-          <h2>Kotlin {release.version}: {release.quirks.length} {release.quirks.length === 1 ? "quirk" : "quirks"}</h2>
-          <p>With <code>-Xkotlin-reference-version={release.version}</code> krusty reproduces each of these as kotlinc {release.version} has it. The <a href={`${repo}/blob/master/${QUIRKS_RS}`}>quirk table</a> is the source of this list.</p>
+          <h2>Kotlin {release.version} · {release.quirks.length} {release.quirks.length === 1 ? "quirk" : "quirks"}</h2>
+          <p><code>-Xkotlin-reference-version={release.version}</code></p>
         </div>
-        {release.quirks.length === 0 ? <p class="na">kotlinc {release.version} has no quirk krusty models.</p> : (
+        {release.quirks.length === 0 ? <p class="na">No modeled quirks.</p> : (
+          <details>
+            <summary>Show quirks for Kotlin {release.version}</summary>
           <ol class="quirks">
             {release.quirks.map((q) => {
               const kind = kinds[q.kind as keyof typeof kinds];
               return (
                 <li class="quirk" id={`kotlin-${release.version}-${q.name}`}>
-                  <h3><code>{q.name}</code></h3>
+                  <details>
+                  <summary><code>{q.name}</code></summary>
                   <p class="quirk-facts"><span>{kind.label}</span><span>{span(q)}</span>{q.platforms.length > 0 && <span>{q.platforms.join(", ")}</span>}</p>
                   <p set:html={docHtml(q.doc)} />
-                  <p class="quirk-key">{kind.key ? <>Switch it off: <code>{kind.key(q.name)}</code>, or <code>-P{kind.gradle}={q.name}</code> in Gradle</> : <span class="na">Always reproduced: no key changes it.</span>}</p>
+                  <p class="quirk-key">{kind.key ? <>Disable with <code>{kind.key(q.name)}</code>, or <code>-P{kind.gradle}={q.name}</code> in Gradle</> : <span class="na">Always reproduced.</span>}</p>
+                  </details>
                 </li>
               );
             })}
           </ol>
+          </details>
         )}
       </div>
     </section>
@@ -67,23 +167,33 @@ const span = (q: { since: string | null; fixedIn: string | null }) =>
 </Base>
 
 <style>
+  .jump-links { display: flex; flex-wrap: wrap; gap: .15rem 1rem; }
+  .jump-links a, summary { display: inline-flex; align-items: center; min-height: 44px; }
+  summary { display: list-item; padding-block: .6rem; cursor: pointer; }
+  .support-list { margin: .75rem 0 0; }
+  .support-row { padding-block: .75rem; border-block-start: 1px solid var(--line); display: grid; gap: .25rem 1rem; }
+  .support-row dt { font-weight: 650; }
+  .support-row dd { margin: 0; min-width: 0; }
+  .support-row code, .section-head code { overflow-wrap: anywhere; }
+  .support-status { color: var(--muted); font-size: .85rem; font-weight: 650; }
+  .support-status.yes { color: var(--ok); }
+  .support-status.no { color: var(--bad); }
+  @media (min-width: 44rem) { .support-row { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); } }
   .quirks {
     list-style: none;
     padding: 0;
     display: grid;
-    gap: 1rem;
+    gap: 0;
     max-width: var(--measure);
   }
   .quirk {
     display: grid;
     gap: 0.5rem;
-    padding: 1rem 1.1rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--surface);
+    padding: 0;
+    border-block-start: 1px solid var(--line);
     min-width: 0;
   }
-  .quirk h3 code {
+  .quirk summary code {
     overflow-wrap: anywhere;
   }
   .quirk-facts {
@@ -101,7 +211,5 @@ const span = (q: { since: string | null; fixedIn: string | null }) =>
   .na {
     color: var(--muted);
   }
-  .policy :global(code) {
-    overflow-wrap: anywhere;
-  }
+  .quirk details p { margin-block-end: .6rem; }
 </style>

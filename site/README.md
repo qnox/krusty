@@ -1,8 +1,8 @@
 # krusty website
 
-The Compose playground is under `/demo/`. It compiles Kotlin in a browser worker with Krusty's
-native Compose pass and Wasm backend, then runs the program in a sandbox. The preview displays
-the program's text output. Editing the example recompiles and starts a fresh composition.
+The Compose playground is on the homepage. Run the sample or edit it with Auto-run enabled to
+load the compiler and libraries. Krusty compiles Kotlin in a browser worker and runs the generated
+Wasm in a sandbox. Each successful run starts a fresh composition and shows its text output.
 
 Build the browser assets and serve the Astro site from the repository root.
 
@@ -14,7 +14,7 @@ npm --prefix site ci
 npm --prefix site run dev -- --host 127.0.0.1
 ```
 
-Open [http://127.0.0.1:4321/demo/](http://127.0.0.1:4321/demo/). Use Node.js 22.23.4 or newer to
+Open [http://127.0.0.1:4321/#playground](http://127.0.0.1:4321/#playground). Use Node.js 22.23.4 or newer to
 build the site and a browser with WebAssembly GC to execute the generated programs.
 
 The compiler is built from `krusty-browser`, which uses the common compiler and Kotlin/Wasm

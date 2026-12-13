@@ -1,0 +1,154 @@
+---
+import sample from "../demo/Main.kt?raw";
+---
+<section id="playground" aria-labelledby="playground-title">
+  <div class="playground-heading">
+    <h2 id="playground-title">Compose playground</h2>
+    <p>Runs in your browser</p>
+  </div>
+  <div class="workspace">
+    <section class="pane editor-pane">
+      <div class="toolbar">
+        <label for="demo-source">Main.kt</label>
+        <div class="actions">
+          <label class="live"><input id="demo-live" type="checkbox" checked disabled /> Auto-run</label>
+          <button id="demo-run" type="button" disabled>Run</button>
+        </div>
+      </div>
+      <div class="editor">
+        <pre id="demo-highlight" aria-hidden="true"><code></code></pre>
+        <textarea id="demo-source" translate="no" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off">{sample}</textarea>
+      </div>
+    </section>
+    <section class="pane preview-pane" aria-labelledby="demo-preview-heading">
+      <div class="toolbar">
+        <h3 id="demo-preview-heading">Output</h3>
+        <span id="demo-status" role="status">Ready</span>
+      </div>
+      <div class="preview">
+        <pre id="demo-output" aria-live="polite">Run to see output.</pre>
+      </div>
+      <pre id="demo-diagnostics" aria-live="polite" hidden></pre>
+    </section>
+  </div>
+  <noscript><p>Enable JavaScript to run the playground.</p></noscript>
+</section>
+<script>
+  import "../demo/playground.js";
+</script>
+
+<style>
+  .playground-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .15rem 1rem; margin-block-end: .65rem; }
+  .playground-heading h2 { font-size: 1.15rem; }
+  .playground-heading p { color: var(--muted); font-size: .875rem; }
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 0;
+    align-items: stretch;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .pane {
+    min-width: 0;
+    background: var(--surface);
+    overflow: clip;
+  }
+  .toolbar {
+    min-height: 3.8125rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    padding: .5rem .85rem;
+    background: var(--sunken);
+    border-bottom: 1px solid var(--line);
+    font-weight: 650;
+  }
+  .editor-pane { border-inline-end: 1px solid var(--line); }
+  .preview-pane h3 { font: inherit; margin: 0; }
+  .actions { display: flex; align-items: center; gap: .55rem; }
+  .live { display: flex; align-items: center; gap: .35rem; white-space: nowrap; min-height: 44px; }
+  .live input { accent-color: var(--accent); }
+  .live, #demo-status { font-size: .85rem; }
+  #demo-status { color: var(--muted); text-align: right; }
+  button {
+    background: var(--accent);
+    color: var(--bg);
+    border: 0;
+    border-radius: var(--radius-small);
+    min-height: 44px; min-width: 64px;
+    padding: .42rem .9rem;
+    touch-action: manipulation;
+    font: inherit;
+    cursor: pointer;
+  }
+  button:disabled { opacity: .65; cursor: default; }
+  button:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 84%, var(--fg)); }
+  .editor { position: relative; background: #1c1c2a; color: #eeedf8; color-scheme: dark; }
+  .editor :is(pre, textarea) {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: clamp(17rem, 46svh, 23rem);
+    padding: 1rem;
+    margin: 0;
+    border: 0;
+    font: .9rem/1.55 var(--font-mono);
+    font-variant-ligatures: none;
+    white-space: pre;
+    tab-size: 4;
+  }
+  .editor pre {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    visibility: hidden;
+    background: transparent;
+    border-radius: 0;
+  }
+  .editor code { font: inherit; padding: 0; background: none; color: inherit; }
+  .editor textarea {
+    position: relative;
+    color: inherit;
+    caret-color: #eeedf8;
+    background: transparent;
+    overflow: auto;
+    resize: none;
+  }
+  .editor:global(.highlighted) pre { visibility: visible; }
+  .editor:global(.highlighted) textarea { color: transparent; }
+  .editor:global(.highlighted) textarea::selection { color: transparent; background: color-mix(in srgb, var(--accent) 25%, transparent); }
+  .editor textarea:focus-visible { outline: 2px solid #b9b1ff; outline-offset: -2px; }
+  .editor :global(.token.comment) { color: #b6b1c6; }
+  .editor :global(.token.keyword), .editor :global(.token.annotation) { color: #c9bdff; }
+  .editor :global(.token.string), .editor :global(.token.char) { color: #a6deb8; }
+  .editor :global(.token.number), .editor :global(.token.boolean) { color: #f6bc91; }
+  .preview { min-height: 2.75rem; }
+  #demo-output {
+    margin: 0;
+    padding: .75rem;
+    font: .9rem/1.55 var(--font-mono);
+    background: transparent;
+    border: 0;
+    text-align: start;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  #demo-diagnostics {
+    margin: 0;
+    padding: .85rem;
+    border-top: 1px solid var(--line);
+    font: .8rem/1.6 var(--font-mono);
+    color: var(--bad);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 48rem) {
+    .workspace { grid-template-columns: minmax(0, 1fr); }
+    .editor-pane { border-inline-end: 0; border-block-end: 1px solid var(--line); }
+    .editor :is(pre, textarea) { height: clamp(13rem, 38svh, 18rem); font-size: 1rem; }
+  }
+</style>

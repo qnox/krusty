@@ -6,13 +6,12 @@ import Base from "../layouts/Base.astro";
 import { collectMetrics } from "../../scripts/metrics.mjs";
 
 const repo = "https://github.com/qnox/krusty";
-const title = "krusty metrics: byte equality, conformance, build time and memory";
-const description =
-  "How krusty compares with kotlinc today, regenerated every night: byte-identical class files on real open-source projects, Kotlin's codegen/box suite per Kotlin version, build time, peak memory and test coverage.";
+const title = "Compiler metrics · krusty";
+const description = "Compare krusty with kotlinc on real Gradle builds and Kotlin tests. Inspect byte equality, build time, memory and coverage.";
 const { box, corpus, coverage } = collectMetrics(process.env.KRUSTY_METRICS_INPUT);
-const generated = new Date().toISOString().replace(/\.\d+Z$/, "Z").replace("T", " ");
+const generated = new Date().toISOString().replace(/\.\d+Z$/, "Z").replace("T", " ").replace("Z", "");
 
-// Every share is floored to one decimal, so a near miss never shows as 100.0% and the tiles, tables
+// Every share is floored to one decimal, so a near miss never shows as 100.0% and the tables
 // and charts always print the same figure.
 const tenths = (count: number, of: number) => (of === 0 ? 0 : Math.floor((count * 1000) / of) / 10);
 const pct = (count: number, of: number) => (of === 0 ? "—" : `${tenths(count, of).toFixed(1)}%`);
@@ -29,43 +28,7 @@ const change = (kotlinc: number, krusty: number) => {
   const delta = Math.round(((krusty - kotlinc) / kotlinc) * 100);
   return { text: delta === 0 ? "±0%" : `${delta > 0 ? "+" : "−"}${Math.abs(delta)}%`, worse: delta > 0 };
 };
-const newest = box?.versions[0];
-
-
-// The nightly corpus run that measured every project shown.
 const measured = corpus?.measured ?? null;
-
-const tileRows = [
-  {
-    heading: "Real projects",
-    note: corpus ? `${corpus.projects.length} open-source projects built with their own Gradle builds` : "",
-    tiles: [
-      {
-        label: "Byte-identical classes",
-        figure: corpus && { count: corpus.total.identical, of: corpus.total.classes, meta: `${share(corpus.total.identical, corpus.total.classes)} classes match kotlinc's exactly` },
-      },
-      {
-        label: "Compilations krusty built",
-        figure: corpus && { count: corpus.total.built, of: corpus.total.compilations, meta: `${share(corpus.total.built, corpus.total.compilations)} Kotlin/JVM compilations` },
-      },
-    ],
-  },
-  {
-    heading: "Kotlin's codegen/box suite",
-    note: newest ? `Kotlin ${newest.version}, the newest supported release` : "",
-    tiles: [
-      {
-        label: "JVM byte-equality gauge",
-        figure: newest?.bytes && { count: newest.bytes.matched, of: newest.bytes.total, meta: `${n(newest.bytes.matched)} of ${n(newest.bytes.total)} .class bytes before the first difference` },
-      },
-      {
-        label: "JVM conformance",
-        figure: newest?.jvm && { count: newest.jvm.passed, of: newest.jvm.applicable, meta: `${n(newest.jvm.passed)} of ${n(newest.jvm.applicable)} cases return OK` },
-      },
-    ],
-  },
-];
-
 // The trend: small multiples, one chart per measure with its own scale, one point per corpus run
 // that measured as many projects as the corpus lists now (a manual run of a few projects is not
 // comparable and stays in the table of every run).
@@ -106,118 +69,111 @@ const slot = plotW / Math.max(1, runs.length - 1);
 <Base title={title} description={description}>
   <section class="band">
     <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">Metrics · regenerated nightly</p>
-        <h1>Where krusty stands against kotlinc</h1>
-        <p>Every number comes from automated runs; nothing is picked by hand. A source that could not be read says so instead of showing a number.</p>
-      </div>
-      {tileRows.map((row) => (
-        <div class="tile-row">
-          <h2 class="row-head">{row.heading}{row.note && <span>{row.note}</span>}</h2>
-          <div class="tiles">
-            {row.tiles.map((t) => (
-              <article class="tile">
-                <h3 class="tile-label">{t.label}</h3>
-                {t.figure ? (
-                  <>
-                    <p class="tile-value">{pct(t.figure.count, t.figure.of)}</p>
-                    <div class="meter" role="img" aria-label={pct(t.figure.count, t.figure.of)} style={`--value: ${tenths(t.figure.count, t.figure.of)}%`}><span /></div>
-                    <p class="tile-meta">{t.figure.meta}</p>
-                  </>
-                ) : (
-                  <>
-                    <p class="tile-value na">—</p>
-                    <p class="tile-meta">Not measured</p>
-                  </>
-                )}
-              </article>
-            ))}
-          </div>
-        </div>
-      ))}
+      <h1>Compiler metrics</h1>
+      {(corpus || box) && (
+        <nav aria-label="Metrics">
+          {corpus && <a href="#byte-equality">Real projects</a>}
+          {corpus && <a href="#cost">Time &amp; memory</a>}
+          {box && <a href="#box">Kotlin tests</a>}
+        </nav>
+      )}
+      {(!corpus || !box) && <p class="na">{!corpus && "No nightly corpus result was available. "}{!box && "No successful master CI run with box reports was available."}</p>}
       <dl class="sources">
-        <div><dt>Real projects</dt><dd>{measured ? <><a href={measured.run}>nightly corpus run of {day(measured.date)}</a>{measured.conclusion !== "success" && <> ({measured.conclusion})</>}, krusty <a href={commitUrl(measured.commit)}>{short(measured.commit)}</a></> : "not measured"}</dd></div>
-        <div><dt>codegen/box</dt><dd>{box ? <><a href={box.run.url}>master CI run of {day(box.run.date)}</a>, krusty <a href={commitUrl(box.run.commit)}>{short(box.run.commit)}</a></> : "not measured"}</dd></div>
-        <div><dt>Page</dt><dd>generated {generated} UTC · <a href="/metrics.json">raw data</a></dd></div>
+        {measured && <div><dt>Real projects</dt><dd><a href={measured.run}>Nightly corpus run of {day(measured.date)}</a>{measured.conclusion !== "success" && <> ({measured.conclusion})</>}, krusty <a href={commitUrl(measured.commit)}>{short(measured.commit)}</a></dd></div>}
+        {box && <div><dt>codegen/box</dt><dd><a href={box.run.url}>Master CI run of {day(box.run.date)}</a>, krusty <a href={commitUrl(box.run.commit)}>{short(box.run.commit)}</a></dd></div>}
+        <div><dt>Page</dt><dd>Generated {generated} UTC · <a href="/metrics.json">Raw data (JSON)</a></dd></div>
       </dl>
     </div>
   </section>
 
-  <section class="band" id="byte-equality">
-    <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">Headline metric</p>
-        <h2>Byte-identical classes on real projects</h2>
-        <p>krusty aims to emit <code>.class</code> files byte for byte identical to <code>kotlinc</code>'s. An identical class needs no tests to trust: it is exactly what <code>kotlinc</code> would have shipped, which matters most for code with few or no tests. A class counts only when the whole file matches.</p>
-        <p>Each project is built from a pinned commit with its own Gradle build, once with <code>kotlinc</code> and once with the krusty Gradle plugin. A <em>compilation</em> is one Kotlin/JVM compile task of the reference build, main and test source sets alike. krusty <em>built</em> it when it compiled it itself. When it did not, every class of that compilation counts as different, and the reason is one of: <strong>left to kotlinc</strong> (the build uses a compiler plugin or argument krusty does not implement yet, so the plugin hands the task to kotlinc), <strong>failed</strong> (krusty reported an error), or <strong>not run</strong> (a task it depends on failed first). The run's <code>summary</code> artifact lists every reason{measured && <> (<a href={measured.run}>run of {day(measured.date)}</a>)</>}.</p>
-      </div>
-      {corpus ? (
-        <div class="table-scroll">
-          <table class="table-sticky table-compact">
-            <thead>
-              <tr><th>Project</th><th class="num">Identical classes</th><th class="num">Built</th><th>Not built</th><th>Patch</th></tr>
-            </thead>
-            <tbody>
-              {corpus.projects.map((p) => (
-                <tr>
-                  <td>
-                    {p.source ? <a href={`${p.source.url}/tree/${p.source.commit}`}>{p.name}</a> : p.name}
-                    {p.kotlinLoc !== null && <div class="sub nowrap">{n(p.kotlinLoc)} Kotlin lines</div>}
-                    {p.referenceBuild !== "ok" && <div class="sub bad">kotlinc build {p.referenceBuild} · <a href={p.measured.run}>logs</a></div>}
-                  </td>
-                  <td class="num">{pct(p.identical, p.classes)}<div class="sub">{share(p.identical, p.classes)}</div></td>
-                  <td class="num">{share(p.built, p.compilations)}</td>
-                  <td class="reasons">
-                    {p.notBuilt ? (
-                      [["leftToKotlinc", "left to kotlinc"], ["failed", "failed"], ["notRun", "not run"]]
-                        .filter(([key]) => p.notBuilt[key] > 0)
-                        .map(([key, label]) => <span>{p.notBuilt[key]} {label}</span>)
-                    ) : <span class="na">—</span>}
-                  </td>
-                  <td>
-                    {p.source?.patch ? <a href={`${repo}/blob/${p.measured.commit}/${p.source.patch}`}>{p.source.patch.split("/").pop()}</a> : !p.source ? <span class="na">not recorded</span> : null}
-                  </td>
-                </tr>
-              ))}
-              {(corpus.noResult ?? []).map((name) => (
-                <tr>
-                  <td>{name}</td>
-                  <td colspan="4" class="bad">no result: the project's job failed before it compared anything · <a href={measured.run}>logs</a></td>
-                </tr>
-              ))}
-              <tr class="total">
-                <td>Total</td>
-                <td class="num">{pct(corpus.total.identical, corpus.total.classes)}<div class="sub">{share(corpus.total.identical, corpus.total.classes)}</div></td>
-                <td class="num">{share(corpus.total.built, corpus.total.compilations)}</td>
-                <td></td><td></td>
-              </tr>
-            </tbody>
-          </table>
+  {corpus && (
+    <section class="band" id="byte-equality">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Real projects</h2>
+          {corpus && (
+            <>
+              <p>Across {n(corpus.projects.length)} projects, <strong>{pct(corpus.total.identical, corpus.total.classes)}</strong> of class files match kotlinc byte for byte. krusty built {share(corpus.total.built, corpus.total.compilations)} Kotlin/JVM compilations ({pct(corpus.total.built, corpus.total.compilations)}).</p>
+              <details>
+                <summary>How we count classes and compilations</summary>
+                <p>Each project runs its own Gradle build twice on the same commit, once with kotlinc and once with the krusty plugin. Both use the newest supported Kotlin release and the same linked patches.</p>
+                <p>Each Kotlin/JVM compile task in the reference build counts once, including test tasks. If kotlinc fails, totals include results up to the failure. Every class in a task krusty didn’t build counts as different.</p>
+                <ul>
+                  <li><strong>Left to kotlinc</strong> means krusty lacks support for a plugin or argument.</li>
+                  <li><strong>Failed</strong> means krusty reported an error.</li>
+                  <li><strong>Not run</strong> means a prerequisite failed.</li>
+                </ul>
+                <p>See the <a href={corpus.measured.run}>run summary for {day(corpus.measured.date)}</a> for every reason.</p>
+              </details>
+            </>
+          )}
         </div>
-      ) : <p class="na">Not measured: no nightly corpus result was available when this page was built.</p>}
-      {corpus && <p class="fine">Totals include every project with a result, also one whose own kotlinc build failed: its compilations count as far as the kotlinc build produced classes. Every project is built with the newest Kotlin release krusty supports; a linked patch is what the corpus changes to make that build work, applied to both builds.</p>}
-    </div>
-  </section>
+        {corpus ? (
+          <div class="table-scroll" role="region" aria-label="Real project results" tabindex="0">
+            <table class="table-sticky table-compact">
+              <thead>
+                <tr><th scope="col">Project</th><th scope="col" class="num">Identical classes</th><th scope="col" class="num">Built</th><th scope="col">Not built</th><th scope="col">Patch</th></tr>
+              </thead>
+              <tbody>
+                {corpus.projects.map((p) => (
+                  <tr>
+                    <th scope="row">
+                      {p.source ? <a href={`${p.source.url}/tree/${p.source.commit}`}>{p.name}</a> : p.name}
+                      {p.kotlinLoc !== null && <div class="sub nowrap">{n(p.kotlinLoc)} Kotlin lines</div>}
+                      {p.referenceBuild !== "ok" && <div class="sub bad">kotlinc build {p.referenceBuild} · <a href={p.measured.run}>logs</a></div>}
+                    </th>
+                    <td class="num">{pct(p.identical, p.classes)}<div class="sub">{share(p.identical, p.classes)}</div></td>
+                    <td class="num">{share(p.built, p.compilations)}</td>
+                    <td class="reasons">
+                      {p.notBuilt ? (
+                        [["leftToKotlinc", "left to kotlinc"], ["failed", "failed"], ["notRun", "not run"]]
+                          .filter(([key]) => p.notBuilt[key] > 0)
+                          .map(([key, label]) => <span>{p.notBuilt[key]} {label}</span>)
+                      ) : <span class="na">—</span>}
+                    </td>
+                    <td>
+                      {p.source?.patch ? <a href={`${repo}/blob/${p.measured.commit}/${p.source.patch}`}>{p.source.patch.split("/").pop()}</a> : !p.source ? <span class="na">not recorded</span> : null}
+                    </td>
+                  </tr>
+                ))}
+                {(corpus.noResult ?? []).map((name) => (
+                  <tr>
+                    <th scope="row">{name}</th>
+                    <td colspan="4" class="bad">No result. The job failed before comparison · <a href={measured.run}>logs</a></td>
+                  </tr>
+                ))}
+                <tr class="total">
+                  <th scope="row">Total</th>
+                  <td class="num">{pct(corpus.total.identical, corpus.total.classes)}<div class="sub">{share(corpus.total.identical, corpus.total.classes)}</div></td>
+                  <td class="num">{share(corpus.total.built, corpus.total.compilations)}</td>
+                  <td></td><td></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        ) : <p class="na">Not measured: no nightly corpus result was available when this page was built.</p>}
+      </div>
+    </section>
+  )}
 
   {corpus && corpus.roots.length > 0 && (
     <section class="band" id="root-failures">
       <div class="wrap">
         <div class="section-head">
-          <p class="eyebrow">Where to start</p>
-          <h2>Failures that block the most compilations</h2>
-          <p>Each failed task of the krusty builds in the <a href={corpus.measured.run}>run of {day(corpus.measured.date)}</a>, ranked by how many compilations did not run because it failed. Fixing one lets those compilations run; a compilation stopped by two failed tasks counts for each.</p>
+          <h2>Tasks blocking compilations</h2>
+          <p>Ranked by compilations blocked in the <a href={corpus.measured.run}>{day(corpus.measured.date)} run</a>. A compilation can have several blockers.</p>
         </div>
-        <div class="table-scroll">
+        <div class="table-scroll" role="region" aria-label="Blocked compilations" tabindex="0">
           <table class="table-compact">
             <thead>
-              <tr><th>Project</th><th>Failed task</th><th>First error</th><th class="num">Blocked compilations</th></tr>
+              <tr><th scope="col">Project</th><th scope="col">Failed task</th><th scope="col">First error</th><th scope="col" class="num">Blocked compilations</th></tr>
             </thead>
             <tbody>
               {corpus.roots.slice(0, 20).map((r) => (
                 <tr>
-                  <td>{r.project}</td>
+                  <th scope="row">{r.project}</th>
                   <td class="nowrap"><code>{r.task}</code></td>
-                  <td class="reasons">{r.error ?? <span class="na">not a compile; see the run's logs</span>}</td>
+                  <td class="reasons">{r.error ?? <span class="na">See run logs for this non-compile task</span>}</td>
                   <td class="num">{n(r.blocked)}</td>
                 </tr>
               ))}
@@ -233,15 +189,14 @@ const slot = plotW / Math.max(1, runs.length - 1);
     <section class="band" id="changes">
       <div class="wrap">
         <div class="section-head">
-          <p class="eyebrow">Since the previous run</p>
           <h2>What changed</h2>
-          <p>The newest corpus run against the <a href={corpus.changes.since.run}>run of {day(corpus.changes.since.date)}</a> (krusty <a href={commitUrl(corpus.changes.since.commit)}>{short(corpus.changes.since.commit)}</a>): every project whose built compilations or identical classes moved, each compilation krusty no longer builds with the reason, and each one it now builds.</p>
+          <p>Changes in built compilations and identical classes since the <a href={corpus.changes.since.run}>{day(corpus.changes.since.date)} run</a> at <a href={commitUrl(corpus.changes.since.commit)}>{short(corpus.changes.since.commit)}</a>.</p>
         </div>
         {corpus.changes.projects.length === 0 ? <p class="na">Nothing changed.</p> : (
-          <div class="table-scroll">
+          <div class="table-scroll" role="region" aria-label="Project changes" tabindex="0">
             <table class="table-compact">
               <thead>
-                <tr><th>Project</th><th class="num">Built</th><th class="num">Identical classes</th><th>Compilations</th></tr>
+                <tr><th scope="col">Project</th><th scope="col" class="num">Built</th><th scope="col" class="num">Identical classes</th><th scope="col">Compilations</th></tr>
               </thead>
               <tbody>
                 {corpus.changes.projects.map((c) => {
@@ -254,7 +209,7 @@ const slot = plotW / Math.max(1, runs.length - 1);
                     before !== null && now !== null && before !== now ? <div class={`sub ${now > before ? "good" : "bad"}`}>{now > before ? "+" : "−"}{n(Math.abs(now - before))}</div> : null;
                   return (
                     <tr>
-                      <td>{c.name}</td>
+                      <th scope="row">{c.name}</th>
                       <td class="num">{moved(c.built, c.compilations)}{delta(c.built[0], c.built[1])}</td>
                       <td class="num">{moved(c.identical, c.classes)}{delta(c.identical[0], c.identical[1])}</td>
                       <td class="reasons">
@@ -272,178 +227,191 @@ const slot = plotW / Math.max(1, runs.length - 1);
     </section>
   )}
 
-  <section class="band" id="trend">
-    <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">Over time</p>
-        <h2>Trend</h2>
-        <p>One point per corpus run that measured all {fullSize} listed projects, each measure on its own scale. Partial runs are in the table below.</p>
-      </div>
-      {runs.length > 0 ? (
-        <div class="charts">
-          {charts.map((c) => (
-            <figure class="chart">
-              <figcaption><i class={`key s${c.series}`}></i>{c.label}</figcaption>
-              <svg viewBox={`0 0 ${frame.width} ${frame.height}`} role="img" aria-label={`${c.label} per corpus run, from ${runs[0].date} to ${runs[runs.length - 1].date}`}>
-                {c.ticks.map((t) => (
-                  <>
-                    <line class="grid" x1={frame.left} x2={frame.left + plotW} y1={c.yAt(t)} y2={c.yAt(t)} />
-                    <text x={frame.left - 6} y={c.yAt(t) + 4} text-anchor="end">{t}%</text>
-                  </>
-                ))}
-                <line class="axis" x1={frame.left} x2={frame.left + plotW} y1={c.yAt(0)} y2={c.yAt(0)} />
-                {dateTicks.map((i, k) => (
-                  <text x={xAt(i)} y={frame.height - 8} text-anchor={k === 0 && dateTicks.length > 1 ? "start" : i === runs.length - 1 && runs.length > 1 ? "end" : "middle"}>{runs[i].date.slice(5)}</text>
-                ))}
-                <path class={`line s${c.series}`} d={c.d} />
-                {c.points.map((p) => <circle class={`dot s${c.series}`} cx={p.x} cy={p.y} r="3" />)}
-                <line class="cursor" x1="0" x2="0" y1={frame.top} y2={frame.top + plotH} />
-                {c.points.map((p) => (
-                  <rect class="hit" x={p.x - Math.max(8, slot) / 2} y={frame.top} width={Math.max(8, slot)} height={plotH} data-x={p.x} data-tip={p.tip}>
-                    <title>{p.tip}</title>
-                  </rect>
-                ))}
-              </svg>
-              <p class="tooltip" aria-hidden="true">{c.points[c.points.length - 1].tip}</p>
-            </figure>
-          ))}
+  {corpus && (
+    <section class="band" id="trend">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Project history</h2>
+          {runs.length > 0 && <p>Each chart has its own scale and shows up to 60 runs covering all {fullSize} projects. The table includes partial runs.</p>}
         </div>
-      ) : <p class="na">No full corpus run recorded yet.</p>}
-      {history.length > 0 && (
-        <details>
-          <summary>Every corpus run ({history.length})</summary>
-          <div class="table-scroll">
+        {runs.length > 0 ? (
+          <div class="charts">
+            {charts.map((c) => (
+              <figure class="chart">
+                <figcaption><i class={`key s${c.series}`}></i>{c.label}</figcaption>
+                <svg viewBox={`0 0 ${frame.width} ${frame.height}`} role="img" aria-label={`${c.label} per corpus run, from ${runs[0].date} to ${runs[runs.length - 1].date}`}>
+                  {c.ticks.map((t) => (
+                    <>
+                      <line class="grid" x1={frame.left} x2={frame.left + plotW} y1={c.yAt(t)} y2={c.yAt(t)} />
+                      <text x={frame.left - 6} y={c.yAt(t) + 4} text-anchor="end">{t}%</text>
+                    </>
+                  ))}
+                  <line class="axis" x1={frame.left} x2={frame.left + plotW} y1={c.yAt(0)} y2={c.yAt(0)} />
+                  {dateTicks.map((i, k) => (
+                    <text x={xAt(i)} y={frame.height - 8} text-anchor={k === 0 && dateTicks.length > 1 ? "start" : i === runs.length - 1 && runs.length > 1 ? "end" : "middle"}>{runs[i].date.slice(5)}</text>
+                  ))}
+                  <path class={`line s${c.series}`} d={c.d} />
+                  {c.points.map((p) => <circle class={`dot s${c.series}`} cx={p.x} cy={p.y} r="3" />)}
+                  <line class="cursor" x1="0" x2="0" y1={frame.top} y2={frame.top + plotH} />
+                  {c.points.map((p) => (
+                    <rect class="hit" x={p.x - Math.max(8, slot) / 2} y={frame.top} width={Math.max(8, slot)} height={plotH} data-x={p.x} data-tip={p.tip}>
+                      <title>{p.tip}</title>
+                    </rect>
+                  ))}
+                </svg>
+                <p class="tooltip" aria-hidden="true">{c.points[c.points.length - 1].tip}</p>
+              </figure>
+            ))}
+          </div>
+        ) : <p class="na">No full corpus run recorded yet.</p>}
+        {history.length > 0 && (
+          <details>
+            <summary>Every corpus run ({history.length})</summary>
+            <div class="table-scroll" role="region" aria-label="Corpus runs" tabindex="0">
+              <table class="table-sticky table-compact">
+                <thead><tr><th scope="col">Date</th><th scope="col">krusty</th><th scope="col" class="num">Projects</th><th scope="col" class="num">Identical classes</th><th scope="col" class="num">Built</th></tr></thead>
+                <tbody>
+                  {[...history].reverse().map((r) => (
+                    <tr>
+                      <th scope="row" class="nowrap"><a href={r.run}>{r.date}</a></th>
+                      <td><a href={commitUrl(r.commit)}>{short(r.commit)}</a></td>
+                      <td class="num">{r.projects}</td>
+                      <td class="num">{pct(r.identical, r.classes)}<div class="sub">{share(r.identical, r.classes)}</div></td>
+                      <td class="num">{share(r.built, r.compilations)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
+      </div>
+    </section>
+  )}
+
+  {corpus && (
+    <section class="band" id="cost">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Time &amp; memory</h2>
+          {corpus && (
+            <>
+              <p>Each row shows kotlinc → krusty. Negative changes mean less time or memory. We compare whole builds only when both succeeded, krusty compiled at least one task and no compilation failed or was skipped.</p>
+              <details>
+                <summary>How we measure time and peak memory</summary>
+                <p>Each build runs alone on its own runner, offline after a warm-up with the same caches. Older runs without build outcomes have unknown comparability.</p>
+                <p>Compile time covers only tasks krusty built. Wall time includes Gradle and tasks left to kotlinc. Peak resident memory (RSS) for the compiler compares the Kotlin daemon with krusty. Build RSS includes both when the daemon still runs alongside krusty.</p>
+              </details>
+            </>
+          )}
+        </div>
+        {corpus ? (
+          <div class="table-scroll" role="region" aria-label="Build time and peak memory" tabindex="0">
             <table class="table-sticky table-compact">
-              <thead><tr><th>Date</th><th>krusty</th><th class="num">Projects</th><th class="num">Identical classes</th><th class="num">Built</th></tr></thead>
+              <thead>
+                <tr><th scope="col">Project</th><th scope="col" class="num">Build wall time</th><th scope="col" class="num">Build peak RSS</th><th scope="col" class="num">Compile time (krusty tasks)</th><th scope="col" class="num">Compiler peak RSS</th></tr>
+              </thead>
               <tbody>
-                {[...history].reverse().map((r) => (
+                {corpus.projects.map((p) => {
+                  const k = p.cost.kotlinc;
+                  const r = p.cost.krusty;
+                  if (!k || !r) return <tr><th scope="row">{p.name}</th><td colspan="4" class="na">not measured</td></tr>;
+                  // Whole builds get a change only when they did the same work (metrics.mjs decides);
+                  // otherwise their raw values stay, muted, marked not comparable or unknown.
+                  const sameWork = p.wholeBuildsComparable;
+                  const cell = (kv: number, rv: number, unit: (v: number) => string, comparable: boolean | null) => {
+                    const c = comparable === true ? change(kv, rv) : null;
+                    const why = comparable === true ? "—" : comparable === false ? "not comparable" : "comparability unknown";
+                    return <td class="num">{c ? <span class={c.worse ? "bad" : "good"}>{c.text}</span> : <span class="na">{why}</span>}<div class="sub">{unit(kv)} → {unit(rv)}</div></td>;
+                  };
+                  return (
+                    <tr>
+                      <th scope="row">{p.name}</th>
+                      {cell(k.wallSeconds, r.wallSeconds, seconds, sameWork)}
+                      {cell(k.buildPeakRssMb, r.buildPeakRssMb, mb, sameWork)}
+                      {p.built ? cell(k.builtCompileSeconds, r.builtCompileSeconds, seconds, true) : <td class="num na">nothing built</td>}
+                      {cell(k.compilerPeakRssMb, r.compilerPeakRssMb, mb, sameWork)}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : <p class="na">Not measured: no nightly corpus result was available when this page was built.</p>}
+      </div>
+    </section>
+  )}
+
+  {box && (
+    <section class="band" id="box">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Kotlin tests</h2>
+          {box ? (
+            <>
+              <p>Conformance counts applicable <code>codegen/box</code> cases where <code>box()</code> returns “OK”. Each run uses the matching kotlinc version.</p>
+              <details>
+                <summary>How the JVM byte-equality gauge works</summary>
+                <p>For each class we count matching bytes up to the first difference and divide the combined count by the sum of the longer file sizes in each pair. Failed cases contribute zero matches. Only 100% means every class matches. See the <a href={`${repo}/blob/master/docs/TEST_HARNESS.md`}>test harness</a>.</p>
+              </details>
+            </>
+          ) : <p class="na">Not measured: no successful master CI run with box reports was available when this page was built.</p>}
+        </div>
+        {box && (
+          <div class="table-scroll" role="region" aria-label="Kotlin test results" tabindex="0">
+            <table class="table-sticky table-compact">
+              <thead><tr><th scope="col">Kotlin</th><th scope="col" class="num">JVM byte-equality gauge</th><th scope="col" class="num">JVM conformance</th><th scope="col" class="num">Native conformance</th></tr></thead>
+              <tbody>
+                {box.versions.map((v) => (
                   <tr>
-                    <td class="nowrap"><a href={r.run}>{r.date}</a></td>
-                    <td><a href={commitUrl(r.commit)}>{short(r.commit)}</a></td>
-                    <td class="num">{r.projects}</td>
-                    <td class="num">{pct(r.identical, r.classes)}<div class="sub">{share(r.identical, r.classes)}</div></td>
-                    <td class="num">{share(r.built, r.compilations)}</td>
+                    <th scope="row" class="nowrap">{v.version}</th>
+                    {[
+                      v.bytes && { count: v.bytes.matched, of: v.bytes.total, unit: "bytes" },
+                      v.jvm && { count: v.jvm.passed, of: v.jvm.applicable, unit: "cases" },
+                      v.native && { count: v.native.passed, of: v.native.applicable, unit: "cases" },
+                    ].map((c) => (
+                      <td class="num">{c ? <>{pct(c.count, c.of)}<div class="sub">{n(c.count)} of {n(c.of)} {c.unit}</div></> : <span class="na">not reported</span>}</td>
+                    ))}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </details>
-      )}
-    </div>
-  </section>
-
-  <section class="band" id="cost">
-    <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">Time and memory</p>
-        <h2>Build time and peak RSS</h2>
-        <p>The same two builds of each project, each alone on its own runner after a warm-up build, both offline from the same caches. Each cell shows krusty's build against kotlinc's: <span class="good">−40%</span> means 40% less. Whole builds are compared only where both did the same work: both Gradle builds succeeded and krusty compiled something with no compilation failed or skipped. Elsewhere one build stopped early or ran different tasks, so its numbers are shown but marked not comparable; results recorded before the corpus kept the build outcomes are marked comparability unknown. Whole-build wall time barely moves yet, because krusty builds only {corpus ? pct(corpus.total.built, corpus.total.compilations) : "a share"} of the compilations: kotlinc still compiles the rest in the krusty build, and Gradle's own work is the same in both. Compile time of what krusty built compares only the compilations krusty compiled itself. Compiler RSS is the Kotlin daemon's peak in the kotlinc build and krusty's in the other; where krusty built little, the Kotlin daemon still runs in the krusty build, so build RSS is the fairer memory figure.</p>
+        )}
       </div>
-      {corpus ? (
-        <div class="table-scroll">
-          <table class="table-sticky table-compact">
-            <thead>
-              <tr><th>Project</th><th class="num">Build wall time</th><th class="num">Build peak RSS</th><th class="num">Compile time, what krusty built</th><th class="num">Compiler peak RSS</th></tr>
-            </thead>
-            <tbody>
-              {corpus.projects.map((p) => {
-                const k = p.cost.kotlinc;
-                const r = p.cost.krusty;
-                if (!k || !r) return <tr><td>{p.name}</td><td colspan="4" class="na">not measured</td></tr>;
-                // Whole builds get a change only when they did the same work (metrics.mjs decides);
-                // otherwise their raw values stay, muted, marked not comparable or unknown.
-                const sameWork = p.wholeBuildsComparable;
-                const cell = (kv: number, rv: number, unit: (v: number) => string, comparable: boolean | null) => {
-                  const c = comparable === true ? change(kv, rv) : null;
-                  const why = comparable === true ? "—" : comparable === false ? "not comparable" : "comparability unknown";
-                  return <td class="num">{c ? <span class={c.worse ? "bad" : "good"}>{c.text}</span> : <span class="na">{why}</span>}<div class="sub">{unit(kv)} → {unit(rv)}</div></td>;
-                };
-                return (
-                  <tr>
-                    <td>{p.name}</td>
-                    {cell(k.wallSeconds, r.wallSeconds, seconds, sameWork)}
-                    {cell(k.buildPeakRssMb, r.buildPeakRssMb, mb, sameWork)}
-                    {p.built ? cell(k.builtCompileSeconds, r.builtCompileSeconds, seconds, true) : <td class="num na">nothing built</td>}
-                    {cell(k.compilerPeakRssMb, r.compilerPeakRssMb, mb, sameWork)}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : <p class="na">Not measured: no nightly corpus result was available when this page was built.</p>}
-    </div>
-  </section>
+    </section>
+  )}
 
-  <section class="band" id="box">
-    <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">Kotlin's own test suite</p>
-        <h2>codegen/box per Kotlin version</h2>
-        {box ? (
-          <p>Every applicable case of JetBrains' <code>codegen/box</code> tests, compiled by krusty and by the matching <code>kotlinc</code>. <strong>Conformance</strong> is the share of cases whose <code>box()</code> returns <code>"OK"</code>. The <strong>byte-equality gauge</strong> is a progress measure, not a share of identical classes: each class counts its bytes before the first difference from <code>kotlinc</code>'s, over the longer of the two files, and a failing case counts zero; 100% means every class is identical. See <a href={`${repo}/blob/master/docs/TEST_HARNESS.md`}>docs/TEST_HARNESS.md</a>.</p>
-        ) : <p class="na">Not measured: no successful master CI run with box reports was available when this page was built.</p>}
-      </div>
-      {box && (
-        <div class="table-scroll">
-          <table class="table-sticky table-compact">
-            <thead><tr><th>Kotlin</th><th class="num">JVM byte-equality gauge</th><th class="num">JVM conformance</th><th class="num">Native conformance</th></tr></thead>
-            <tbody>
-              {box.versions.map((v) => (
-                <tr>
-                  <td>{v.version}</td>
-                  {[
-                    v.bytes && { count: v.bytes.matched, of: v.bytes.total, unit: "bytes" },
-                    v.jvm && { count: v.jvm.passed, of: v.jvm.applicable, unit: "cases" },
-                    v.native && { count: v.native.passed, of: v.native.applicable, unit: "cases" },
-                  ].map((c) => (
-                    <td class="num">{c ? <>{pct(c.count, c.of)}<div class="sub">{n(c.count)} of {n(c.of)} {c.unit}</div></> : <span class="na">not reported</span>}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+  {coverage && (
+    <section class="band" id="coverage">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Test coverage floor</h2>
+          {coverage ? (
+            <p>Each change must meet the <a href={`${repo}/blob/master/coverage-baseline.json`}>minimum coverage</a> for krusty’s own source.</p>
+          ) : <p class="na">Not measured.</p>}
         </div>
-      )}
-    </div>
-  </section>
-
-  <section class="band" id="coverage">
-    <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">krusty itself</p>
-        <h2>Coverage floor of krusty's own tests</h2>
-        {coverage ? (
-          <p>The share of krusty's own source its test suite exercises, as the floor the coverage gate enforces on every change (<a href={`${repo}/blob/master/coverage-baseline.json`}><code>coverage-baseline.json</code></a>). The measured coverage of a change is at least this.</p>
-        ) : <p class="na">Not measured.</p>}
+        {coverage && (
+          <div class="table-scroll narrow" role="region" aria-label="Minimum coverage" tabindex="0">
+            <table class="table-compact">
+              <thead><tr><th scope="col">Measure</th><th scope="col" class="num">Covered</th><th scope="col" class="num">Of</th><th scope="col" class="num">Share</th></tr></thead>
+              <tbody>
+                {(["lines", "functions", "regions", "branches"] as const).map((kind) => (
+                  <tr><th scope="row">{kind[0].toUpperCase() + kind.slice(1)}</th><td class="num">{n(coverage[kind].covered)}</td><td class="num">{n(coverage[kind].count)}</td><td class="num">{pct(coverage[kind].covered, coverage[kind].count)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
-      {coverage && (
-        <div class="table-scroll narrow">
-          <table class="table-compact">
-            <thead><tr><th>Measure</th><th class="num">Covered</th><th class="num">Of</th><th class="num">Share</th></tr></thead>
-            <tbody>
-              {(["lines", "functions", "regions", "branches"] as const).map((kind) => (
-                <tr><td>{kind[0].toUpperCase() + kind.slice(1)}</td><td class="num">{n(coverage[kind].covered)}</td><td class="num">{n(coverage[kind].count)}</td><td class="num">{pct(coverage[kind].covered, coverage[kind].count)}</td></tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
-  </section>
+    </section>
+  )}
 
   <section class="band" id="next">
     <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">Not measured yet</p>
-        <h2>Coming next</h2>
-      </div>
-      <ul class="next">
-        <li><strong>Project test suites:</strong> each project's own tests run against the classes krusty built, as tests passed out of tests run.</li>
-        <li><strong>Compiler benchmark:</strong> krusty's own compile time and peak RSS on a fixed workload, independent of Gradle.</li>
-      </ul>
-      <p class="fine">The <a href={`${repo}/blob/master/.github/workflows/pages.yml`}><code>pages</code> workflow</a> rebuilds this page every night, after each nightly corpus run and after every release, from the latest successful master <a href={`${repo}/actions/workflows/ci.yml`}>CI run</a>, the <code>summary</code> artifacts of the nightly <a href={`${repo}/actions/workflows/oss-corpus.yml`}>corpus runs</a> and the coverage baseline. A malformed report stops the deploy rather than publish a wrong number.</p>
+      <h2>Data sources</h2>
+      <p class="fine">The <a href={`${repo}/blob/master/.github/workflows/pages.yml`}>nightly workflow</a> also runs after corpus builds and releases. It uses the latest successful <a href={`${repo}/actions/workflows/ci.yml`}>master CI run</a>, <a href={`${repo}/actions/workflows/oss-corpus.yml`}>corpus summaries</a> and coverage baseline. Invalid reports stop publication.</p>
+      <p class="fine">Planned measurements include project test results and a fixed compiler benchmark independent of Gradle.</p>
     </div>
   </section>
 </Base>
@@ -473,36 +441,34 @@ const slot = plotW / Math.max(1, runs.length - 1);
 </script>
 
 <style>
-  h1 { font-size: var(--step-3); }
+  nav { display: flex; flex-wrap: wrap; gap: 0 clamp(0.65rem, 3vw, 1.5rem); margin-block: 0.6rem; font-size: var(--step--1); }
+  nav a { display: inline-flex; align-items: center; min-height: 44px; }
+  th[scope="row"] { color: var(--fg); max-width: min(36vw, 15rem); overflow-wrap: anywhere; }
+  th .sub { font-weight: 400; white-space: normal; }
+  .table-scroll { scroll-padding-inline-start: min(36vw, 15rem); }
   .na { color: var(--muted); }
   .bad { color: var(--bad); }
   .good { color: var(--ok); }
   .sub { font-size: 0.8rem; color: var(--muted); }
   .nowrap { white-space: nowrap; }
   .fine { margin-top: 1rem; max-width: var(--measure); font-size: var(--step--1); color: var(--muted); }
-  .total td { font-weight: 650; background: var(--sunken); }
+  .total > * { font-weight: 650; background: var(--sunken); }
   .narrow { max-width: var(--measure); }
-  .tile-row + .tile-row { margin-top: 1.75rem; }
-  .row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; font-size: var(--step-1); margin-bottom: 0.75rem; }
-  .row-head span { font: 400 var(--step--1) / 1.4 var(--font-body); color: var(--muted); letter-spacing: 0; }
-  .tile-label { font-size: var(--step--1); color: var(--muted); font-family: var(--font-body); }
-  .tile-value.na { color: var(--muted); }
-  .sources { display: grid; gap: 0.25rem; margin: 1.5rem 0 0; font-size: var(--step--1); color: var(--muted); }
+  .sources { display: grid; gap: 0.25rem; margin: 0; font-size: var(--step--1); color: var(--muted); }
   .sources div { display: flex; flex-wrap: wrap; gap: 0 0.5rem; }
-  .sources dt { font-weight: 600; color: var(--fg); }
-  .sources dt::after { content: ":"; }
+  .sources dt { min-width: 7rem; font-weight: 600; color: var(--fg); }
   .sources dd { margin: 0; }
-  .reasons { font-size: var(--step--1); }
+  .reasons { min-width: 9rem; overflow-wrap: anywhere; }
   .reasons span { display: block; white-space: nowrap; }
-  details { margin-top: 1.25rem; }
-  details .table-scroll { margin-top: 0.75rem; }
-  summary { cursor: pointer; color: var(--accent); font-weight: 500; }
-  .next { display: grid; gap: 0.5rem; max-width: var(--measure); }
+  details { max-width: 100%; }
+  details p, details ul { margin-block: 0.5rem; }
+  summary { cursor: pointer; color: var(--accent); min-height: 44px; padding-block: 0.6rem; font-size: var(--step--1); font-weight: 600; }
+  summary:hover { text-decoration: underline; }
   .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: 1rem; }
-  .chart { margin: 0; padding: 1rem 1rem 0.75rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+  .chart { margin: 0; min-width: 0; }
   .chart figcaption { font-weight: 600; font-size: var(--step--1); margin-bottom: 0.5rem; }
   /* Drawn at its own size: wider than this, the SVG text would scale past the page's type. */
-  .chart svg { display: block; width: 100%; max-width: 480px; min-height: 180px; height: auto; }
+  .chart svg { display: block; width: 100%; max-width: 480px; height: auto; }
   .key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 0.5rem; }
   .key.s1 { background: var(--series-1); }
   .key.s2 { background: var(--series-2); }

@@ -1,6 +1,3 @@
-import Prism from "prismjs";
-import "prismjs/components/prism-kotlin";
-
 const compilationTimeout = 120_000;
 
 const source = document.querySelector("#demo-source");
@@ -17,6 +14,9 @@ let pending;
 let runner;
 let revision = 0;
 let debounce;
+let highlightKotlin;
+let highlighter;
+let loaded = false;
 
 function syncScroll() {
     highlight.scrollTop = source.scrollTop;
@@ -24,8 +24,19 @@ function syncScroll() {
 }
 
 function refreshHighlight() {
-    code.innerHTML = Prism.highlight(source.value + "\n", Prism.languages.kotlin, "kotlin");
+    if (!highlightKotlin) return;
+    code.innerHTML = highlightKotlin(source.value);
     syncScroll();
+}
+
+function loadHighlight() {
+    highlighter ??= import("./highlight.js").then((module) => {
+        highlightKotlin = module.highlightKotlin;
+        refreshHighlight();
+        highlight.parentElement.classList.add("highlighted");
+    }).catch(() => {
+        highlighter = undefined;
+    });
 }
 
 function showDiagnostics(message) {
@@ -49,9 +60,10 @@ function invalidate() {
 }
 
 function compile() {
+    loadHighlight();
     invalidate();
     pending = { id: revision, source: source.value };
-    status.textContent = "Compiling…";
+    status.textContent = loaded ? "Compiling…" : "Loading compiler…";
     showDiagnostics("");
     startCompilation();
 }
@@ -64,7 +76,14 @@ function startCompilation() {
     if (!compiler) {
         const worker = new Worker(new URL("./compiler-worker.js", import.meta.url), { type: "module" });
         compiler = worker;
-        worker.onmessage = ({ data }) => compilationFinished(data);
+        worker.onmessage = ({ data }) => {
+            if (data.phase === "compiling") {
+                loaded = true;
+                status.textContent = "Compiling…";
+            } else {
+                compilationFinished(data);
+            }
+        };
         worker.onerror = (error) => {
             if (compiler === worker) {
                 compilationFinished({
@@ -92,6 +111,7 @@ function compilationFinished(data) {
     if (data.error) {
         compiler.terminate();
         compiler = undefined;
+        loaded = false;
     }
     if (data.id === revision) {
         if (data.error) {
@@ -120,7 +140,7 @@ function execute({ diagnostics: warnings, loader, wasm }) {
     frame.hidden = true;
     frame.title = "Krusty program runner";
     frame.setAttribute("sandbox", "allow-scripts");
-    frame.src = "./runner/";
+    frame.src = "/demo/runner/";
     frame.onload = () => {
         if (runner?.frame === frame) {
             frame.contentWindow.postMessage({ loader, wasm }, "*", [wasm.buffer]);
@@ -151,6 +171,7 @@ source.addEventListener("input", () => {
         debounce = setTimeout(compile, 450);
     }
 });
+source.addEventListener("focus", loadHighlight);
 source.addEventListener("scroll", syncScroll);
 live.addEventListener("change", () => {
     clearTimeout(debounce);
@@ -161,5 +182,5 @@ live.addEventListener("change", () => {
     }
 });
 run.addEventListener("click", compile);
-refreshHighlight();
-compile();
+run.disabled = false;
+live.disabled = false;

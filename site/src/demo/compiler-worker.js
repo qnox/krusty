@@ -35,7 +35,9 @@ let compiler;
 self.onmessage = async ({ data: { id, source } }) => {
     try {
         compiler ??= prepareCompiler();
-        const result = (await compiler).compile(source);
+        const instance = await compiler;
+        self.postMessage({ id, phase: "compiling" });
+        const result = instance.compile(source);
         try {
             const { diagnostics, wasm, loader } = result;
             self.postMessage({ id, diagnostics, wasm, loader }, wasm ? [wasm.buffer] : []);

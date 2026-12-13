@@ -1,11 +1,8 @@
 ---
-// The page frame every site page shares: fonts, the design tokens in site.css, link-preview
+// The page frame every site page shares: the design tokens in site.css, link-preview
 // metadata, the site header and the footer. A page passes its own title and description and
 // puts anything else it needs in <head> (structured data, preloads) into the "head" slot.
 import { SEO } from "astro-seo";
-import "@fontsource-variable/bricolage-grotesque/wght.css";
-import "@fontsource-variable/ibm-plex-sans/wght.css";
-import "@fontsource-variable/jetbrains-mono/wght.css";
 import "../styles/site.css";
 
 interface Props {
@@ -22,10 +19,8 @@ const card = new URL("/card.png", Astro.site).href;
 const cardAlt = "krusty, a crab mascot";
 const nav = [
   { href: "/#install", label: "Install" },
-  { href: "/#support", label: "Support" },
-  { href: "/metrics/", label: "Metrics" },
-  { href: "/demo/", label: "Demo" },
   { href: "/compatibility/", label: "Compatibility" },
+  { href: "/metrics/", label: "Metrics" },
 ];
 ---
 <!doctype html>
@@ -49,8 +44,8 @@ const nav = [
           { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
         ],
         meta: [
-          { name: "theme-color", content: "#fbfaff", media: "(prefers-color-scheme: light)" },
-          { name: "theme-color", content: "#110f17", media: "(prefers-color-scheme: dark)" },
+          { name: "theme-color", content: "#fbfaf6", media: "(prefers-color-scheme: light)" },
+          { name: "theme-color", content: "#1a191b", media: "(prefers-color-scheme: dark)" },
         ],
       }}
     />
@@ -62,11 +57,10 @@ const nav = [
       <div class="wrap site-header-row">
         <a class="brand" href="/" aria-label="krusty home">
           <img src="/apple-touch-icon.png" alt="" width="28" height="28" />
-          <span>krusty</span>
+          <span translate="no">krusty</span>
         </a>
         <nav aria-label="Site">
           {nav.map((item) => <a href={item.href} aria-current={Astro.url.pathname === item.href ? "page" : undefined}>{item.label}</a>)}
-          <a href={repo}>GitHub</a>
         </nav>
       </div>
     </header>
@@ -76,9 +70,9 @@ const nav = [
     <footer class="site-footer">
       <div class="wrap site-footer-row">
         <p>
-          Apache-2.0 · <a href={repo}>github.com/qnox/krusty</a> · News: <a href="https://x.com/qnox">{xHandle} on X</a> · <a href="https://github.com/sponsors/qnox">Sponsor</a>
+          Apache-2.0 · <a href={repo}>github.com/qnox/krusty</a> · <a href="https://x.com/qnox">{xHandle} on X</a> · <a href="https://github.com/sponsors/qnox">Sponsor</a>
         </p>
-        <p>Kotlin is a trademark of JetBrains; krusty is an independent project.</p>
+        <p>Kotlin is a trademark of JetBrains. krusty is an independent project.</p>
       </div>
     </footer>
   </body>
@@ -109,18 +103,25 @@ const nav = [
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1rem;
-    min-height: 3.75rem;
+    flex-wrap: wrap;
+    gap: 0 0.5rem;
+    min-height: 3.5rem;
   }
 
   .brand {
     display: inline-flex;
     align-items: center;
-    gap: 0.55rem;
+    gap: 0.4rem;
+    min-height: 44px;
     color: var(--fg);
     text-decoration: none;
     font: 750 1.25rem / 1 var(--font-display);
     letter-spacing: -0.02em;
+  }
+
+  @media (width < 24rem) {
+    .brand img { display: none; }
+    .brand { font-size: 1.0625rem; }
   }
 
   .brand img {
@@ -130,11 +131,15 @@ const nav = [
   nav {
     display: flex;
     flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 0.25rem 1.25rem;
+    gap: 0 clamp(0.65rem, 3vw, 1.75rem);
   }
 
   nav a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
     color: var(--muted);
     text-decoration: none;
     font-weight: 500;
@@ -143,7 +148,14 @@ const nav = [
 
   nav a:hover,
   nav a[aria-current="page"] {
-    color: var(--fg);
+    color: var(--accent);
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.35em;
+  }
+
+  .brand:hover {
+    color: var(--accent);
   }
 
   .site-footer {
