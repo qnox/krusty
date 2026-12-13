@@ -4,6 +4,42 @@
 use super::*;
 
 impl BodyFirChecker<'_> {
+    pub(super) fn restore_member_extension_vararg(
+        &self,
+        span: Option<crate::diag::Span>,
+        parameters: &mut [Ty],
+        physical_params: &[Ty],
+        vararg_index: Option<usize>,
+    ) -> Result<(), BodyCheckFailure> {
+        // Resolution exposes a vararg's element type in `params` so applicability and inference see
+        // each source argument. Checked FIR instead publishes the selected declaration slot, which is
+        // the array consumed by packing/default materialization. Preserve every other semantic
+        // parameter and restore only that selected array slot.
+        if let Some(vararg) = vararg_index {
+            let array = physical_params
+                .get(vararg)
+                .copied()
+                .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
+            let parameter = parameters
+                .get_mut(vararg)
+                .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
+            // A generic element is the selected one (`vararg values: T` with `T = String` packs a
+            // `String[]`); the physical slot carries only its erasure.
+            *parameter = match array.type_args().first().map(|argument| argument.kind()) {
+                Some(crate::types::TyKind::OutProjection(_)) if array.is_reference_array() => {
+                    Ty::obj_args_name(crate::types::wk::array(), &[Ty::out_projection(*parameter)])
+                }
+                // A reference array stays one when the element is a primitive: `T = Int` packs
+                // an `Integer[]`, never an `int[]`.
+                Some(_) if array.is_reference_array() => {
+                    Ty::obj_args_name(crate::types::wk::array(), &[*parameter])
+                }
+                _ => array,
+            };
+        }
+        Ok(())
+    }
+
     /// Publish one already-selected member-extension call without branching on provider origin in
     /// lowering. Module declarations keep their callable identity. Dependency declarations carry
     /// the same semantic parameters plus the extension receiver's exact physical slot.
@@ -52,37 +88,12 @@ impl BodyFirChecker<'_> {
         )?;
         let mut parameters =
             self.selected_call_parameters(expression, *stable_declaration, params)?;
-        // Resolution exposes a vararg's element type in `params` so applicability and inference see
-        // each source argument. Checked FIR instead publishes the selected declaration slot, which is
-        // the array consumed by packing/default materialization. Preserve every other semantic
-        // parameter and restore only that selected array slot.
-        if let Some(vararg) = *vararg_index {
-            let array = physical_params.get(vararg).copied().ok_or_else(|| {
-                self.failure(
-                    self.file.expr_span(expression),
-                    BodyCheckFailureKind::UnsupportedCallShape,
-                )
-            })?;
-            let parameter = parameters.get_mut(vararg).ok_or_else(|| {
-                self.failure(
-                    self.file.expr_span(expression),
-                    BodyCheckFailureKind::UnsupportedCallShape,
-                )
-            })?;
-            // A generic element is the selected one (`vararg values: T` with `T = String` packs a
-            // `String[]`); the physical slot carries only its erasure.
-            *parameter = match array.type_args().first().map(|argument| argument.kind()) {
-                Some(crate::types::TyKind::OutProjection(_)) if array.is_reference_array() => {
-                    Ty::obj_args_name(crate::types::wk::array(), &[Ty::out_projection(*parameter)])
-                }
-                // A reference array stays one when the element is a primitive: `T = Int` packs
-                // an `Integer[]`, never an `int[]`.
-                Some(_) if array.is_reference_array() => {
-                    Ty::obj_args_name(crate::types::wk::array(), &[*parameter])
-                }
-                _ => array,
-            };
-        }
+        self.restore_member_extension_vararg(
+            self.file.expr_span(expression),
+            &mut parameters,
+            physical_params,
+            *vararg_index,
+        )?;
         if let Some(declaration) = stable_declaration {
             let callable = self
                 .index

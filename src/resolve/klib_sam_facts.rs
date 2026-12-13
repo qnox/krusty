@@ -97,7 +97,7 @@ pub(super) fn freeze(
         suspend: selected.suspend,
         source_suspend: false,
         requires_object_dispatch: selected.requires_object_dispatch,
-        class_realization: false,
+        class_realization: selected.intersection_argument,
         overridden_results: selected.overridden_results,
         dispatch_methods,
         default_methods,

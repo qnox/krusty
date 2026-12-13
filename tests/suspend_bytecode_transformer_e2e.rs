@@ -9,6 +9,9 @@
 
 use super::common;
 
+const CHAINED_RECEIVER_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/ChainedSuspendInlineReceiver.kt");
+
 const WORK: &str = "suspend fun leaf() {}\n\
 suspend fun value(): Int = 1\n\
 suspend fun work(count: Int, ref: String): Int {\n\
@@ -419,5 +422,51 @@ suspend fun consumed() {
         source,
     )]);
     let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// The class files kotlinc and krusty write for the shared program's consumer, compared.
+fn chained_receiver_differences(program: &str) -> Vec<String> {
+    let modules = krusty::conformance::split_modules(program).expect("a two-module program");
+    let source = |name: &str| {
+        let module = modules
+            .iter()
+            .find(|module| module.name == name)
+            .unwrap_or_else(|| panic!("module {name}"));
+        assert_eq!(module.files.len(), 1);
+        module.files[0].1.clone()
+    };
+    let (library, consumer) = (source("lib"), source("main"));
+    common::classes_against_kotlinc_lib("Client", &[("Library.kt", &library)], &consumer)
+        .expect("reference compiler available")
+        .differences()
+}
+
+#[test]
+fn a_chained_suspend_extension_reuses_its_unnamed_receiver_slot() {
+    let differences = chained_receiver_differences(CHAINED_RECEIVER_PROGRAM);
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// The same program shape with a reified result and `String` return types, the shape HTTP
+/// clients declare their `body<T>()` in (`Client` compared whole-class against `kotlinc`).
+#[test]
+fn a_chained_reified_suspend_extension_reuses_its_unnamed_receiver_slot() {
+    let reified_program = CHAINED_RECEIVER_PROGRAM
+        .replace(
+            "suspend inline fun Reply.body(): Any? = unwrap()",
+            "suspend inline fun <reified T> Reply.body(): T = unwrap() as T",
+        )
+        .replace(
+            "suspend fun chained(): Any?",
+            "suspend fun chained(): String",
+        )
+        .replace("suspend fun named(): Any?", "suspend fun named(): String")
+        .replace(
+            "suspend fun input(response: Reply): Any?",
+            "suspend fun input(response: Reply): String",
+        );
+    assert_ne!(reified_program, CHAINED_RECEIVER_PROGRAM);
+    let differences = chained_receiver_differences(&reified_program);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }

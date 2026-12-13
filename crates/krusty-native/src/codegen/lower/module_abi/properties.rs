@@ -165,7 +165,10 @@ impl FileLowering<'_> {
         self.ir
             .referenced_module_properties
             .get(target)
-            .is_some_and(|property| property.source.source != self.source)
+            .is_some_and(|property| {
+                property.source.source != self.source
+                    || self.unit_kind == krusty::backend::CheckedIrUnitKind::DependencySupport
+            })
     }
 
     /// The plan for a property declared in another file, from the module record common lowering
@@ -664,13 +667,13 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Result<Option<Value>, Unsupported> {
         let (symbol, parameters, result) = if write {
             (
-                abi.setter_symbol(self.file.module_name),
+                abi.setter_symbol(self.file.program_module_name),
                 abi.setter_parameters(),
                 Ty::Unit,
             )
         } else {
             (
-                abi.getter_symbol(self.file.module_name),
+                abi.getter_symbol(self.file.program_module_name),
                 abi.getter_parameters(),
                 abi.ty,
             )

@@ -250,6 +250,8 @@ pub struct FrontendDeclaredFunction {
 pub struct FrontendClassCheckContext<'a> {
     pub kind: crate::libraries::TypeKind,
     pub annotations: &'a [TypeName],
+    /// The span of the class's name.
+    pub name_span: crate::diag::Span,
     /// Explicit class-literal arguments grouped by the ordinal of the annotation occurrence, as in
     /// [`FrontendClassifierHeader::annotation_class_arguments`].
     pub annotation_class_arguments: &'a [(u32, TypeName)],
@@ -746,7 +748,7 @@ fn annotation_value_mentions_class(value: &crate::ir::AnnoValue, canonical_type:
         crate::ir::AnnoValue::Array(values) => values
             .iter()
             .any(|value| annotation_value_mentions_class(value, canonical_type)),
-        crate::ir::AnnoValue::Const(_) | crate::ir::AnnoValue::Enum(_, _) => false,
+        crate::ir::AnnoValue::Const(_) | crate::ir::AnnoValue::Enum { .. } => false,
     }
 }
 

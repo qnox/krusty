@@ -205,7 +205,6 @@ fn emit_analyzed_into<B: Backend>(
         mut checked_bodies,
         artifacts,
     } = hooks;
-    let _supertype_projection = crate::resolve::SupertypeProjectionCache::enter();
     let StreamingSourceSetAnalysis {
         target,
         symbols,
@@ -572,7 +571,17 @@ fn emit_analyzed_into<B: Backend>(
         if source_failed || source_rejected {
             return None;
         }
-        if let Err(error) = sink.finish(&index) {
+        let backend_classifiers = crate::backend::CheckedBackendClassifiers::new(
+            &backend_module_facts,
+            symbols.semantic_platform(),
+        );
+        if let Err(error) = sink.finish(&index, |classifier| {
+            crate::backend::BackendClassifierSource::redeclared_dependency_module(
+                &backend_classifiers,
+                classifier,
+            )
+            .is_some()
+        }) {
             crate::trace_compiler!("fir", "FIR lowering failed: {error:?}");
             diags.error(
                 Span::new(0, 0),
@@ -685,7 +694,7 @@ fn emit_analyzed_into<B: Backend>(
         crate::worker_pool::run_in_order(
             crate::worker_pool::PoolSize::new(threads),
             jobs,
-            crate::resolve::SupertypeProjectionCache::enter,
+            || (),
             |_, (raw_source, default_arguments, mut report, mut state)| {
                 let mut outputs = None;
                 lower_source(SourceJob {

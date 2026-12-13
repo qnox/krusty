@@ -1539,3 +1539,59 @@ fn extension_guard_fixture_is_byte_identical_to_kotlinc() {
         }
     }
 }
+
+#[test]
+fn break_continue_in_expressions_pop_live_stack() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "PopSizesBreakContinue",
+            include_str!("box_regressions/popSizesBreakContinue.kt"),
+            &["PopSizesBreakContinueKt"],
+        ),
+        (
+            "BreakAndContinueInConcatExpr",
+            include_str!("box_regressions/breakAndContinueInConcatExpr.kt"),
+            &["BreakAndContinueInConcatExprKt"],
+        ),
+        (
+            "ElvisBreakInCallArg",
+            include_str!("box_regressions/elvisBreakInCallArg.kt"),
+            &["MyQueue", "A", "ElvisBreakInCallArgKt"],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn compound_index_folds_constant_numeric_conversion() {
+    let source = include_str!("box_regressions/longAsIndexConstantConversion.kt");
+    match common::byte_diff_against_kotlinc("LongAsIndex", source, "LongAsIndexKt") {
+        None => panic!("LongAsIndexKt: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("LongAsIndexKt: {error}"),
+    }
+}
+
+const STEPPED_PROGRESSION_BYTE_PARITY_SOURCE: &str =
+    include_str!("box_regressions/steppedProgressionByteParity.kt");
+
+#[test]
+fn stepped_progression_byte_parity() {
+    match common::byte_diff_against_kotlinc(
+        "SteppedProgressionByteParity",
+        STEPPED_PROGRESSION_BYTE_PARITY_SOURCE,
+        "SteppedProgressionByteParityKt",
+    ) {
+        None => panic!("stepped progression parity: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("{error}"),
+    }
+}

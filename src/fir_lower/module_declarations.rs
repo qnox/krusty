@@ -148,15 +148,22 @@ fn publish_callable(
     let declared_receiver = index.callable_receiver(callable);
     let companion_associated = declared_receiver.is_some_and(|receiver| receiver.value().is_none());
     let extension_receiver = declared_receiver.and_then(crate::fir::DeclaredReceiver::value);
+    let mut varargs =
+        index
+            .callable_vararg_bitmap(target)
+            .ok_or(FirFileLoweringFailure::MissingCallable(
+                callable.declaration,
+            ))?;
     if let Some(receiver) = extension_receiver {
         let position = callable.shape.context_parameter_count as usize;
-        if position > parameters.len() || position > defaulted.len() {
+        if position > parameters.len() || position > defaulted.len() || position > varargs.len() {
             return Err(FirFileLoweringFailure::MissingCallable(
                 callable.declaration,
             ));
         }
         parameters.insert(position, receiver.get());
         defaulted.insert(position, false);
+        varargs.insert(position, false);
     }
     ir.referenced_module_callables.insert(
         target,
@@ -182,6 +189,7 @@ fn publish_callable(
                 callable.declaration,
             ))?,
             parameters: parameters.into_boxed_slice(),
+            vararg_parameter: varargs.iter().position(|&vararg| vararg),
             default_parameters: defaulted
                 .iter()
                 .enumerate()
@@ -263,6 +271,7 @@ fn callable_type_parameters(
             bounds: parameter.bounds.into_boxed_slice(),
             variance: parameter.variance,
             reified: parameter.reified,
+            captured_from_enclosing: parameter.captured_from_enclosing,
         })
         .collect()
 }
@@ -587,6 +596,7 @@ fn referenced_property(
 pub(super) fn publish_referenced(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
+    redeclares_dependency: impl Fn(TypeName) -> bool,
 ) -> Result<(), FirFileLoweringFailure> {
     let mut callables = HashSet::default();
     let mut properties = HashSet::default();
@@ -751,6 +761,32 @@ pub(super) fn publish_referenced(
             crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
         }
     }));
+    // A class this file declares in place of a KLIB dependency's class of its identity exports
+    // its members, whose signatures the program links a library's references to.
+    for &declaration in ir.checked_classifier_classes.keys() {
+        let Some(header) = index
+            .classifier_header(declaration)
+            .filter(|header| redeclares_dependency(header.classifier))
+        else {
+            continue;
+        };
+        classifiers.insert(header.classifier);
+        for &member in index.owned_declarations(declaration) {
+            match index.declaration_header(member).map(|header| header.kind) {
+                Some(crate::fir::DeclarationKind::Property) => {
+                    properties.extend(index.property_for_declaration(member));
+                }
+                Some(crate::fir::DeclarationKind::Function) => {
+                    callables.extend(
+                        index
+                            .callable_for_declaration(member)
+                            .map(|callable| callable.id),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
     for callable in callables {
         publish_callable(index, ir, callable)?;
     }
@@ -831,6 +867,58 @@ mod tests {
         assert_eq!(
             &*constructor.owner_type_parameters[0].bounds,
             &[(Ty::UInt, false)]
+        );
+    }
+
+    #[test]
+    fn inner_class_member_reference_marks_captured_enclosing_parameters() {
+        let only_inner = crate::fir_lower::tests::lower_single_source(
+            "class Outer<E> {\n\
+                 inner class Inner {\n\
+                     fun innerGet(): E? = null\n\
+                 }\n\
+             }\n\
+             fun refInner() = Outer<Int>.Inner::innerGet\n",
+            "InnerOnlyCapturedTypeParam",
+        );
+        let inner_only = only_inner
+            .referenced_module_callables
+            .values()
+            .find(|callable| &*callable.name == "innerGet")
+            .expect("Inner::innerGet record");
+        assert_eq!(inner_only.owner_type_parameters.len(), 1);
+        assert!(inner_only.owner_type_parameters[0].captured_from_enclosing);
+        let captured_param = crate::types::TyParamName::new(
+            inner_only.owner_type_parameters[0].semantic_name.as_str(),
+        );
+        assert_eq!(
+            only_inner.type_parameter_container(captured_param),
+            Ok(None)
+        );
+
+        let both = crate::fir_lower::tests::lower_single_source(
+            "class Outer<E> {\n\
+                 fun outerGet(): E? = null\n\
+                 inner class Inner {\n\
+                     fun innerGet(): E? = null\n\
+                 }\n\
+             }\n\
+             fun refInner() = Outer<Int>.Inner::innerGet\n\
+             fun refOuter() = Outer<Int>::outerGet\n",
+            "InnerAndOuterCapturedTypeParam",
+        );
+        let outer_get = both
+            .referenced_module_callables
+            .values()
+            .find(|callable| &*callable.name == "outerGet")
+            .expect("Outer::outerGet record");
+        assert!(!outer_get.owner_type_parameters[0].captured_from_enclosing);
+        let outer_param = crate::types::TyParamName::new(
+            outer_get.owner_type_parameters[0].semantic_name.as_str(),
+        );
+        assert_eq!(
+            both.type_parameter_container(outer_param),
+            Ok(Some("Outer".to_owned()))
         );
     }
 }

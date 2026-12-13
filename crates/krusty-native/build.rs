@@ -77,6 +77,8 @@ const HEADERS: &[&str] = &[
     "krusty_darwin_sys.h",
     "krusty_windows_sys.h",
     "krusty_windows_start.h",
+    "krusty_darwin_threads.h",
+    "krusty_windows_threads.h",
     "krusty_math.h",
     "krusty_rt.h",
     "krusty_internal.h",

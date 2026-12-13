@@ -940,15 +940,12 @@ fn intrinsic(
         (FirIntrinsic::PrimitiveCompare { .. }, receiver, [other]) => {
             // `compareTo` orders a floating pair totally (`-0.0 < 0.0`, NaN above everything),
             // unlike the relational operators, and `false` below `true`.
-            let order = match (&receiver.value, &other.value) {
-                (FirConstant::Boolean(lhs), FirConstant::Boolean(rhs)) => lhs.cmp(rhs),
-                _ => match (number(&receiver)?, number(other)?) {
-                    (Number::Integral(lhs), Number::Integral(rhs)) => lhs.cmp(&rhs),
-                    (Number::Float(lhs), Number::Float(rhs)) => lhs.total_cmp_kotlin(rhs),
-                    (Number::Double(lhs), Number::Double(rhs)) => lhs.total_cmp_kotlin(rhs),
-                    _ => return None,
-                },
-            };
+            let order = crate::fir::scalar_compare_to(
+                &receiver.value,
+                receiver.ty,
+                &other.value,
+                other.ty,
+            )?;
             Some(EvaluatedConstant {
                 value: FirConstant::Int(order as i64),
                 ty: Ty::Int,
@@ -988,12 +985,7 @@ fn declared_operation(
             else {
                 return None;
             };
-            let difference = match lhs.units().zip(rhs.units()).find(|(lhs, rhs)| lhs != rhs) {
-                Some((lhs, rhs)) => i64::from(lhs) - i64::from(rhs),
-                None => {
-                    i64::try_from(lhs.len_utf16()).ok()? - i64::try_from(rhs.len_utf16()).ok()?
-                }
-            };
+            let difference = crate::fir::string_compare_to(lhs, rhs)?;
             Some(EvaluatedConstant {
                 value: FirConstant::Int(difference),
                 ty: Ty::Int,
@@ -1068,29 +1060,6 @@ fn canonical_f64_bits(value: f64) -> u64 {
         f64::NAN.to_bits()
     } else {
         value.to_bits()
-    }
-}
-
-/// `Float.compareTo`/`Double.compareTo`: Java's `Float.compare`, which orders `-0.0` below `0.0`
-/// and every NaN (as one value) above positive infinity.
-trait KotlinTotalOrder {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering;
-}
-
-impl KotlinTotalOrder for f32 {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering {
-        f64::from(self).total_cmp_kotlin(f64::from(other))
-    }
-}
-
-impl KotlinTotalOrder for f64 {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering {
-        match (self.is_nan(), other.is_nan()) {
-            (true, true) => std::cmp::Ordering::Equal,
-            (true, false) => std::cmp::Ordering::Greater,
-            (false, true) => std::cmp::Ordering::Less,
-            (false, false) => self.total_cmp(&other),
-        }
     }
 }
 
