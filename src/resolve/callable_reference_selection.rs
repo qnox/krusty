@@ -35,11 +35,25 @@ pub(super) struct AdaptedReferenceSpecificity<'a> {
     pub(super) is_vararg: bool,
 }
 
-/// The type each input mapped onto a vararg of type `declared` must supply: the whole array, or
-/// one element read from it.
+/// The type each input mapped onto a vararg of type `declared` must supply: the whole array
+/// (covariant `Array<out T>` for reference arrays), or one element read from it.
 pub(super) fn vararg_input_type(declared: Ty, whole_array: bool) -> Ty {
     if whole_array {
-        declared
+        match declared.kind() {
+            TyKind::Obj(name, args)
+                if name == crate::types::wk::array()
+                    && args.len() == 1
+                    && !matches!(
+                        args[0].kind(),
+                        TyKind::OutProjection(_)
+                            | TyKind::InProjection(_)
+                            | TyKind::StarProjection(_)
+                    ) =>
+            {
+                Ty::obj_args_name(name, &[Ty::out_projection(args[0])])
+            }
+            _ => declared,
+        }
     } else {
         declared.array_read_elem().unwrap_or(declared)
     }
@@ -847,14 +861,20 @@ pub(super) fn realize_expected_shape(
         crate::symbol_resolver::unify_inferred_ty(shape, actual, &mut bindings);
         crate::symbol_resolver::ty_subst_keep_unbound(shape, &bindings)
     };
-    // An inferred intersection constrains which declaration may be selected. The selected
-    // declaration still owns the adapter input. Erasing the intersection itself would turn a
-    // primitive input into an Object bridge parameter, for example.
+    // kotlinc types each reference input as the declaration's own specialized parameter type
+    // (or vararg element type for collected varargs), not a narrower expected subtype such as
+    // `Int` for a declared `Number` or `Array<String>` for a declared `vararg Any`. Only when
+    // the declaration parameter still carries an unresolved type parameter/variable does the
+    // expected shape supply it.
     let realize_input = |shape: Ty, actual: Ty| {
         if matches!(shape.non_null().kind(), TyKind::Intersection(_)) {
             actual
-        } else {
+        } else if actual.mentions_ty_param()
+            || matches!(actual.non_null().kind(), TyKind::Error | TyKind::Pending)
+        {
             specialize_occurrence(shape, actual)
+        } else {
+            actual
         }
     };
     let mut parameters = expected.params.clone();
@@ -1580,6 +1600,30 @@ mod tests {
         let read_only = Ty::obj_args("kotlin/collections/List", &[Ty::Int]);
         assert_eq!(shape(read_only), Ty::fun(vec![Ty::Int], declared));
         assert_eq!(shape(Ty::Unit), Ty::fun(vec![Ty::Int], Ty::Unit));
+    }
+
+    #[test]
+    fn declared_parameter_is_kept_under_a_narrower_expected_subtype() {
+        let number = Ty::obj("kotlin/Number");
+        let TyKind::Fun(expected) = Ty::fun(vec![Ty::Int], Ty::String).kind() else {
+            unreachable!()
+        };
+        let realized = realize_expected_shape(
+            expected,
+            &[number],
+            Ty::String,
+            &[AdaptedRefArgument::Value(0)],
+        );
+        assert_eq!(realized, Ty::fun(vec![number], Ty::String));
+    }
+
+    #[test]
+    fn whole_array_vararg_input_preserves_reference_array_covariance() {
+        let number = Ty::obj("kotlin/Number");
+        assert_eq!(
+            vararg_input_type(Ty::obj_args("kotlin/Array", &[number]), true),
+            Ty::obj_args("kotlin/Array", &[Ty::out_projection(number)]),
+        );
     }
 
     #[test]

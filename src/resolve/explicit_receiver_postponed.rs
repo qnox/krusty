@@ -118,6 +118,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
         );
         checker.record_reference_argument_bindings(
             (signature, parameter, declared),
+            (None, true),
             context.explicit_type_args,
             CallArgKind::FunctionValue {
                 nominal,

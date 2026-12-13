@@ -99,6 +99,7 @@ impl Checker<'_> {
     pub(super) fn record_reference_argument_bindings(
         &self,
         (signature, parameter, declared): (&crate::libraries::GenericSig, usize, Ty),
+        (vararg_index, whole_argument): (Option<usize>, bool),
         type_arguments: &[Ty],
         reference: CallArgKind,
         (known, constraints): (
@@ -106,15 +107,19 @@ impl Checker<'_> {
             Option<&mut crate::fx_hash::HashSet<crate::types::TyParamName>>,
         ),
     ) {
-        let actual = reference.inference_type(&self.fed_source(), declared);
-        let inferred = crate::symbol_resolver::infer_generic_bindings(
+        let source = self.fed_source();
+        let actual = reference.inference_type(&source, declared);
+        let constrained = crate::symbol_resolver::update_preliminary_argument_bindings(
+            &source,
             signature,
-            std::iter::once((parameter, actual)),
+            type_arguments,
+            (parameter, actual, whole_argument),
+            vararg_index,
+            known,
         );
         if let Some(constraints) = constraints {
-            constraints.extend(inferred.keys().copied());
+            constraints.extend(constrained);
         }
-        crate::symbol_resolver::merge_generic_bindings(signature, type_arguments, known, inferred);
     }
 
     /// Check a lambda argument against the callable's expected function type with the call's open
