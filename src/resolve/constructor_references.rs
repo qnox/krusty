@@ -510,8 +510,21 @@ impl Checker<'_> {
                                 crate::symbol_resolver::ty_subst(declared, &class_bindings)
                             })
                             .collect::<Vec<_>>();
-                        let plan = (0..natural_parameters.len())
-                            .map(AdaptedRefArgument::Value)
+                        let plan = natural_parameters
+                            .iter()
+                            .enumerate()
+                            .map(|(index, &parameter)| {
+                                if selected.call_sig.vararg_index == Some(index) {
+                                    AdaptedRefArgument::Vararg {
+                                        values: vec![index],
+                                        whole_array: true,
+                                        mapped_whole: false,
+                                        array: parameter,
+                                    }
+                                } else {
+                                    AdaptedRefArgument::Value(index)
+                                }
+                            })
                             .collect::<Vec<_>>();
                         if let TyKind::Fun(realized) =
                             callable_reference_selection::realize_expected_shape(
@@ -524,8 +537,14 @@ impl Checker<'_> {
                         {
                             parameters = realized.params.clone();
                         }
-                        for (parameter, &natural) in parameters.iter_mut().zip(&natural_parameters)
+                        for (index, (parameter, &natural)) in
+                            parameters.iter_mut().zip(&natural_parameters).enumerate()
                         {
+                            let natural = if selected.call_sig.vararg_index == Some(index) {
+                                callable_reference_selection::vararg_input_type(natural, true)
+                            } else {
+                                natural
+                            };
                             if self.receiver_is_assignable(*parameter, natural) {
                                 *parameter = natural;
                             }

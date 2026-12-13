@@ -78,6 +78,29 @@ pub(crate) fn declared_function_type(source: &dyn SymbolSource, ty: Ty) -> Optio
         .map(|function| ty.rewrap_nullability(function))
 }
 
+impl SymbolResolver<'_> {
+    /// Normalize a Kotlin function type or SAM classifier to the callable shape used to check a
+    /// postponed lambda. Candidate selection still retains the nominal SAM target separately; this
+    /// operation exposes only its semantic input/result contract.
+    pub(crate) fn functional_expectation(&self, target: Ty) -> Option<Ty> {
+        let target = target.non_null();
+        if target.is_fun() {
+            return Some(target);
+        }
+        if let Some(function) = declared_function_type(&self.src, target) {
+            return Some(function);
+        }
+        let sam = semantic_sam_signature(&self.src, target)?;
+        Some(Ty::fun_with_shape(
+            sam.params,
+            sam.ret,
+            sam.context_count,
+            sam.has_receiver,
+            sam.suspend,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,7 +113,11 @@ mod tests {
     }
 
     impl SymbolSource for Shapes {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let identity = namespace.existing_classifier(name);
             let classifier = identity.and_then(|identity| {
                 self.declarations
@@ -98,7 +125,7 @@ mod tests {
                     .find(|(candidate, _)| *candidate == identity)
                     .map(|(_, declaration)| declaration.clone())
             });
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 companion_extensions: crate::libraries::Callables::None,
                 builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(identity),

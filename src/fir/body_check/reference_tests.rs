@@ -1974,3 +1974,15 @@ fn root_package_library_reference_retains_its_selected_external_identity() {
 fn string_vararg() -> ResolvedTy {
     ResolvedTy::new(Ty::array(Ty::String)).expect("a publishable array type")
 }
+
+#[test]
+fn contravariant_callable_reference_input_does_not_widen_lower_bound_to_supertype() {
+    let (body, _) = checked_function_body_with_platform(
+        "fun <T> id(value: T, f: (T) -> Boolean): T = value\n\
+         fun box(): String = id(\"b\", CharSequence::isNotEmpty)\n",
+        "box",
+        jvm_stdlib_semantics(),
+    );
+    let root = root_expression(&body);
+    assert_eq!(body.expr(root).expect("id call").ty.get(), Ty::String);
+}

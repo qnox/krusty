@@ -4,7 +4,7 @@ use crate::source::SourceInput;
 
 fn checked_diagnostics(source: &str) -> Vec<(u32, Span, Severity, String)> {
     let inputs = [SourceInput::kotlin(source).with_file_stem("BodyLocalMemberExtension")];
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();

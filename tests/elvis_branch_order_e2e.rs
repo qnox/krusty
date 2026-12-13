@@ -98,3 +98,29 @@ fn a_multi_line_call_on_the_null_path_writes_no_entry_for_the_line_in_effect() {
         differences.join("\n\n")
     );
 }
+
+#[test]
+fn an_inline_bottom_call_keeps_its_dead_line_before_a_live_join() {
+    let source = r#"private inline fun inlineFailure(): Nothing = throw IllegalStateException("null")
+private fun failure(): Nothing = throw IllegalStateException("null")
+
+fun inlineBottom(value: String?): String = value ?: inlineFailure()
+fun ordinaryBottom(value: String?): String = value ?: failure()
+fun shortCircuit(flag: Boolean): String = if (flag || error("failure")) "OK" else "NO"
+fun elvis(value: String?): String = value ?: error("null")
+fun explicitThrow(value: String?): String = value ?: throw IllegalStateException("null")
+fun defaultElvis(value: String?): String = value ?: "default"
+fun condition(ok: Boolean): String = if (ok) "OK" else error("failure")
+fun leftArm(ok: Boolean): String = if (ok) error("failure") else "OK"
+fun unconditional(): String = error("failure")
+fun caught(): String = try { "OK" } catch (problem: Exception) { error(problem) }
+fun safeElvis(value: String?): Int = value?.length ?: error("failure")
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("InlineBottomJoin.kt", source)]);
+    let differences = classes.differences();
+    assert!(
+        differences.is_empty(),
+        "classes differ from kotlinc's:\n\n{}",
+        differences.join("\n\n")
+    );
+}

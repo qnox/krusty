@@ -332,10 +332,10 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let package = crate::types::type_name("Clash");
             if namespace == SymbolNamespace::Package(package) && name == "Tail" {
-                return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                return std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     classifier_name: Some(crate::types::type_name("Clash/Tail")),
                     classifier_declaration: Some(ClassifierDeclaration::Ordinary(
                         crate::types::type_name("Clash/Tail"),
@@ -346,7 +346,7 @@ mod tests {
                     ..Default::default()
                 });
             }
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
         }
     }
 
@@ -382,10 +382,10 @@ mod tests {
                 &self,
                 namespace: SymbolNamespace,
                 name: &str,
-            ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
                 let package = crate::types::type_name("fixture");
                 if namespace == SymbolNamespace::Package(package) && name == "Transform" {
-                    return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                    return std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                         classifier_name: Some(crate::types::type_name("fixture/Outer$Nested")),
                         classifier_declaration: Some(ClassifierDeclaration::TypeAlias(
                             crate::libraries::AliasExpansion {
@@ -403,7 +403,7 @@ mod tests {
                         ..Default::default()
                     });
                 }
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
             }
         }
 

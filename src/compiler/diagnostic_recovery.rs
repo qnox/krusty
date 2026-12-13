@@ -10,7 +10,7 @@ use crate::diag::{DiagSink, Span};
 /// invokes common lowering or a backend.
 pub(super) fn recover_pass_two_diagnostics(
     reparse_sources: &crate::frontend::ReparseSources,
-    symbols: &mut crate::resolve::PassTwoSymbols,
+    symbols: &crate::resolve::PassTwoSymbols,
     module: crate::fir::FrontendModule,
     diags: &mut DiagSink,
 ) {
@@ -72,7 +72,7 @@ fn check_active_diagnostic_unit(
     raw_source: usize,
     source_id: crate::fir::SourceFileId,
     active: &crate::fir::ActiveSourceDeclarations,
-    symbols: &mut crate::resolve::PassTwoSymbols,
+    symbols: &crate::resolve::PassTwoSymbols,
     index: &crate::fir::ResolvedModuleIndex,
     streamed_cache: &crate::fir::StreamedModuleProjectionCache,
     diags: &mut DiagSink,

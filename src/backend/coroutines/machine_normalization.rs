@@ -64,6 +64,7 @@ pub(super) fn normalize(
     body: ExprId,
     function_result: Ty,
     suspend_functions: &HashSet<u32>,
+    owned_type_parameters: &[IrTypeParameter],
 ) {
     splice_return_blocks(ir, body);
     // Every function's declared result, before the continuation pass gave a suspend one `Any?`.
@@ -75,9 +76,9 @@ pub(super) fn normalize(
         })
         .collect::<Vec<_>>();
     let representation = FrameRepresentation {
-        owned: super::state_machine::machine_type_parameters(ir, function)
-            .into_iter()
-            .map(|parameter| parameter.semantic_name)
+        owned: owned_type_parameters
+            .iter()
+            .map(|parameter| parameter.semantic_name.clone())
             .collect(),
     };
     let typing = SuspensionTyping {

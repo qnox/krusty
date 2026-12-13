@@ -11,7 +11,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
@@ -32,7 +32,7 @@ struct LoadedArchive {
 
 thread_local! {
     /// This thread's loaded classpaths, most recently used first.
-    static LOADED: RefCell<Vec<(Vec<LoadedArchive>, Rc<Classpath>)>> =
+    static LOADED: RefCell<Vec<(Vec<LoadedArchive>, Arc<Classpath>)>> =
         const { RefCell::new(Vec::new()) };
 }
 
@@ -55,19 +55,19 @@ fn loaded_archives(paths: &[PathBuf]) -> Option<Vec<LoadedArchive>> {
 
 /// The classpath of `cp_jars` and `jdk_modules`, loaded once per thread while every entry is an
 /// unchanged archive. Call it inside [`on_compiler_thread`] to share it between tests.
-pub(crate) fn cached_classpath(cp_jars: &[PathBuf], jdk_modules: Option<&Path>) -> Rc<Classpath> {
+pub(crate) fn cached_classpath(cp_jars: &[PathBuf], jdk_modules: Option<&Path>) -> Arc<Classpath> {
     let mut paths = cp_jars.to_vec();
     if let Some(path) = jdk_modules {
         paths.push(path.to_path_buf());
     }
     let Some(archives) = loaded_archives(&paths) else {
-        return Rc::new(Classpath::new(paths));
+        return Arc::new(Classpath::new(paths));
     };
     LOADED.with(|loaded| {
         let mut loaded = loaded.borrow_mut();
         let classpath = match loaded.iter().position(|(key, _)| *key == archives) {
             Some(index) => loaded.remove(index).1,
-            None => Rc::new(Classpath::new(paths)),
+            None => Arc::new(Classpath::new(paths)),
         };
         loaded.insert(0, (archives, classpath.clone()));
         loaded.truncate(LOADED_CLASSPATHS);
@@ -150,7 +150,7 @@ fn raise_again(payload: Box<dyn Any + Send>) -> ! {
 #[cfg(test)]
 mod tests {
     use super::{cached_classpath, run_on, start_compiler_threads};
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     /// The process-unique identity of the classpath a compile on `threads` loads for the standard
     /// library, asked from a thread of its own as a test is. An identity is never given twice,
@@ -210,7 +210,7 @@ mod tests {
         std::fs::copy(super::super::stdlib_jar(), &jar).expect("the archive is written");
         let first = cached_classpath(std::slice::from_ref(&jar), None);
         let unchanged = cached_classpath(std::slice::from_ref(&jar), None);
-        assert!(Rc::ptr_eq(&first, &unchanged));
+        assert!(Arc::ptr_eq(&first, &unchanged));
 
         let written = std::fs::metadata(&jar)
             .and_then(|metadata| metadata.modified())

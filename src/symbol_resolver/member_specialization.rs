@@ -531,6 +531,17 @@ pub(crate) fn retain_flexible_type_arguments(
     }
 }
 
+/// A callback reads the declared occurrences inside its nominal parameter. A flexible type
+/// variable remains flexible after method inference supplies its concrete lower bound.
+pub(crate) fn callback_parameter_type(declared: Ty, specialized: Ty) -> Ty {
+    let declared = declared.non_null();
+    let specialized = specialized.non_null();
+    if declared == specialized {
+        return specialized;
+    }
+    retain_flexible_type_arguments(declared, specialized, BoundTypeParameters::Flexible)
+}
+
 /// One classifier argument of [`retain_flexible_type_arguments`].
 fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypeParameters) -> Ty {
     match (declared.kind(), specialized.kind()) {
@@ -544,6 +555,11 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
             if bound.is_platform_nullable()
                 && !specialized.is_nullable()
                 && !specialized.is_platform_nullable()
+                && !matches!(
+                    specialized.kind(),
+                    TyKind::TyParam(_, specialized_bound) | TyKind::Var(_, specialized_bound)
+                        if specialized_bound.is_platform_nullable()
+                )
                 && match type_parameters {
                     BoundTypeParameters::Rigid => {
                         specialized.is_reference() && !specialized.is_ty_param()

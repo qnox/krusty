@@ -49,7 +49,11 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests outcome-set-merge-tests
+lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests outcome-set-merge-tests kotlinc-cache-tests
+
+# The incremental kotlinc output cache delta extractor and merger tests.
+kotlinc-cache-tests:
+    python3 scripts/test-kotlinc-cache-delta.py
 
 # The CI step that drops kotlinc reference inventories no recent run read, before master saves them.
 reference-cache-tests:
@@ -324,6 +328,29 @@ mutants *ARGS:
 # against; its `lib/kotlin-stdlib.jar` is also what the box e2e tests put on the runtime classpath.
 kotlinc VERSION=`just max-version`:
     @scripts/provision-kotlinc.sh "{{VERSION}}" "$PWD/target/cache/kotlinc/{{VERSION}}"
+
+# Regenerate krusty's platform libraries (its direct-mode builds of Kotlin/Native's `platform.*`
+# interop libraries) for one release into crates/krusty-native/platform, the bytes the compiler
+# carries. The second recipe is CI's check that the carried bytes are what the first makes.
+platform-libraries VERSION=`just max-version`:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="$(just kotlin-native "{{VERSION}}")"
+    cargo build --profile gate -p krusty-cli --bin krusty
+    scripts/platform-libraries.sh make "{{VERSION}}" "$PWD/target/gate/krusty" "$root" \
+      "$PWD/crates/krusty-native/platform"
+
+platform-libraries-check VERSION=`just max-version`:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -d "crates/krusty-native/platform/{{VERSION}}" ]; then
+      echo "krusty carries no platform libraries for {{VERSION}}"
+      exit 0
+    fi
+    root="$(just kotlin-native "{{VERSION}}")"
+    cargo build --profile gate -p krusty-cli --bin krusty
+    scripts/platform-libraries.sh check "{{VERSION}}" "$PWD/target/gate/krusty" "$root" \
+      "$PWD/crates/krusty-native/platform"
 
 # Regenerate krusty's copy of one kotlinc release's argument table, language feature table and
 # diagnostic names from that release's distribution (crates/krusty-cli/src/kotlinc_arguments/releases/<ver>.tsv,
