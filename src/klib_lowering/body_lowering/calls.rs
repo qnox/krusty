@@ -672,13 +672,12 @@ impl BodyLowering<'_> {
             }
             Some("NOT_IN") => {
                 let expression = self.arena.expr(operand);
-                // A `!in` negates the `contains` call the membership is.
+                // A `!in` negates the `contains` call the membership is. Earlier producers mark that nested
+                // call `IN`, with `NOT_IN` on the outer negation.
                 // A prepared body has an inline `contains` already inlined: the membership is then
                 // the value of the inline-arguments block that holds the inlined call.
                 let negates_membership = match &expression.kind {
-                    KlibIrExprKind::Call { access, .. } => {
-                        access.origin.as_deref() == Some("NOT_IN")
-                    }
+                    KlibIrExprKind::Call { access, .. } => is_membership_call(access),
                     KlibIrExprKind::Block {
                         origin, statements, ..
                     } => {
@@ -1042,10 +1041,7 @@ impl BodyLowering<'_> {
             (*params, *ret) = (operands.params, operands.ret);
             // The `contains` call an `in` or `!in` wrote keeps its serialized operator origin, as
             // checked FIR lowering gives the source's.
-            if matches!(
-                access.and_then(|access| access.origin.as_deref()),
-                Some("IN" | "NOT_IN")
-            ) {
+            if access.is_some_and(is_membership_call) {
                 *operator = Some(crate::ir::IrCallOperator::In);
             }
         }
@@ -2313,6 +2309,10 @@ pub(super) fn arguments(access: &KlibIrMemberAccess) -> Vec<Option<KlibIrExprId>
             .chain(values.iter().copied())
             .collect(),
     }
+}
+
+fn is_membership_call(access: &KlibIrMemberAccess) -> bool {
+    matches!(access.origin.as_deref(), Some("IN" | "NOT_IN"))
 }
 
 /// The two operands of a built-in binary operator answering `ty`, which must be `Boolean`.
