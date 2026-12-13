@@ -458,6 +458,17 @@ fn function_statements(ir: &IrFile, body: ExprId) -> Option<&[ExprId]> {
             [only] if matches!(ir.expr(*only), IrExpr::Block { value: None, .. }) => {
                 block = *only;
             }
+            // An expression body that throws is a block yielding the throw. Nothing returns from
+            // it, so the inlined body is the throw itself.
+            [only] => match ir.expr(*only) {
+                IrExpr::Block {
+                    stmts: inner,
+                    value: Some(thrown),
+                } if inner.is_empty() && matches!(ir.expr(*thrown), IrExpr::Throw { .. }) => {
+                    return Some(std::slice::from_ref(thrown));
+                }
+                _ => return Some(stmts),
+            },
             _ => return Some(stmts),
         }
     }
