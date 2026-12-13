@@ -120,7 +120,7 @@ impl BodyFirChecker<'_> {
         &mut self,
         span: Option<crate::diag::Span>,
         origin: OriginId,
-        selected: &ResolvedCall,
+        selected: &crate::resolve::ResolvedOperatorCall,
         receiver_ty: ResolvedTy,
     ) -> Result<FirIteratorCall, BodyCheckFailure> {
         let selected_target = self.selected_call_target(span, Some(selected))?;
@@ -152,7 +152,7 @@ impl BodyFirChecker<'_> {
             })
             .collect::<Result<Vec<_>, BodyCheckFailure>>()?
             .into_boxed_slice();
-        let receiver = match selected {
+        let receiver = match selected.call.as_ref() {
             ResolvedCall::Member(_) => FirIteratorReceiver::Dispatch,
             ResolvedCall::Extension(_) => FirIteratorReceiver::Extension,
             ResolvedCall::MemberExtension {
@@ -199,8 +199,10 @@ impl BodyFirChecker<'_> {
             })
             .transpose()?
             .and_then(|declared| self.selected_type_conversion(receiver_ty, declared, origin));
+        let substitutions = self.operator_substitutions(span, &selected_target.target, selected)?;
         Ok(FirIteratorCall {
             target: selected_target.target,
+            substitutions,
             receiver,
             context_arguments,
             receiver_conversion,
