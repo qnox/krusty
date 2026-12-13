@@ -2369,6 +2369,8 @@ fn emit_class(
     for member in after_primary {
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
+    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
+    emit_default_impls_forwarders(ir, c, &mut cw, env);
     jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
@@ -2396,10 +2398,6 @@ fn emit_class(
         ir, c, &fq_name, facade, env, &mut cw,
     );
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
-    // `-jvm-default=disable`: an inherited body gets an explicit override forwarding to the holder,
-    // or every inherited call is an `AbstractMethodError`. kotlinc adds them before the bridges, and
-    // `<clinit>` follows both.
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
     accessor_emission_order::emit(ir, c, &fq_name, facade, env, &mut cw);
     collection_to_array::emit(c, &mut cw, env);
@@ -3221,11 +3219,11 @@ fn emit_enum_class(
         Some(&format!("()Lkotlin/enums/EnumEntries<L{fq};>;")),
     );
     emit_members(&mut cw, &schedule.frontend_generated);
+    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
+    emit_default_impls_forwarders(ir, c, &mut cw, env);
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.
     jvm_overloads::emit_class_overloads(ir, c, 0x0002, &overload_sites, facade, &mut cw, env);
     emit_members(&mut cw, &schedule.local_functions);
-    // Inherited interface defaults occupy the enum member sequence before the array builder.
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
     cw.reserve_method_name("$values");
     // $values(): build the backing array — `new E[n]` filled with each entry constant (kotlinc factors
     // this out of `<clinit>`). Private static final synthetic, returning `E[]`.

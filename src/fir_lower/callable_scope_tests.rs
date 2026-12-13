@@ -56,3 +56,37 @@ fn an_expression_body_when_subject_variable_owns_a_nested_scope() {
     );
     assert_eq!(declaring_blocks(&ir, "subject"), [false]);
 }
+
+#[test]
+fn property_accessor_body_blocks_are_callable_scopes_and_initializers_are_not() {
+    let ir = lower_single_source(
+        "fun sink(value: Int) {}\n\
+         class Holder(flag: Boolean) {\n\
+         \x20   var backing: Int = if (flag) {\n\
+         \x20       val initialized = 1\n\
+         \x20       sink(initialized)\n\
+         \x20       initialized\n\
+         \x20   } else {\n\
+         \x20       0\n\
+         \x20   }\n\
+         \x20   var custom: Int\n\
+         \x20       get() {\n\
+         \x20           val read = backing\n\
+         \x20           return read\n\
+         \x20       }\n\
+         \x20       set(value) {\n\
+         \x20           val written = value + 1\n\
+         \x20           if (written > 0) {\n\
+         \x20               val nested = written\n\
+         \x20               sink(nested)\n\
+         \x20           }\n\
+         \x20           backing = written\n\
+         \x20       }\n\
+         }\n",
+        "PropertyAccessorCallableScopes",
+    );
+    assert_eq!(declaring_blocks(&ir, "written"), [true]);
+    assert_eq!(declaring_blocks(&ir, "nested"), [false]);
+    assert_eq!(declaring_blocks(&ir, "read"), [true]);
+    assert_eq!(declaring_blocks(&ir, "initialized"), [false]);
+}

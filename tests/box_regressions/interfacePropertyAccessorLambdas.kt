@@ -44,6 +44,17 @@ class Impl : Api {
         }
 }
 
+enum class Kind {
+    First {
+        val tag: () -> String
+            get() = { "enum-getter" }
+
+        override fun render(): String = tag()
+    };
+
+    abstract fun render(): String
+}
+
 fun box(): String {
     val api = Impl()
     val a = runSuspend(api.suspendAction)
@@ -52,7 +63,8 @@ fun box(): String {
     api.sink = "ok"
     val d = api.sink
     val e = runSuspend(api.computed)
-    val combined = "$a|$b|$c|$d|$e"
-    val expected = "suspend-getter|plain-getter|local-getter|set:ok|class-getter"
+    val f = Kind.First.render()
+    val combined = "$a|$b|$c|$d|$e|$f"
+    val expected = "suspend-getter|plain-getter|local-getter|set:ok|class-getter|enum-getter"
     return if (combined == expected) "OK" else "FAIL: $combined"
 }
