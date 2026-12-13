@@ -173,7 +173,13 @@ impl ClassWriter {
         } else {
             None
         };
-        let same_length = assembled.code.len() == origin.code.len();
+        let jump_labels_after_line = node
+            .jump_targets_after_line()
+            .into_iter()
+            .filter_map(|label| assembled.offset_of(label))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         Some(MethodCode {
             max_stack: assembled.max_stack,
             max_locals: assembled.max_locals,
@@ -206,12 +212,7 @@ impl ClassWriter {
             defining_class: origin.defining_class.clone(),
             dependency_source_map: origin.dependency_source_map.clone(),
             bootstrap_methods: self.bootstrap_methods.clone(),
-            // The offsets hold while the code keeps its length.
-            jump_labels_after_line: if same_length {
-                origin.jump_labels_after_line.clone()
-            } else {
-                Vec::new()
-            },
+            jump_labels_after_line,
         })
     }
 }

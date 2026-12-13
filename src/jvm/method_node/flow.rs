@@ -66,6 +66,33 @@ impl LabelPositions {
 }
 
 impl MethodNode {
+    /// The labels a jump or switch targets that stand behind a line number at their offset, as
+    /// kotlinc's code generator leaves a target it binds after marking the offset's line.
+    pub(crate) fn jump_targets_after_line(&self) -> BTreeSet<LabelId> {
+        let targets: BTreeSet<LabelId> = self
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Insn(insn) => Some(insn.jump_targets()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let mut behind_line = false;
+        let mut after = BTreeSet::new();
+        for node in &self.nodes {
+            match node {
+                Node::Line { .. } => behind_line = true,
+                Node::Insn(_) => behind_line = false,
+                Node::Label(label) if behind_line && targets.contains(label) => {
+                    after.insert(*label);
+                }
+                Node::Label(_) => {}
+            }
+        }
+        after
+    }
+
     /// Every label something in the method refers to: a jump or switch, a line number, a protected
     /// range or a local variable's range. ASM only creates such labels, so a label outside this set
     /// separates no two nodes in the list kotlinc's passes see.

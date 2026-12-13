@@ -741,4 +741,13 @@ fn a_jump_target_bound_after_the_line_stands_behind_it() {
     );
     assert_eq!(node.nodes[3], Node::Label(*target));
     assert_ne!(target, line_label);
+    assert_eq!(
+        node.jump_targets_after_line()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![*target]
+    );
+    // Assembled again, the target stands at the same offset behind the line.
+    let assembled = node.assemble(&mut TestPool::new()).unwrap();
+    assert_eq!(assembled.offset_of(*target), Some(3));
 }
