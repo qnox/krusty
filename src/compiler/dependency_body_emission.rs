@@ -575,6 +575,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             callees: &callees,
             target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
             target_imports_wasm_functions: backend.imports_wasm_functions(),
+            target_imports_js_externals: backend.imports_js_externals(),
             target_realizes_intrinsic: &target_realizes_intrinsic,
             target_realizes_callable: &target_realizes_callable,
             target_realizes_getter: &target_realizes_getter,
@@ -607,6 +608,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         let emitted_roots::FrozenClosure {
             declarations,
             authorized_member_edges,
+            js_externals,
             indices_bounds,
             read_classes,
             dispatched,
@@ -623,6 +625,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         )
         .with_checked_dependency_facts(checked_facts)
         .with_authorized_member_edges(authorized_member_edges)
+        .with_js_externals(js_externals)
         .with_indices_bounds(indices_bounds)
         .with_read_classes(read_classes)
         .with_private_member_classes(private_member_classes)
@@ -635,6 +638,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             callees: &callees,
             target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
             target_imports_wasm_functions: backend.imports_wasm_functions(),
+            target_imports_js_externals: backend.imports_js_externals(),
             target_realizes_intrinsic: &target_realizes_intrinsic,
             target_realizes_callable: &target_realizes_callable,
             target_realizes_getter: &target_realizes_getter,
@@ -1270,6 +1274,7 @@ struct DependencyLeafCapabilities<'a> {
     target_realizes_bodyless: bool,
     /// The target imports an `@WasmImport` declaration from its host.
     target_imports_wasm_functions: bool,
+    target_imports_js_externals: bool,
     target_realizes_intrinsic: &'a dyn Fn(crate::libraries::CompilerIntrinsic) -> bool,
     target_realizes_callable: &'a dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
     target_realizes_getter: &'a dyn Fn(crate::backend::DependencyGetterSignature<'_>) -> bool,
@@ -1492,7 +1497,9 @@ fn prepare_bodyless_externals(
             }
         }
         for callee in edges {
-            if externals.contains_key(&callee) {
+            if externals.contains_key(&callee)
+                || capabilities.callees.js_external(&callee).is_some()
+            {
                 continue;
             }
             match capabilities
