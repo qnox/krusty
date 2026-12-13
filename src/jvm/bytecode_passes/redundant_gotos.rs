@@ -88,8 +88,12 @@ pub(crate) fn remove(method: &mut MethodNode, pinned: &BTreeSet<LabelId>) -> boo
                     run.clear();
                 }
             }
-            _ if is_nop(node) => {}
-            Node::Line { .. } | Node::Insn(_) => {
+            // A `nop` stands between a label and a `goto` behind it for a jump, as kotlinc's
+            // inliner leaves it in front of the `goto` that replaces a return; a line number
+            // does not, and ends only the run of labels a `goto` falls through to.
+            _ if is_nop(node) => pending = None,
+            Node::Line { .. } => run.clear(),
+            Node::Insn(_) => {
                 run.clear();
                 pending = None;
             }
@@ -170,6 +174,57 @@ mod tests {
             &[0, 2],
             None,
         );
+        assert_eq!(run(body), None);
+    }
+
+    #[test]
+    fn a_jump_threads_through_a_goto_behind_a_line_number() {
+        // 0 iload_0; 1 ifeq 4; 2 iconst_1; 3 ireturn; 4 (line) goto 6; 5 iconst_2; 6 iconst_0;
+        // 7 ireturn. The line number ends the run of labels a `goto` falls through to, not the
+        // jump into it.
+        let body = labelled_body(
+            &[
+                Ok(0x1a),
+                Err((IFEQ, 4)),
+                Ok(0x04),
+                Ok(IRETURN),
+                Err((GOTO, 6)),
+                Ok(0x05),
+                Ok(0x03),
+                Ok(IRETURN),
+            ],
+            &[0, 4],
+            None,
+        );
+        let mut expected = ops(&[0x1a]);
+        expected.push(body.jump(IFEQ, 6));
+        expected.extend(ops(&[0x04, IRETURN]));
+        expected.push(body.jump(GOTO, 6));
+        expected.extend(ops(&[0x05, 0x03, IRETURN]));
+        assert_eq!(run(body), Some(expected));
+    }
+
+    #[test]
+    fn a_jump_does_not_thread_through_a_nop_in_front_of_a_goto() {
+        // 0 iload_0; 1 ifeq 4; 2 iconst_1; 3 ireturn; 4 nop; 5 goto 7; 6 iconst_2; 7 iconst_0;
+        // 8 ireturn. The `nop` is what kotlinc's inliner leaves in front of the `goto` that
+        // replaces a return: a jump to its label stays there.
+        let body = labelled_body(
+            &[
+                Ok(0x1a),
+                Err((IFEQ, 4)),
+                Ok(0x04),
+                Ok(IRETURN),
+                Ok(NOP),
+                Err((GOTO, 7)),
+                Ok(0x05),
+                Ok(0x03),
+                Ok(IRETURN),
+            ],
+            &[],
+            None,
+        );
+        // Nothing changes: the jump keeps its target and the `goto` is not redundant.
         assert_eq!(run(body), None);
     }
 
