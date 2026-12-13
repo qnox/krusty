@@ -156,6 +156,9 @@ pub(crate) fn declared_function(
     callable.source_receiver = generic_sig.receiver;
     callable.generic_sig = Some(Box::new(generic_sig.clone()));
     callable.declared_params = Some(generic_sig.parameters_with_receiver(function.context_count));
+    if function.is_suspend {
+        callable.declared_ret = crate::libraries::declared_nonnull_return(generic_sig.ret);
+    }
     callable.reified_type_parameter_ordinals = reified.clone().into_boxed_slice();
     callable.inline_modifiers = function.inline_modifiers.clone().into_boxed_slice();
     callable.context_count = function.context_count;
@@ -383,5 +386,144 @@ pub(crate) fn declared_property(
         // A dependency property's reads are never stable for smart casts.
         read_stability: PropertyReadStability::Unstable,
         return_value_status: Some(property.return_value_status),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::libraries::metadata_normalization::parameter_identities::function_parameter_identities;
+    use crate::metadata::semantic::{KotlinType, KotlinTypeParameter, KotlinTypeParameterId};
+
+    fn test_function(ret: KotlinType, formals: Vec<KotlinTypeParameter>) -> KotlinFunction {
+        KotlinFunction {
+            name: "fetch".to_owned(),
+            receiver: None,
+            params: Vec::new(),
+            ret,
+            formals,
+            param_names: Vec::new(),
+            param_defaults: Vec::new(),
+            inline_modifiers: Vec::new(),
+            vararg: None,
+            visibility: crate::types::Visibility::Public,
+            modality: KotlinModality::Open,
+            is_inline: false,
+            has_reified_type_params: false,
+            is_suspend: true,
+            is_operator: false,
+            is_infix: false,
+            is_synthesized: false,
+            is_expect: false,
+            is_external: false,
+            is_static: false,
+            context_count: 0,
+            context_kinds: Vec::new(),
+            annotations: Vec::new(),
+            annotation_applications: Vec::new(),
+            return_value_status: Default::default(),
+            contract: None,
+            equality_bound: None,
+        }
+    }
+
+    #[test]
+    fn declared_function_records_nonnull_declared_ret() {
+        let placement = CallablePlacement::Member {
+            owner: crate::types::type_name("demo/Service"),
+            owner_is_interface: true,
+        };
+        let enclosing = EnclosingBounds::default();
+
+        let string_fn = test_function(KotlinType::class("kotlin/String"), Vec::new());
+        let string_params = function_parameter_identities(&string_fn).expect("string params");
+        let string_tparams = TypeParameterIdentities::from_provider_with_enclosing(
+            &string_fn.formals,
+            None,
+            |_, formal| crate::types::intern(&formal.name),
+        );
+        let normalized_string = declared_function(
+            placement,
+            &string_fn,
+            &string_params,
+            &string_tparams,
+            &enclosing,
+        );
+        assert_eq!(normalized_string.callable.declared_ret, Some(Ty::String));
+
+        let formal = KotlinTypeParameter {
+            id: KotlinTypeParameterId(1),
+            name: "T".to_owned(),
+            reified: false,
+            only_input: false,
+            variance: crate::types::TypeVariance::Invariant,
+            bounds: Vec::new(),
+        };
+        let generic_fn = test_function(
+            KotlinType::Param {
+                name: "T".to_owned(),
+                id: KotlinTypeParameterId(1),
+                nullable: false,
+            },
+            vec![formal],
+        );
+        let generic_params = function_parameter_identities(&generic_fn).expect("generic params");
+        let generic_tparams = TypeParameterIdentities::from_provider_with_enclosing(
+            &generic_fn.formals,
+            None,
+            |_, formal| crate::types::intern(&formal.name),
+        );
+        let normalized_generic = declared_function(
+            placement,
+            &generic_fn,
+            &generic_params,
+            &generic_tparams,
+            &enclosing,
+        );
+        assert_eq!(
+            normalized_generic.callable.declared_ret,
+            Some(Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any"))))
+        );
+
+        let nullable_fn = test_function(
+            KotlinType::Class {
+                internal: "kotlin/String".to_owned(),
+                args: Vec::new(),
+                nullable: true,
+                shape: Default::default(),
+            },
+            Vec::new(),
+        );
+        let nullable_params = function_parameter_identities(&nullable_fn).expect("nullable params");
+        let nullable_tparams = TypeParameterIdentities::from_provider_with_enclosing(
+            &nullable_fn.formals,
+            None,
+            |_, formal| crate::types::intern(&formal.name),
+        );
+        let normalized_nullable = declared_function(
+            placement,
+            &nullable_fn,
+            &nullable_params,
+            &nullable_tparams,
+            &enclosing,
+        );
+        assert_eq!(normalized_nullable.callable.declared_ret, None);
+
+        let mut plain_fn = test_function(KotlinType::class("kotlin/String"), Vec::new());
+        plain_fn.is_suspend = false;
+        let plain_params = function_parameter_identities(&plain_fn).expect("plain params");
+        let plain_tparams = TypeParameterIdentities::from_provider_with_enclosing(
+            &plain_fn.formals,
+            None,
+            |_, formal| crate::types::intern(&formal.name),
+        );
+        let normalized_plain = declared_function(
+            placement,
+            &plain_fn,
+            &plain_params,
+            &plain_tparams,
+            &enclosing,
+        );
+        assert_eq!(normalized_plain.callable.declared_ret, None);
     }
 }

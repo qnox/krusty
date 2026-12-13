@@ -14,8 +14,7 @@ pub(super) fn metadata_declared_nonnull_return(
         function
             .generic_sig
             .as_ref()
-            .map(|signature| signature.ret)
-            .filter(|ret| ret.is_ty_param())
+            .and_then(|signature| crate::libraries::declared_nonnull_return(signature.ret))
     })
 }
 
