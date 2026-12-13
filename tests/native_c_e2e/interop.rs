@@ -799,7 +799,10 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
         "every sysroot header krusty records is one the stock library records"
     );
     // The builtin-valued macros bind as the stock library binds them.
-    // 2.5 renamed the tool's signature dump; its output opens each section with a `//` line.
+    // 2.5 renamed the tool's signature dump. Its output is a `// Declared signatures` section and
+    // then a `// Imported signatures` one; the imports follow the call mode the library was built
+    // in (the stock 2.5 library annotates with `CCall`, krusty's direct one with `CCall.Direct`),
+    // so only the declarations are compared.
     let dump = if release >= krusty::kotlin_version::KotlinVersion::V2_5_0 {
         "dump-signatures"
     } else {
@@ -808,6 +811,7 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
     let signatures = |library: &Path| -> Vec<String> {
         common::klib_tool_output(dump, library)
             .lines()
+            .take_while(|line| !line.starts_with("// Imported signatures"))
             .filter(|line| !line.starts_with("Picked up ") && !line.starts_with("//"))
             .filter(|line| !line.is_empty())
             .map(str::to_owned)
