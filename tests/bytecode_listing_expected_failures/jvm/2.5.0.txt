@@ -73,11 +73,8 @@ inlineClasses/inlineClassMembersVisibility.kt
 inlineClasses/inlineClassTypeParametersInConstructor.kt
 inlineClasses/inlineClassWithManyKindsOfMembers.kt
 inlineClasses/inlineCollection/mutableMapEntry.kt
-inlineClasses/inlineCollectionOfInlineClass/mutableCollection.kt
 inlineClasses/inlineCollectionOfInlineClass/mutableList.kt
 inlineClasses/inlineCollectionOfInlineClass/mutableMapEntry.kt
-inlineClasses/inlineCollectionOfInlineClass/mutableSet.kt
-inlineClasses/inlineCollectionOfInlineClass/mutableSet2.kt
 inlineClasses/jvmExposeBoxed/directive/sealedConstructor.kt
 inlineClasses/jvmExposeBoxed/directive/valueClassSecondaryConstructor.kt
 inlineClasses/jvmExposeBoxed/sealedConstructor.kt
@@ -121,9 +118,7 @@ specialBridges/abstractIterables.kt
 specialBridges/abstractMutableCollectionOfPrimitive.kt
 specialBridges/abstractMutableListOfPrimitive.kt
 specialBridges/abstractMutableLists.kt
-specialBridges/contains.kt
 specialBridges/kt48945.kt
-specialBridges/mutableCollectionOfPrimitive.kt
 specialBridges/mutableListOfPrimitive.kt
 specialBridges/removeAtTwoSpecialBridges.kt
 specialBridges/signatures/implementsJavaMap.kt
