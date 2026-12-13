@@ -1734,3 +1734,164 @@ fn discarded_cast_to_nothing_pops_operand() {
         Some(Err(error)) => panic!("AsToNothingKt: {error}"),
     }
 }
+
+#[test]
+fn callable_reference_adapter_lines_match_kotlinc() {
+    let source = "\
+class A
+inline fun A.inlineExt(x: Int) {}
+inline fun A.inlineDefaultExt(x: Int, y: Int = 1) {}
+fun withVarargAndDefault(vararg xs: String, a: String = \"OK\") = a
+fun withVararg(vararg xs: String) = xs.size
+fun A.boundVararg(vararg xs: Int) = xs.size
+
+fun usePlain(f: (A, Int) -> Unit) = f(A(), 1)
+fun useAdapted(f: (A, Int) -> Unit) = f(A(), 1)
+fun useEmptyVararg(f: () -> String) = f()
+fun useNonEmptyVararg(f: (String) -> Int) = f(\"a\")
+fun useBoundEmptyVararg(f: () -> Int) = f()
+
+fun test() {
+    usePlain(A::inlineExt)
+    useAdapted(A::inlineDefaultExt)
+    useEmptyVararg(::withVarargAndDefault)
+    useNonEmptyVararg(::withVararg)
+    useBoundEmptyVararg(A()::boundVararg)
+}
+";
+    for class in [
+        "CallableReferenceAdapterLinesKt",
+        "CallableReferenceAdapterLinesKt$test$1",
+        "CallableReferenceAdapterLinesKt$test$2",
+        "CallableReferenceAdapterLinesKt$test$3",
+        "CallableReferenceAdapterLinesKt$test$4",
+        "CallableReferenceAdapterLinesKt$test$5",
+    ] {
+        match common::byte_diff_against_kotlinc("CallableReferenceAdapterLines", source, class) {
+            None => {
+                panic!("CallableReferenceAdapterLines/{class}: reference toolchain unavailable")
+            }
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("CallableReferenceAdapterLines/{class}: {error}"),
+        }
+    }
+}
+
+#[test]
+fn private_vararg_access_bridge_keeps_varargs_flag() {
+    let source = "var result = \"\"\n\n\
+         fun id(f: (String) -> Unit): (String) -> Unit = f\n\n\
+         class Derived {\n\
+             init {\n\
+                 id { derived1(it) }.invoke(\"5\")\n\
+                 id(::derived1).invoke(\"6\")\n\
+             }\n\
+             private fun derived1(vararg s: String) {\n\
+                 result += s[0]\n\
+             }\n\
+         }\n\n\
+         fun box(): String {\n\
+             Derived()\n\
+             return if (result == \"56\") \"OK\" else \"F\"\n\
+         }\n";
+    for class in ["Derived", "PrivateVarargAccessBridgeKt"] {
+        match common::byte_diff_against_kotlinc("PrivateVarargAccessBridge", source, class) {
+            None => panic!("PrivateVarargAccessBridge/{class}: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("PrivateVarargAccessBridge/{class}: {error}"),
+        }
+    }
+}
+
+#[test]
+fn private_interface_property_metadata_is_final() {
+    let source = "package test\n\n\
+         interface B {\n\
+             private val c: String\n\
+                 get() = \"FAIL\"\n\
+         }\n\n\
+         fun box(): String = \"OK\"\n";
+    for class in ["test/B", "test/PrivateInterfacePropertyKt"] {
+        match common::byte_diff_against_kotlinc("PrivateInterfaceProperty", source, class) {
+            None => panic!("PrivateInterfaceProperty/{class}: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("PrivateInterfaceProperty/{class}: {error}"),
+        }
+    }
+}
+
+#[test]
+fn bound_inherited_member_reference_uses_receiver_owner() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "BoundVarargFromBase",
+            "var result = \"\"\n\n\
+             abstract class Base {\n\
+                 fun base1(vararg s: String) {\n\
+                     result += s[0]\n\
+                 }\n\
+                 fun base2(s: String) {\n\
+                     result += s\n\
+                 }\n\
+             }\n\n\
+             fun id(f: (String) -> Unit): (String) -> Unit = f\n\n\
+             class Derived : Base() {\n\
+                 init {\n\
+                     id(::base1).invoke(\"1\")\n\
+                     id(::base2).invoke(\"2\")\n\
+                 }\n\
+             }\n\n\
+             fun box(): String {\n\
+                 val d = Derived()\n\
+                 id(d::base2).invoke(\"3\")\n\
+                 return if (result == \"123\") \"OK\" else result\n\
+             }\n",
+            &[
+                "Derived",
+                "Derived$1",
+                "Derived$2",
+                "BoundVarargFromBaseKt",
+                "BoundVarargFromBaseKt$box$1",
+            ],
+        ),
+        (
+            "BoundFromInterface",
+            "var out = \"\"\n\
+             interface IBase { fun g() { out += \"O\" } }\n\
+             class Derived : IBase {\n\
+                 fun f(): () -> Unit = ::g\n\
+             }\n\n\
+             fun box(): String {\n\
+                 Derived().f().invoke()\n\
+                 out += \"K\"\n\
+                 return out\n\
+             }\n",
+            &["Derived", "Derived$f$1", "BoundFromInterfaceKt"],
+        ),
+        (
+            "SingletonInheritedRef",
+            "var out = \"\"\n\
+             open class OpenBase { fun f() { out = \"OK\" } }\n\
+             object O : OpenBase()\n\n\
+             fun box(): String {\n\
+                 val r = O::f\n\
+                 r()\n\
+                 return out\n\
+             }\n",
+            &[
+                "O",
+                "SingletonInheritedRefKt",
+                "SingletonInheritedRefKt$box$r$1",
+            ],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
