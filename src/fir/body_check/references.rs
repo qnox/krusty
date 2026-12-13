@@ -652,11 +652,15 @@ impl BodyFirChecker<'_> {
             } => {
                 let (binding, dispatch_receiver) =
                     self.reference_receiver(expression, receiver, binding)?;
-                // Only an unbound instance member written on a different classifier needs a
-                // reflection owner. A member extension's written receiver is not that identity,
-                // and a bound reference keeps the declaration owner.
-                let reflection_owner = if binding == FirCallableReferenceBinding::Unbound
-                    && !member.is_member_extension()
+                // An instance member referenced through a subtype classifier (unbound `Derived::foo`
+                // or bound `::foo` / `derived::foo` / `O::foo`) is reflected and dispatched on that
+                // subtype rather than its declaring supertype. Member extensions and private members
+                // keep the declaring owner.
+                let reflection_owner = if matches!(
+                    binding,
+                    FirCallableReferenceBinding::Unbound | FirCallableReferenceBinding::Bound
+                ) && !member.is_member_extension()
+                    && member.visibility != crate::types::Visibility::Private
                 {
                     match (receiver_ty.non_null().obj_internal(), member.owner) {
                         (Some(written), Some(declared)) if written != declared => Some(written),
@@ -1579,6 +1583,7 @@ impl BodyFirChecker<'_> {
                     values,
                     whole_array,
                     mapped_whole,
+                    default_at_or_before,
                     array,
                 } => {
                     let array_type = ResolvedTy::new(array).map_err(|error| {
@@ -1596,6 +1601,7 @@ impl BodyFirChecker<'_> {
                             values: values.into_boxed_slice(),
                             whole_array,
                             mapped_whole,
+                            default_at_or_before,
                             array_type,
                         })
                 }

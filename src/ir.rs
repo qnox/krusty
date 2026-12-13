@@ -107,11 +107,13 @@ mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
 pub use klib_checks::{IrKlibChecks, IrTypeCheck, NullablePrimitiveUnbox};
+mod interface_delegation;
+pub use interface_delegation::IrInterfaceDelegationOrigin;
 mod jvm_accessor_names;
 pub use jvm_accessor_names::{JvmAccessorNames, JvmAccessorSide};
 mod jvm_delegate_realization;
 mod jvm_static_realization;
-mod lambda_classes;
+pub mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
 mod local_class_names;
@@ -212,10 +214,7 @@ pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
 pub use intrinsic::IrIntrinsic;
-pub use lambda_classes::{
-    DelegateBoundValueClass, IrFunctionDelegate, IrInvokeBridge, IrLambdaCapture, IrLambdaClass,
-    IrSamWrapperClass,
-};
+pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;
 pub use lifting_sequences::{IrLiftingRoot, IrLiftingSequence};
 pub use local_class_names::{
@@ -255,19 +254,6 @@ pub use static_properties::{
 pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
-
-/// The delegation (`: I by d`) an interface-delegation forwarder belongs to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IrInterfaceDelegationOrigin {
-    /// The delegated interface, as the class declares it.
-    pub interface: TypeName,
-    /// The class's delegations in declaration order.
-    pub delegation: u32,
-    /// The interface itself declares the forwarded member; otherwise a supertype does.
-    pub declared_by_interface: bool,
-    /// How the forwarded member is realized on its platform.
-    pub platform: crate::fir::PlatformMember,
-}
 
 /// What checking decided about a context argument's evaluation, recorded with the argument so a copy
 /// of the call keeps it.
