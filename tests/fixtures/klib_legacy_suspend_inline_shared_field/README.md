@@ -9,3 +9,7 @@ An object method captures a mutable variable from its enclosing function and
 invokes its inline lambda before and after a genuine suspension. The consumer
 checks that the continuation parked before it resumes and that both writes
 reached the original variable after completion.
+
+The producer and consumer sources live in
+[the shared regression](../../box_regressions/multimodule/dependencyKlibClosureSuspendSharedField.kt).
+Use its `Producer.kt` section to regenerate this archive.

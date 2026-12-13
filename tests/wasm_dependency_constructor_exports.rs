@@ -290,20 +290,18 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
 
 #[test]
 fn wasm_legacy_dependency_splices_field_backed_shared_captures() {
-    compare_archived_wasm_dependency(
+    compare_shared_archived_wasm_dependency(
         "legacyInlineSharedField",
-        include_str!("fixtures/klib_legacy_inline_shared_field/Producer.kt"),
-        include_str!("fixtures/klib_legacy_inline_shared_field/Main.kt"),
+        include_str!("box_regressions/multimodule/dependencyKlibClosureSharedField.kt"),
         include_bytes!("fixtures/klib_legacy_inline_shared_field/inlineSharedField.klib"),
     );
 }
 
 #[test]
 fn wasm_legacy_dependency_resumes_field_backed_shared_captures() {
-    compare_archived_wasm_dependency(
+    compare_shared_archived_wasm_dependency(
         "legacySuspendInlineSharedField",
-        include_str!("fixtures/klib_legacy_suspend_inline_shared_field/Producer.kt"),
-        include_str!("fixtures/klib_legacy_suspend_inline_shared_field/Main.kt"),
+        include_str!("box_regressions/multimodule/dependencyKlibClosureSuspendSharedField.kt"),
         include_bytes!(
             "fixtures/klib_legacy_suspend_inline_shared_field/suspendInlineSharedField.klib"
         ),
@@ -312,12 +310,24 @@ fn wasm_legacy_dependency_resumes_field_backed_shared_captures() {
 
 #[test]
 fn wasm_legacy_dependency_retains_crossinline_capture_in_a_returned_closure() {
-    compare_archived_wasm_dependency(
+    compare_shared_archived_wasm_dependency(
         "escapingCrossinlineCapture",
-        include_str!("fixtures/klib_escaping_crossinline_capture/Producer.kt"),
-        include_str!("fixtures/klib_escaping_crossinline_capture/Main.kt"),
+        include_str!("box_regressions/multimodule/dependencyKlibClosureEscapingCrossinline.kt"),
         include_bytes!("fixtures/klib_escaping_crossinline_capture/crossinlineClosure.klib"),
     );
+}
+
+fn compare_shared_archived_wasm_dependency(name: &str, program: &str, archive: &[u8]) {
+    let modules = krusty::conformance::split_modules(program).expect("a two-module regression");
+    let [producer, consumer] = modules.as_slice() else {
+        panic!("one producer and one consumer");
+    };
+    let ([(_, producer)], [(_, consumer)]) = (producer.files.as_slice(), consumer.files.as_slice())
+    else {
+        panic!("one source in each module");
+    };
+    let main = format!("{consumer}\nfun main() {{ check(box() == \"OK\"); println(\"OK\") }}\n");
+    compare_archived_wasm_dependency(name, producer, &main, archive);
 }
 
 fn compare_archived_wasm_dependency(name: &str, producer: &str, source: &str, archive: &[u8]) {

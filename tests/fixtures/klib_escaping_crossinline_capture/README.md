@@ -12,3 +12,7 @@ kotlinc-js -Xwasm -Xwasm-target=wasm-js -Xir-produce-klib-file \
   -Xklib-relative-path-base="$PWD" -ir-output-name crossinlineClosure \
   -ir-output-dir "$PWD" -libraries "$stdlib" "$PWD/Producer.kt"
 ```
+
+The producer and consumer sources live in
+[the shared regression](../../box_regressions/multimodule/dependencyKlibClosureEscapingCrossinline.kt).
+Use its `Producer.kt` section to regenerate this archive.

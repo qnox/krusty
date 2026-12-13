@@ -1,3 +1,6 @@
+// WITH_STDLIB
+// MODULE: lib
+// FILE: Producer.kt
 package fixture.inlinesharedfield
 
 private inline fun twice(step: () -> Unit) {
@@ -14,4 +17,14 @@ fun accumulate(seed: Int): Int {
     }
     updater.update()
     return total
+}
+
+// MODULE: main(lib)
+// FILE: Main.kt
+import fixture.inlinesharedfield.accumulate
+
+fun box(): String {
+    check(accumulate(1) == 7)
+    check(accumulate(-9) == -3)
+    return "OK"
 }

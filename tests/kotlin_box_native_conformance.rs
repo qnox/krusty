@@ -1097,15 +1097,11 @@ fn native_official_dependency_inherited_implementation_nothing_calls() {
     );
 }
 
+// PLATFORM-SPECIFIC: link the canonical portable consumers to an official Kotlin/Native KLIB.
 #[test]
 fn native_official_dependency_resumes_field_backed_shared_captures() {
     run_native_against_official_producer(
-        concat!(
-            "// MODULE: lib\n",
-            include_str!("fixtures/klib_legacy_suspend_inline_shared_field/Producer.kt"),
-            "\n// MODULE: main(lib)\n",
-            include_str!("fixtures/klib_legacy_suspend_inline_shared_field/Main.kt"),
-        ),
+        include_str!("box_regressions/multimodule/dependencyKlibClosureSuspendSharedField.kt"),
         "dependencySuspendInlineFieldBackedSharedCapture",
     );
 }
@@ -1113,14 +1109,7 @@ fn native_official_dependency_resumes_field_backed_shared_captures() {
 #[test]
 fn native_official_dependency_splices_field_backed_shared_captures() {
     run_native_against_official_producer(
-        concat!(
-            "// MODULE: lib\n",
-            include_str!("fixtures/klib_legacy_inline_shared_field/Producer.kt"),
-            "\n// MODULE: main(lib)\n",
-            "import fixture.inlinesharedfield.accumulate\n",
-            "fun box(): String = if (accumulate(1) == 7 && accumulate(-9) == -3) \
-             \"OK\" else \"wrong shared value\"\n",
-        ),
+        include_str!("box_regressions/multimodule/dependencyKlibClosureSharedField.kt"),
         "dependencyInlineFieldBackedSharedCapture",
     );
 }
