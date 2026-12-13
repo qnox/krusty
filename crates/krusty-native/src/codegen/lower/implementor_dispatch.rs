@@ -61,6 +61,7 @@ pub(super) struct ImplementorArm {
     descriptor: DataId,
     slot: u32,
     params: Vec<ParameterBoundary>,
+    declared_ret: Ty,
     ret: Ty,
 }
 
@@ -140,6 +141,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             descriptor: self.file.classes[class as usize].descriptor,
             slot,
             params,
+            declared_ret: edge.declared_result,
             ret: declaration.ret,
         })
     }
@@ -156,7 +158,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let target = krusty::fir::ResolvedPropertyOverrideTarget::External(overridden);
         let ir = self.file.ir;
         let mut at = Some(class);
-        let implementation = loop {
+        let (declared_ret, implementation) = loop {
             let id = at?;
             if let Some(edge) = ir
                 .property_overrides
@@ -165,7 +167,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .flatten()
                 .find(|edge| edge.overridden == target)
             {
-                break edge.implementation_type;
+                break (edge.declared_type, edge.implementation_type);
             }
             at = self.file.model.layout(id).superclass;
         };
@@ -177,6 +179,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             descriptor: self.file.classes[class as usize].descriptor,
             slot,
             params: Vec::new(),
+            declared_ret,
             ret: implementation,
         })
     }
@@ -224,6 +227,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             descriptor,
             slot,
             params: Vec::new(),
+            declared_ret: declared,
             ret: result,
         }))
     }
@@ -941,7 +945,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             let params: Vec<Ty> = arm.params.iter().map(|p| p.implementation).collect();
             let produced = self.dispatch(object, arm.slot, &params, arm.ret, &operands)?;
             let produced = match produced {
-                Some(value) => self.convert(value, Some(arm.ret), answer)?,
+                Some(value) if arm.ret == answer => Some(value),
+                Some(value) if arm.ret == arm.declared_ret || arm.declared_ret == answer => {
+                    self.convert(value, Some(arm.ret), answer)?
+                }
+                Some(value) => match self.convert(value, Some(arm.ret), arm.declared_ret)? {
+                    Some(crossing) => self.convert(crossing, Some(arm.declared_ret), answer)?,
+                    None => self.unit_where_wanted(answer)?,
+                },
                 None => self.unit_where_wanted(answer)?,
             };
             self.jump_to_merge(merge, carried, produced);
@@ -1095,5 +1106,54 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 self.builder.ins().jump(merge, &[]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krusty::compilation_target::CompilationTarget;
+    use krusty::diag::DiagSink;
+    use krusty::features::{LangFeatures, Session};
+    use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::KotlinVersion;
+    use krusty::language_version::LanguageVersion;
+
+    fn assert_compiles_for_native(source: &str) {
+        let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
+            .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Native,
+        )])
+        .expect("open Native stdlib");
+        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
+        let features = LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang);
+        let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
+        let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
+        let mut diags = DiagSink::new();
+        let analysis = analyze_source_set_streaming(
+            &inputs,
+            platform,
+            &Session::new(features, "sample"),
+            &mut diags,
+        );
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        let stems = vec!["Sample".to_string()];
+        let backend = crate::CraneliftBackend::new(target)
+            .with_entry(crate::Entry::Main)
+            .verified();
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        assert!(artifacts.iter().any(|(name, _)| name.ends_with(".o")));
+    }
+
+    #[test]
+    fn renamed_special_function_bridges_fixture_compiles_for_native() {
+        let source =
+            include_str!("../../../../../tests/box_regressions/renamedSpecialFunctionBridges.kt")
+                .replace("OPTIONAL_JVM_INLINE_ANNOTATION\n", "");
+        assert_compiles_for_native(&source);
     }
 }

@@ -387,6 +387,84 @@ fn emit_planned_bridge(
             return;
         }
     }
+    if b.special
+        && !class.class.is_interface
+        && b.kind == krusty::ir::BridgeKind::Function
+        && b.collection_barrier.is_none()
+        && b.target_ret.is_none()
+    {
+        if adapted {
+            let target = bridge_target_result(class.ir, class.class, class.override_results, b);
+            if target != ir_ty_to_jvm(&b.erased_ret) {
+                emit_bridge(
+                    class,
+                    cw,
+                    bridge_index,
+                    b,
+                    None,
+                    BridgeRealization::TargetResult,
+                );
+                let erased_bridge = krusty::ir::Bridge {
+                    special: false,
+                    target_function: b
+                        .target_function
+                        .filter(|_| static_bridge_target(class.ir, class.class, b).is_none()),
+                    target_name: Some(b.name.clone()),
+                    target_ret: None,
+                    concrete_ret: target,
+                    ..b.clone()
+                };
+                emit_bridge(
+                    class,
+                    cw,
+                    bridge_index,
+                    &erased_bridge,
+                    None,
+                    BridgeRealization::Planned,
+                );
+                return;
+            }
+        } else if b.concrete_ret != krusty::types::Ty::Nothing {
+            let special_ret = b
+                .target_function
+                .filter(|&function| class.override_results.boxes(function))
+                .map(|function| class.ir.functions[function as usize].ret)
+                .unwrap_or(b.concrete_ret);
+            if ir_ty_to_jvm(&special_ret) != ir_ty_to_jvm(&b.erased_ret) {
+                let special = krusty::ir::Bridge {
+                    erased_ret: special_ret,
+                    ..b.clone()
+                };
+                emit_bridge(
+                    class,
+                    cw,
+                    bridge_index,
+                    &special,
+                    None,
+                    BridgeRealization::Planned,
+                );
+                let erased = krusty::ir::Bridge {
+                    special: false,
+                    target_function: b
+                        .target_function
+                        .filter(|_| static_bridge_target(class.ir, class.class, b).is_none()),
+                    target_name: Some(b.name.clone()),
+                    target_ret: None,
+                    concrete_ret: special_ret,
+                    ..b.clone()
+                };
+                emit_bridge(
+                    class,
+                    cw,
+                    bridge_index,
+                    &erased,
+                    None,
+                    BridgeRealization::Planned,
+                );
+                return;
+            }
+        }
+    }
     let narrower_result = b.special
         && !adapted
         && !class.class.is_interface
@@ -515,28 +593,27 @@ fn emit_bridge(
         (ir_ty_to_jvm(&b.erased_ret), ir_ty_to_jvm(&b.concrete_ret))
     };
     let erased_desc = method_descriptor(&ep, er);
-    // A special bridge carries its result's generic signature: a type-safe member's, or a renamed
-    // property getter's (`keySet()Ljava/util/Set<Ljava/lang/String;>;`).
-    let signature = (realization != BridgeRealization::ErasedCopy
-        && b.special
-        && (b.collection_barrier.is_some() || b.kind == krusty::ir::BridgeKind::PropertyGetter))
-        .then(|| {
-            let formatter = JvmSignatureFormatter::with_symbols(ir, signature_symbols, run);
-            if b.concrete_ret.mentions_ty_param()
-                || b.erased_params.iter().any(|ty| ty.mentions_ty_param())
-            {
-                formatter.method_positions(&b.erased_params, &b.concrete_ret)
-            } else {
-                super::method_signatures::method_parameterized_sig(
-                    &formatter,
-                    &b.erased_params,
-                    &b.concrete_ret,
-                    None,
-                )
-            }
-        })
-        .flatten()
-        .filter(|signature| signature != &erased_desc);
+    // A special bridge carries its result's generic signature (unless its JVM return is scalar,
+    // such as `final int size()` or `final int remove(int)`).
+    let signature =
+        (realization != BridgeRealization::ErasedCopy && b.special && !er.is_jvm_scalar())
+            .then(|| {
+                let formatter = JvmSignatureFormatter::with_symbols(ir, signature_symbols, run);
+                if b.concrete_ret.mentions_ty_param()
+                    || b.erased_params.iter().any(|ty| ty.mentions_ty_param())
+                {
+                    formatter.method_positions(&b.erased_params, &b.concrete_ret)
+                } else {
+                    super::method_signatures::method_parameterized_sig(
+                        &formatter,
+                        &b.erased_params,
+                        &b.concrete_ret,
+                        None,
+                    )
+                }
+            })
+            .flatten()
+            .filter(|signature| signature != &erased_desc);
     // A bridge whose (name, descriptor) already names a REAL method on this class would be a
     // duplicate (`ClassFormatError`) — e.g. an interface getter `getX()T` overridden with the SAME
     // type differs from the impl only by a spurious nullability/representation detail. Skip it; the
