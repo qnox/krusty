@@ -17,6 +17,8 @@ enum Defect {
     NonNullAbsentResult,
     ExtraStatement,
     SelectorReadType,
+    BareSelectorRead,
+    SelectorReadsParameter,
 }
 
 /// kotlinc's `fun f(a: Boolean?): Boolean? = a?.not()`.
@@ -60,8 +62,11 @@ fn fixture(defect: Defect) -> Demo {
             } else {
                 body.get(&symbol, T::NullableBoolean)
             };
-            let receiver =
-                body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean);
+            let receiver = match defect {
+                Defect::BareSelectorRead => receiver,
+                Defect::SelectorReadsParameter => body.param(0),
+                _ => body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean),
+            };
             let selector = body.builtin(not(), vec![receiver], None);
             let otherwise = body.boolean(true);
             let conditional = body.expr(
@@ -112,6 +117,26 @@ fn a_safe_call_lowers_as_checked_fir_lowers_it() {
         )
     );
     assert_eq!(unit.ir().safe_calls.len(), 1);
+}
+
+#[test]
+fn a_safe_call_proves_only_the_exact_temporary_operand() {
+    let fixture = fixture(Defect::BareSelectorRead);
+    let mut unit = DependencyBodyUnit::default();
+    let function = fixture.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        source_body_with_stdlib(
+            "fun f(a: Boolean?): Boolean? {\n return a?.not()\n}\n",
+            "f",
+            1
+        )
+    );
+    assert_eq!(
+        self::fixture(Defect::SelectorReadsParameter).declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
 }
 
 #[test]
