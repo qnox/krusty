@@ -934,7 +934,7 @@ impl BodyLowering<'_> {
                 self.ir.exprs.get_mut(copy as usize)?,
                 parameter_count,
                 &operand_slots,
-                local_base,
+                &|index| local_base.checked_add(index - parameter_count),
             )?;
 
             let returned = match self.ir.expr(copy).clone() {
