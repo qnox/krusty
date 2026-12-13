@@ -1680,7 +1680,8 @@ impl BodyLowering<'_> {
                     (Some(self.operand(argument, declared)?), Some(declared))
                 } else {
                     let lowered = self.expression(argument)?;
-                    let applied = self.class_arguments(lowered, declared)?;
+                    let applied =
+                        self.dispatch_class_application(self.lowered_type(lowered), declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
                     (Some(lowered), Some(applied))
@@ -1771,10 +1772,9 @@ impl BodyLowering<'_> {
         crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
     }
 
-    /// The generic class `declared` names, applied to the type arguments the dispatch receiver
-    /// `lowered` applies to it through its hierarchy.
-    fn class_arguments(&self, lowered: ExprId, declared: Ty) -> Lowered<Ty> {
-        let actual = self.lowered_type(lowered);
+    /// The class `declared` names, applied to the type arguments the dispatch receiver
+    /// `actual` applies to it through its hierarchy.
+    pub(super) fn dispatch_class_application(&self, actual: Ty, declared: Ty) -> Lowered<Ty> {
         let owner = declared
             .kotlin_class_internal()
             .ok_or_else(|| mismatch("a generic member's receiver is not a class"))?;
