@@ -93,6 +93,14 @@ pub struct MetadataCallFacts {
 }
 
 impl MetadataCallFacts {
+    /// The declared parameter types a library callable publishes: the metadata's, or, for a
+    /// declaration without them, the callable's own already-resolved `params`.
+    pub fn declared_or(&self, params: &[Ty]) -> Box<[Ty]> {
+        self.declared_params.as_deref().unwrap_or(params).into()
+    }
+}
+
+impl MetadataCallFacts {
     pub(super) fn fallback(call_sig: CallSig) -> Self {
         MetadataCallFacts {
             source_name: None,
