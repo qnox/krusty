@@ -101,13 +101,10 @@ bridges/special.kt
 bridges/substitutionInSuperClass/delegation.kt
 bridges/test6.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
-callableReference/adaptedReferences/adaptedSecondArgArray.kt
 callableReference/adaptedReferences/contextFunctionAnonymous.kt
-callableReference/adaptedReferences/contextFunctionWithPassedSuperType.kt
 callableReference/adaptedReferences/contextPropertyWithSam.kt
 callableReference/adaptedReferences/contextTypeWithSam.kt
 callableReference/adaptedReferences/defaultAfterVararg.kt
-callableReference/adaptedReferences/extensionFunctionWithPassedSupertype.kt
 callableReference/adaptedReferences/extensionInSamWithPassedSupertype.kt
 callableReference/adaptedReferences/extensionPropertyWithAnonymousContextFun.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableCallSites.kt
@@ -169,7 +166,6 @@ callableReference/function/topLevelFromTopLevelUnitManyArgs.kt
 callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
 callableReference/kt47988.kt
-callableReference/kt49526.kt
 callableReference/kt49526a.kt
 callableReference/property/extensionPropertyInDelegatedSam.kt
 callableReference/property/extensionPropertyInSamInterface.kt
@@ -1139,8 +1135,6 @@ innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt
 innerNested/superConstructorCall/objectExtendsLocalWithClosure.kt
 innerNested/superConstructorCall/objectOuterDiffersFromInnerOuter.kt
 interfaceCallsNCasts/finalMethod.kt
-intrinsics/kt10131.kt
-intrinsics/kt10131a.kt
 intrinsics/kt12125_inc_2.kt
 intrinsics/kt8666.kt
 ir/anonymousClassLeak.kt
@@ -1531,7 +1525,6 @@ regressions/nullabilityForCommonCapturedSupertypes.kt
 regressions/objectCaptureOuterConstructorProperty.kt
 regressions/ordinaryAndSecondaryConstructorRoles.kt
 regressions/ordinaryClassCompanionBlockValueResult.kt
-regressions/overloadedExtensionReferenceArgument.kt
 regressions/primitiveArrayStorage.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt
