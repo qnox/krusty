@@ -1895,3 +1895,105 @@ fn bound_inherited_member_reference_uses_receiver_owner() {
         }
     }
 }
+
+#[test]
+fn immediate_lambda_inlining_flattens_lifted_names_and_ordinals() {
+    let source = include_str!("box_regressions/immediateLambdaLiftedOrdinals.kt");
+    match common::byte_diff_against_kotlinc(
+        "ImmediateLambdaLiftedOrdinals",
+        source,
+        "ImmediateLambdaLiftedOrdinalsKt",
+    ) {
+        None => panic!("ImmediateLambdaLiftedOrdinalsKt: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("ImmediateLambdaLiftedOrdinalsKt: {error}"),
+    }
+
+    let Some((dir, jh)) = krusty_compile_stdlib("immediate_lambda_lifted_names", source) else {
+        return;
+    };
+    let text = common::javap(&["-p", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for expected in [
+        "box$loc()",
+        "box$loc$3()",
+        "box$lambda$0()",
+        "box$lambda$1()",
+        "box$lambda$4()",
+        "box$lambda$5()",
+    ] {
+        assert!(
+            text.contains(expected),
+            "expected lifted method `{expected}` in:\n{text}"
+        );
+    }
+    assert!(
+        !text.contains("box$lambda$2("),
+        "expected inline-function lambda `myRun {{ \"d\" }}` to consume ordinal 2 without emitting `box$lambda$2`:\n{text}"
+    );
+    assert!(
+        !text.contains("box$lambda$6("),
+        "expected immediately-invoked lambdas not to shift later ordinals to `box$lambda$6`:\n{text}"
+    );
+}
+
+#[test]
+fn annotation_impl_tostring_chunks_stringbuilder_at_23_parts() {
+    let source = include_str!("box_regressions/annotationToStringChunking.kt");
+    for class in [
+        "AnnotationToStringChunkingKt",
+        "AnnotationToStringChunkingKt$annotationImpl$SmallAnn$0",
+        "AnnotationToStringChunkingKt$annotationImpl$LargeAnn$0",
+    ] {
+        match common::byte_diff_against_kotlinc("AnnotationToStringChunking", source, class) {
+            None => panic!("AnnotationToStringChunking/{class}: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("AnnotationToStringChunking/{class}: {error}"),
+        }
+    }
+
+    let Some((dir, jh)) = krusty_compile_stdlib("annotation_tostring_chunks", source) else {
+        return;
+    };
+    let small = common::javap(&[
+        "-c",
+        "-p",
+        "-v",
+        &dir.join("BKt$annotationImpl$SmallAnn$0.class")
+            .to_string_lossy(),
+    ])
+    .expect("pooled JavaRunner unavailable");
+    let large = common::javap(&[
+        "-c",
+        "-p",
+        "-v",
+        &dir.join("BKt$annotationImpl$LargeAnn$0.class")
+            .to_string_lossy(),
+    ])
+    .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let small_ts = &small[small.find(" toString()").expect("SmallAnn toString")..];
+    assert!(
+        small_ts.contains("locals=1, args_size=1"),
+        "expected SmallAnn (5 parts) not to spill StringBuilder:\n{small_ts}"
+    );
+    assert!(
+        !small_ts.contains("astore_1"),
+        "expected SmallAnn (5 parts) not to emit astore_1:\n{small_ts}"
+    );
+
+    let large_ts = &large[large.find(" toString()").expect("LargeAnn toString")..];
+    assert!(
+        large_ts.contains("locals=2, args_size=1"),
+        "expected LargeAnn (23 parts) to spill StringBuilder in slot 1:\n{large_ts}"
+    );
+    assert!(
+        large_ts.contains("astore_1") && large_ts.contains("aload_1") && large_ts.contains("pop"),
+        "expected LargeAnn (23 parts) to chunk appends with astore_1/aload_1/pop:\n{large_ts}"
+    );
+}
