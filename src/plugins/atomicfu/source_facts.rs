@@ -1981,7 +1981,10 @@ fn live_expressions(ir: &IrFile) -> Vec<bool> {
 /// Whether the declaration the call receiving `lambda` selects inlines it. kotlinc's plugin fails
 /// on an atomic read in a lambda that is not inlined, which stays a function value.
 fn lambda_is_inlined(ir: &IrFile, lambda: ExprId) -> bool {
-    ir.is_inlined_lambda(lambda)
+    matches!(
+        ir.exprs[lambda as usize],
+        IrExpr::Lambda { impl_fn, .. } if ir.facts(impl_fn).inlined_by_callee
+    )
 }
 
 /// The reads in `body`, an atomic extension's body, of the extension's receiver, each with the

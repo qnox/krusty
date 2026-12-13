@@ -2248,8 +2248,10 @@ impl BodyLowering<'_> {
                         {
                             inline_lambdas[parameter] = Some(value);
                         }
-                        if preserve && matches!(self.ir.expr(value), IrExpr::Lambda { .. }) {
-                            self.ir.record_inlined_lambda(value);
+                        if let IrExpr::Lambda { impl_fn, .. } = *self.ir.expr(value) {
+                            if preserve {
+                                self.ir.facts_mut(impl_fn).inlined_by_callee = true;
+                            }
                         }
                         let value = if preserve || self.ir.is_delegated_property_operand(value) {
                             value

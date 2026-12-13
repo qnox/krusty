@@ -76,6 +76,10 @@ pub struct FunctionFacts {
     /// first, that expand its body. A copy of the function does not inherit them: they are
     /// published for the declaration once.
     pub version_wrappers: Vec<IrVersionWrapper>,
+    /// Whether this lambda implementation's lambda is an argument the call's selected declaration
+    /// inlines (a parameter that is not `noinline`), kept as an operand instead of converted to a
+    /// function value. A lambda a call receives as a value keeps this unset.
+    pub inlined_by_callee: bool,
 }
 
 impl FunctionFacts {
