@@ -546,6 +546,40 @@ impl Emitter<'_> {
         code.pop();
     }
 
+    /// Whether `stmts` bind the continuation of a spliced suspend lambda, the lambda's own
+    /// parameter beside the operands of its invocation.
+    pub(super) fn binds_inlined_suspend_lambda(&self, stmts: &[ExprId]) -> bool {
+        stmts.iter().any(|&statement| {
+            matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. })
+            )
+        })
+    }
+
+    /// kotlinc's copy of a regenerated object's method keeps the `mark(AFTER_INLINE_SUSPEND)` its
+    /// `$$forInline` body wrote after the invoke of an inline suspend lambda returning `Unit`: the
+    /// lambda's body replaced the invoke, and the method needs no state machine to consume it.
+    pub(super) fn mark_after_inlined_suspend_lambda(
+        &mut self,
+        block: ExprId,
+        code: &mut CodeBuilder,
+    ) {
+        let returns_unit = self
+            .ir
+            .logical_type(block)
+            .or_else(|| Some(self.value_ty(block)))
+            == Some(Ty::Unit);
+        if !returns_unit
+            || code.is_dead()
+            || self.regenerated_inline_template().is_none()
+            || self.transformer_owns_method()
+        {
+            return;
+        }
+        self.written_suspend_marker(SuspendMarker::AfterInlineSuspend, code);
+    }
+
     /// `InlineMarker.mark(marker)` as the call the class file holds: no transformer runs over a
     /// body kept for inlining, so nothing else writes its markers out.
     fn written_suspend_marker(&mut self, marker: SuspendMarker, code: &mut CodeBuilder) {
@@ -613,7 +647,7 @@ pub(super) fn request_transform(
         name,
         desc,
         CoroutineRequest {
-            continuation_class: machine.continuation_class.clone(),
+            continuation_class: Some(machine.continuation_class.clone()),
             // kotlinc's transformer opens the machine on the declaration's own line, which an
             // expression body on a later line does not move.
             line_number: ir
@@ -668,7 +702,19 @@ pub(super) type TransformedCoroutines = RefCell<HashMap<String, CoroutineOutcome
 impl EmitRun {
     /// Write `class`, transforming the coroutines its methods asked for, and keep what they found.
     /// A method whose saved operand stack cannot be normalized fails the compile.
-    pub(super) fn finish_class(&self, mut class: ClassWriter) -> Vec<u8> {
+    pub(super) fn finish_class(&self, class: ClassWriter) -> Vec<u8> {
+        self.finish_class_with_attribute_order(class, false)
+    }
+
+    pub(super) fn finish_class_with_post_metadata_refs(&self, class: ClassWriter) -> Vec<u8> {
+        self.finish_class_with_attribute_order(class, true)
+    }
+
+    fn finish_class_with_attribute_order(
+        &self,
+        mut class: ClassWriter,
+        post_metadata_refs: bool,
+    ) -> Vec<u8> {
         // A failed method can stop before restoring a valid operand stack. The whole emit pass is
         // discarded once this flag is observed, so do not ask the frame computer to analyze that
         // incomplete class in the meantime. These bytes cannot escape `emit_pass`.
@@ -691,6 +737,9 @@ impl EmitRun {
             .inner_class(&class.internal_name)
         {
             class.add_inner_class(mappings);
+        }
+        if post_metadata_refs {
+            class.intern_post_metadata_attribute_refs();
         }
         let finished = class.finish_with_coroutines();
         for failure in finished.failures {

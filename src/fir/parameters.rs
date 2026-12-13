@@ -185,7 +185,7 @@ impl ResolvedValueParameterHeader {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum CallableEqualityBound {
     Written(super::ResolvedTy),
     Inherited(super::ResolvedTy),

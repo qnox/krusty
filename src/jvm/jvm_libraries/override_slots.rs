@@ -118,7 +118,7 @@ mod tests {
 
     fn libraries() -> Option<JvmLibraries> {
         let stdlib = crate::toolchain::stdlib_jar()?;
-        JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        JvmLibraries::new(std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             vec![stdlib],
         )))
         .ok()

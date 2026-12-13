@@ -62,6 +62,9 @@ pub struct SamSignature {
     pub(crate) default_methods: Vec<SamMethodFrame>,
     /// The interface is a Kotlin declaration, not a Java one.
     pub(crate) kotlin_interface: bool,
+    /// The converted type applies an intersection type as an argument. Recorded when the call
+    /// containing the conversion completes, once its type variables are solved.
+    pub(crate) intersection_argument: bool,
     /// The specializable Java result was a flexible variable before method enhancement.
     pub(crate) java_result_variable_enhanced: bool,
     /// Provider-normalized semantic identities parallel to `declared_params`.
@@ -134,16 +137,31 @@ impl SamSignature {
     }
 
     /// This signature with each enhanced input also rigid where `declaration`, the callee's own
-    /// parameter type, wrote it as a type argument.
-    pub(crate) fn with_rigid_inputs(mut self, declaration: Ty) -> Self {
+    /// Java parameter type, wrote a non-null type argument in that SAM parameter's position.
+    pub(crate) fn with_rigid_inputs(
+        mut self,
+        source: &dyn SymbolSource,
+        declaration: Ty,
+        enhanced_declaration: bool,
+    ) -> Self {
+        if !declaration.is_platform_nullable() && !enhanced_declaration {
+            return self;
+        }
+        let Some(declared_sam) = specialized_sam_signature(source, declaration) else {
+            return self;
+        };
+        if declared_sam.params.len() != self.params.len() {
+            return self;
+        }
         self.rigid_inputs = self
             .params
             .iter()
+            .zip(declared_sam.params.iter())
             .enumerate()
-            .map(|(index, &parameter)| {
+            .map(|(index, (&parameter, &declared_parameter))| {
                 self.rigid_inputs.get(index).copied().unwrap_or(false)
-                    || parameter.spells_enhanced_flexible()
-                        && writes_enhanced_argument(declaration, parameter)
+                    || (parameter.spells_enhanced_flexible()
+                        && declared_parameter.spells_enhanced_flexible())
             })
             .collect();
         self
@@ -176,36 +194,18 @@ impl SamSignature {
             self.suspend,
         )
     }
-}
 
-/// Whether `target` applies `argument` as one of its own type arguments, through a projection.
-fn applies_type_argument(target: Ty, argument: Ty) -> bool {
-    let TyKind::Obj(_, arguments) = target.non_null().kind() else {
-        return false;
-    };
-    arguments.iter().any(|&applied| match applied.kind() {
-        TyKind::InProjection(inner) | TyKind::OutProjection(inner) => inner == argument,
-        _ => applied == argument,
-    })
-}
-
-/// Whether a Java `declaration` writes a not-null type argument equal to `parameter`'s lower
-/// bound, through a projection: the enhancement of an annotated argument. A Kotlin declaration's
-/// argument is no enhancement, and a platform one is flexible as written.
-fn writes_enhanced_argument(declaration: Ty, parameter: Ty) -> bool {
-    if !declaration.is_platform_nullable() {
-        return false;
+    /// The rigid function shape a lambda body checks against: [`Self::argument_parameters`]
+    /// with the interface's receiver, context, and suspend shape.
+    pub(crate) fn argument_function_shape(&self) -> Ty {
+        Ty::fun_with_shape(
+            self.argument_parameters(),
+            self.ret,
+            self.context_count,
+            self.has_receiver,
+            self.suspend,
+        )
     }
-    let TyKind::Obj(_, arguments) = declaration.non_null().kind() else {
-        return false;
-    };
-    arguments.iter().any(|&applied| {
-        let applied = match applied.kind() {
-            TyKind::InProjection(inner) | TyKind::OutProjection(inner) => inner,
-            _ => applied,
-        };
-        matches!(applied.kind(), TyKind::Obj(..)) && applied == parameter.platform_lower_bound()
-    })
 }
 
 /// The function type a lambda has against `target`: `target` itself when it is a function type,
@@ -223,13 +223,7 @@ pub(crate) fn semantic_sam_signature(
     target: Ty,
 ) -> Option<SamSignature> {
     let mut signature = specialized_sam_signature(source, target)?;
-    signature.rigid_inputs = signature
-        .params
-        .iter()
-        .map(|&parameter| {
-            parameter.spells_enhanced_flexible() && applies_type_argument(target, parameter)
-        })
-        .collect();
+    signature.rigid_inputs = vec![false; signature.params.len()];
     let classifier = source.classifier(signature.internal)?;
     if !classifier.type_params().is_empty() {
         let open = Ty::obj_args_name(
@@ -530,6 +524,7 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
         dispatch_methods,
         default_methods,
         kotlin_interface,
+        intersection_argument: false,
         java_result_variable_enhanced: !kotlin_interface
             && matches!(declared_result(&sam).kind(), TyKind::TyParam(_, bound) if bound.is_platform_nullable())
             && !ret.admits_null(),

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "invocation.rs"]
 mod live;
+pub use live::reference_stderr;
 use live::{run_live, Reference};
 
 /// Run the reference compiler for `target` over `paths`, leaving a library in

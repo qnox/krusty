@@ -1,6 +1,5 @@
 //! Authenticated Throwable realization and ordered Kotlin exception handlers.
 
-use krusty::backend::BackendCompilerIntrinsic as CompilerIntrinsic;
 use krusty::fir::ExternalCallableId;
 use krusty::ir::IrCatch;
 use krusty::types::TypeName;
@@ -512,10 +511,11 @@ impl Body<'_> {
         {
             return Some(ThrowableField::Suppressed);
         }
-        match callable.compiler_operation()? {
-            CompilerIntrinsic::ThrowableMessage => Some(ThrowableField::Message),
-            CompilerIntrinsic::ThrowableCause => Some(ThrowableField::Cause),
-            _ => None,
+        match krusty::backend::class_tables::ThrowableMember::of_declaration(callable)? {
+            krusty::backend::class_tables::ThrowableMember::Message => {
+                Some(ThrowableField::Message)
+            }
+            krusty::backend::class_tables::ThrowableMember::Cause => Some(ThrowableField::Cause),
         }
     }
 
@@ -528,10 +528,13 @@ impl Body<'_> {
             .and_then(|property| self.throwable_field(property.getter))
     }
 
-    /// Read `field` of the throwable `receiver`.
+    /// Read `field` of the throwable `receiver`: the runtime's own storage when `own`, which is
+    /// what a `super` read of the base's accessor names, and otherwise through the receiver's
+    /// table, so a class overriding the accessor answers it.
     pub(super) fn throwable_field_read(
         &mut self,
         field: ThrowableField,
+        own: bool,
         receiver: Option<u32>,
         args: &[u32],
         result: Ty,
@@ -550,15 +553,34 @@ impl Body<'_> {
             return Err("an authenticated Throwable field read of another result type".into());
         }
         self.value(receiver, throwable)?;
-        match field {
-            ThrowableField::Message => self.runtime.exceptions.message(&mut self.code),
-            ThrowableField::Cause => self.runtime.exceptions.cause(&mut self.code),
-            ThrowableField::Stack => {
+        match (own, field) {
+            (true, ThrowableField::Message) => self.runtime.exceptions.message(&mut self.code),
+            (true, ThrowableField::Cause) => self.runtime.exceptions.cause(&mut self.code),
+            (_, ThrowableField::Stack) => {
                 if !self.runtime.exceptions.stack(&mut self.code) {
                     self.string_constant("");
                 }
             }
-            ThrowableField::Suppressed => self.runtime.exceptions.suppressed(&mut self.code),
+            (_, ThrowableField::Suppressed) => self.runtime.exceptions.suppressed(&mut self.code),
+            (false, ThrowableField::Message | ThrowableField::Cause) => {
+                let member = match field {
+                    ThrowableField::Message => {
+                        krusty::backend::class_tables::ThrowableMember::Message
+                    }
+                    ThrowableField::Cause => krusty::backend::class_tables::ThrowableMember::Cause,
+                    ThrowableField::Stack | ThrowableField::Suppressed => {
+                        unreachable!("handled above")
+                    }
+                };
+                let this = self.local(REFERENCE);
+                self.code.local_tee(this);
+                self.runtime.exceptions.call_member(
+                    &mut self.code,
+                    &self.runtime.objects,
+                    this,
+                    member,
+                );
+            }
         }
         Ok(())
     }
@@ -590,27 +612,6 @@ impl Body<'_> {
         self.value(*value, ty)?;
         self.runtime.exceptions.store_suppressed(&mut self.code);
         Ok(())
-    }
-
-    /// The struct a caught exception class's instances are: the runtime's own class for a
-    /// declaration the runtime lays out, otherwise the class this file or an earlier unit laid out.
-    fn exception_structure(&mut self, identity: TypeName) -> Result<u32, Unsupported> {
-        if self
-            .classifiers
-            .classifier(identity)
-            .is_some_and(|fact| fact.runtime_exception.is_some())
-        {
-            return self
-                .runtime
-                .exception_class(self.module, self.classifiers, identity);
-        }
-        self.class_structure(Ty::obj_name(identity))?
-            .ok_or_else(|| {
-                format!(
-                    "a catch of `{}`, which no unit lays out",
-                    describe(Ty::obj_name(identity))
-                )
-            })
     }
 
     /// The failure of an exhaustive `when` no branch of which matched: a thrown
@@ -711,17 +712,10 @@ impl Body<'_> {
         if catches.is_empty() {
             return Err("a `try` without a catch".into());
         }
-        let mut handlers = Vec::with_capacity(catches.len());
         for catch in catches {
-            let identity = catch
-                .ty
-                .obj_internal()
-                .filter(|_| !catch.ty.is_nullable())
-                .ok_or_else(|| format!("a catch of `{}`", describe(catch.ty)))?;
-            // The frozen declaration and its complete authenticated superclass chain own the
-            // physical subtype. Source spelling and handler position never infer its identity.
-            let structure = self.exception_structure(identity)?;
-            handlers.push((catch, structure));
+            if catch.ty.obj_internal().is_none() || catch.ty.is_nullable() {
+                return Err(format!("a catch of `{}`", describe(catch.ty)));
+            }
         }
         let result_block = carrier(result)?.map_or(BlockType::Empty, BlockType::Value);
         self.code.block(result_block);
@@ -743,11 +737,12 @@ impl Body<'_> {
         self.close();
         let caught = self.local(REFERENCE);
         self.code.local_set(caught);
-        for (catch, structure) in handlers {
-            self.code
-                .local_get(caught)
-                .ref_test(false, HeapType::Concrete(structure))
-                .if_(BlockType::Empty);
+        for catch in catches {
+            // The same instance test `is` makes: a catch is a type test of the thrown value, so a
+            // library class no unit lays out is tested as `is` tests it.
+            self.code.local_get(caught);
+            self.reference_type_test(catch.ty, false)?;
+            self.code.if_(BlockType::Empty);
             self.open();
             let previous = self.values.insert(catch.var, (caught, catch.ty));
             let answer = self.value(catch.body, result);

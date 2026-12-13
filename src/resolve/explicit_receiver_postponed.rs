@@ -119,7 +119,11 @@ impl<'a> ExplicitReceiverPostponed<'a> {
         checker.record_reference_argument_bindings(
             (signature, parameter, declared),
             context.explicit_type_args,
-            CallArgKind::CallableReference { nominal, function },
+            CallArgKind::FunctionValue {
+                nominal,
+                function,
+                allows_unit_coercion: true,
+            },
             (&mut self.known, None),
         );
         Some(function)
@@ -182,7 +186,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
         if !PostponedCallConstraints::lambda_collects(
             checker.postponed_call_site(self.call, argument),
             &open_formals,
-            types.expected,
+            &types,
         ) {
             return None;
         }

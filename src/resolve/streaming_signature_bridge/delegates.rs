@@ -706,10 +706,10 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             match namespace {
                 SymbolNamespace::Package(package) if package.matches("kotlin/reflect") => {
-                    std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+                    std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
                 }
                 _ => crate::libraries::EmptySymbolSource.symbols(namespace, name),
             }

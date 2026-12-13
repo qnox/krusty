@@ -102,6 +102,7 @@ pub struct IrLocalClassNameProvenance {
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
 pub(crate) struct IdentityRemap<'a> {
     classifiers: &'a HashMap<TypeName, TypeName>,
+    actualizing_expects: bool,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
     carriers: &'a HashMap<String, Ty>,
 }
@@ -111,6 +112,7 @@ impl<'a> IdentityRemap<'a> {
         static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
         Self {
             classifiers,
+            actualizing_expects: false,
             carriers: NO_CARRIERS.get_or_init(HashMap::default),
         }
     }
@@ -124,6 +126,7 @@ impl<'a> IdentityRemap<'a> {
             std::sync::OnceLock::new();
         Self {
             classifiers: NO_CLASSIFIERS.get_or_init(HashMap::default),
+            actualizing_expects: false,
             carriers,
         }
     }
@@ -880,7 +883,17 @@ fn remap_expression_class_ids(expression: &mut IrExpr, classes: &HashMap<ClassId
 
 fn annotation_value(value: &mut super::AnnoValue, names: &IdentityRemap<'_>) {
     match value {
-        super::AnnoValue::Enum(classifier, _) => name(classifier, names),
+        super::AnnoValue::Enum {
+            classifier,
+            metadata_classifier,
+            ..
+        } => {
+            let original = *classifier;
+            name(classifier, names);
+            if names.actualizing_expects && *classifier != original {
+                metadata_classifier.get_or_insert(original);
+            }
+        }
         super::AnnoValue::Class(classifier) => *classifier = ty(*classifier, names),
         super::AnnoValue::Annotation(annotation) => annotation_application(annotation, names),
         super::AnnoValue::Array(values) => values
@@ -1160,43 +1173,7 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
         }
     }
     if let Some(reference) = &mut class.func_ref {
-        reference
-            .owner_class
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .call_owner
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference.reflection_target_ret_ty = reference
-            .reflection_target_ret_ty
-            .map(|value| ty(value, names));
-        if let Some(parameters) = &mut reference.reflection_target_param_tys {
-            tys(parameters, names);
-        }
-        tys(&mut reference.param_tys, names);
-        reference.ret_ty = ty(reference.ret_ty, names);
-        tys(&mut reference.target_param_tys, names);
-        reference.target_ret_ty = ty(reference.target_ret_ty, names);
-        reference.function_type = ty(reference.function_type, names);
-        reference
-            .unbox_params
-            .iter_mut()
-            .flatten()
-            .for_each(|value| name(value, names));
-        reference
-            .box_ret
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .staticbound_recv_unbox
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .bound_context_unbox
-            .iter_mut()
-            .flatten()
-            .for_each(|value| name(&mut value.value_class, names));
+        func_ref(reference, names);
     }
     for bridge in &mut class.bridges {
         bridge
@@ -1266,10 +1243,58 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
             .box_ret
             .iter_mut()
             .for_each(|value| name(value, names));
+        if let Some(delegate) = &mut lambda.function_delegate {
+            func_ref(&mut delegate.reference, names);
+            delegate
+                .bound_field_boxes
+                .iter_mut()
+                .flatten()
+                .for_each(|boxed| name(&mut boxed.value_class, names));
+        }
     }
     if let Some(wrapper) = &mut class.sam_wrapper {
         name(&mut wrapper.interface, names);
     }
+}
+
+fn func_ref(reference: &mut super::FuncRef, names: &IdentityRemap<'_>) {
+    reference
+        .owner_class
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .call_owner
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference.reflection_target_ret_ty = reference
+        .reflection_target_ret_ty
+        .map(|value| ty(value, names));
+    if let Some(parameters) = &mut reference.reflection_target_param_tys {
+        tys(parameters, names);
+    }
+    tys(&mut reference.param_tys, names);
+    reference.ret_ty = ty(reference.ret_ty, names);
+    tys(&mut reference.target_param_tys, names);
+    reference.target_ret_ty = ty(reference.target_ret_ty, names);
+    reference.function_type = ty(reference.function_type, names);
+    reference
+        .unbox_params
+        .iter_mut()
+        .flatten()
+        .for_each(|value| name(value, names));
+    reference
+        .box_ret
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .staticbound_recv_unbox
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .bound_context_unbox
+        .iter_mut()
+        .flatten()
+        .for_each(|value| name(&mut value.value_class, names));
 }
 
 /// The exact classifier remap, applied to a class's declaration record.
@@ -1310,6 +1335,12 @@ impl super::IrFile {
     /// The map is exact and declaration-produced; this operation performs no spelling lookup.
     pub fn remap_classifier_identities(&mut self, names: &HashMap<TypeName, TypeName>) {
         self.remap_identities(&IdentityRemap::classifiers(names));
+    }
+
+    pub(super) fn actualize_classifier_identities(&mut self, names: &HashMap<TypeName, TypeName>) {
+        let mut remap = IdentityRemap::classifiers(names);
+        remap.actualizing_expects = true;
+        self.remap_identities(&remap);
     }
 
     /// Give every occurrence of each type parameter in `carriers` the bound a target selected for
@@ -2177,6 +2208,7 @@ mod tests {
                 suspend: false,
                 source_suspend: false,
                 requires_object_dispatch: true,
+                class_realization: false,
                 overridden_results: vec![source_ty],
                 dispatch_methods: vec![crate::ir::IrSamMethodFrame {
                     method: Some(IrSamMethod::External(

@@ -555,6 +555,11 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
             if bound.is_platform_nullable()
                 && !specialized.is_nullable()
                 && !specialized.is_platform_nullable()
+                && !matches!(
+                    specialized.kind(),
+                    TyKind::TyParam(_, specialized_bound) | TyKind::Var(_, specialized_bound)
+                        if specialized_bound.is_platform_nullable()
+                )
                 && match type_parameters {
                     BoundTypeParameters::Rigid => {
                         specialized.is_reference() && !specialized.is_ty_param()

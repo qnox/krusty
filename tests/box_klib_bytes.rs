@@ -12,7 +12,8 @@ mod reference;
 mod reference_cache;
 mod reference_program;
 pub(super) use reference_program::{
-    answer as reference_answer, assert_reference_program_answers, ReferenceAnswer,
+    answer as reference_answer, assert_reference_composes, assert_reference_program_answers,
+    ReferenceAnswer,
 };
 
 use std::collections::BTreeMap;
@@ -51,7 +52,7 @@ impl ByteRun {
         outcome: &Outcome,
         capture: emission_capture::Capture,
     ) {
-        if self.report.is_none() || matches!(outcome, Outcome::NotApplicable(_)) {
+        if self.report.is_none() || outcome.is_not_applicable() {
             return;
         }
         let actual = capture.finish();

@@ -66,7 +66,7 @@ pub(super) fn classifier_identity<S: SymbolSource + ?Sized>(
     namespace: SymbolNamespace,
     name: &str,
 ) -> Option<TypeName> {
-    source.symbols(namespace, name).classifier_name
+    source.classifier_symbols(namespace, name).classifier_name
 }
 
 pub(super) fn walk_qualifier<S: SymbolSource + ?Sized>(
@@ -102,7 +102,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
             }
             ResolvedQualifier::Package(package) => {
                 let namespace = SymbolNamespace::Package(package);
-                let record = source.symbols(namespace, segment);
+                let record = source.classifier_symbols(namespace, segment);
                 if let Some(classifier) = record.classifier_name {
                     declaration_identity = record.classifier_declaration.clone();
                     classifier_segment.get_or_insert(
@@ -121,7 +121,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
             }
             ResolvedQualifier::Classifier(owner) => {
                 let namespace = SymbolNamespace::Classifier(owner);
-                let record = source.symbols(namespace, segment);
+                let record = source.classifier_symbols(namespace, segment);
                 let Some(classifier) = record.classifier_name else {
                     return Err(QualifierError::UnresolvedSegment {
                         expression: *segment_expression,
@@ -275,7 +275,7 @@ pub(super) fn classifier_path_with_binding_identity<S: SymbolSource + ?Sized>(
         (ResolvedQualifier::Classifier(classifier), None)
     } else {
         let namespace = SymbolNamespace::Package(TypeName::ROOT);
-        let record = source.symbols(namespace, root_name);
+        let record = source.classifier_symbols(namespace, root_name);
         if let Some(classifier) = record.classifier_name {
             (
                 ResolvedQualifier::Classifier(classifier),
@@ -332,10 +332,10 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let package = crate::types::type_name("Clash");
             if namespace == SymbolNamespace::Package(package) && name == "Tail" {
-                return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                return std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     classifier_name: Some(crate::types::type_name("Clash/Tail")),
                     classifier_declaration: Some(ClassifierDeclaration::Ordinary(
                         crate::types::type_name("Clash/Tail"),
@@ -346,7 +346,7 @@ mod tests {
                     ..Default::default()
                 });
             }
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
         }
     }
 
@@ -382,10 +382,10 @@ mod tests {
                 &self,
                 namespace: SymbolNamespace,
                 name: &str,
-            ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
                 let package = crate::types::type_name("fixture");
                 if namespace == SymbolNamespace::Package(package) && name == "Transform" {
-                    return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                    return std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                         classifier_name: Some(crate::types::type_name("fixture/Outer$Nested")),
                         classifier_declaration: Some(ClassifierDeclaration::TypeAlias(
                             crate::libraries::AliasExpansion {
@@ -403,7 +403,7 @@ mod tests {
                         ..Default::default()
                     });
                 }
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
             }
         }
 

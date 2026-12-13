@@ -156,6 +156,15 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         self.map.remove(k).map(|(value, _)| value)
     }
 
+    /// Keep the entries whose key `keep` accepts. A removed entry's heap record goes with it: the
+    /// eviction walk reaches records only once the cache is full, which a cache that keeps being
+    /// emptied this way never is.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        self.map.retain(|key, _| keep(key));
+        self.recency
+            .retain(|Reverse(record)| self.map.contains_key(&record.key));
+    }
+
     /// Remove every entry.
     pub fn clear(&mut self) {
         self.map.clear();
@@ -223,6 +232,24 @@ mod tests {
         *c.get_mut(&"a").unwrap() = 10;
         c.insert("c", 3);
         assert_eq!(c.get(&"a"), Some(&10));
+        assert_eq!(c.get(&"b"), None);
+    }
+
+    #[test]
+    fn retain_drops_the_refused_keys_and_eviction_goes_on_as_before() {
+        let mut c = LruCache::new_fixed(2);
+        c.insert("a", 1);
+        c.insert("b", 2);
+        c.retain(|key| *key != "a");
+        assert_eq!(c.get(&"a"), None);
+        assert_eq!(c.get(&"b"), Some(&2));
+        // The dropped key's record is gone with it, however far the cache is from full.
+        assert_eq!(c.recency.len(), 1);
+        // A live entry keeps its place.
+        c.insert("c", 3);
+        assert_eq!(c.get(&"b"), Some(&2));
+        assert_eq!(c.get(&"c"), Some(&3));
+        c.insert("d", 4);
         assert_eq!(c.get(&"b"), None);
     }
 

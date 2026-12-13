@@ -213,6 +213,76 @@ pub(in crate::resolve) fn declared_classifier_inventory(
     }
 }
 
+/// Supertype edges the declaration walk and nested-alias seeding share when they install
+/// inherited nested classifiers.
+pub(in crate::resolve) struct InheritedNestedClassifiers<'a> {
+    pub(in crate::resolve) direct_supertypes: &'a HashMap<TypeName, Vec<TypeName>>,
+    pub(in crate::resolve) interfaces: &'a crate::fx_hash::HashSet<TypeName>,
+    pub(in crate::resolve) visibility: &'a HashMap<TypeName, Visibility>,
+    pub(in crate::resolve) libraries: &'a dyn SymbolSource,
+}
+
+impl InheritedNestedClassifiers<'_> {
+    /// Install inherited nested classifiers for `referenced` names.
+    ///
+    /// `lexical_inheritors` is nearest first. The first inheritor that resolves a name wins.
+    /// `only_if_unbound` leaves a name that already has a binding, which is how a classifier
+    /// header keeps package and lexical bindings ahead of its own inherited fallback.
+    pub(in crate::resolve) fn extend(
+        &self,
+        class_names: &mut ClassNames,
+        referenced: &crate::fx_hash::HashSet<String>,
+        lexical_inheritors: &[TypeName],
+        only_if_unbound: bool,
+    ) {
+        for name in referenced {
+            if only_if_unbound && class_names.contains_binding(name) {
+                continue;
+            }
+            let mut inherited = crate::symbol_resolver::InheritedNestedClassifier::NotFound;
+            let inheriting_supertypes = |owner| {
+                source_nested_classifier_supertypes(
+                    self.direct_supertypes,
+                    self.interfaces,
+                    self.libraries,
+                    owner,
+                )
+            };
+            for &lexical_inheritor in lexical_inheritors {
+                inherited = crate::symbol_resolver::inherited_nested_classifier_name(
+                    name,
+                    inheriting_supertypes(lexical_inheritor),
+                    inheriting_supertypes,
+                    |candidate| {
+                        self.visibility
+                            .get(&candidate)
+                            .copied()
+                            .is_some_and(|visibility| visibility != Visibility::Private)
+                            || crate::symbol_resolver::inherited_classifier_shape(
+                                self.libraries,
+                                candidate,
+                                lexical_inheritor,
+                            )
+                            .is_some()
+                    },
+                );
+                if inherited != crate::symbol_resolver::InheritedNestedClassifier::NotFound {
+                    break;
+                }
+            }
+            match inherited {
+                crate::symbol_resolver::InheritedNestedClassifier::Found(inherited) => {
+                    class_names.insert_name(name.clone(), inherited);
+                }
+                crate::symbol_resolver::InheritedNestedClassifier::Ambiguous => {
+                    class_names.mark_ambiguous(name.clone());
+                }
+                crate::symbol_resolver::InheritedNestedClassifier::NotFound => {}
+            }
+        }
+    }
+}
+
 /// The direct supertypes through which `owner` inherits nested classifiers during signature
 /// collection: its declared source supertypes, or its library supertypes, without interfaces.
 pub(in crate::resolve) fn source_nested_classifier_supertypes(

@@ -1,0 +1,244 @@
+//! PLATFORM-SPECIFIC: the published kotlinx-coroutines 1.11.0 Native KLIB, whose atomicfu
+//! transformation ran in Kotlin 2.2.0.
+//!
+//! That transformation serialized types it never substituted: `LockFreeTaskQueueCore`'s
+//! `atomicArrayOfNulls<Any?>(capacity)` field is typed `AtomicArray<T>` with `AtomicArray`'s own
+//! `T`, its constructor call is typed the same way while its class argument is `Any?`, and the
+//! `arrayOfNulls<Any?>` call it passes is typed `Array<T?>` with `arrayOfNulls`'s own `T`. Kotlin
+//! 2.4.21 writes the substituted types, so only the published library reproduces the shape. A
+//! consumer of the library still links and runs those bodies; kotlinc-native reads each such type
+//! parameter as its erasure.
+//!
+//! The same transformation generated a `loop` helper per class whose atomic field it loops on.
+//! `LockFreeLinkedListNode.loop$atomicfu$NATIVE_PROPERTY_REF$Any` types the `Function0.invoke`
+//! call that yields its property reference by `Function0`'s own `R`, the `atomicGetField` read and
+//! the local holding it by the intrinsic's own `T`, and the `Function1.invoke` call by
+//! `Function1`'s own `R`, and its caller passes a `(LockFreeLinkedListNode) -> Unit` lambda as
+//! the `(Any?) -> Unit` action. kotlinc-native adapts each use by the erasure of both types: the
+//! lambda crosses as the `Function1` it is, and the reference the handler returns is the value
+//! the field intrinsic accesses. Running that program also reaches `kotlin.native.identityHashCode`
+//! (through `hexAddress` in `LockFreeLinkedListNode.toString`), which krusty's Native backend does
+//! not realize yet, so its krusty side is pinned where the KLIB bodies are lowered: every body
+//! lowers and the expanded loop accesses the field its handler designates.
+//!
+//! `LockFreeTaskQueueCore.update$atomicfu$NATIVE_PROPERTY_REF$Long` reads its `Long` field into a
+//! local typed by `atomicGetField`'s own `T`, passes that `Any?` to its `(Long) -> Long` action and
+//! compares-and-sets the field with it. kotlinc-native's `useAs` casts each such use to the type
+//! it expects, the cast Kotlin 2.4.21 serializes there itself; `close` runs through it.
+
+use crate::common;
+use crate::klib_atomic_fields_e2e::AtomicFieldProbe;
+use krusty::diag::DiagSink;
+use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+
+const QUEUE: &str = r#"import kotlinx.coroutines.internal.LockFreeTaskQueueCore
+
+fun queue(): Any = LockFreeTaskQueueCore<String>(8, false)
+
+fun box(): String = if (queue() is LockFreeTaskQueueCore<*>) "OK" else "fail: not a queue"
+
+fun main() {
+    print(box())
+}
+"#;
+
+const LIST: &str = r#"@file:OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+
+import kotlinx.coroutines.internal.LockFreeLinkedListHead
+import kotlinx.coroutines.internal.LockFreeLinkedListNode
+
+fun box(): String {
+    val head = LockFreeLinkedListHead()
+    val node = LockFreeLinkedListNode()
+    if (!head.addLast(node, 0)) return "fail: not added"
+    return if (head.nextNode === node && node.prevNode === head) "OK" else "fail: not linked"
+}
+
+fun main() {
+    print(box())
+}
+"#;
+
+const CLOSE: &str = r#"import kotlinx.coroutines.internal.LockFreeTaskQueueCore
+
+fun box(): String {
+    val queue = LockFreeTaskQueueCore<String>(8, false)
+    if (!queue.close()) return "fail: not closed"
+    return if (queue.close()) "OK" else "fail: closed twice"
+}
+
+fun main() {
+    print(box())
+}
+"#;
+
+#[test]
+fn a_legacy_atomic_array_constructor_reads_its_type_parameters_as_their_erasure() {
+    let Some(compilation) = Compilation::against_coroutines(QUEUE) else {
+        return;
+    };
+    compilation.expect_ok("LegacyAtomicArray");
+}
+
+#[test]
+fn a_legacy_atomicfu_loop_adapts_its_erased_values_to_their_uses() {
+    let Some(compilation) = Compilation::against_coroutines(LIST) else {
+        return;
+    };
+    let field = |name: &str, operation: &str| {
+        (
+            "kotlinx.coroutines.internal.LockFreeLinkedListNode".to_owned(),
+            name.to_owned(),
+            operation.to_owned(),
+        )
+    };
+    // Every access of the node's members the program reaches, in the order the unit holds them,
+    // `finishAdd`'s expanded `loop` among them: each resolved to the field it designates.
+    let expected = vec![
+        field("_prev$volatile", "Load"),
+        field("_next$volatile", "Load"),
+        field("_next$volatile", "CompareAndSet"),
+        field("_prev$volatile", "Load"),
+        field("_next$volatile", "Load"),
+        field("_prev$volatile", "CompareAndSet"),
+        field("_next$volatile", "CompareAndSet"),
+        field("_prev$volatile", "Load"),
+        field("_prev$volatile", "Load"),
+        field("_removedRef$volatile", "Load"),
+        field("_removedRef$volatile", "Store"),
+        field("_removedRef$volatile", "Store"),
+        field("_prev$volatile", "Store"),
+        field("_next$volatile", "Store"),
+        field("_next$volatile", "CompareAndSet"),
+        field("_prev$volatile", "CompareAndSet"),
+        field("_prev$volatile", "Load"),
+    ];
+    assert_eq!(compilation.atomic_fields(), expected);
+}
+
+/// A krusty compilation of `main`, a friend of the published coroutines library, whose program
+/// kotlinc-native has built and run to print OK.
+struct Compilation {
+    root: std::path::PathBuf,
+    target: krusty_native::NativeTarget,
+    coroutines: std::path::PathBuf,
+    atomicfu: std::path::PathBuf,
+    main: &'static str,
+}
+
+impl Compilation {
+    /// `None` without a Native distribution.
+    fn against_coroutines(main: &'static str) -> Option<Self> {
+        let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from)
+        else {
+            assert!(
+                std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+                "Native distribution required"
+            );
+            return None;
+        };
+        let target = krusty_native::NativeTarget::host().expect("host Native target");
+        let konan = target
+            .konan_name()
+            .expect("the host is a Kotlin/Native target")
+            .replace('_', "");
+        let coroutines = krusty::toolchain::ensure_maven_artifact(
+            "org.jetbrains.kotlinx",
+            &format!("kotlinx-coroutines-core-{konan}"),
+            "1.11.0",
+            "klib",
+        )
+        .expect("provision the published kotlinx-coroutines 1.11.0 KLIB");
+        let atomicfu =
+            krusty::toolchain::atomicfu_klib(krusty::compilation_target::CompilationTarget::Native)
+                .expect("provision the atomicfu runtime KLIB")
+                .expect("Native has an atomicfu runtime KLIB");
+        assert_eq!(
+            common::kotlinc_native_friend_program_against(&[&coroutines, &atomicfu], &[0], main),
+            "OK",
+            "unexpected kotlinc-native result"
+        );
+        Some(Self {
+            root,
+            target,
+            coroutines,
+            atomicfu,
+            main,
+        })
+    }
+
+    /// Emit the program through `backend`, requiring no diagnostic.
+    fn emit<B: krusty::backend::Backend>(&self, backend: &B) -> Vec<krusty::backend::Artifact> {
+        let libraries = KlibLibraries::open(&[
+            KlibLibraryInput::platform_stdlib(
+                self.root.join("klib/common/stdlib"),
+                KlibStdlibSemantics::Native,
+            ),
+            KlibLibraryInput::friend(self.coroutines.clone()),
+            KlibLibraryInput::dependency(self.atomicfu.clone()),
+        ])
+        .expect("read the coroutines library's declarations");
+        let mut diags = DiagSink::new();
+        let analysis = krusty::frontend::analyze_source_set_streaming(
+            &[krusty::source::SourceInput::kotlin(self.main).with_file_stem("Main")],
+            krusty::frontend::PlatformProvider::new(
+                krusty::compilation_target::CompilationTarget::Native,
+                Box::new(libraries.for_compilation()),
+            ),
+            &krusty::features::Session::new(krusty::features::LangFeatures::new(), "consumer"),
+            &mut diags,
+        );
+        let artifacts =
+            krusty::compiler::emit_analyzed(analysis, &["Main".to_owned()], backend, &mut diags);
+        assert_eq!(
+            diags
+                .diags
+                .iter()
+                .map(|diag| diag.msg.as_str())
+                .collect::<Vec<_>>(),
+            Vec::<&str>::new()
+        );
+        artifacts
+    }
+
+    /// Every atomic field operation the dependency bodies lower to, as
+    /// `(class, field, operation)` in the order the units hold them.
+    fn atomic_fields(&self) -> Vec<(String, String, String)> {
+        let probe = AtomicFieldProbe::new(self.target);
+        self.emit(&probe);
+        probe.seen.into_inner().unwrap()
+    }
+
+    /// Build and run the program with krusty, requiring it to print OK as kotlinc-native's does.
+    fn expect_ok(&self, stem: &str) {
+        let backend = krusty_native::CraneliftBackend::new(self.target).verified();
+        let objects = self
+            .emit(&backend)
+            .into_iter()
+            .filter_map(|(name, bytes)| name.ends_with(".o").then_some(bytes))
+            .collect::<Vec<_>>();
+        assert!(!objects.is_empty());
+        let image = krusty_native::link_program(
+            &objects.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            self.target,
+        )
+        .unwrap();
+        let output = common::native_backend::run_native_image(&image, stem, &[], &[])
+            .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
+        assert!(
+            output.status.success(),
+            "Native consumer: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "OK");
+        assert_eq!(output.stderr, Vec::<u8>::new());
+    }
+}
+
+#[test]
+fn a_legacy_atomicfu_update_casts_its_erased_value_to_its_primitive_use() {
+    let Some(compilation) = Compilation::against_coroutines(CLOSE) else {
+        return;
+    };
+    compilation.expect_ok("LegacyAtomicUpdate");
+}

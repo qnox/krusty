@@ -38,6 +38,9 @@ pub(crate) struct LibraryBehavior {
     pub(crate) builder_reversed_range_is_illegal_argument: bool,
     /// Callable reference hashes also evaluate their bound values' hash functions.
     pub(crate) bound_reference_hash_includes_bound_values: bool,
+    /// A reference converted in place to a fun interface leaves the contexts it binds out of the
+    /// conversion's equality and hash.
+    pub(crate) fused_conversion_ignores_reference_contexts: bool,
     /// The Wasm library reuses boxes for the small signed integers and characters.
     pub(crate) reuses_small_integer_boxes: bool,
 }
