@@ -632,6 +632,7 @@ impl PackageInventory {
             is_value: class.is_value,
             is_inner: class.shape.outer_instance.is_some(),
             is_expect: class.expect,
+            is_external: class.is_external,
             primary_constructor: class.primary_constructor.clone(),
         })
     }
