@@ -33,21 +33,7 @@ fn goto_target(node: &Node) -> Option<LabelId> {
 /// rather than once per jump into it.
 fn final_target(
     label: LabelId,
-    leads_to: &HashMap<LabelId, (LabelId, bool)>,
-    resolved: &mut HashMap<LabelId, Option<LabelId>>,
-) -> Option<LabelId> {
-    // The jump takes the first `goto` it leads into whatever it is, then follows only the
-    // `goto`s that stay: one that falls through to its own target becomes a `nop` and is where
-    // the jump stops, as in a body inlined from the callee's finished code.
-    match leads_to.get(&label) {
-        Some(&(next, _)) => settle(next, leads_to, resolved),
-        None => Some(label),
-    }
-}
-
-fn settle(
-    label: LabelId,
-    leads_to: &HashMap<LabelId, (LabelId, bool)>,
+    leads_to: &HashMap<LabelId, LabelId>,
     resolved: &mut HashMap<LabelId, Option<LabelId>>,
 ) -> Option<LabelId> {
     let mut path = Vec::new();
@@ -60,7 +46,7 @@ fn settle(
         if !seen.insert(at) {
             break None;
         }
-        let Some(&(next, false)) = leads_to.get(&at) else {
+        let Some(&next) = leads_to.get(&at) else {
             break Some(at);
         };
         path.push(at);
@@ -83,30 +69,29 @@ pub(crate) fn remove(method: &mut MethodNode, pinned: &BTreeSet<LabelId>) -> boo
     // `nop`; `pending` is that instruction's target when it is a `goto`.
     let mut run: BTreeSet<LabelId> = BTreeSet::new();
     let mut pending: Option<LabelId> = None;
-    let mut leads_to: HashMap<LabelId, (LabelId, bool)> = HashMap::default();
-    let mut pending_redundant = false;
+    let mut leads_to: HashMap<LabelId, LabelId> = HashMap::default();
     let mut redundant: Vec<usize> = Vec::new();
     for (at, node) in method.nodes.iter().enumerate().rev() {
         match node {
             Node::Label(label) => {
                 run.insert(*label);
                 if let Some(to) = pending {
-                    leads_to.insert(*label, (to, pending_redundant));
+                    leads_to.insert(*label, to);
                 }
             }
             _ if goto_target(node).is_some_and(|target| !pinned.contains(&target)) => {
                 let target = goto_target(node).expect("matched a goto");
                 pending = Some(target);
-                pending_redundant = run.contains(&target);
-                if pending_redundant {
+                if run.contains(&target) {
                     redundant.push(at);
                 } else {
                     run.clear();
                 }
             }
-            _ if is_nop(node) => {}
-            // A line number ends the run of labels a `goto` may fall through to, but a jump
-            // still threads through the `goto` behind it.
+            // A `nop` stands between a label and a `goto` behind it for a jump, as kotlinc's
+            // inliner leaves it in front of the `goto` that replaces a return; a line number
+            // does not, and ends only the run of labels a `goto` falls through to.
+            _ if is_nop(node) => pending = None,
             Node::Line { .. } => run.clear(),
             Node::Insn(_) => {
                 run.clear();
@@ -220,25 +205,27 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_stops_at_a_goto_that_falls_through() {
-        // 0 iload_0; 1 ifeq 3; 2 return-ish; 3 goto 4; 4 goto 5; 5 ireturn: the jump takes the
-        // first goto and stops at the one that becomes a `nop`.
+    fn a_jump_does_not_thread_through_a_nop_in_front_of_a_goto() {
+        // 0 iload_0; 1 ifeq 4; 2 iconst_1; 3 ireturn; 4 nop; 5 goto 7; 6 iconst_2; 7 iconst_0;
+        // 8 ireturn. The `nop` is what kotlinc's inliner leaves in front of the `goto` that
+        // replaces a return: a jump to its label stays there.
         let body = labelled_body(
             &[
                 Ok(0x1a),
-                Err((IFEQ, 3)),
+                Err((IFEQ, 4)),
+                Ok(0x04),
                 Ok(IRETURN),
-                Err((GOTO, 4)),
-                Err((GOTO, 5)),
+                Ok(NOP),
+                Err((GOTO, 7)),
+                Ok(0x05),
+                Ok(0x03),
                 Ok(IRETURN),
             ],
             &[],
             None,
         );
-        let mut expected = ops(&[0x1a]);
-        expected.push(body.jump(IFEQ, 4));
-        expected.extend(ops(&[IRETURN, NOP, NOP, IRETURN]));
-        assert_eq!(run(body), Some(expected));
+        // Nothing changes: the jump keeps its target and the `goto` is not redundant.
+        assert_eq!(run(body), None);
     }
 
     #[test]
@@ -301,13 +288,12 @@ mod tests {
     #[test]
     fn a_long_goto_chain_is_resolved_once_and_removed() {
         let links = 4_096;
+        let end = links + 1;
         let mut insns = vec![Err((IFEQ, 1))];
         insns.extend((1..=links).map(|at| Err((GOTO, at + 1))));
         insns.push(Ok(ARETURN));
         let body = labelled_body(&insns, &[], None);
-        // Every link falls through to the next, so each becomes a `nop`, and the jump takes only
-        // the first.
-        let mut expected = vec![body.jump(IFEQ, 2)];
+        let mut expected = vec![body.jump(IFEQ, end)];
         expected.extend(std::iter::repeat_n(Insn::Op(NOP), links));
         expected.push(Insn::Op(ARETURN));
         assert_eq!(run(body), Some(expected));
