@@ -30,6 +30,9 @@ pub(super) struct ParameterTypeExpectation {
     /// The declaration carries a non-null Java enhancement. It does not impose a Kotlin
     /// runtime assertion on a value passed directly to it.
     pub(super) enhanced: bool,
+    /// The unapplied callback declaration before receiver substitution, used for rigid Java SAM
+    /// lambda parameters.
+    pub(super) callback_declaration: Option<Ty>,
 }
 
 impl ParameterTypeExpectation {
@@ -38,6 +41,7 @@ impl ParameterTypeExpectation {
             expected,
             declared,
             enhanced: false,
+            callback_declaration: None,
         }
     }
 }

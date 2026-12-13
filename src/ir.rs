@@ -102,7 +102,7 @@ mod specialized_copies;
 pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
-pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
+pub use suspension_points::*;
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
@@ -131,6 +131,7 @@ pub mod module_records;
 mod negations;
 mod node_positions;
 mod node_types;
+pub mod reflected_type_parameters;
 pub use node_positions::IrNodePosition;
 pub use node_types::IrNodeTypeColumn;
 pub use node_types::IrNodeTypes;
@@ -211,7 +212,10 @@ pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
 pub use intrinsic::IrIntrinsic;
-pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
+pub use lambda_classes::{
+    DelegateBoundValueClass, IrFunctionDelegate, IrInvokeBridge, IrLambdaCapture, IrLambdaClass,
+    IrSamWrapperClass,
+};
 pub(crate) use lifting_sequences::IrLiftingEntry;
 pub use lifting_sequences::{IrLiftingRoot, IrLiftingSequence};
 pub use local_class_names::{

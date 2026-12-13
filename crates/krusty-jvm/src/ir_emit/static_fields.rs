@@ -1880,8 +1880,14 @@ impl Emitter<'_> {
 
 /// Declare an interface's static fields: its companion's constants, then each hoisted `@JvmField`
 /// property. `<clinit>` already interned `Companion`; these follow it in the field table.
-pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut ClassWriter) {
+pub(super) fn declare_interface_statics(
+    ir: &IrFile,
+    c: &IrClass,
+    env: &EmitEnv,
+    cw: &mut ClassWriter,
+) {
     let fq_name = c.fq_name();
+    let signature_formatter = JvmSignatureFormatter::new(ir, env);
     // `<clinit>` already interned `Companion`. These constants follow it in the field table, and
     // their names, descriptors, and `ConstantValue` payloads intern together at the field visit —
     // after that alias store, before `@Metadata`. A hoisted `@JvmField` property is visited later
@@ -1893,6 +1899,9 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
     }) {
         let descriptor = ir_type_desc(&property.ty);
         let value = property.init.and_then(|init| constant_value(ir, init));
+        let signature = signature_formatter
+            .field_signature(&property.ty, None, property.is_var)
+            .filter(|_| !property.property_delegate);
         let nullability = (descriptor.starts_with('L') || descriptor.starts_with('[')).then(|| {
             if property.ty.is_nullable() {
                 "Lorg/jetbrains/annotations/Nullable;"
@@ -1925,7 +1934,14 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
         } else {
             0x0019
         };
-        cw.add_field_late(access, name, &descriptor, value, nullability);
+        cw.add_field_late_sig(
+            access,
+            name,
+            &descriptor,
+            signature.as_deref(),
+            value,
+            nullability,
+        );
         deprecate_moved_interface_field(ir, c, static_index, cw);
     }
 
@@ -1939,6 +1955,9 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
         .filter(|(index, s)| s.owner_matches(&fq_name) && ir.is_jvm_field_static(*index as u32))
     {
         let descriptor = ir_type_desc(&s.ty);
+        let signature = signature_formatter
+            .field_signature(&s.ty, None, s.is_var)
+            .filter(|_| !s.property_delegate);
         let nullability = (descriptor.starts_with('L') || descriptor.starts_with('[')).then(|| {
             if s.ty.is_nullable() {
                 "Lorg/jetbrains/annotations/Nullable;"
@@ -1946,7 +1965,14 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
                 "Lorg/jetbrains/annotations/NotNull;"
             }
         });
-        cw.add_field_late(0x0019, &s.name, &descriptor, None, nullability);
+        cw.add_field_late_sig(
+            0x0019,
+            &s.name,
+            &descriptor,
+            signature.as_deref(),
+            None,
+            nullability,
+        );
         deprecate_moved_interface_field(ir, c, static_index, cw);
         let static_index =
             u32::try_from(static_index).expect("too many statics for a packed index");

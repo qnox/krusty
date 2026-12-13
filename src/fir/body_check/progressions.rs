@@ -271,8 +271,7 @@ impl BodyFirChecker<'_> {
                 .filter(FirProgressionSource::has_inclusive_last))
         };
         Ok(match (intrinsic, argument) {
-            // A `UByte`/`UShort` bound widens to its unsigned counter by zero extension, which a
-            // bound coercion does not express; such a builder is iterated instead.
+            // `UByte`/`UShort` bounds widen to `UInt` when realized as a counted loop.
             (CompilerIntrinsic::RangeDownTo | CompilerIntrinsic::RangeUntil, Some(end))
                 if self
                     .body

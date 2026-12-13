@@ -90,9 +90,31 @@ pub(super) struct SelectedParameters<'p> {
     pub(super) applied: &'p [Ty],
     /// The parameters as declared, before the call's own type arguments apply.
     pub(super) declared: &'p [Ty],
+    /// Declaration before receiver application, with the selected source-to-declaration slots.
+    pub(super) callback_declarations: Option<(&'p [Ty], &'p [usize])>,
     /// `applied` over the call's own variables, when selection solved the call over them: a
     /// variable it left unsolved is still the call's, distinct from any declared formal in scope.
     pub(super) call_site: Option<&'p [Ty]>,
+}
+
+impl<'p> SelectedParameters<'p> {
+    /// Parameters of a call whose callbacks are declared where the selection published them.
+    pub(super) fn new(applied: &'p [Ty], declared: &'p [Ty], call_site: Option<&'p [Ty]>) -> Self {
+        Self {
+            applied,
+            declared,
+            callback_declarations: None,
+            call_site,
+        }
+    }
+
+    pub(super) fn with_callback_declarations(
+        mut self,
+        callback_declarations: Option<(&'p [Ty], &'p [usize])>,
+    ) -> Self {
+        self.callback_declarations = callback_declarations;
+        self
+    }
 }
 
 /// Source facts frozen together for one selected argument: the declaration-owned occurrence, its
@@ -276,6 +298,7 @@ impl Checker<'_> {
         let SelectedParameters {
             applied: params,
             declared: declared_params,
+            callback_declarations,
             call_site: call_site_params,
         } = parameters;
         let arg_names = self.file.call_arg_names.get(&call.0).map(Vec::as_slice);
@@ -475,6 +498,13 @@ impl Checker<'_> {
                 ));
                 continue;
             }
+            let callback_declaration = callback_declaration_at(
+                self.file,
+                callback_declarations,
+                argument,
+                parameter,
+                vararg_element,
+            );
             argument_bindings.push(self.commit_non_vararg_argument(NonVarargExpectation {
                 scope,
                 call_sig,
@@ -483,6 +513,7 @@ impl Checker<'_> {
                 vararg_element,
                 expected,
                 declared,
+                callback_declaration,
                 actual,
                 parameter_is_inferred,
                 has_receiver,
@@ -550,6 +581,13 @@ impl Checker<'_> {
                         vararg_element,
                         expected: resolved_expected,
                         declared,
+                        callback_declaration: callback_declaration_at(
+                            self.file,
+                            callback_declarations,
+                            argument,
+                            parameter,
+                            vararg_element,
+                        ),
                         actual,
                         parameter_is_inferred,
                         has_receiver,
@@ -584,6 +622,7 @@ impl Checker<'_> {
             vararg_element,
             expected,
             declared,
+            callback_declaration,
             actual,
             parameter_is_inferred,
             has_receiver,
@@ -602,6 +641,7 @@ impl Checker<'_> {
                         .get(parameter)
                         .copied()
                         .unwrap_or(false),
+                callback_declaration,
             },
             argument,
             self.captured_call_argument(
@@ -703,6 +743,43 @@ impl Checker<'_> {
                 reopened_solutions: crate::symbol_resolver::GSigBinds::default(),
             },
         );
+        true
+    }
+
+    /// Publish every operand of a checked indexed write, including repeated vararg indices and
+    /// the trailing value. FIR can consume the winning declaration's mapping directly.
+    pub(super) fn commit_indexed_write_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: CallArgs<'_>,
+        params: &[Ty],
+        vararg: Option<usize>,
+        defaults: &[bool],
+    ) -> bool {
+        let Some(parameters) =
+            indexed_operator_argument_parameters(params, vararg, call.args.len(), true)
+        else {
+            return false;
+        };
+        let mut slots = vec![None; params.len()];
+        for (&argument, &parameter) in call.args.iter().zip(&parameters) {
+            slots[parameter].get_or_insert(argument);
+        }
+        let bindings = self.capture_prechecked_argument_bindings(
+            scope,
+            call.args,
+            call.arg_tys,
+            &parameters,
+            vararg,
+            None,
+        );
+        if !self.commit_selected_argument_slots(call.call, slots, defaults) {
+            return false;
+        }
+        self.resolved_call_arg_slots
+            .get_mut(&call.call)
+            .expect("indexed argument slots were committed")
+            .argument_bindings = bindings;
         true
     }
 
@@ -921,12 +998,32 @@ struct NonVarargExpectation<'a, 'scope> {
     vararg_element: bool,
     expected: Ty,
     declared: Ty,
+    callback_declaration: Option<Ty>,
     actual: Ty,
     parameter_is_inferred: bool,
     has_receiver: bool,
     implicit_lambda_label: Option<&'a str>,
     source_declared_type: Option<Ty>,
     source_intersection: Option<super::intersection_inference::InferredIntersection>,
+}
+
+fn callback_declaration_at(
+    file: &crate::ast::File,
+    callback_declarations: Option<(&[Ty], &[usize])>,
+    argument: ExprId,
+    parameter: usize,
+    vararg_element: bool,
+) -> Option<Ty> {
+    callback_declarations
+        .filter(|_| matches!(file.expr(argument), Expr::Lambda { .. }))
+        .and_then(|(declarations, indices)| {
+            let ty = *declarations.get(*indices.get(parameter)?)?;
+            Some(if vararg_element {
+                ty.array_read_elem().unwrap_or(ty)
+            } else {
+                ty
+            })
+        })
 }
 
 /// Substitute only call `site`'s own inference variables using `solutions`, leaving outer

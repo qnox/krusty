@@ -26,13 +26,13 @@ use super::cps::{
     frame_suspensions, placed_lambda_suspensions, spliced_inline_suspensions,
     spliced_suspension_lambda_impls, TransformedMachine, TransformedSuspension,
 };
-use super::cps_returns::return_tail_calls;
+use super::cps_returns::{ensure_fallthrough_return, return_tail_calls};
 use super::emission_facts::{ContinuationMetadata, MachineOutputs};
 use super::spill_layout::{suspension_points_in_order, SpillLayout};
 use super::{
     adopt_cps_signature, append_continuation, box_returns, build_continuation_class,
-    ensure_tail_return, realize_coroutine_context, recorded_suspension_result, shift_locals,
-    suspend_call_fid, EmitTimeMachines, MachineContext,
+    realize_coroutine_context, recorded_suspension_result, shift_locals, suspend_call_fid,
+    EmitTimeMachines, MachineContext,
 };
 use crate::local_class_names::name_continuation;
 use krusty::ir::{for_each_child, Callee, ExprId, IrExpr, IrFile};
@@ -128,12 +128,7 @@ pub(super) fn route(
         return Routed::Failed;
     }
     // kotlinc maps a `Unit` function's implicit return to the body's closing `}`.
-    let units = ensure_tail_return(ir, body, unit_return);
-    if let Some(close) = ir.function_position(fid).close_line {
-        for unit in units {
-            ir.set_source_line(unit, close);
-        }
-    }
+    ensure_fallthrough_return(ir, fid, body, unit_return);
 
     // A member's continuation nests under its class, a top-level function's under the facade.
     let semantic_owner = ir.functions[fid as usize].dispatch_receiver;

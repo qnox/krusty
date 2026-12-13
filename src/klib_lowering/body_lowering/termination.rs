@@ -54,7 +54,7 @@ impl Termination<'_> {
     /// never completes, is a block, an inlined call's argument container or inlined body, or a
     /// returnable block no `return` leaves, whose statements terminate, or is an `if` with an
     /// `else` all of whose branches terminate.
-    fn terminates(&self, expression: KlibIrExprId) -> bool {
+    pub(super) fn terminates(&self, expression: KlibIrExprId) -> bool {
         if diverges(self.arena, expression) || self.loops_forever(expression) {
             return true;
         }
