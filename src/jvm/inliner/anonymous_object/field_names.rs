@@ -56,6 +56,7 @@ mod tests {
             source_debug: None,
             outer_class: None,
             inner_classes: Vec::new(),
+            permitted_subclasses: None,
             visible_annotations: Vec::new(),
             invisible_annotations: Vec::new(),
             deprecated: false,

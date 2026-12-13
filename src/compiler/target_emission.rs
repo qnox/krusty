@@ -31,7 +31,17 @@ struct ModuleState {
     stems: Vec<String>,
     symbols: PassTwoSymbols,
     facts: BackendModuleFacts,
-    source_map: crate::fir::SourceMap,
+    /// The origins each retained file's checked IR names, by raw source.
+    file_origins: crate::fx_hash::HashMap<usize, crate::fir::OriginStore>,
+}
+
+impl ModuleState {
+    /// The origins the checked IR of the retained file `raw_source` names.
+    fn file_origins(&self, raw_source: usize) -> &crate::fir::OriginStore {
+        self.file_origins
+            .get(&raw_source)
+            .expect("a retained file keeps the origin store it was checked with")
+    }
 }
 
 /// A checked source module whose files wait for target emission, with the module state their
@@ -41,15 +51,38 @@ pub(super) struct CheckedModule {
     files: Vec<RetainedSourceFile>,
 }
 
+impl CheckedModule {
+    /// Let `transform` rewrite the IR of every file of this module, once, before any is lowered.
+    pub(super) fn transform(
+        &mut self,
+        transform: &mut dyn super::CheckedModuleTransform,
+        diags: &mut DiagSink,
+    ) {
+        let mut files = self
+            .files
+            .iter_mut()
+            .map(|file| super::ModuleFile {
+                source: file.source,
+                ir: &mut file.ir,
+                callables: &mut file.callables,
+            })
+            .collect::<Vec<_>>();
+        transform.transform(&mut files, diags);
+    }
+}
+
 /// The checked files of one module, in source order, as Pass 2 hands them off.
 #[derive(Default)]
-pub(super) struct RetainedFiles(Vec<RetainedSourceFile>);
+pub(super) struct RetainedFiles {
+    files: Vec<RetainedSourceFile>,
+    origins: crate::fx_hash::HashMap<usize, crate::fir::OriginStore>,
+}
 
 impl RetainedFiles {
     /// Keep `file`, a checked source file of the module being checked, for target emission.
     pub(super) fn retain(&mut self, raw_source: usize, file: CheckedIrFile<'_>) {
         debug_assert_eq!(file.kind, CheckedIrUnitKind::Source);
-        self.0.push(RetainedSourceFile {
+        self.files.push(RetainedSourceFile {
             raw_source,
             ir: file.ir,
             source: file.source,
@@ -59,6 +92,11 @@ impl RetainedFiles {
         });
     }
 
+    /// Keep the origin store the retained file `raw_source` was checked with.
+    pub(super) fn keep_origins(&mut self, raw_source: usize, origins: crate::fir::OriginStore) {
+        self.origins.insert(raw_source, origins);
+    }
+
     /// These files, with the module state their backend view borrows.
     pub(super) fn into_module(
         self,
@@ -66,7 +104,6 @@ impl RetainedFiles {
         stems: &[String],
         symbols: PassTwoSymbols,
         facts: BackendModuleFacts,
-        source_map: crate::fir::SourceMap,
     ) -> CheckedModule {
         CheckedModule {
             state: ModuleState {
@@ -74,9 +111,9 @@ impl RetainedFiles {
                 stems: stems.to_vec(),
                 symbols,
                 facts,
-                source_map,
+                file_origins: self.origins,
             },
-            files: self.0,
+            files: self.files,
         }
     }
 }
@@ -177,8 +214,9 @@ pub(super) fn emit_program<B: Backend>(
                 dependency_exports: retained.dependency_exports,
                 native_plugins: state.symbols.native_plugins(),
                 module_name: &state.module_name,
+                program_module_name: &state.module_name,
                 stems: &state.stems,
-                origins: state.source_map.origins(),
+                origins: state.file_origins(retained.raw_source),
             };
             // A target emitting library bodies builds a range class it does not lay out through
             // the library's own declaration, which support emission below then selects.
@@ -221,9 +259,10 @@ pub(super) fn emit_program<B: Backend>(
             backend.enable_library_floating_point_text(target.state);
             dependency_body_emission::DependencyAnchor {
                 module_name: &state.module_name,
+                program_module_name: source.program_module_name,
                 source: source.source,
                 stems: &state.stems,
-                origins: state.source_map.origins(),
+                origins: source.origins,
                 facts: &state.facts,
             }
         });
@@ -309,7 +348,15 @@ pub(super) fn emit_file<B: Backend>(
     artifacts: &mut dyn FnMut(ArtifactOrigin, Artifact),
 ) {
     debug_assert!(!target.backend.emits_dependency_support());
-    lower_checked_file(target.backend, file, target.state, diags)
+    let outputs = match target.backend.file_state(target.state) {
+        Some(mut file_state) => {
+            let outputs = lower_checked_file(target.backend, file, &mut file_state, diags);
+            target.backend.join_file_state(target.state, file_state);
+            outputs
+        }
+        None => lower_checked_file(target.backend, file, target.state, diags),
+    };
+    outputs
         .into_iter()
         .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
 }

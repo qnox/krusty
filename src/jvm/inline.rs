@@ -1582,6 +1582,19 @@ pub fn splice_unified(
     start_offset: usize,
     cw: &mut ClassWriter,
 ) -> Option<SpliceResult> {
+    splice_unified_with_omitted(body, descriptor, base, lambdas, &[], start_offset, cw)
+}
+
+/// Splice an inline body whose normalized default arms initialize omitted parameters.
+pub fn splice_unified_with_omitted(
+    body: &MethodCode,
+    descriptor: &str,
+    base: u16,
+    lambdas: &[LambdaSplice],
+    omitted: &[usize],
+    start_offset: usize,
+    cw: &mut ClassWriter,
+) -> Option<SpliceResult> {
     // A `reifiedOperationMarker` body is specialized only by the MethodNode inliner. Its callers
     // fail a reified body cleanly before choosing this splice, so it never arrives here.
     if is_reified_inline(body) {
@@ -1973,9 +1986,12 @@ pub fn splice_unified(
         .collect();
     let prologue: Vec<Insn> = stores
         .iter()
+        .enumerate()
         .rev()
-        .filter(|(slot, _)| !lambda_slots.contains(slot))
-        .map(|&(slot, op)| local_load_store(op, compaction.compact(slot, base)))
+        .filter(|(parameter, (slot, _))| {
+            !lambda_slots.contains(slot) && !omitted.contains(parameter)
+        })
+        .map(|(_, &(slot, op))| local_load_store(op, compaction.compact(slot, base)))
         .collect();
     crate::trace_compiler!(
         "splice",

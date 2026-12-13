@@ -48,10 +48,10 @@ impl BodyLowering<'_> {
         let subject_expression = subject;
         let subject = match (subject, subject_variable) {
             (Some(subject), Some(variable)) => {
-                let slot = self.value_slot(variable);
-                let read = self.when_subject_read(slot, Some(subject), Some(variable));
+                let subject_value = self.value_slot(variable);
+                let read = self.when_subject_read(subject_value, Some(subject), Some(variable));
                 self.set_expression_state(subject, LoweringState::Lowered(read));
-                Some(slot)
+                Some(subject_value)
             }
             (Some(subject), None) => Some({
                 let subject_expression = self
@@ -61,16 +61,11 @@ impl BodyLowering<'_> {
                 let subject_ty = subject_expression.ty.get();
                 let value = self.expression(subject)?;
 
-                // Every subject gets its own value, a read of an immutable local included: kotlinc's
-                // FIR-to-IR declares `tmp_subject` for any subject expression, and
-                // `JvmOptimizationLowering` deliberately keeps one initialized from a variable read
-                // (`dontTouchTemporaryVals`). Whether its store survives is then the bytecode
-                // temporaries pass's decision, exactly as in kotlinc.
-                let (declaration, temporary) = self.value_temporary(value, subject_ty);
+                let (declaration, subject_value) = self.value_temporary(value, subject_ty);
                 prefix.push(declaration);
-                let read = self.when_subject_read(temporary, Some(subject), None);
+                let read = self.when_subject_read(subject_value, Some(subject), None);
                 self.set_expression_state(subject, LoweringState::Lowered(read));
-                temporary
+                subject_value
             }),
             (None, None) => None,
             (None, Some(variable)) => {
@@ -216,6 +211,9 @@ impl BodyLowering<'_> {
             branches: lowered_branches,
             origin: crate::ir::IrWhenOrigin::When,
         });
+        if !prefix.is_empty() {
+            self.ir.whens.temporary_subjects.insert(when);
+        }
         // fir2ir gives a `when` without branches no `IrWhen` at all, only the block holding its
         // subject, so it has no `when` line of its own.
         if line != 0 && !branches.is_empty() {
@@ -249,7 +247,7 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// A fresh read of the selected subject slot. A declared subject keeps the checked local's
+    /// A fresh read of the selected subject value. A declared subject keeps the checked local's
     /// stability on every predicate read, so nullable type tests can reuse that exact binding
     /// instead of introducing another snapshot temporary.
     ///
@@ -260,11 +258,11 @@ impl BodyLowering<'_> {
     /// that it would convert and then store in a temporary of its own.
     fn when_subject_read(
         &mut self,
-        slot: u32,
+        subject: u32,
         subject_expression: Option<FirExprId>,
         subject_variable: Option<LocalValueId>,
     ) -> ExprId {
-        let read = self.ir.add_expr(IrExpr::GetValue(slot));
+        let read = self.ir.add_expr(IrExpr::GetValue(subject));
         if let Some(subject_ty) = subject_expression
             .and_then(|subject| self.body.expr(subject))
             .map(|subject| subject.ty.get())

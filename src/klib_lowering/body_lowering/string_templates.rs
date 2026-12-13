@@ -3,7 +3,8 @@
 //! A KLIB serializes a source template as one concatenation of its parts: its literal text as
 //! `String` constants and its interpolated values. Checked FIR lowering lowers the same template
 //! as a concatenation of the same parts, each run of literal text one `String` constant it
-//! creates itself, and each value lowered as written.
+//! creates itself, and each value lowered as written. A template of literal text alone is its
+//! constant value, as checked FIR lowering folds it.
 
 use super::{mismatch, unsupported, BodyLowering, Lowered};
 use crate::ir::{ExprId, IrConst, IrExpr};
@@ -21,10 +22,12 @@ impl BodyLowering<'_> {
         let mut values = 0;
         self.template_parts(parts, &mut text, &mut lowered, &mut values)?;
         if values == 0 {
-            // Checked FIR lowering folds a template of literal text to its constant value.
-            return Ok(self.ir.add_expr(IrExpr::Const(IrConst::String(
-                text.unwrap_or_default().into(),
-            ))));
+            // A template of literal text alone, which kotlinc keeps for `"a" + "b"` as one folded
+            // literal, is its constant value, as checked FIR lowering folds it.
+            let text = text.unwrap_or_default();
+            return Ok(self
+                .ir
+                .add_expr(IrExpr::Const(IrConst::String(text.into()))));
         }
         self.flush_text(&mut text, &mut lowered);
         Ok(self.ir.add_expr(IrExpr::StringConcat(

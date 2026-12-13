@@ -82,3 +82,13 @@ fn a_builder_block_captures_and_runs_once_over_the_subject() {
     expect_box_ok_with_stdlib(source, "BuilderBlockCaptures");
     expect_native_box(source, "BuilderBlockCaptures", "OK");
 }
+
+/// The set and map builders. Kotlin declares `buildSet` and `buildMap` over the stdlib's own
+/// `HashSet`/`HashMap`, whose `build()` ends the block and answers the builder itself. The program
+/// is the shared box regression, so every backend and version runs it too.
+#[test]
+fn build_set_and_build_map_answer_what_the_block_filled() {
+    let source = include_str!("box_regressions/buildSetAndMapBuilders.kt");
+    expect_box_ok_with_stdlib(source, "BuildSetAndMapScope");
+    expect_native_box(source, "BuildSetAndMapScope", "OK");
+}

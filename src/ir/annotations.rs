@@ -14,8 +14,13 @@ pub type AnnoRetention = crate::types::AnnotationRetention;
 pub enum AnnoValue {
     /// A primitive/`String` constant (encoded by tag `B`/`C`/`D`/`F`/`I`/`J`/`S`/`Z`/`s`).
     Const(IrConst),
-    /// An enum constant `(enum_type_internal, const_name)` — tag `e`.
-    Enum(TypeName, String),
+    /// An enum constant — tag `e`.
+    Enum {
+        classifier: TypeName,
+        name: String,
+        /// The expect enum bound in source when the target realizes a different classifier.
+        metadata_classifier: Option<TypeName>,
+    },
     /// A class literal `T::class` — tag `c` (its exact type descriptor). The semantic type keeps
     /// array dimensions and component identity until the backend encoding boundary.
     Class(Ty),
@@ -23,6 +28,16 @@ pub enum AnnoValue {
     Annotation(AppliedAnnotation),
     /// An array `[…]` — tag `[`.
     Array(Vec<AnnoValue>),
+}
+
+impl AnnoValue {
+    pub fn enum_entry(classifier: TypeName, name: String) -> Self {
+        Self::Enum {
+            classifier,
+            name,
+            metadata_classifier: None,
+        }
+    }
 }
 
 /// User annotations on one field. Retention remains a semantic fact on each annotation; the backend
@@ -74,6 +89,11 @@ pub struct DeclarationAnnotations {
     /// although their payload is absent from class files and Kotlin metadata; a backend may map one
     /// to a physical modifier (`@Synchronized`). Erased optional expectations have no carrier.
     source_applications: Vec<TypeName>,
+    /// Every checked application of any retention, in the order the declaration states them,
+    /// with its payload: what a KLIB records, since kotlinc's IR keeps SOURCE applications.
+    /// Applications of an erased optional expectation and ones a compiler plugin attached after
+    /// checking are not among them.
+    declared_in_order: Vec<AppliedAnnotation>,
     /// The declaration also carried non-SOURCE `@OptionalExpectation` applications with no actual
     /// on this platform. kotlinc removes them from IR with their `expect` classes, so no class
     /// file or metadata record names them, yet the declaration's metadata flags still report
@@ -113,6 +133,7 @@ impl DeclarationAnnotations {
         Self {
             retained: annotations,
             source_applications: Vec::new(),
+            declared_in_order: Vec::new(),
             erased_optional_expectations: false,
             suppressed_source_application: false,
             lowered: 0,
@@ -153,6 +174,9 @@ impl DeclarationAnnotations {
         annotation: AppliedAnnotation,
         facts: crate::types::AnnotationSemanticFacts,
     ) {
+        if !facts.optional_expectation {
+            self.declared_in_order.push(annotation.clone());
+        }
         if retention == AnnoRetention::Source {
             if !facts.optional_expectation {
                 self.source_applications.push(annotation.internal);
@@ -230,6 +254,30 @@ impl DeclarationAnnotations {
         self.retained.iter_mut()
     }
 
+    /// The classes `@Throws` lists, in written order. The annotation is SOURCE-retained, so the JVM
+    /// backend reads it from the declared applications, not the retained ones.
+    pub fn thrown_classes(&self) -> impl Iterator<Item = Ty> + '_ {
+        let throws = crate::types::type_name("kotlin/jvm/Throws");
+        self.declared_in_order
+            .iter()
+            .filter(move |application| application.internal == throws)
+            .flat_map(|application| &application.values)
+            .filter(|(element, _)| element == "exceptionClasses")
+            .flat_map(|(_, value)| match value {
+                AnnoValue::Array(items) => items.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|item| match item {
+                AnnoValue::Class(class) => Some(*class),
+                _ => None,
+            })
+    }
+
+    /// The checked applications of every retention in declaration order, as a KLIB records them.
+    pub fn declared_applications(&self) -> &[AppliedAnnotation] {
+        &self.declared_in_order
+    }
+
     /// Applied annotation payloads in declaration order, independent of the physical retention
     /// partition a backend may later require.
     pub fn applications(&self) -> impl Iterator<Item = &AppliedAnnotation> {
@@ -302,7 +350,7 @@ impl From<&crate::types::AnnotationValue> for AnnoValue {
             AnnotationValue::Char(value) => AnnoValue::Const(IrConst::Char(*value)),
             AnnotationValue::String(value) => AnnoValue::Const(IrConst::String(value.clone())),
             AnnotationValue::Enum(internal, constant) => {
-                AnnoValue::Enum(*internal, constant.clone())
+                AnnoValue::enum_entry(*internal, constant.clone())
             }
             AnnotationValue::Class(ty) => AnnoValue::Class(*ty),
             AnnotationValue::Annotation {

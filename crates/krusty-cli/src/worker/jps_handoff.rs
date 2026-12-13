@@ -4,14 +4,15 @@
 //! when the source is valid, and the action's output records why krusty did not compile the
 //! target. The integration patch starts this worker with the command that runs the JPS builder
 //! (`--jps-builder`, one argument at a time). After a failure the worker runs that builder as a
-//! one-request persistent worker of its own and forwards the original request to it: the same
-//! arguments, which name the action's flagfile, and the same inputs, less the ones that belong to
-//! the krusty worker rather than the target (`--worker-input`): the JPS builder refuses any input
-//! that is not the target's own. The JPS builder speaks only bazel's protobuf worker protocol, so
-//! the request and response are encoded here.
+//! persistent worker of its own and forwards the original request to it: the same arguments,
+//! which name the action's flagfile, and the same inputs, less the ones that belong to the krusty
+//! worker rather than the target (`--worker-input`): the JPS builder refuses any input that is not
+//! the target's own. The builder stays running for the next target this worker hands off, so only
+//! the first handoff pays for starting its JVM. The JPS builder speaks only bazel's protobuf
+//! worker protocol, so the request and response are encoded here.
 
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::io::{BufReader, Read, Write};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 use super::{WorkInput, WorkRequest, WorkResponse};
 
@@ -96,6 +97,7 @@ impl Handoff {
     /// handoff and krusty's report, then the JPS builder's own output and exit code.
     pub fn compile(
         &self,
+        builder: &mut JpsBuilder,
         request: &WorkRequest,
         label: Option<&str>,
         failure: &WorkFailure,
@@ -110,7 +112,7 @@ impl Handoff {
         if !output.ends_with('\n') {
             output.push('\n');
         }
-        let exit_code = match self.run(request) {
+        let exit_code = match builder.build(self, request) {
             Ok(response) => {
                 output.push_str(&response.output);
                 response.exit_code
@@ -126,39 +128,87 @@ impl Handoff {
             request_id: request.request_id,
         }
     }
+}
 
-    fn run(&self, request: &WorkRequest) -> Result<JpsResponse, String> {
-        let message = encode_request(&self.forwarded(request))?;
-        let mut child = Command::new(&self.command[0])
-            .args(&self.command[1..])
+/// The JPS builder a krusty worker handed a target to, kept running for the next one. A builder
+/// that fails to answer is stopped, and the next handoff starts another.
+#[derive(Debug, Default)]
+pub struct JpsBuilder {
+    running: Option<RunningBuilder>,
+}
+
+impl JpsBuilder {
+    fn build(&mut self, handoff: &Handoff, request: &WorkRequest) -> Result<JpsResponse, String> {
+        let message = encode_request(&handoff.forwarded(request))?;
+        let running = match &mut self.running {
+            Some(running) => running,
+            vacant => vacant.insert(RunningBuilder::start(&handoff.command)?),
+        };
+        let answer = running.answer(&message);
+        if answer.is_err() {
+            self.running = None;
+        }
+        answer
+    }
+}
+
+/// A started JPS builder and the two ends of its worker protocol.
+#[derive(Debug)]
+struct RunningBuilder {
+    child: Child,
+    responses: BufReader<ChildStdout>,
+}
+
+impl RunningBuilder {
+    fn start(command: &[String]) -> Result<Self, String> {
+        let mut child = Command::new(&command[0])
+            .args(&command[1..])
             .arg("--persistent_worker")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|error| format!("starting `{}`: {error}", self.command[0]))?;
-        // Closing the request stream after the one request ends the builder once that request is
-        // answered: its loop finishes the requests it read before it stops.
-        {
-            let mut stdin = child.stdin.take().expect("piped stdin");
-            let mut framed = Vec::new();
-            write_varint(&mut framed, message.len() as u64);
-            framed.extend_from_slice(&message);
-            stdin
-                .write_all(&framed)
-                .map_err(|error| format!("sending the request: {error}"))?;
-        }
-        let mut stdout = Vec::new();
-        child
-            .stdout
-            .take()
-            .expect("piped stdout")
-            .read_to_end(&mut stdout)
-            .map_err(|error| format!("reading the response: {error}"))?;
-        let status = child
-            .wait()
-            .map_err(|error| format!("waiting for the builder: {error}"))?;
-        decode_response(&stdout).map_err(|error| format!("{error} (the builder exited {status})"))
+            .map_err(|error| format!("starting `{}`: {error}", command[0]))?;
+        let responses = BufReader::new(child.stdout.take().expect("piped stdout"));
+        Ok(Self { child, responses })
+    }
+
+    /// Send one encoded request and read its response. A builder that does not answer is left
+    /// to end, and its exit status joins the error.
+    fn answer(&mut self, message: &[u8]) -> Result<JpsResponse, String> {
+        let mut framed = Vec::new();
+        write_varint(&mut framed, message.len() as u64);
+        framed.extend_from_slice(message);
+        let exchange = self
+            .send(&framed)
+            .and_then(|()| read_frame(&mut self.responses))
+            .and_then(|response| decode_response(&response));
+        exchange.map_err(|error| match self.finish() {
+            Ok(status) => format!("{error} (the builder exited {status})"),
+            Err(wait) => format!("{error} (waiting for the builder: {wait})"),
+        })
+    }
+
+    fn send(&mut self, framed: &[u8]) -> Result<(), String> {
+        let requests = self.child.stdin.as_mut().expect("piped stdin");
+        requests
+            .write_all(framed)
+            .and_then(|()| requests.flush())
+            .map_err(|error| format!("sending the request: {error}"))
+    }
+
+    /// Closing the request stream ends the builder: its loop finishes the requests it read
+    /// before it stops.
+    fn finish(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        drop(self.child.stdin.take());
+        self.child.wait()
+    }
+}
+
+impl Drop for RunningBuilder {
+    fn drop(&mut self) {
+        // Reaps the builder; its exit status has no reader once the worker lets go of it.
+        let _ = self.finish();
     }
 }
 
@@ -192,13 +242,34 @@ fn encode_request(request: &WorkRequest) -> Result<Vec<u8>, String> {
     Ok(message)
 }
 
-/// The first length-delimited `WorkResponse` in `bytes`: `exit_code` (1) and `output` (2).
-fn decode_response(bytes: &[u8]) -> Result<JpsResponse, String> {
-    let mut cursor = bytes;
-    let length = read_varint(&mut cursor).ok_or("the builder answered no response")? as usize;
-    let mut message = cursor
-        .get(..length)
-        .ok_or("the builder's response is truncated")?;
+/// The next length-delimited message of `responses`, without its length.
+fn read_frame(responses: &mut impl Read) -> Result<Vec<u8>, String> {
+    let mut length = 0u64;
+    for shift in (0..64).step_by(7) {
+        let mut byte = [0u8];
+        match responses.read(&mut byte) {
+            Ok(0) if shift == 0 => return Err("the builder answered no response".to_string()),
+            Ok(0) => return Err("the builder's response is truncated".to_string()),
+            Ok(_) => {}
+            Err(error) => return Err(format!("reading the response: {error}")),
+        }
+        length |= u64::from(byte[0] & 0x7f) << shift;
+        if byte[0] & 0x80 == 0 {
+            let mut message = vec![0; length as usize];
+            return match responses.read_exact(&mut message) {
+                Ok(()) => Ok(message),
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    Err("the builder's response is truncated".to_string())
+                }
+                Err(error) => Err(format!("reading the response: {error}")),
+            };
+        }
+    }
+    Err("the builder's response has no length".to_string())
+}
+
+/// A `WorkResponse` message: `exit_code` (1) and `output` (2).
+fn decode_response(mut message: &[u8]) -> Result<JpsResponse, String> {
     let mut response = JpsResponse {
         exit_code: 0,
         output: String::new(),
@@ -355,22 +426,109 @@ mod tests {
     #[test]
     fn a_response_is_decoded_past_fields_it_does_not_read() {
         let message = [&[0x08, 2, 0x18, 7, 0x12, 3][..], b"bad", &[0x22, 0]].concat();
-        let framed = [&[message.len() as u8][..], &message].concat();
         assert_eq!(
-            decode_response(&framed),
+            decode_response(&message),
             Ok(JpsResponse {
                 exit_code: 2,
                 output: "bad".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn a_response_is_read_by_its_length_and_the_next_one_left_unread() {
+        let mut responses = &[2, 0x08, 2, 1, 0x12][..];
+        assert_eq!(read_frame(&mut responses), Ok(vec![0x08, 2]));
+        assert_eq!(responses, [1, 0x12]);
         assert_eq!(
-            decode_response(&[]),
+            read_frame(&mut &[][..]),
             Err("the builder answered no response".to_string())
         );
         assert_eq!(
-            decode_response(&[5, 0x08]),
+            read_frame(&mut &[5, 0x08][..]),
             Err("the builder's response is truncated".to_string())
         );
+        assert_eq!(
+            read_frame(&mut &[0x80][..]),
+            Err("the builder's response is truncated".to_string())
+        );
+    }
+
+    /// A stand-in builder that stays running: it reads each request by its one-byte length, then
+    /// answers exit code 0 and how many requests it has answered.
+    #[cfg(unix)]
+    const COUNTING_BUILDER: &str = r#"while n=$(dd bs=1 count=1 2>/dev/null | od -An -tu1 | tr -d ' ') && [ -n "$n" ]; do
+        dd bs=1 count=$n >/dev/null 2>&1
+        i=$((i+1))
+        printf '\014\010\000\022\010built %d\n' $i
+    done"#;
+
+    /// Starting the builder is the expensive part of a handoff, so one builder serves every
+    /// target a worker hands off.
+    #[cfg(unix)]
+    #[test]
+    fn the_builder_keeps_running_for_the_next_handed_off_target() {
+        let handoff = Handoff::new(
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                COUNTING_BUILDER.to_string(),
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+        let mut builder = JpsBuilder::default();
+        let failure = WorkFailure::new(FailureKind::Errors, "A.kt:1:1: error: e\n");
+        let outputs = [1, 2, 3].map(|request_id| {
+            handoff
+                .compile(
+                    &mut builder,
+                    &request(&["--flagfile=a"], &[], request_id),
+                    None,
+                    &failure,
+                    "",
+                )
+                .output
+        });
+        let handed = "krusty: target 'this target' is left to the JPS builder: krusty reported \
+                      errors\nA.kt:1:1: error: e\n";
+        assert_eq!(
+            outputs,
+            [1, 2, 3].map(|answered| format!("{handed}built {answered}\n"))
+        );
+    }
+
+    /// A builder that stopped answering is replaced: the next target gets a new one.
+    #[cfg(unix)]
+    #[test]
+    fn a_builder_that_stopped_is_started_again_for_the_next_target() {
+        // Answers one request, reads the next and exits. An empty request is one byte long.
+        let handoff = Handoff::new(
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                r"dd bs=1 count=1 >/dev/null 2>&1; printf '\012\010\000\022\006built\n'; dd bs=1 count=1 >/dev/null 2>&1; exit 7"
+                    .to_string(),
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+        let mut builder = JpsBuilder::default();
+        let failure = WorkFailure::new(FailureKind::Errors, "e\n");
+        let build = |builder: &mut JpsBuilder| {
+            handoff.compile(builder, &request(&[], &[], 0), None, &failure, "")
+        };
+        let handed = "krusty: target 'this target' is left to the JPS builder: krusty reported \
+                      errors\ne\n";
+        assert_eq!(build(&mut builder).output, format!("{handed}built\n"));
+        assert_eq!(
+            build(&mut builder).output,
+            format!(
+                "{handed}krusty: cannot run the JPS builder: the builder answered no response \
+                 (the builder exited exit status: 7)\n"
+            )
+        );
+        assert_eq!(build(&mut builder).output, format!("{handed}built\n"));
     }
 
     #[test]
@@ -383,17 +541,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_target_is_compiled_by_the_jps_builder_and_the_reason_recorded() {
-        // A stand-in builder: it reads the request, then answers exit code 0 and "built\n".
+        // A stand-in builder: it answers exit code 0 and "built\n" as soon as a request arrives.
         let handoff = Handoff::new(
             vec![
                 "sh".to_string(),
                 "-c".to_string(),
-                r"cat >/dev/null; printf '\012\010\000\022\006built\n'".to_string(),
+                r"dd bs=1 count=1 >/dev/null 2>&1; printf '\012\010\000\022\006built\n'"
+                    .to_string(),
             ],
             Vec::new(),
         )
         .unwrap();
         let response = handoff.compile(
+            &mut JpsBuilder::default(),
             &request(&["--flagfile=a"], &[], 4),
             Some("//lib:lib"),
             &WorkFailure::new(
@@ -422,12 +582,13 @@ mod tests {
             vec![
                 "sh".to_string(),
                 "-c".to_string(),
-                "cat >/dev/null".to_string(),
+                "dd bs=1 count=1 >/dev/null 2>&1".to_string(),
             ],
             Vec::new(),
         )
         .unwrap();
         let response = handoff.compile(
+            &mut JpsBuilder::default(),
             &request(&[], &[], 0),
             None,
             &WorkFailure::new(FailureKind::Errors, "A.kt:1:1: error: e"),

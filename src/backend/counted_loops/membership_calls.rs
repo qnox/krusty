@@ -182,14 +182,19 @@ pub(super) fn recognize(
             if !operands.iter().copied().all(is_comparable_scalar) {
                 return None;
             }
-            // Unsigned membership is compared only between operands of one type; a mixed one
-            // calls the overload the stdlib declares for it.
-            let uniform = operands[0] == operands[1] && operands[1] == operands[2];
-            if !uniform && operands.iter().any(|operand| operand.is_unsigned()) {
-                return None;
-            }
             let comparison = Ty::range_comparison_type(operands[0], operands[1], operands[2])?;
             if comparison.is_unsigned() && ir.range_runtime.unsigned_compare(comparison).is_none() {
+                return None;
+            }
+            if comparison.is_unsigned()
+                && operands.iter().any(|&operand| {
+                    operand != comparison
+                        && ir
+                            .range_runtime
+                            .unsigned_widening(operand, comparison)
+                            .is_none()
+                })
+            {
                 return None;
             }
             (comparison, false)
@@ -374,6 +379,8 @@ fn is_comparable_scalar(ty: Ty) -> bool {
             | Ty::Float
             | Ty::UInt
             | Ty::ULong
+            | Ty::UByte
+            | Ty::UShort
     )
 }
 
@@ -447,6 +454,25 @@ fn range_builder(
     fact: &BackendCallableFact,
     classifiers: &dyn BackendClassifierSource,
 ) -> Option<LiteralKind> {
+    if let (Some(SemanticCallableOwner::Classifier(owner)), ExternalCallableKind::Member) =
+        (fact.declaration_owner, fact.kind)
+    {
+        // `E.rangeTo(E)` and `E.rangeUntil(E)` of a progression element type `E` build a progression
+        // of `E`; kotlinc's `RangeToHandler` and `RangeUntilHandler` match them by that declaration.
+        return match (fact.name.as_str(), fact.params.as_slice()) {
+            ("rangeTo", [end])
+                if is_progression_element(*end) && end.kotlin_class_internal() == Some(owner) =>
+            {
+                Some(LiteralKind::Scalar(FirRangeOperation::Through))
+            }
+            ("rangeUntil", [end])
+                if is_progression_element(*end) && end.kotlin_class_internal() == Some(owner) =>
+            {
+                Some(LiteralKind::Scalar(FirRangeOperation::OpenEnd))
+            }
+            _ => None,
+        };
+    }
     let (Some(SemanticCallableOwner::Package(package)), ExternalCallableKind::Extension) =
         (fact.declaration_owner, fact.kind)
     else {

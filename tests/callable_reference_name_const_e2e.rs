@@ -70,3 +70,47 @@ fun make(): A = A(1)
     let without = format!("{body}@Ann(A::p.name) fun notConstant() {{}}\n");
     common::assert_errors_match_kotlinc(&[("main.kt", &without)], &[]);
 }
+
+#[test]
+fn non_constant_reference_receivers_keep_their_annotation_diagnostics() {
+    let source = r#"annotation class Names(vararg val names: String)
+
+val notConst = "h"
+var mutable = "m"
+fun make() = "x"
+const val c = "c"
+@Names((notConst + "a")::length.name, (mutable + "b")::length.name, (make() + "d")::length.name,
+       (if (true) "a" else "b")::length.name, (c + "a")::length.name)
+class Compound
+
+@Names(((notConst + "a"))::length.name,
+       (((notConst + "b"))::length.name),
+       (((notConst + "c"))::length).name)
+class Parenthesized
+
+enum class E { One }
+val enumValue = E.One
+val kClass = String::class
+@Names(enumValue::name.name, kClass::simpleName.name)
+class Typed
+
+fun local() {
+    val e = E.One
+    val c = String::class
+    @Names(e::name.name, c::simpleName.name)
+    val test = 1
+}
+"#;
+    let flags = [
+        "-Xrender-internal-diagnostic-names",
+        "-XXLanguage:+IntrinsicConstEvaluation",
+    ]
+    .map(str::to_owned);
+    let diagnostics = common::compiler_diagnostics_with_shared_args(
+        &[("CallableReferenceReceivers.kt", source)],
+        &[common::stdlib_jar()],
+        &flags,
+    );
+    common::expect_identical_rejection(&diagnostics, "callable reference receiver diagnostics");
+    diagnostics.assert_identical_stderr("callable reference receiver spans");
+}

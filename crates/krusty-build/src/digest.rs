@@ -110,6 +110,39 @@ impl Hasher {
     }
 }
 
+/// A [`fmt::Write`] sink that feeds a plain SHA-256, so a value's rendering is digested as it is
+/// produced instead of being collected into a `String` first. Its digest equals [`digest_bytes`] of
+/// the same rendering.
+#[derive(Default)]
+pub struct DigestWriter {
+    state: Sha256,
+}
+
+impl DigestWriter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn finish(self) -> Digest {
+        Digest(self.state.finalize())
+    }
+}
+
+impl fmt::Write for DigestWriter {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.state.update(text.as_bytes());
+        Ok(())
+    }
+}
+
+/// Digest of how `value` renders under [`fmt::Debug`], without materializing the rendering.
+pub fn digest_debug(value: &impl fmt::Debug) -> Digest {
+    use fmt::Write;
+    let mut writer = DigestWriter::new();
+    write!(writer, "{value:?}").expect("a digest sink never fails");
+    writer.finish()
+}
+
 /// Convenience: digest a byte slice directly.
 pub fn digest_bytes(bytes: &[u8]) -> Digest {
     let mut state = Sha256::default();
@@ -420,6 +453,20 @@ impl Sha256 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rendering digested as it is written equals the digest of the rendered bytes, across the
+    /// block boundary, so a streamed view keeps every existing cache key.
+    #[test]
+    fn streamed_debug_digests_as_its_rendering() {
+        for length in [0usize, 1, 55, 56, 63, 64, 65, 1000] {
+            let value = (0..length).map(|index| index as u32).collect::<Vec<_>>();
+            assert_eq!(
+                digest_debug(&value),
+                digest_bytes(format!("{value:?}").as_bytes()),
+                "length {length}"
+            );
+        }
+    }
 
     /// Contents already read digest as the file holding them does, across the piece and group
     /// boundaries.

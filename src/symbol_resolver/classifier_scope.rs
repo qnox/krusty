@@ -35,11 +35,14 @@ impl ScopedClassifier {
     }
 }
 
-fn candidate_from_record(record: &crate::libraries::ResolvedSymbols) -> Option<ScopedClassifier> {
-    record.classifier_name.map(|classifier| {
+fn candidate_from_record(
+    classifier_name: Option<TypeName>,
+    declaration: Option<&crate::libraries::ClassifierDeclaration>,
+) -> Option<ScopedClassifier> {
+    classifier_name.map(|classifier| {
         ScopedClassifier::new(
             classifier,
-            match &record.classifier_declaration {
+            match declaration {
                 Some(crate::libraries::ClassifierDeclaration::TypeAlias(alias)) => {
                     Some(alias.clone())
                 }
@@ -86,7 +89,10 @@ fn select_from_collected_levels(
             .filter(|level| level.kind == kind && level.rank == rank)
         {
             for record in &level.symbols {
-                let Some(mut candidate) = candidate_from_record(record) else {
+                let Some(mut candidate) = candidate_from_record(
+                    record.classifier_name,
+                    record.classifier_declaration.as_ref(),
+                ) else {
                     continue;
                 };
                 if builtin_only
@@ -140,8 +146,11 @@ pub(crate) fn scoped_classifier_candidates_at_scope_level<S: SymbolSource + ?Siz
         } else {
             SymbolNamespace::Package(owner)
         };
-        let record = source.symbols(namespace, name);
-        let candidate = candidate_from_record(&record);
+        let record = source.classifier_symbols(namespace, name);
+        let candidate = candidate_from_record(
+            record.classifier_name,
+            record.classifier_declaration.as_ref(),
+        );
         let Some(candidate) = candidate else {
             continue;
         };
@@ -160,7 +169,7 @@ pub(crate) fn explicit_classifier_candidates<S: SymbolSource + ?Sized>(
 ) -> Vec<ScopedClassifier> {
     let mut candidates: Vec<ScopedClassifier> = Vec::new();
     for (owner, declared_name) in imports.explicit_targets(name) {
-        let record = source.symbols(owner, &declared_name);
+        let record = source.classifier_symbols(owner, &declared_name);
         let Some(classifier) = record.classifier_name else {
             continue;
         };
@@ -271,7 +280,7 @@ pub(crate) fn scoped_classifier_candidates_at_import_level<S: SymbolSource + ?Si
     if level.builtins_only {
         candidates.retain(|candidate| {
             let (namespace, leaf) = SymbolNamespace::classifier_key(candidate.classifier);
-            let record = source.symbols(namespace, leaf);
+            let record = source.classifier_symbols(namespace, leaf);
             record.builtin_classifier && record.classifier_name == Some(candidate.classifier)
         });
     }

@@ -105,12 +105,13 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
             },
             diags,
             super::PassTwoHooks {
+                retains_module: false,
                 writes_dependency_klib_ir: metadata.writes_klib_ir(),
-                before_target: &mut |file, diags| {
+                before_target: Some(&mut |file, diags| {
                     file.dependency_exports =
                         metadata.record_ir_file(file, &mut metadata_state, diags);
-                },
-                checked_bodies: &mut super::NoObserver,
+                }),
+                checked_bodies: None,
                 artifacts: &mut |_, artifact| outputs.push(artifact),
             },
         );

@@ -20,6 +20,7 @@ mod collection_to_array;
 pub mod companion;
 mod companion_storage;
 mod concatenated_to_string;
+mod constant_when_subjects;
 mod constructor_debug;
 mod constructor_metadata;
 mod coroutine_classes;

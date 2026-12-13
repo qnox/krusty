@@ -104,6 +104,13 @@ impl IrFile {
         for parameters in self.type_reflection.lambda_type_parameters.values_mut() {
             remap_parameters(parameters, &mut remap_ty);
         }
+        for parameters in self
+            .type_reflection
+            .lambda_closure_type_parameters
+            .values_mut()
+        {
+            remap_parameters(parameters, &mut remap_ty);
+        }
     }
 
     pub(super) fn remap_lambda_type_parameter_classifiers(
@@ -111,12 +118,18 @@ impl IrFile {
         lambda: u32,
         mut remap_ty: impl FnMut(Ty) -> Ty,
     ) {
-        let Some(parameters) = self.type_reflection.lambda_type_parameters.get_mut(&lambda) else {
-            return;
-        };
-        for parameter in parameters {
-            for (bound, _) in &mut parameter.bounds {
-                *bound = remap_ty(*bound);
+        let recorded = &mut self.type_reflection;
+        for parameters in [
+            recorded.lambda_type_parameters.get_mut(&lambda),
+            recorded.lambda_closure_type_parameters.get_mut(&lambda),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for parameter in parameters {
+                for (bound, _) in &mut parameter.bounds {
+                    *bound = remap_ty(*bound);
+                }
             }
         }
     }
@@ -388,5 +401,63 @@ pub fn type_parameters_named_by(ty: Ty, names: &mut Vec<&'static str>) {
         | TyKind::Error
         | TyKind::Pending
         | TyKind::Var(..) => {}
+    }
+}
+
+#[cfg(test)]
+mod classifier_remap_tests {
+    use super::*;
+
+    fn old_class() -> Ty {
+        Ty::obj("sample/Local")
+    }
+
+    fn new_class() -> Ty {
+        Ty::obj("sample/Local$1")
+    }
+
+    fn closure_parameter() -> IrTypeParameter {
+        IrTypeParameter {
+            name: "T".to_owned(),
+            semantic_name: "\0tp:closure:T".to_owned(),
+            erased_upper_bound: None,
+            bounds: vec![(Ty::obj("kotlin/Any"), false), (old_class(), false)],
+            variance: crate::types::TypeVariance::Invariant,
+            reified: false,
+            captured_from_enclosing: true,
+        }
+    }
+
+    fn remap(ty: Ty) -> Ty {
+        if ty == old_class() {
+            new_class()
+        } else {
+            ty
+        }
+    }
+
+    fn bounds(ir: &IrFile, lambda: u32) -> Vec<Ty> {
+        ir.recorded_lambda_closure_type_parameters(lambda)
+            .expect("recorded")[0]
+            .bounds
+            .iter()
+            .map(|(bound, _)| *bound)
+            .collect()
+    }
+
+    #[test]
+    fn a_lambda_closure_parameter_bound_follows_the_file_wide_classifier_remap() {
+        let mut ir = IrFile::default();
+        ir.record_lambda_closure_type_parameters(7, vec![closure_parameter()]);
+        ir.remap_type_reflection_classifier_identities(&HashMap::default(), remap);
+        assert_eq!(bounds(&ir, 7), vec![Ty::obj("kotlin/Any"), new_class()]);
+    }
+
+    #[test]
+    fn a_lambda_closure_parameter_bound_follows_the_per_function_classifier_remap() {
+        let mut ir = IrFile::default();
+        ir.record_lambda_closure_type_parameters(7, vec![closure_parameter()]);
+        ir.remap_lambda_type_parameter_classifiers(7, remap);
+        assert_eq!(bounds(&ir, 7), vec![Ty::obj("kotlin/Any"), new_class()]);
     }
 }

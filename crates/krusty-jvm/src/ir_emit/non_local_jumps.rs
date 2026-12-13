@@ -45,16 +45,25 @@ pub(super) enum LoopExit {
 
 /// What a lambda node compiled with [`Emitter::enter_lambda_loops`] restores on leaving.
 pub(super) struct CallerLoops {
-    loop_stack: Vec<(Label, Label, Option<String>, usize)>,
+    loop_stack: Vec<OpenLoop>,
     outer_loops: usize,
     exits: Vec<(usize, String)>,
 }
 
+/// An open loop on `Emitter::loop_stack`.
+#[derive(Clone, Debug)]
+pub(super) struct OpenLoop {
+    pub cont: Label,
+    pub end: Label,
+    pub label: Option<String>,
+    pub finalizer_depth: usize,
+    pub entry_stack_height: i32,
+}
+
 /// The loop a `break` or `continue` leaves.
 pub(super) enum LoopTransferTarget {
-    /// A loop of the code being compiled: its continue target, its exit target, and the finalizer
-    /// depth at its entry.
-    Own(Label, Label, usize),
+    /// A loop of the code being compiled.
+    Own(OpenLoop),
     /// A loop outside the lambda node being compiled, by its position.
     Outer(usize),
 }
@@ -94,11 +103,11 @@ impl Emitter<'_> {
                 .loop_stack
                 .iter()
                 .rev()
-                .find(|(_, _, sl, _)| sl.as_deref() == Some(l.as_str())),
+                .find(|open| open.label.as_deref() == Some(l.as_str())),
             None => self.loop_stack.last(),
         };
-        if let Some(&(cont, end, _, depth)) = own {
-            return Some(LoopTransferTarget::Own(cont, end, depth));
+        if let Some(open) = own {
+            return Some(LoopTransferTarget::Own(open.clone()));
         }
         let outer = &self.non_local_jumps.outer_loops;
         match label {
@@ -117,7 +126,7 @@ impl Emitter<'_> {
         let outer_loops = self.non_local_jumps.outer_loops.len();
         self.non_local_jumps
             .outer_loops
-            .extend(loop_stack.iter().map(|(_, _, label, _)| label.clone()));
+            .extend(loop_stack.iter().map(|open| open.label.clone()));
         CallerLoops {
             loop_stack,
             outer_loops,
@@ -147,7 +156,7 @@ impl Emitter<'_> {
         if self
             .loop_stack
             .iter()
-            .any(|(_, _, label, _)| label.as_deref() == Some(frame))
+            .any(|open| open.label.as_deref() == Some(frame))
         {
             return false;
         }
@@ -215,12 +224,14 @@ impl Emitter<'_> {
             );
             return;
         }
-        if self.emit_finalizers_with_value(result, 0, code) {
+        let transfer = self.emit_finalizers_with_value(result, 0, code);
+        if transfer.survives {
             self.non_local_jumps
                 .exits
                 .push((code.bytes.len(), marker_name(position, exit)));
             emit_return(result, code);
         }
+        transfer.finish(code);
         self.reopen_finally_segments(code);
     }
 
@@ -230,7 +241,7 @@ impl Emitter<'_> {
         let outer = &self.non_local_jumps.outer_loops;
         let label = match position.checked_sub(outer.len()) {
             None => outer.get(position)?.as_deref()?,
-            Some(own) => self.loop_stack.get(own)?.2.as_deref()?,
+            Some(own) => self.loop_stack.get(own)?.label.as_deref()?,
         };
         self.inline_return_result(label).map(|(_, ty)| ty)
     }
@@ -256,14 +267,15 @@ impl Emitter<'_> {
             self.leave_lambda_node(position, exit, code);
             return;
         };
-        let Some((cont, end, label, depth)) = self.loop_stack.get(own).cloned() else {
+        let Some(open) = self.loop_stack.get(own).cloned() else {
             self.run.set_emit_error(
                 "an inlined break or continue names a loop that is not open here".to_string(),
             );
             return;
         };
         if exit == LoopExit::FrameResult {
-            let Some((value, ty)) = label
+            let Some((value, ty)) = open
+                .label
                 .as_ref()
                 .and_then(|label| self.inline_return_result(label))
             else {
@@ -287,10 +299,19 @@ impl Emitter<'_> {
         // resolved inline-return frame, not whichever lambda brace was opened last. A frame's
         // synthetic trailing break is emitted with the frame and is not a jump out of a nested
         // lambda; it alone falls through the closing brace.
-        let target = if brk { end } else { cont };
-        if self.emit_transfer_finalizers(depth, code) {
-            self.finish_loop_transfer(&label, target, brk, None, code);
+        let target = if brk { open.end } else { open.cont };
+        let transfer = self.emit_transfer_finalizers(open.finalizer_depth, code);
+        if transfer.survives {
+            self.finish_loop_transfer(
+                &open.label,
+                target,
+                brk,
+                None,
+                open.entry_stack_height,
+                code,
+            );
         }
+        transfer.finish(code);
         self.reopen_finally_segments(code);
     }
 }

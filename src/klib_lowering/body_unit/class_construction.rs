@@ -181,7 +181,7 @@ impl<'u, 's> Linker<'u, 's> {
             ir.classes[class as usize].init_body = Some(initialize);
             None
         } else {
-            let delegate = secondary_delegation(ir, &plan, superclass)?;
+            let delegate = secondary_delegation(&plan, superclass, self.constructors)?;
             let secondaries = &mut ir.classes[class as usize].secondary_ctors;
             secondaries.push(materialized_secondary(
                 &plan.header,
@@ -223,6 +223,7 @@ impl<'u, 's> Linker<'u, 's> {
             properties: super::super::class_storage::backed_properties(&plan.header.class.members),
             contract: plan.header.contract,
             outer: super::MemberClass::outer_instance(&plan.header, &plan.field_declarations),
+            enclosing: self.enclosing_storage(ir, &plan.header),
         };
         // An enum's constants are its instances: the arguments each passes to the constructor
         // are lowered in the enum's own initialization frame.
@@ -270,6 +271,7 @@ impl<'u, 's> Linker<'u, 's> {
             local_body: None,
             static_initialization: None,
             constructor_instance: None,
+            abstract_slot: false,
         });
         for function in storage_accessors {
             self.declare_storage_accessor(ir, &contract.module, arena, function)?;
@@ -470,10 +472,12 @@ impl<'u, 's> Linker<'u, 's> {
                 ),
                 contract: delegation.header.contract,
                 outer,
+                enclosing: None,
             }),
             local_body: None,
             static_initialization: None,
             constructor_instance: None,
+            abstract_slot: false,
         });
         Ok(())
     }
@@ -507,6 +511,11 @@ impl<'u, 's> Linker<'u, 's> {
         if let Some(call) = &plan.superclass {
             class.superclass = call.owner;
             class.super_ctor_params.clone_from(&call.params);
+            // The superclass constructor was materialized before this class. Its place is the one
+            // that materialization recorded, including a secondary of a class with no primary.
+            if let Some(constructor) = self.constructors.get(&call.constructor) {
+                class.super_ctor.ordinal = recorded_constructor_ordinal(constructor);
+            }
         }
         let parameters = &plan.header.contract.parameters;
         for (formal, bounds) in parameters.formals.iter().zip(&parameters.bounds) {
@@ -659,6 +668,7 @@ impl<'u, 's> Linker<'u, 's> {
                 properties: super::super::class_storage::backed_properties(&header.class.members),
                 contract,
                 outer: None,
+                enclosing: None,
             });
         }
         let classifier = contract.classifier;
@@ -724,6 +734,7 @@ impl<'u, 's> Linker<'u, 's> {
             properties: super::super::class_storage::backed_properties(&header.class.members),
             contract,
             outer: None,
+            enclosing: None,
         };
         // A boxed instance dispatches to the class's overrides, as an ordinary class's does: each
         // one the program's closure selected, with every declaration it overrides. An override
@@ -843,6 +854,7 @@ impl<'u, 's> Linker<'u, 's> {
                 "a class member's declared fields disagree with its materialized class".to_owned(),
             ));
         }
+        let enclosing = self.enclosing_storage(ir, header);
         Ok(super::MemberClass {
             class,
             declaring: &header.class.base.symbol,
@@ -850,7 +862,28 @@ impl<'u, 's> Linker<'u, 's> {
             properties: super::super::class_storage::backed_properties(&header.class.members),
             contract,
             outer,
+            enclosing,
         })
+    }
+
+    /// The storage of the class holding the instance of the inner class `header` declares, which
+    /// a body of the inner class designates fields of through an atomic reference, once that
+    /// class is materialized.
+    fn enclosing_storage(
+        &self,
+        ir: &IrFile,
+        header: &super::super::class_headers::ClassMemberHeader<'s, 's>,
+    ) -> Option<super::super::body_lowering::EnclosingStorage<'s>> {
+        let outer = header.outer?;
+        let owner = header.contract.classifier.nested_owner()?;
+        let (_, declaration) = header
+            .bodies
+            .class_header(
+                &header.contract.module,
+                &crate::metadata::id_signature::KlibPublicIdSignature::classifier(owner),
+            )
+            .ok()??;
+        super::super::body_lowering::EnclosingStorage::of(ir, owner, declaration, outer.ty)
     }
 
     /// The class an earlier unit owns, declared here for the final members this unit adds to it:
@@ -1326,11 +1359,28 @@ impl<'u, 's> Linker<'u, 's> {
                 },
             )?
         } else {
-            // An abstract member is a slot without an implementation.
+            // An abstract member is a slot without an implementation. Its parameter defaults
+            // still lower, for the entry a call leaving them out goes through.
             let declared = declare_function(ir, &header);
             self.functions.insert(identity.clone(), declared);
             if let Some(receiver) = header.value_receiver() {
                 self.member_receivers.insert(identity.clone(), receiver);
+            }
+            if header.defaults().iter().any(Option::is_some) {
+                self.pending.push_back(super::PendingBody {
+                    identity: identity.clone(),
+                    arena,
+                    symbol: &function.base.symbol,
+                    statements: &[],
+                    header,
+                    function: declared,
+                    initialization: None,
+                    value_member: Some(member),
+                    local_body: None,
+                    static_initialization: None,
+                    constructor_instance: None,
+                    abstract_slot: true,
+                });
             }
             declared
         };
@@ -1412,9 +1462,9 @@ fn value_class_overrides<'s>(
 /// The constructor a secondary constructor of a class without a primary one delegates to: its
 /// superclass's selected constructor, `Any`'s when it names none.
 fn secondary_delegation(
-    ir: &IrFile,
     plan: &super::super::class_initialization::ClassInitialization<'_, '_>,
     superclass: Option<crate::ir::ClassId>,
+    constructors: &crate::fx_hash::HashMap<KlibDependencyCallable, super::MaterializedConstructor>,
 ) -> Result<crate::ir::CtorDelegateTarget, KlibBodyDeclineReason> {
     let Some(call) = &plan.superclass else {
         return Ok(crate::ir::CtorDelegateTarget::Super {
@@ -1424,10 +1474,20 @@ fn secondary_delegation(
             default_masks: Vec::new(),
         });
     };
-    let ordinal = superclass_constructor_ordinal(
-        superclass.map(|class| &ir.classes[class as usize]),
-        &call.params,
-    )?;
+    // A materialized superclass names the constructor this unit already placed. A superclass the
+    // target lays out itself keeps the primary ordinal and its external constructor identity.
+    let ordinal = if superclass.is_some() {
+        constructors
+            .get(&call.constructor)
+            .map(recorded_constructor_ordinal)
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "a superclass constructor was not materialized with the delegation".to_owned(),
+                )
+            })?
+    } else {
+        0
+    };
     Ok(crate::ir::CtorDelegateTarget::Super {
         owner: call.owner,
         target_params: call.params.clone(),
@@ -1456,6 +1516,7 @@ fn materialized_secondary(
     let params = params.to_vec();
     crate::ir::IrSecondaryCtor {
         annotations: crate::ir::DeclarationAnnotations::default(),
+        parameter_annotations: Vec::new(),
         source_order: u32::MAX,
         lines: crate::ir::IrSecondaryCtorLines::default(),
         prefix_params: prefix.to_vec(),
@@ -1485,26 +1546,12 @@ fn materialized_secondary(
     }
 }
 
-/// The ordinal of the constructor a delegation with `params` reaches in a materialized superclass.
-/// A superclass without a primary constructor is reached through the secondary one declaring the
-/// selected parameters; Kotlin declares no two constructors of a class with the same ones.
-pub(crate) fn superclass_constructor_ordinal(
-    superclass: Option<&IrClass>,
-    params: &[Ty],
-) -> Result<u32, KlibBodyDeclineReason> {
-    match superclass {
-        Some(parent) if !parent.has_primary_ctor => parent
-            .secondary_ctors
-            .iter()
-            .position(|secondary| secondary.params == params)
-            .map(|index| u32::try_from(index + 1).expect("a constructor ordinal fits u32"))
-            .ok_or_else(|| {
-                KlibBodyDeclineReason::SignatureMismatch(
-                    "a superclass has no constructor with the delegation's parameters".to_owned(),
-                )
-            }),
-        _ => Ok(0),
-    }
+/// The place `constructor` took when its class was materialized: 0 for the primary, `n` for the
+/// `n`th secondary. A class with no primary constructor still numbers its secondaries from 1.
+fn recorded_constructor_ordinal(constructor: &super::MaterializedConstructor) -> u32 {
+    constructor.secondary.map_or(0, |index| {
+        u32::try_from(index + 1).expect("a constructor ordinal fits u32")
+    })
 }
 
 fn set_materialized_modality(

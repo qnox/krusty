@@ -1,6 +1,6 @@
 //! JVM realization of backend-neutral checked range construction.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::fir::{FirRangeOperation, SyntheticOriginKind};
 use krusty::ir::{Callee, ExprId, IrCheckedOperation, IrExpr, IrFile, IrNodeOrigin, IrTypeOp};
@@ -28,7 +28,7 @@ pub(super) fn realize(
     ir: &mut IrFile,
     callables: &krusty::backend::CheckedBackendCallables,
     classifiers: &dyn krusty::backend::BackendClassifierSource,
-    classpath: Rc<Classpath>,
+    classpath: Arc<Classpath>,
 ) -> Result<(), RangeRealizationFailure> {
     krusty::backend::counted_loops::realize(ir, callables, classifiers, COUNTED_LOOPS);
     let runtime = JvmLibraries::new(classpath).map_err(RangeRealizationFailure::Initialization)?;
@@ -44,6 +44,7 @@ pub(super) fn realize(
             end,
             end_type,
             result,
+            declaration,
             ..
         } = *checked_op
         else {
@@ -55,9 +56,38 @@ pub(super) fn realize(
             start: start_type,
             end: end_type,
         });
-        let construction = runtime
-            .range_construction(start_type, end_type)
-            .ok_or_else(|| failure.clone())?;
+        let Some(construction) = runtime.range_construction(start_type, end_type) else {
+            let Some(target) = declaration else {
+                return Err(failure);
+            };
+            let Some(callable) = callables.callable(target) else {
+                return Err(failure);
+            };
+            if callable.kind == krusty::libraries::ExternalCallableKind::Member
+                && callable.inline.can_inline()
+            {
+                ir.exprs[expression] = IrExpr::Call {
+                    callee: Box::new(Callee::External {
+                        target,
+                        default_provider: None,
+                        params: vec![end_type],
+                        ret: result,
+                        substitutions: Vec::new(),
+                        defaults: Vec::new(),
+                        extension_receiver_parameter: None,
+                        operator: None,
+                    }),
+                    dispatch_receiver: Some(start),
+                    args: vec![end],
+                };
+                ir.ext_call_source_receiver
+                    .insert(expression as ExprId, start_type);
+                ir.external_inline_expansions
+                    .remove(&(expression as ExprId));
+                continue;
+            }
+            return Err(failure);
+        };
         let start = coerce(
             ir,
             expression as ExprId,
@@ -75,7 +105,8 @@ pub(super) fn realize(
                     let mut arguments = vec![start, end];
                     for _ in 0..construction.through.trailing_nulls {
                         let null = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Null));
-                        copy_expression_facts(ir, expression as ExprId, null);
+                        // The constructor's synthetic marker is generated code of the call.
+                        ir.mark_positionless(null);
                         arguments.push(null);
                     }
                     let construction = IrExpr::New {

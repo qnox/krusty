@@ -112,6 +112,21 @@ fn a_when_subject_is_held_even_when_it_reads_an_immutable_binding() {
     );
 }
 
+#[test]
+fn a_literal_when_subject_stays_in_a_common_temporary() {
+    let ir = lower_single_source(
+        r#"fun literal(): Int = when ("a") { "a" -> 1; else -> 2 }"#,
+        "WhenSubjectLiteral",
+    );
+    assert_eq!(
+        temporaries_initialized_by(&ir, |init| matches!(
+            init,
+            IrExpr::Const(crate::ir::IrConst::String(_))
+        )),
+        1
+    );
+}
+
 /// `x as? T` of an immutable binding tests and casts the binding itself (kotlinc's `irLetS` binds an
 /// immutable `IrGetValue` without a temporary); a mutable one is evaluated once into a temporary.
 #[test]

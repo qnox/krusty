@@ -53,7 +53,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ))
         .expect("JVM provider initialization");

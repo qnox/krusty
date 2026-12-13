@@ -16,6 +16,8 @@ pub struct IrWhenFacts {
     /// their `when` keyword. An `if`, and a `when` lowering builds, is not one. kotlinc's JVM codegen
     /// marks that line and a `nop` before the branches of such a `when` unless it becomes a switch.
     pub source_lines: HashMap<ExprId, u32>,
+    /// Source `when` expressions whose enclosing block holds a generated subject temporary.
+    pub temporary_subjects: HashSet<ExprId>,
     /// The `when` each elvis (`a ?: b`) lowers to, as fir2ir builds it, with the elvis's source line
     /// (`0` when it has none): the first branch tests the left value's temporary against `null` and
     /// yields the right side, the `else` yields the left value. A backend whose platform compiler
@@ -36,12 +38,14 @@ impl InheritedFacts for IrWhenFacts {
         let Self {
             exhaustive,
             source_lines,
+            temporary_subjects,
             elvises,
             elvis_chain_links,
             safe_casts,
         } = self;
         exhaustive.inherit(source, target);
         source_lines.inherit(source, target);
+        temporary_subjects.inherit(source, target);
         elvises.inherit(source, target);
         elvis_chain_links.inherit(source, target);
         safe_casts.inherit(source, target);
@@ -50,6 +54,7 @@ impl InheritedFacts for IrWhenFacts {
     fn truncate_from(&mut self, first: ExprId) {
         self.exhaustive.truncate_from(first);
         self.source_lines.truncate_from(first);
+        self.temporary_subjects.truncate_from(first);
         self.elvises.truncate_from(first);
         self.elvis_chain_links.truncate_from(first);
         self.safe_casts.truncate_from(first);

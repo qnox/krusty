@@ -114,3 +114,43 @@ class Box(val x: String) {
 ",
     );
 }
+
+#[test]
+fn hidden_constructor_overloads_do_not_participate_in_delegation() {
+    let source = r#"
+class Self(val value: Any) {
+    @Deprecated("", level = DeprecationLevel.HIDDEN)
+    constructor(other: String) : this(other)
+}
+
+open class Base {
+    val source: String
+    constructor(value: Any) { source = "any" }
+    @Deprecated("", level = DeprecationLevel.HIDDEN)
+    constructor(value: String) { source = "hidden" }
+}
+
+class Child : Base {
+    constructor() : super("OK")
+}
+
+fun box(): String = if (Child().source == "any") "OK" else "hidden"
+"#;
+    let result = common::compiler_diagnostics(
+        &[("HiddenConstructors.kt", source)],
+        &[common::stdlib_jar()],
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_eq!(
+        result.krusty_code, result.reference_code,
+        "{}",
+        result.krusty_stderr
+    );
+    assert_eq!(
+        complete_errors(&result.krusty_stderr, true),
+        complete_errors(&result.reference_stderr, true),
+    );
+    // `String` is a subtype of `Any` and both bodies type-check, so an empty diagnostic list does
+    // not show which constructor `super("OK")` selected. The hidden one records "hidden".
+    common::expect_box_same_as_kotlinc(source, "HiddenConstructorDelegation");
+}

@@ -96,6 +96,7 @@ impl BackendCallableFact {
                 declaration,
             }),
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,

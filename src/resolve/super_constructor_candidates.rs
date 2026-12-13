@@ -80,11 +80,7 @@ impl Checker<'_> {
         });
         let mut candidates = Vec::new();
         for constructor in &base.constructors {
-            if !self.callable_accessible(
-                constructor.visibility,
-                owner,
-                constructor.external_identity,
-            ) {
+            if !self.include_super_delegation_constructor(constructor, owner) {
                 continue;
             }
             let realized = match &actual {

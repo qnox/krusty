@@ -7,6 +7,19 @@
 use super::*;
 
 impl Parser<'_> {
+    /// A delegation's parenthesized arguments with their names and name spans; none when the
+    /// delegation writes no argument list.
+    fn parse_call_arguments_with_names(
+        &mut self,
+    ) -> (Vec<ExprId>, Vec<Option<String>>, Vec<Option<Span>>) {
+        if !self.eat(TokenKind::LParen) {
+            return (Vec::new(), Vec::new(), Vec::new());
+        }
+        let (args, names, name_spans) = self.parse_call_argument_list();
+        self.expect(TokenKind::RParen, "')'");
+        (args, names, name_spans)
+    }
+
     /// Parse one `constructor(params) [: this(args) | : super(args)] [{ body }]`, positioned on the
     /// `constructor` keyword. Pending annotations belong to it and are taken here.
     pub(super) fn parse_secondary_constructor(&mut self, modifiers: &[String]) -> SecondaryCtor {
@@ -39,13 +52,14 @@ impl Parser<'_> {
             } else {
                 String::new()
             };
-            let (args, names, name_spans) = self.parse_delegation_arguments();
+            let (args, names, name_spans) = self.parse_call_arguments_with_names();
             if names.iter().any(|name| name.is_some()) {
-                delegation_argument_name_spans = name_spans;
+                delegation_argument_name_spans = name_spans.clone();
             }
             let call = CtorDelegationCall {
                 args,
                 names,
+                name_spans,
                 trailing_lambda: false,
             };
             delegation = match target.as_str() {
@@ -89,18 +103,5 @@ impl Parser<'_> {
             visibility: visibility_of(modifiers),
             visibility_written: has_visibility_modifier(modifiers),
         }
-    }
-
-    /// A constructor delegation's parenthesized arguments, with each argument's name and the span
-    /// of its `name =` label.
-    fn parse_delegation_arguments(
-        &mut self,
-    ) -> (Vec<ExprId>, Vec<Option<String>>, Vec<Option<Span>>) {
-        if !self.eat(TokenKind::LParen) {
-            return (Vec::new(), Vec::new(), Vec::new());
-        }
-        let arguments = self.parse_call_argument_list();
-        self.expect(TokenKind::RParen, "')'");
-        arguments
     }
 }

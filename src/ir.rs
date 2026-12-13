@@ -19,7 +19,7 @@ use crate::types::{Ty, TypeName, TypeNameList};
 
 mod checked_klib_facts;
 mod function_facts;
-pub use function_facts::{FunctionFactColumn, FunctionFacts};
+pub use function_facts::{FunctionFactColumn, FunctionFacts, IrVersionWrapper};
 mod checked_klib_sam;
 pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
 pub(crate) use checked_klib_sam::{CheckedKlibSamDeclaration, KlibSamKey};
@@ -88,6 +88,7 @@ pub mod field_flags;
 pub mod fields;
 mod function_scope;
 pub use cast_erasure::cast_erasure;
+pub use cast_targets::{CastParameterNames, SelectedAliasShape, WrittenNameSource};
 mod generic_signature;
 pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
@@ -95,13 +96,13 @@ pub use generic_signature::{
 mod coroutine_runtime;
 mod inline_copies;
 mod range_runtime;
-pub use coroutine_runtime::IrCoroutineRuntime;
+pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
-pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
+pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
-pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
+pub use suspension_points::*;
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
@@ -130,6 +131,7 @@ pub mod module_records;
 mod negations;
 mod node_positions;
 mod node_types;
+pub mod reflected_type_parameters;
 pub use node_positions::IrNodePosition;
 pub use node_types::IrNodeTypeColumn;
 pub use node_types::IrNodeTypes;
@@ -210,7 +212,10 @@ pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
 pub use intrinsic::IrIntrinsic;
-pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
+pub use lambda_classes::{
+    DelegateBoundValueClass, IrFunctionDelegate, IrInvokeBridge, IrLambdaCapture, IrLambdaClass,
+    IrSamWrapperClass,
+};
 pub(crate) use lifting_sequences::IrLiftingEntry;
 pub use lifting_sequences::{IrLiftingRoot, IrLiftingSequence};
 pub use local_class_names::{
@@ -380,6 +385,8 @@ pub struct IrCheckedConstructorBody {
     /// metadata handoff attaches them by stable declaration identity before finalization turns a
     /// secondary constructor into its durable common-IR form.
     pub annotations: DeclarationAnnotations,
+    /// Checked annotations in written value parameter order.
+    pub parameter_annotations: Vec<DeclarationAnnotations>,
     pub parameters: Vec<(String, Ty)>,
     pub defaults: Vec<Option<ExprId>>,
     pub delegation: Option<ExprId>,
@@ -544,6 +551,9 @@ pub enum IrExpr {
         /// A cast whose operand type and target erase to one classifier, as the checker planned:
         /// it changes only type arguments or nullability. `false` for every other operation.
         same_erased_upper_bound: bool,
+        /// The parameter names the cast target's function types were written with, recorded by
+        /// the checker for the `null cannot be cast` message. `None` when none was written.
+        parameter_names: Option<Box<CastParameterNames>>,
         /// What the operation checks on each KLIB platform, recorded by
         /// [`IrFile::record_klib_checks`].
         klib: IrKlibChecks<IrTypeCheck>,
@@ -2688,6 +2698,13 @@ impl IrFile {
     pub fn folds_inlined_conversions(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
+    }
+
+    /// Whether the IR constant folder folds a numeric `inc`, `dec` or conversion step of a constant
+    /// ([`crate::kotlin_version::Quirk::NumericStepCallsAreFolded`]).
+    pub(crate) fn folds_numeric_steps(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded)
     }
 
     /// Whether unbound callable references can move into parameter order with stable operands.

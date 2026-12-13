@@ -474,7 +474,11 @@ impl BodyFirChecker<'_> {
         // A read view only ever narrows its storage. Between two nullable references that is a
         // smart cast (`a is String?` on a `CharSequence?`), not the nullability widening an
         // argument boundary would read the same pair as.
-        let nullable_narrowing = storage_ty != result_ty
+        // An enhanced Java type and the platform type it spells are one view, not a cast: the
+        // read stays a plain read of the storage.
+        let distinct_view = storage_ty.get().without_enhanced_spelling()
+            != result_ty.get().without_enhanced_spelling();
+        let nullable_narrowing = distinct_view
             && storage_ty.get().is_nullable()
             && result_ty.get().is_nullable()
             && storage_ty.get().is_reference()
@@ -484,7 +488,7 @@ impl BodyFirChecker<'_> {
             .flatten()
             .or_else(|| {
                 (!stored_unit_view
-                    && storage_ty != result_ty
+                    && distinct_view
                     && storage_ty.get().is_reference()
                     && result_ty.get().is_reference())
                 .then_some(FirConversion {

@@ -22,6 +22,7 @@ use krusty::ir::{
     Callee, ClassId, ExprId, FunId, IrCheckedOperation, IrConst, IrExpr, IrFile,
     IrLocalPropertyLayout, IrModuleSource, IrTypeOp,
 };
+use krusty::kotlin_version::Quirk;
 use krusty::types::{type_name, SemanticCallableOwner, Ty, TypeName};
 
 /// The reflective reference one generated `get<X>$delegate` method returns, and the line it is
@@ -1021,6 +1022,18 @@ fn is_stable(ir: &IrFile, source: IrModuleSource, expression: ExprId, storage: S
             }
             _ => false,
         },
+        IrExpr::TypeOp {
+            op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
+            arg,
+            ..
+        } if ir
+            .reference
+            .has(Quirk::StableDelegateCastReceiversAreInlined) =>
+        {
+            // The initializer still evaluates the cast at its original site. If it succeeds,
+            // casting the same stable value again in each accessor has the same result.
+            is_stable(ir, source, *arg, storage)
+        }
         // Constants and singleton accesses are trivially stable.
         IrExpr::Const(
             IrConst::UByte(_) | IrConst::UShort(_) | IrConst::UInt(_) | IrConst::ULong(_),

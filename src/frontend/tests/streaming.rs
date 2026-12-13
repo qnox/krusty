@@ -13,7 +13,7 @@ mod local_class_provenance;
 /// The JVM provider over the toolchain classpath a box directive (`// WITH_STDLIB`) selects.
 fn jvm_platform(directives: &str) -> Box<crate::jvm::jvm_libraries::JvmLibraries> {
     Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 directives,
             )),
@@ -1125,7 +1125,7 @@ fn source_optional_expectation_keeps_finalized_constructor_and_file_suppression(
         classpath.push(jdk);
     }
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),
@@ -3130,7 +3130,7 @@ fn constructor_default_publishes_local_classifier_members_checked_inside_the_def
 fn secondary_constructor_default_is_selected_from_the_stable_parameter_header() {
     let inputs = [SourceInput::kotlin(
         "open class Base(val value: Any) {\n\
-             constructor(text: String = \"OK\") : this(text)\n\
+             constructor(text: String = \"OK\") : this(text as Any)\n\
          }\n\
          object Derived : Base()\n\
          fun box(): String = \"OK\"\n",
@@ -4144,7 +4144,7 @@ fn reparsed_contextual_collection_literal_replaces_its_fallback_call_target() {
         classpath.push(jdk);
     }
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),

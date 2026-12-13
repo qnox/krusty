@@ -57,7 +57,65 @@ pub(in crate::ir_emit) struct RegenerationSite<'a> {
     /// The class the copies are named after and enclosed by when it is not the emitting class: a
     /// lambda realized as a class of its own whose body the emitting class implements.
     pub owner: Option<String>,
+    /// The lambda whose spliced body each expression of this function lies in. kotlinc numbers a
+    /// copy an inline call inside such a body makes under the lambda's name
+    /// (`box$lambda$0$$inlined$…`), though the copy stays enclosed by this method.
+    pub spliced_lambdas: Rc<HashMap<u32, String>>,
     pub symbols: &'a dyn BackendClassifierSource,
+}
+
+/// The name of the lambda each expression of `function` lies in the spliced body of, innermost
+/// first. A spliced lambda's body is the block its frame marker opens.
+fn spliced_lambda_scopes(ir: &IrFile, function: u32) -> Rc<HashMap<u32, String>> {
+    let mut scopes = HashMap::default();
+    let Some(body) = ir.functions.get(function as usize).and_then(|f| f.body) else {
+        return Rc::default();
+    };
+    let mut pending = vec![(body, None::<u32>)];
+    while let Some((expression, lambda)) = pending.pop() {
+        if let Some(lambda) = lambda {
+            scopes.insert(expression, ir.functions[lambda as usize].name.clone());
+        }
+        // The operands a splice binds precede its frame marker and are written outside the
+        // lambda; only what follows the marker is the lambda's body.
+        if let IrExpr::Block { stmts, value } = ir.expr(expression) {
+            let marker = stmts.iter().position(|&statement| {
+                matches!(
+                    ir.debug_local_provenance(statement),
+                    Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
+                )
+            });
+            if let Some(marker) = marker {
+                let Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                    implementation,
+                    ..
+                }) = ir.debug_local_provenance(stmts[marker])
+                else {
+                    unreachable!("the marker was just found")
+                };
+                for (position, &statement) in stmts.iter().enumerate() {
+                    let owner = if position > marker {
+                        Some(implementation)
+                    } else {
+                        lambda
+                    };
+                    pending.push((statement, owner));
+                }
+                if let Some(value) = value {
+                    pending.push((*value, Some(implementation)));
+                }
+                continue;
+            }
+        }
+        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+            pending.push((child, lambda));
+        });
+    }
+    if scopes.is_empty() {
+        Rc::default()
+    } else {
+        Rc::new(scopes)
+    }
 }
 
 /// Whether `function` is a property's getter or setter.
@@ -214,6 +272,7 @@ impl<'a> RegenerationSite<'a> {
             special: false,
             public_inline,
             owner,
+            spliced_lambdas: spliced_lambda_scopes(ir, function),
             symbols: env.signature_symbols,
         })
     }
@@ -236,6 +295,7 @@ impl<'a> RegenerationSite<'a> {
             public_inline: ir.inline_fns.contains(&function)
                 && !ir.method_visibility(function).is_private(),
             owner: None,
+            spliced_lambdas: Rc::default(),
             symbols,
         }
     }
@@ -264,6 +324,7 @@ impl<'a> RegenerationSite<'a> {
             special: true,
             public_inline: false,
             owner: None,
+            spliced_lambdas: Rc::default(),
             symbols,
         }
     }
@@ -441,7 +502,11 @@ impl AnonymousObjects for CallObjects<'_> {
                 reified_parameters_remain: false,
             });
         }
-        let kotlin_name = (!site.special).then_some(site.function.as_str());
+        let kotlin_name = (!site.special).then(|| {
+            site.spliced_lambdas
+                .get(&self.call_expression)
+                .map_or(site.function.as_str(), String::as_str)
+        });
         let object_names = generators
             .for_function(&owner, kotlin_name)
             .for_inlined_method(&self.callee)

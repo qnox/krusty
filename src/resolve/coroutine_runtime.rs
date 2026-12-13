@@ -1,6 +1,6 @@
 //! Declarations selected for suspend lowering's coroutine runtime operations.
 
-use crate::ir::IrCoroutineRuntime;
+use crate::ir::{IrCoroutineBase, IrCoroutineRuntime};
 use crate::libraries::{FnKind, PropKind};
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, SemanticCallableOwner, Ty, TyKind};
@@ -120,6 +120,43 @@ pub(super) fn selected(source: &dyn SymbolSource) -> Option<IrCoroutineRuntime> 
         context_getter: context.getter.external_identity?,
         context_ty: context.ty,
         context_receiver_ty: crate::types::Ty::obj_name(continuation),
+        base: selected_base(source, continuation),
+    })
+}
+
+/// The internal `kotlin.coroutines.CoroutineImpl` a Wasm machine extends, when the stdlib has it.
+fn selected_base(
+    source: &dyn SymbolSource,
+    continuation: crate::types::TypeName,
+) -> Option<IrCoroutineBase> {
+    let name = type_name("kotlin/coroutines/CoroutineImpl");
+    let class = source.classifier(name)?;
+    if !class.is_abstract() {
+        return None;
+    }
+    let completion = Ty::nullable(Ty::obj_name(continuation));
+    let mut constructors = class.constructors.iter().filter(|constructor| {
+        constructor.params.len() == 1
+            && constructor.params[0].non_null().obj_internal()
+                == completion.non_null().obj_internal()
+    });
+    let (Some(constructor), None) = (constructors.next(), constructors.next()) else {
+        return None;
+    };
+    let entries = class.declared_callables.get("doResume")?;
+    let mut entries = entries.functions().iter().filter(|function| {
+        function.kind == FnKind::Member
+            && function.semantic_receiver().is_none()
+            && function.semantic_params().is_empty()
+            && function.callable.declaration_owner == Some(SemanticCallableOwner::Classifier(name))
+    });
+    let (Some(entry), None) = (entries.next(), entries.next()) else {
+        return None;
+    };
+    Some(IrCoroutineBase {
+        class: name,
+        constructor: constructor.external_identity?,
+        resume_entry: entry.callable.external_identity?,
     })
 }
 

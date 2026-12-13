@@ -255,3 +255,25 @@ val n = Str<Int, Int>::class
         &[],
     );
 }
+
+#[test]
+fn non_reified_class_literals_name_the_selected_type_parameter() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "TypeParameterLiterals.kt",
+        r#"import kotlin.reflect.KClass
+annotation class Token(val value: KClass<*>)
+
+class Generic<T> {
+    @Token(T::class)
+    fun invalid() = Unit
+
+    fun bare() = T::class
+
+    fun value(T: String): KClass<out String> = T::class
+}
+
+inline fun <reified T : Any> valid(): KClass<T> = T::class
+inline fun <reified T : Any> value(T: String): KClass<out String> = T::class
+"#,
+    )]);
+}

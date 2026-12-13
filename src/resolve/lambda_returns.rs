@@ -1,6 +1,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
-use crate::ast::{Expr, ExprId, File, StmtId};
+use crate::ast::{Expr, ExprId, File, FunBody, FunDecl, StmtId};
+use crate::diag::{names, Span};
 use crate::types::{type_name, Ty, TyKind};
 
 use super::{Checker, CheckerScope};
@@ -67,6 +68,7 @@ impl LambdaResultConstraint {
 pub(super) struct LambdaReturnScopes {
     labels: Vec<(String, ExprId)>,
     function_label: Option<String>,
+    inferred_expression_body: bool,
     returned_types: HashMap<ExprId, Ty>,
     expected_types: HashMap<ExprId, Ty>,
     bare_target: ReturnTarget,
@@ -97,6 +99,7 @@ impl Default for LambdaReturnScopes {
         Self {
             labels: Vec::new(),
             function_label: None,
+            inferred_expression_body: false,
             returned_types: HashMap::default(),
             expected_types: HashMap::default(),
             bare_target: ReturnTarget::Function,
@@ -116,6 +119,7 @@ impl Default for LambdaReturnScopes {
 /// The return state of the body around a named function, restored when the function's body ends.
 pub(super) struct FunctionReturnFrame {
     label: Option<String>,
+    inferred_expression_body: bool,
     bare_target: ReturnTarget,
     chain: Vec<ExprId>,
     bodies: Vec<ExprId>,
@@ -176,9 +180,13 @@ impl LambdaReturnScopes {
     /// Open the body of a named function (`label`) nested in the current body. Its returns target
     /// the function itself, and no lambda around it is on their way: a return that names one of
     /// those lambdas crosses the function and is prohibited.
-    pub(super) fn enter_function(&mut self, label: Option<String>) -> FunctionReturnFrame {
+    pub(super) fn enter_function(&mut self, function: &FunDecl) -> FunctionReturnFrame {
         FunctionReturnFrame {
-            label: std::mem::replace(&mut self.function_label, label),
+            label: self.function_label.replace(function.name.clone()),
+            inferred_expression_body: std::mem::replace(
+                &mut self.inferred_expression_body,
+                function.ret.is_none() && matches!(function.body, FunBody::Expr(_)),
+            ),
             bare_target: std::mem::replace(&mut self.bare_target, ReturnTarget::Function),
             chain: std::mem::take(&mut self.active_chain),
             bodies: std::mem::take(&mut self.active_bodies),
@@ -189,6 +197,7 @@ impl LambdaReturnScopes {
 
     pub(super) fn leave_function(&mut self, frame: FunctionReturnFrame) {
         self.function_label = frame.label;
+        self.inferred_expression_body = frame.inferred_expression_body;
         self.bare_target = frame.bare_target;
         self.active_chain = frame.chain;
         self.active_bodies = frame.bodies;
@@ -356,11 +365,47 @@ impl Checker<'_> {
     /// as `'return' is prohibited here.`. A declaration that allows no return (an `init` block, a
     /// property initializer) prohibits one that would leave it, but a labelled return to an
     /// enclosing lambda leaves only that lambda, and kotlinc accepts it there too.
-    pub(super) fn return_is_prohibited(&self, target: Option<ReturnTarget>) -> bool {
+    fn return_is_prohibited(&self, target: Option<ReturnTarget>) -> bool {
         match target {
             Some(target @ ReturnTarget::Lambda(_)) => self.lambda_returns.leaves_its_frame(target),
             Some(target) => !self.return_allowed || self.lambda_returns.leaves_its_frame(target),
             None => !self.return_allowed,
+        }
+    }
+
+    pub(super) fn check_return_target(
+        &mut self,
+        target: Option<ReturnTarget>,
+        span: Span,
+        label_span: Option<Span>,
+    ) {
+        if self.return_is_prohibited(target) {
+            self.diags.error(span, "'return' is prohibited here.");
+        } else if target == Some(ReturnTarget::Function)
+            && self.lambda_returns.inferred_expression_body
+        {
+            let keyword = Span::new(
+                span.lo,
+                label_span.map_or(span.lo + "return".len() as u32, |label| label.hi),
+            );
+            if self.lambda_returns.active_chain.is_empty()
+                || self
+                    .file
+                    .language
+                    .forbid_return_in_inferred_expression_body_edge_cases
+            {
+                self.diags.error_named(
+                    keyword,
+                    names::RETURN_IN_FUNCTION_WITH_EXPRESSION_BODY_AND_IMPLICIT_TYPE,
+                    "Returns are prohibited in functions with expression body and without explicit return type. Use block body '{...}' or add an explicit return type.",
+                );
+            } else {
+                self.diags.warning_named(
+                    keyword,
+                    names::RETURN_IN_FUNCTION_WITH_EXPRESSION_BODY_WARNING,
+                    "Return in function with expression body and without explicit return type. Use block body '{...}' or add an explicit return type. This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-288.",
+                );
+            }
         }
     }
 
@@ -664,8 +709,8 @@ impl Checker<'_> {
             || signature
                 .params
                 .iter()
-                .zip(sam.params.iter())
-                .any(|(checked, expected)| !same_enhanced_sam_input(*checked, *expected))
+                .zip(sam.argument_parameters())
+                .any(|(&checked, expected)| !same_enhanced_sam_input(checked, expected))
             || signature.context_count != sam.context_count
             || signature.has_receiver != sam.has_receiver
             || signature.suspend != sam.suspend
@@ -825,6 +870,7 @@ impl Checker<'_> {
             .file
             .return_label_spans
             .statement(statement)
+            .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.file.stmt_spans[statement.0 as usize]);
         self.diags.error(span, "unresolved label.".to_string());
     }
@@ -836,6 +882,7 @@ impl Checker<'_> {
             .file
             .return_label_spans
             .expression(expression)
+            .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.span(expression));
         self.diags.error(span, "unresolved label.".to_string());
     }

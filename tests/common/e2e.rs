@@ -25,7 +25,7 @@ pub fn compile_in_process_with_friend_paths(
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let mut paths = cp_jars.to_vec();
     paths.extend(jdk_modules.map(std::path::Path::to_path_buf));
-    let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new_with_friend_paths(
+    let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new_with_friend_paths(
         paths,
         friend_paths.to_vec(),
     ));
@@ -109,7 +109,7 @@ pub fn capture_common_ir(
     platform: Box<dyn krusty::libraries::SemanticPlatform>,
 ) -> (Vec<krusty::ir::IrFile>, Vec<String>) {
     #[derive(Clone)]
-    struct CaptureBackend(std::rc::Rc<std::cell::RefCell<Vec<krusty::ir::IrFile>>>);
+    struct CaptureBackend(std::sync::Arc<std::sync::Mutex<Vec<krusty::ir::IrFile>>>);
 
     impl krusty::compiler::Backend for CaptureBackend {
         type State = ();
@@ -124,7 +124,7 @@ pub fn capture_common_ir(
             _state: &mut Self::State,
             _diags: &mut krusty::diag::DiagSink,
         ) -> Vec<krusty::compiler::Artifact> {
-            self.0.borrow_mut().push(file.ir);
+            self.0.lock().unwrap().push(file.ir);
             Vec::new()
         }
 
@@ -137,10 +137,10 @@ pub fn capture_common_ir(
         }
     }
 
-    let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let backend = CaptureBackend(captured.clone());
     let report = common::emit_in_process(src, stem, platform, &backend);
-    let files = std::mem::take(&mut *captured.borrow_mut());
+    let files = std::mem::take(&mut *captured.lock().unwrap());
     (files, report.diagnostics)
 }
 
@@ -561,19 +561,7 @@ fn krusty_cli_diagnostics_in_process(
     }
     let jdk = common::jdk_modules();
     let jdk_arg = (!jars.iter().any(|path| path == &jdk)).then_some(jdk.as_path());
-    let cp = if friend_paths.is_empty() {
-        common::cached_classpath(&jars, jdk_arg)
-    } else {
-        let mut paths = jars.clone();
-        paths.extend(jdk_arg.map(std::path::Path::to_path_buf));
-        std::rc::Rc::new(Classpath::new_with_friend_paths(
-            paths,
-            friend_paths.to_vec(),
-        ))
-    };
     let settings = LanguageSettings::from_environment();
-    let libraries = JvmLibraries::new(cp.clone())
-        .map(|libraries| libraries.with_api_version(settings.api_version));
     let mut diags = DiagSink::new();
     let stems = source_paths
         .iter()
@@ -596,17 +584,31 @@ fn krusty_cli_diagnostics_in_process(
             .with_file_stem(stem)
         })
         .collect::<Vec<_>>();
-    let analysis = krusty::frontend::analyze_source_set_streaming(
-        &inputs,
-        PlatformProvider::jvm(libraries),
-        &Session::new(settings.features.clone(), "main"),
-        &mut diags,
-    );
-    let backend = krusty_jvm::JvmBackend::new(cp)
-        .with_annotations_in_metadata(settings.features.has("AnnotationsInMetadata"))
-        .with_pre_release_metadata(settings.features.is_pre_release())
-        .with_metadata_version(Some(settings.language_version.metadata_version()));
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    let outputs = common::on_compiler_thread(|| {
+        let cp = if friend_paths.is_empty() {
+            common::cached_classpath(&jars, jdk_arg)
+        } else {
+            let mut paths = jars.clone();
+            paths.extend(jdk_arg.map(std::path::Path::to_path_buf));
+            std::sync::Arc::new(Classpath::new_with_friend_paths(
+                paths,
+                friend_paths.to_vec(),
+            ))
+        };
+        let libraries = JvmLibraries::new(cp.clone())
+            .map(|libraries| libraries.with_api_version(settings.api_version));
+        let analysis = krusty::frontend::analyze_source_set_streaming(
+            &inputs,
+            PlatformProvider::jvm(libraries),
+            &Session::new(settings.features.clone(), "main"),
+            &mut diags,
+        );
+        let backend = krusty_jvm::JvmBackend::new(cp)
+            .with_annotations_in_metadata(settings.features.has("AnnotationsInMetadata"))
+            .with_pre_release_metadata(settings.features.is_pre_release())
+            .with_metadata_version(Some(settings.language_version.metadata_version()));
+        krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
+    });
     let rendered_files = source_paths
         .iter()
         .zip(source_texts)
@@ -945,19 +947,21 @@ pub fn front_end_diagnostics_inputs(
     cp_jars: &[PathBuf],
     jdk_modules: Option<&std::path::Path>,
 ) -> Vec<String> {
-    let cp = common::cached_classpath(cp_jars, jdk_modules);
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-    );
     let mut diagnostics = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        inputs,
-        common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &Session::from(krusty::features::LangFeatures::from_environment()),
-        |_, _| {},
-        &mut diagnostics,
-    );
-    let _ = krusty::compiler::check_frontend_only(analysis, &mut diagnostics);
+    common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(cp_jars, jdk_modules);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            inputs,
+            common::with_native_plugins(CompilationTarget::Jvm, platform),
+            &Session::from(krusty::features::LangFeatures::from_environment()),
+            |_, _| {},
+            &mut diagnostics,
+        );
+        let _ = krusty::compiler::check_frontend_only(analysis, &mut diagnostics);
+    });
     diagnostics
         .diags
         .iter()
@@ -977,20 +981,22 @@ pub fn front_end_named_input_result(
     cp_jars: &[PathBuf],
     jdk_modules: Option<&std::path::Path>,
 ) -> (i32, String) {
-    let cp = common::cached_classpath(cp_jars, jdk_modules);
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-    );
     let source = input.text;
     let mut diagnostics = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &[input],
-        common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &Session::from(krusty::features::LangFeatures::from_environment()),
-        |_, _| {},
-        &mut diagnostics,
-    );
-    let _ = krusty::compiler::check_frontend_only(analysis, &mut diagnostics);
+    common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(cp_jars, jdk_modules);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &[input],
+            common::with_native_plugins(CompilationTarget::Jvm, platform),
+            &Session::from(krusty::features::LangFeatures::from_environment()),
+            |_, _| {},
+            &mut diagnostics,
+        );
+        let _ = krusty::compiler::check_frontend_only(analysis, &mut diagnostics);
+    });
     let code = if diagnostics.has_errors() { 1 } else { 0 };
     (
         code,
@@ -1105,13 +1111,14 @@ fn expect_suspend_result_with_classpath(
 }
 
 /// Check against the Kotlin stdlib and inspect the checker handoff while its storage is alive.
-pub fn inspect_checker_with_stdlib<T>(
+pub fn inspect_checker_with_stdlib<T: Send>(
     main: &str,
     inspect: impl FnOnce(
-        &krusty::ast::File,
-        &krusty::frontend::FrontendTypeInfo,
-        &krusty::frontend::FrontendSymbols,
-    ) -> T,
+            &krusty::ast::File,
+            &krusty::frontend::FrontendTypeInfo,
+            &krusty::frontend::FrontendSymbols,
+        ) -> T
+        + Send,
 ) -> (Vec<String>, T) {
     let stdlib = common::stdlib_jar();
     let mut classpath = vec![stdlib];

@@ -1264,6 +1264,10 @@ pub(super) fn compact(file: &mut File) {
         .into_iter()
         .filter_map(|(old, span)| statements.get(&StmtId(old)).map(|new| (new.0, span)))
         .collect();
+    file.assignment_member_name_spans = std::mem::take(&mut file.assignment_member_name_spans)
+        .into_iter()
+        .filter_map(|(old, span)| statements.get(&StmtId(old)).map(|new| (new.0, span)))
+        .collect();
     file.assignment_overload_calls = std::mem::take(&mut file.assignment_overload_calls)
         .into_iter()
         .filter_map(|(old, call)| Some((statements.get(&StmtId(old))?.0, *expressions.get(&call)?)))
