@@ -510,6 +510,58 @@ pub(crate) fn publish_denotable_upper_bindings(
     }
 }
 
+/// Update preliminary call bindings from one checked argument through the shared constraint
+/// system. Lower constraints merge into `bindings`; upper-only constraints (such as contravariant
+/// function-parameter inputs) populate only formals that do not already have a lower binding,
+/// keeping explicit type arguments fixed. Returns the formals constrained by this argument.
+pub(crate) fn update_preliminary_argument_bindings(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    explicit_type_arguments: impl ExplicitTypeArgumentFixity,
+    argument: (usize, Ty, bool),
+    vararg_index: Option<usize>,
+    bindings: &mut GSigBinds,
+) -> Vec<crate::types::TyParamName> {
+    let inferred = infer_generic_call_constraints_from_symbols(
+        source,
+        signature,
+        std::iter::once(argument),
+        vararg_index,
+    );
+    let mut constrained = inferred.bindings.keys().copied().collect::<Vec<_>>();
+    let denotable = inferred
+        .denotable_upper_bindings(source)
+        .into_iter()
+        .filter(|(formal, _)| {
+            !signature
+                .formals
+                .iter()
+                .position(|candidate| candidate == formal)
+                .is_some_and(|index| explicit_type_arguments.fixes(index))
+        })
+        .collect::<Vec<_>>();
+    merge_generic_bindings(
+        signature,
+        explicit_type_arguments,
+        bindings,
+        inferred.bindings,
+    );
+    for (formal, binding) in &denotable {
+        let publishes = match bindings.get(formal.as_str()).copied() {
+            None => true,
+            Some(Ty::Nothing) => *binding != Ty::Nothing,
+            Some(_) => false,
+        };
+        if publishes {
+            constrained.push(crate::types::TyParamName::new(formal));
+        }
+    }
+    publish_denotable_upper_bindings(bindings, denotable, None, |left, right| {
+        resolution_subtype(source, left, right)
+    });
+    constrained
+}
+
 impl CallInferenceConstraints {
     /// Record `actual` as a bound of `name`. Returns whether the system gained a constraint it did
     /// not already hold: an erroneous or self-referential input is dropped, and an input is stored
@@ -1348,6 +1400,59 @@ mod tests {
         assert_eq!(
             precise_nullable_lower(Ty::nullable(Ty::String)),
             Ty::platform_nullable(Ty::String)
+        );
+    }
+
+    #[test]
+    fn preliminary_argument_update_keeps_existing_lower_binding_under_contravariant_upper_constraint(
+    ) {
+        let source = crate::libraries::EmptySymbolSource;
+        let t_param = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let r_param = Ty::ty_param("R", Ty::nullable(Ty::obj("kotlin/Any")));
+        let char_sequence = Ty::obj("java/lang/CharSequence");
+        let signature = GenericSig {
+            formals: vec!["T".into(), "R".into()],
+            formal_bounds: vec![vec![], vec![]],
+            receiver: None,
+            params: vec![t_param, Ty::fun(vec![t_param], r_param)],
+            ret: r_param,
+            return_policy: crate::libraries::GenericReturnPolicy::Exact,
+        };
+        let predicate = Ty::fun(vec![char_sequence], Ty::Boolean);
+
+        // An existing lower binding `T = String` must not be widened to `CharSequence`.
+        let mut with_lower = GSigBinds::default();
+        with_lower.insert("T".into(), Ty::String);
+        let constrained = update_preliminary_argument_bindings(
+            &source,
+            &signature,
+            &[][..],
+            (1, predicate, true),
+            None,
+            &mut with_lower,
+        );
+        assert_eq!(with_lower.get("T").copied(), Some(Ty::String));
+        assert_eq!(with_lower.get("R").copied(), Some(Ty::Boolean));
+        assert_eq!(constrained, vec![crate::types::TyParamName::new("R")]);
+
+        // Without an existing lower binding, the contravariant upper constraint seeds `T`.
+        let mut without_lower = GSigBinds::default();
+        let constrained = update_preliminary_argument_bindings(
+            &source,
+            &signature,
+            &[][..],
+            (1, predicate, true),
+            None,
+            &mut without_lower,
+        );
+        assert_eq!(without_lower.get("T").copied(), Some(char_sequence));
+        assert_eq!(without_lower.get("R").copied(), Some(Ty::Boolean));
+        assert_eq!(
+            constrained,
+            vec![
+                crate::types::TyParamName::new("R"),
+                crate::types::TyParamName::new("T"),
+            ]
         );
     }
 }
