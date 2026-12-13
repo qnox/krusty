@@ -510,7 +510,11 @@ impl Expansion {
             } => {
                 let types = ir.functions[impl_fn as usize].params.clone();
                 let mut slots = Vec::with_capacity(captures.len());
-                for (capture, ty) in captures.into_iter().zip(types) {
+                for (ordinal, (capture, ty)) in captures.into_iter().zip(types).enumerate() {
+                    if let Some(slot) = shared_capture_slot(ir, impl_fn, ordinal, capture)? {
+                        slots.push(slot);
+                        continue;
+                    }
                     // A captured parameter that stands in for a lambda keeps standing in for it,
                     // so that the lambda's invocations of it are expanded too.
                     if let IrExpr::GetValue(captured) = *ir.expr(capture) {
@@ -723,16 +727,20 @@ impl Expansion {
         else {
             return Ok(());
         };
-        let operands = captures
-            .into_iter()
-            .map(|capture| match ir.expr(capture) {
-                IrExpr::GetValue(slot) if self.lambdas.contains_key(slot) => {
-                    InlineOperand::Slot(*slot)
-                }
-                _ => InlineOperand::Value(capture),
-            })
-            .chain(args.into_iter().map(InlineOperand::Value))
-            .collect();
+        let mut operands = Vec::with_capacity(captures.len() + args.len());
+        for (ordinal, capture) in captures.into_iter().enumerate() {
+            let operand = match shared_capture_slot(ir, impl_fn, ordinal, capture)? {
+                Some(slot) => InlineOperand::Slot(slot),
+                None => match ir.expr(capture) {
+                    IrExpr::GetValue(slot) if self.lambdas.contains_key(slot) => {
+                        InlineOperand::Slot(*slot)
+                    }
+                    _ => InlineOperand::Value(capture),
+                },
+            };
+            operands.push(operand);
+        }
+        operands.extend(args.into_iter().map(InlineOperand::Value));
         self.splice_bound(ir, site, impl_fn, operands, Vec::new(), bindings)?;
         // The block runs only as its expansions, never created.
         ir.inline_only_fns.insert(impl_fn);
@@ -766,6 +774,32 @@ impl Expansion {
             )
         })?;
         Ok(slot)
+    }
+}
+
+/// Reuse the caller's slot for a shared capture. An authenticated field read
+/// needs its own holder local so it evaluates once in capture order.
+fn shared_capture_slot(
+    ir: &IrFile,
+    implementation: FunId,
+    ordinal: usize,
+    capture: ExprId,
+) -> Result<Option<u32>, KlibBodyDeclineReason> {
+    let parameter = u32::try_from(ordinal).expect("a lambda capture fits u32");
+    let Some(&element) = ir
+        .shared_capture_parameters
+        .get(&(implementation, parameter))
+    else {
+        return Ok(None);
+    };
+    match ir.expr(capture) {
+        IrExpr::GetValue(slot) => Ok(Some(*slot)),
+        IrExpr::GetField { .. } if ir.shared_cell_initializer_element(capture) == Some(element) => {
+            Ok(None)
+        }
+        _ => Err(KlibBodyDeclineReason::UnsupportedOperation(
+            "an inlined lambda's shared capture without a declared cell holder",
+        )),
     }
 }
 

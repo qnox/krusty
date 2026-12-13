@@ -1097,6 +1097,34 @@ fn native_official_dependency_inherited_implementation_nothing_calls() {
     );
 }
 
+#[test]
+fn native_official_dependency_resumes_field_backed_shared_captures() {
+    run_native_against_official_producer(
+        concat!(
+            "// MODULE: lib\n",
+            include_str!("fixtures/klib_legacy_suspend_inline_shared_field/Producer.kt"),
+            "\n// MODULE: main(lib)\n",
+            include_str!("fixtures/klib_legacy_suspend_inline_shared_field/Main.kt"),
+        ),
+        "dependencySuspendInlineFieldBackedSharedCapture",
+    );
+}
+
+#[test]
+fn native_official_dependency_splices_field_backed_shared_captures() {
+    run_native_against_official_producer(
+        concat!(
+            "// MODULE: lib\n",
+            include_str!("fixtures/klib_legacy_inline_shared_field/Producer.kt"),
+            "\n// MODULE: main(lib)\n",
+            "import fixture.inlinesharedfield.accumulate\n",
+            "fun box(): String = if (accumulate(1) == 7 && accumulate(-9) == -3) \
+             \"OK\" else \"wrong shared value\"\n",
+        ),
+        "dependencyInlineFieldBackedSharedCapture",
+    );
+}
+
 /// A library body calls an override and leaves out an argument whose default the overridden
 /// declaration declares: the call goes through that declaration's default.
 #[test]

@@ -76,8 +76,8 @@ pub(super) fn plan_frame_values(
         else {
             continue;
         };
-        if let IrExpr::RefNew { elem, .. } = ir.expr(*initializer) {
-            shared_cell_elements.insert(*index, *elem);
+        if let Some(element) = ir.shared_cell_initializer_element(*initializer) {
+            shared_cell_elements.insert(*index, element);
         }
     }
 

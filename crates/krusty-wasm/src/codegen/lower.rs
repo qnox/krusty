@@ -1348,7 +1348,7 @@ impl<'a> Body<'a> {
                 index,
                 init: Some(init),
                 ..
-            } if matches!(self.ir.expr(init), IrExpr::RefNew { .. }) => {
+            } if self.ir.shared_cell_initializer_element(init).is_some() => {
                 self.shared_cell_variable(index, init)?
             }
             IrExpr::Variable {

@@ -121,7 +121,7 @@ impl IrFile {
                     ..
                 } = self.expr(*expression)
                 {
-                    if matches!(self.expr(*init), IrExpr::RefNew { .. }) {
+                    if self.shared_cell_initializer_element(*init).is_some() {
                         holders.insert(*index);
                     }
                 }

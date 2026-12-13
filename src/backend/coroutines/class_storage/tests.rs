@@ -84,3 +84,72 @@ fn suspend_function_value_keeps_source_result_and_gets_one_machine_continuation(
         assert!(!ir.suspend_calls.contains_key(&source));
     }
 }
+
+#[test]
+fn shared_capture_field_alias_remains_a_holder_in_the_resumed_frame() {
+    let owner = crate::types::type_name("fixture/Owner");
+    let machine = crate::types::type_name("fixture/Machine");
+    let mut ir = IrFile::default();
+    let owner_class = ir.add_class(crate::ir::IrClass::synthetic(owner));
+    ir.classes[owner_class as usize]
+        .fields
+        .push(IrField::new("capture".to_owned(), Ty::Int));
+    ir.shared_class_capture_fields
+        .insert((owner_class, 0), Ty::Int);
+    let machine_class = ir.add_class(crate::ir::IrClass::synthetic(machine));
+
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    let capture = ir.add_expr(IrExpr::GetField {
+        receiver,
+        class: owner_class,
+        index: 0,
+    });
+    let alias = ir.add_expr(IrExpr::Variable {
+        index: 1,
+        ty: Ty::Int,
+        init: Some(capture),
+        named: false,
+    });
+    let holder = ir.add_expr(IrExpr::GetValue(1));
+    let read = ir.add_expr(IrExpr::RefGet {
+        holder,
+        elem: Ty::Int,
+    });
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![alias],
+        value: Some(read),
+    });
+    let function = ir.add_fun(crate::ir::IrFunction {
+        name: "update".to_owned(),
+        params: vec![Ty::obj_name(owner)],
+        ret: Ty::Int,
+        body: Some(body),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+
+    let frame = plan_frame_values(&mut ir, function, body, machine_class);
+    let field = frame.slots[&1];
+    assert_eq!(
+        ir.shared_class_capture_fields.get(&(machine_class, field)),
+        Some(&Ty::Int)
+    );
+    realize_frame_values(&mut ir, &frame, machine_class, Ty::obj_name(machine));
+
+    let IrExpr::Block { stmts, value: None } = ir.expr(alias) else {
+        panic!("initializing the alias stores the original holder");
+    };
+    let [store] = stmts.as_slice() else {
+        panic!("an alias initializer is evaluated once");
+    };
+    assert!(matches!(
+        ir.expr(*store),
+        IrExpr::SetField { class, index, value, .. }
+            if (*class, *index, *value) == (machine_class, field, capture)
+    ));
+    assert!(matches!(
+        ir.expr(holder),
+        IrExpr::GetField { class, index, .. } if (*class, *index) == (machine_class, field)
+    ));
+}
