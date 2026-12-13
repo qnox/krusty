@@ -484,6 +484,18 @@ fn read_shape(
                 declared: None,
             })
         }
+        FirPropertyReferenceTarget::Emitted {
+            reflection_owner,
+            property_type,
+            ..
+        } => Some(ReadShape {
+            dispatch: None,
+            receiver: Some(reflection_owner.get()),
+            contexts: Vec::new(),
+            extension: false,
+            ty: property_type.get(),
+            declared: None,
+        }),
         FirPropertyReferenceTarget::SpecializedModule { .. }
         | FirPropertyReferenceTarget::Classifier { .. } => None,
     }
@@ -530,6 +542,16 @@ fn read(
         } else {
             ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, read, shape.ty))
         });
+    }
+    if let FirPropertyReferenceTarget::Emitted { getter, .. } = &reference.target {
+        // The emitted getter, called on the instance the adapter's receiver operand names.
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::Local(*getter)),
+            dispatch_receiver: receivers.dispatch,
+            args: Vec::new(),
+        });
+        ir.set_logical_type(call, shape.ty);
+        return Some(call);
     }
     let FirPropertyReferenceTarget::External { getter, .. } = &reference.target else {
         return None;

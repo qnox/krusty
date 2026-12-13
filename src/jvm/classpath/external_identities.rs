@@ -231,7 +231,7 @@ impl Classpath {
                 }
             }
         }
-        self.records()
+        records
             .external_property_ids
             .borrow_mut()
             .insert(key, identity);

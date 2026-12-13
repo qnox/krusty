@@ -23,17 +23,9 @@ pub(super) fn build_field_serializer_instance(
         .iter()
         .position(|class| class.fq_name_id() == classifier && class.is_object)
     {
-        ir.add_expr(IrExpr::StaticInstance {
-            owner: object as u32,
-            ty: object as u32,
-            field: "INSTANCE",
-        })
+        super::singleton_of_class(ir, object as u32)
     } else if ctx.external_serializer_is_object(classifier) == Some(true) {
-        ir.add_expr(IrExpr::ExternalStaticInstance {
-            owner: classifier,
-            ty: classifier,
-            field: "INSTANCE".to_string(),
-        })
+        super::singleton_of(ir, classifier)
     } else {
         let type_args = served.non_null().type_args();
         let Some(construction) = u32::try_from(type_args.len())
