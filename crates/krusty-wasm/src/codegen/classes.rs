@@ -1523,7 +1523,7 @@ fn slot_types<'r>(
         for (key, slot) in &table.slots {
             keys.entry(*slot)
                 .and_modify(|known| {
-                    if key_order(key) < key_order(known) {
+                    if key_order(ir, key) < key_order(ir, known) {
                         *known = key;
                     }
                 })
@@ -1600,12 +1600,22 @@ fn slot_types<'r>(
 
 /// A total order over the keys naming one slot, so the one a slot's type is read from does not
 /// depend on a map's iteration order.
-fn key_order(key: &SlotKey) -> (u8, u32) {
+fn key_order(ir: &IrFile, key: &SlotKey) -> (u8, u32, u32) {
     match key {
-        SlotKey::Any(slot) => (0, *slot),
-        SlotKey::Function(function) => (1, *function),
-        SlotKey::Getter(target) => (2, property_order(*target)),
-        SlotKey::Setter(target) => (3, property_order(*target)),
+        SlotKey::Any(slot) => (0, *slot, 0),
+        SlotKey::Function(function) => (1, *function, 0),
+        SlotKey::Getter(target) => (2, property_order(*target), 0),
+        SlotKey::Setter(target) => (3, property_order(*target), 0),
+        SlotKey::LexicalGetter { owner, property } => (
+            4,
+            ir.class_id_by_name(*owner).unwrap_or(u32::MAX),
+            *property,
+        ),
+        SlotKey::LexicalSetter { owner, property } => (
+            5,
+            ir.class_id_by_name(*owner).unwrap_or(u32::MAX),
+            *property,
+        ),
     }
 }
 
@@ -1628,6 +1638,25 @@ fn key_type(
         SlotKey::Function(function) => method_type(module, ir, *function),
         SlotKey::Getter(target) => property_key_type(ir, module, target, false),
         SlotKey::Setter(target) => property_key_type(ir, module, target, true),
+        SlotKey::LexicalGetter { owner, property } | SlotKey::LexicalSetter { owner, property } => {
+            let class = ir
+                .class_id_by_name(*owner)
+                .ok_or("a lexical property with no declaring class")?;
+            let declaration = ir.classes[class as usize]
+                .properties
+                .get(*property as usize)
+                .ok_or("a lexical property with no declared property slot")?;
+            let function = if matches!(key, SlotKey::LexicalSetter { .. }) {
+                declaration.setter
+            } else {
+                declaration.getter
+            };
+            method_type(
+                module,
+                ir,
+                function.ok_or("a lexical property with no declared accessor")?,
+            )
+        }
     }
 }
 

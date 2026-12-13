@@ -4,11 +4,11 @@
 use crate::fx_hash::HashMap;
 
 use crate::fir::{ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
-use crate::ir::{ClassId, FunId, IrClass, IrFile};
+use crate::ir::{ClassId, FunId, IrClass, IrFile, IrPropertyImplementation};
 use crate::types::Ty;
 
 use super::module_interfaces::ModuleInterfaces;
-use super::{SlotKey, Unsupported};
+use super::{AccessorRole, SlotKey, Unsupported};
 
 /// The fixed `kotlin.Any` slot named by one exact checked override edge.
 pub(crate) fn any_slot(role: Option<crate::types::SemanticCallRole>) -> Option<u32> {
@@ -39,24 +39,37 @@ pub(crate) fn any_slot(role: Option<crate::types::SemanticCallRole>) -> Option<u
     }
 }
 
-pub(crate) fn property_name(ir: &IrFile, target: ResolvedPropertyOverrideTarget) -> String {
-    match target {
-        ResolvedPropertyOverrideTarget::Module(property) => ir
+pub(crate) fn property_name(ir: &IrFile, target: impl Into<IrPropertyImplementation>) -> String {
+    use IrPropertyImplementation::{Checked, Lexical};
+    match target.into() {
+        Checked(ResolvedPropertyOverrideTarget::Module(property)) => ir
             .checked_properties
             .get(&property)
             .map(|property| property.name.clone())
             .unwrap_or_else(|| format!("property#{}", property.raw())),
-        ResolvedPropertyOverrideTarget::External(property) => {
+        Checked(ResolvedPropertyOverrideTarget::External(property)) => {
             format!("external-property#{}", property.raw())
         }
+        Lexical { owner, property } => lexical_property(ir, owner, property)
+            .map(|property| property.name.clone())
+            .unwrap_or_else(|| format!("lexical-property#{property}")),
     }
+}
+
+fn lexical_property(
+    ir: &IrFile,
+    owner: crate::types::TypeName,
+    property: u32,
+) -> Option<&crate::ir::IrProperty> {
+    let class = ir.class_id_by_name(owner)?;
+    ir.classes[class as usize].properties.get(property as usize)
 }
 
 /// Whether any class in this file hands this exact property to an interface it implements.
 /// Such a property is reached through the interface's number and so has to dispatch, even where
 /// the declaration is neither `open` nor an override — the class that implements the interface
 /// declares nothing of its own.
-pub(crate) fn implements_an_interface(ir: &IrFile, target: ResolvedPropertyOverrideTarget) -> bool {
+pub(crate) fn implements_an_interface(ir: &IrFile, target: IrPropertyImplementation) -> bool {
     ir.property_overrides
         .values()
         .flatten()
@@ -68,7 +81,7 @@ pub fn local_property_target(
     ir: &IrFile,
     owner: ClassId,
     property: usize,
-) -> Option<ResolvedPropertyOverrideTarget> {
+) -> Option<IrPropertyImplementation> {
     // The copy retains the declaration's PropertyId; the common projection authenticates its
     // source chain and property ordinal, then supplies this copy's storage/accessor coordinate.
     if let Some(target) = ir.local_property_layouts.keys().find_map(|identity| {
@@ -84,7 +97,7 @@ pub fn local_property_target(
             }) if class == owner
                 && usize::try_from(index).expect("a property index fits usize") == property =>
             {
-                Some(ResolvedPropertyOverrideTarget::Module(*identity))
+                Some(ResolvedPropertyOverrideTarget::Module(*identity).into())
             }
             _ => None,
         }
@@ -108,6 +121,13 @@ pub fn local_property_target(
             .is_some_and(|setter| edge.implementation_setter == Some(setter));
         if !realizes_getter && !realizes_setter {
             continue;
+        }
+        if let IrPropertyImplementation::Lexical {
+            owner: declaring,
+            property: ordinal,
+        } = edge.implementation
+        {
+            assert_eq!((declaring, ordinal as usize), (owner, property));
         }
         assert!(
             found.is_none_or(|target| target == edge.implementation),
@@ -177,10 +197,10 @@ pub(crate) fn property_accessor_key(
     }
     for edge in ir.property_overrides.get(&owner_name).into_iter().flatten() {
         if edge.implementation_getter == Some(function) {
-            record(SlotKey::Getter(edge.implementation));
+            record(AccessorRole::Getter.key(edge.implementation));
         }
         if edge.implementation_setter == Some(function) {
-            record(SlotKey::Setter(edge.implementation));
+            record(AccessorRole::Setter.key(edge.implementation));
         }
     }
     found
@@ -200,26 +220,29 @@ pub(crate) struct PropertyOverrideSlot {
 }
 
 pub(crate) type PropertyOverrideSlots =
-    HashMap<ResolvedPropertyOverrideTarget, Vec<PropertyOverrideSlot>>;
+    HashMap<IrPropertyImplementation, Vec<PropertyOverrideSlot>>;
 
 pub(crate) fn property_type(
     ir: &IrFile,
     owner: &IrClass,
-    target: ResolvedPropertyOverrideTarget,
+    target: IrPropertyImplementation,
     overrides: &PropertyOverrideSlots,
 ) -> Option<Ty> {
+    if let IrPropertyImplementation::Lexical { owner, property } = target {
+        return lexical_property(ir, owner, property).map(|declaration| declaration.ty);
+    }
     overrides
         .get(&target)
         .and_then(|targets| targets.first())
         .map(|edge| edge.implemented)
-        .or_else(|| match target {
-            ResolvedPropertyOverrideTarget::Module(property) => ir
+        .or_else(|| match target.checked() {
+            Some(ResolvedPropertyOverrideTarget::Module(property)) => ir
                 .checked_properties
                 .get(&property)
                 .map(|property| property.ty),
             // A property lowered from a dependency body has no checked declaration: the class's
             // override edge records the type its accessors implement.
-            ResolvedPropertyOverrideTarget::External(_) => ir
+            _ => ir
                 .property_overrides
                 .get(&owner.fq_name_id())?
                 .iter()
@@ -234,7 +257,7 @@ pub(crate) fn overridden_property_slot(
     ir: &IrFile,
     overridden: &PropertyOverrideSlots,
     slots: &HashMap<SlotKey, u32>,
-    implementation: ResolvedPropertyOverrideTarget,
+    implementation: IrPropertyImplementation,
     setter: bool,
     class_name: &str,
 ) -> Result<Option<(u32, Ty)>, Unsupported> {
@@ -369,12 +392,12 @@ pub(crate) fn overridden_properties(
     for edge in overrides {
         let implemented_here = edge.implementation_getter.is_some()
             || edge.implementation_setter.is_some()
-            || match edge.implementation {
-                ResolvedPropertyOverrideTarget::Module(property) => matches!(
+            || match edge.implementation.checked() {
+                Some(ResolvedPropertyOverrideTarget::Module(property)) => matches!(
                     ir.property_layout_for_class(property, id).ok().flatten(),
                     Some(crate::ir::IrLocalPropertyLayout::Member { class, .. }) if class == id
                 ),
-                ResolvedPropertyOverrideTarget::External(_) => false,
+                _ => false,
             };
         if !implemented_here {
             continue;

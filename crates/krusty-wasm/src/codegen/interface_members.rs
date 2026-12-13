@@ -1322,15 +1322,15 @@ impl FileRecorder<'_, '_, '_> {
         setter: bool,
         numbered: &HashMap<u32, Placed>,
     ) -> Result<Carried, Unsupported> {
-        let interface_number = match edge.implementation {
-            ResolvedPropertyOverrideTarget::Module(property) => {
+        let interface_number = match edge.implementation.checked() {
+            Some(ResolvedPropertyOverrideTarget::Module(property)) => {
                 self.recording.numbers.number(if setter {
                     PlanKey::Setter(property)
                 } else {
                     PlanKey::Getter(property)
                 })
             }
-            ResolvedPropertyOverrideTarget::External(_) => None,
+            _ => None,
         };
         let (placed, slot) = match interface_number {
             Some(number) => (numbered.get(&number).cloned(), None),

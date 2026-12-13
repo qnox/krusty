@@ -456,7 +456,9 @@ impl FileLowering<'_> {
         let mut declaration_slots = krusty::fx_hash::HashMap::default();
         for (key, &slot) in &self.model.layout(class).slots {
             let bytes = match key {
-                SlotKey::Any(_) => None,
+                SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => {
+                    None
+                }
                 SlotKey::Function(function) => {
                     self.dependency_signatures.member_slot_identity(*function)
                 }

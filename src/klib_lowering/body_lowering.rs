@@ -539,19 +539,15 @@ pub(super) trait CallLinker {
     /// changing the independent operand-coercion capability.
     fn constructor_bound(&self, parameters: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool;
 
-    /// The dependency declaration a prepared object's member overrides, when `symbol` names one.
-    ///
-    /// The record is the shared override: the declaring classifier, and the declared and applied
-    /// signatures. `supertypes` are the object's. `property` selects a getter edge rather than a
-    /// function edge. `None` leaves the member without an edge.
-    fn dependency_override(
+    /// The authenticated declarations a prepared object's member overrides, in serialized order.
+    /// Each record describes the declaration and its signature applied through the object's supertypes.
+    fn dependency_overrides(
         &self,
-        symbol: &KlibIrSymbol,
-        supertypes: &[Ty],
-        property: bool,
-    ) -> Lowered<Option<super::same_library_class::MemberOverride>> {
-        let _ = (symbol, supertypes, property);
-        Ok(None)
+        _symbols: &[KlibIrSymbol],
+        _supertypes: &[Ty],
+        _property: bool,
+    ) -> Lowered<Vec<super::same_library_class::MemberOverride>> {
+        Ok(Vec::new())
     }
 
     /// The provider callable `identity` publishes an override edge as.

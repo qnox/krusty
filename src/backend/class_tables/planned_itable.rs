@@ -20,7 +20,8 @@ use super::class_vtable::same_representation;
 use super::members::function_key;
 use super::module_interfaces::{MemberDeclaration, ModuleInterfaces};
 use super::module_slots::PlanKey;
-use super::{ClassTable, LaidOutSuperclass, Representation, Slot, SlotKey, Unsupported};
+use super::AccessorRole;
+use super::{ClassTable, LaidOutSuperclass, Representation, Slot, Unsupported};
 
 /// What one interface table entry holds.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -432,12 +433,12 @@ impl Filler<'_> {
                     for setter in [false, true] {
                         let (from, to) = if setter {
                             (
-                                SlotKey::Setter(edge.implementation),
+                                AccessorRole::Setter.key(edge.implementation),
                                 PlanKey::Setter(overridden),
                             )
                         } else {
                             (
-                                SlotKey::Getter(edge.implementation),
+                                AccessorRole::Getter.key(edge.implementation),
                                 PlanKey::Getter(overridden),
                             )
                         };
@@ -457,7 +458,10 @@ impl Filler<'_> {
                                     .and_then(|superclass| {
                                         self.laid_out[&superclass]
                                             .members
-                                            .get(&PlanKey::accessor(edge.implementation, setter))
+                                            .get(&PlanKey::accessor(
+                                                edge.implementation.checked()?,
+                                                setter,
+                                            ))
                                             .copied()
                                     })
                                 else {

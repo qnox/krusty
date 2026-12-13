@@ -438,7 +438,7 @@ fn materialize_delegation(
                             // As for a delegated function, the forwarders realize this exact interface
                             // declaration; `implementation_getter` names their generated body. One
                             // generated property can also replace a concrete superclass declaration.
-                            implementation,
+                            implementation: implementation.into(),
                             implementation_getter: Some(getter),
                             implementation_setter: setter,
                             implementation_owner,

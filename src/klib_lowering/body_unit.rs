@@ -1575,39 +1575,17 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.active_sam_placement()
     }
 
-    fn dependency_override(
+    fn dependency_overrides(
         &self,
-        symbol: &KlibIrSymbol,
+        symbols: &[KlibIrSymbol],
         supertypes: &[Ty],
         property: bool,
-    ) -> Result<Option<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
-        let signature = match &symbol.signature {
-            KlibIrSignature::Public(public) => KlibDeclarationSignature::Public(public.clone()),
-            KlibIrSignature::Accessor(accessor) => {
-                KlibDeclarationSignature::Accessor(accessor.clone())
-            }
-            KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
-                return Ok(None)
-            }
-        };
-        // The overridden symbol is the declaration itself, which this body's producer graph
-        // resolves exactly as it resolves a call of it.
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            KlibCalleeOrigin::Missing => return Ok(None),
-            KlibCalleeOrigin::Ambiguous => {
-                return Err(KlibBodyDeclineReason::SignatureMismatch(
-                    "two libraries serialize one overridden declaration".to_owned(),
-                ))
-            }
-        };
-        super::same_library_class::declared_override(
-            identity,
+    ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
+        super::same_library_class::declared_override_closure(
+            &self.active_module,
+            symbols,
             self.sources.declarations,
+            self.sources.bodies,
             supertypes,
             property,
             &|sub, owner| self.applied_supertype(sub, owner),

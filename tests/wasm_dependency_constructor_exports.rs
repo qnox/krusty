@@ -338,6 +338,91 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
     std::fs::remove_dir_all(work).expect("remove the iterator-loop fixture directory");
 }
 
+// PLATFORM-SPECIFIC: use the Kotlin/Wasm 2.0 producer's exact fake override signatures.
+#[test]
+fn wasm_legacy_dependency_publishes_all_lexical_function_override_slots() {
+    run_against_legacy_lexical_override(
+        include_str!("box_regressions/multimodule/dependencyLexicalFunctionOverrideClosure.kt"),
+        include_bytes!("fixtures/klib_legacy_lexical_function_override/lexicalOverride.klib"),
+        "lexicalOverride",
+    );
+}
+
+// PLATFORM-SPECIFIC: dispatch getters and functions through the old producer's exact override graph.
+#[test]
+fn wasm_legacy_dependency_keeps_lexical_property_implementation_identity() {
+    run_against_legacy_lexical_override(
+        include_str!("box_regressions/multimodule/dependencyLexicalOverridePaths.kt"),
+        include_bytes!("fixtures/klib_legacy_lexical_override_paths/lexicalOverridePaths.klib"),
+        "lexicalOverridePaths",
+    );
+}
+
+fn run_against_legacy_lexical_override(source: &str, archive: &[u8], name: &str) {
+    let modules =
+        krusty::conformance::split_modules(source).expect("the shared two-module program");
+    let [_, consumer] = modules.as_slice() else {
+        panic!("one producer and one consumer");
+    };
+    let [(_, main)] = consumer.files.as_slice() else {
+        panic!("the complete consumer is in one file");
+    };
+    let source = format!("{main}\nfun main() {{ println(box()) }}\n");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, name) {
+        return;
+    }
+    let backend = lane
+        .backend(&source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let work = crate::common::scratch_dir().expect("allocate the lexical override directory");
+    let consumer = work.join("Main.kt");
+    let library = work.join(format!("{name}.klib"));
+    std::fs::write(&consumer, &source).expect("write the shared consumer");
+    std::fs::write(&library, archive).expect("write the Kotlin/Wasm 2.0.0 archive");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program_with_libraries(
+        backend.compilation_target(),
+        &work,
+        &[consumer],
+        &[],
+        std::slice::from_ref(&library),
+    )
+    .expect("the exact Wasm reference compiler is provisioned")
+    .expect("the archived lexical override reference program runs");
+    assert_eq!(reference, "OK\n");
+
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(&source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_dependency_consumer(library, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", &source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let run = crate::common::run_freshly_written(
+        Command::new("node")
+            .arg("--no-warnings")
+            .arg(work.join("box.mjs")),
+    )
+    .expect("run the Wasm program with Node.js");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), reference.as_bytes());
+    std::fs::remove_dir_all(work).expect("remove the lexical override directory");
+}
+
 /// Run the shared two-module program through the product producer, then compile its consumer
 /// against the library the exact official Wasm compiler produces and run it, on every target.
 fn run_against_official_producer(source: &str, name: &str) {

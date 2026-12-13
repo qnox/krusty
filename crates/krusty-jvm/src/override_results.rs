@@ -390,7 +390,8 @@ fn box_scalar_property_overrides(
             results.boxed.insert(forwarder);
             continue;
         }
-        let krusty::fir::ResolvedPropertyOverrideTarget::Module(property) = edge.implementation
+        let Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(property)) =
+            edge.implementation.checked()
         else {
             continue;
         };

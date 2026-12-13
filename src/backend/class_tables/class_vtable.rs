@@ -13,6 +13,7 @@ use super::members::{
 };
 use super::module_interfaces::ModuleInterfaces;
 use super::module_slots::PlanKey;
+use super::AccessorRole;
 use super::{
     any_vtable, throwable_vtable, ClassTable, FunctionInvoke, LaidOutSuperclass, Representation,
     Slot, SlotKey, TabledClass, ThrowableMember, Unsupported,
@@ -276,10 +277,9 @@ pub(super) fn class_table(
             Some(slot) => Some(slot),
             None => match class_replaces {
                 Some(slot) => Some(slot),
-                None => match &own_key {
-                    SlotKey::Getter(target) | SlotKey::Setter(target) => {
-                        let setter = matches!(own_key, SlotKey::Setter(..));
-                        let implemented = property_type(ir, class, *target, &overridden_properties)
+                None => match own_key.property_implementation() {
+                    Some((target, setter)) => {
+                        let implemented = property_type(ir, class, target, &overridden_properties)
                             .ok_or_else(|| {
                                 format!(
                                     "a property accessor without a recorded semantic type (`{}.{}`)",
@@ -291,7 +291,7 @@ pub(super) fn class_table(
                             ir,
                             &overridden_properties,
                             &slots,
-                            *target,
+                            target,
                             setter,
                             &class.fq_name(),
                         )? {
@@ -425,9 +425,9 @@ pub(super) fn class_table(
                 None => Slot::Abstract,
             };
             let key = if setter {
-                SlotKey::Setter(target)
+                AccessorRole::Setter.key(target)
             } else {
-                SlotKey::Getter(target)
+                AccessorRole::Getter.key(target)
             };
             let replaces = overridden_property_slot(
                 ir,
@@ -654,12 +654,12 @@ pub(super) fn register_inherited_interface_members(
         for setter in [false, true] {
             let (from, to) = if setter {
                 (
-                    SlotKey::Setter(edge.implementation),
+                    AccessorRole::Setter.key(edge.implementation),
                     SlotKey::Setter(edge.overridden),
                 )
             } else {
                 (
-                    SlotKey::Getter(edge.implementation),
+                    AccessorRole::Getter.key(edge.implementation),
                     SlotKey::Getter(edge.overridden),
                 )
             };

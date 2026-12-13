@@ -1053,8 +1053,16 @@ impl<'a> BodyLowering<'a> {
                         }
                         None => None,
                     };
-                    let dispatched =
-                        self.record_property_override(&name, &getter, fun, owner, supertypes, ret)?;
+                    let property_ordinal =
+                        self.ir.classes[class_id as usize].properties.len() as u32;
+                    let dispatched = self.record_property_override(
+                        &name,
+                        &getter,
+                        fun,
+                        (owner, property_ordinal),
+                        supertypes,
+                        ret,
+                    )?;
                     self.ir.classes[class_id as usize]
                         .properties
                         .push(property_declaration(
@@ -1305,10 +1313,10 @@ impl<'a> BodyLowering<'a> {
         ret: Ty,
     ) -> Lowered<()> {
         use crate::fir::ResolvedFunctionOverrideTarget;
-        for symbol in &function.overridden {
-            let Some(record) = self.linker.dependency_override(symbol, supertypes, false)? else {
-                continue;
-            };
+        for record in self
+            .linker
+            .dependency_overrides(&function.overridden, supertypes, false)?
+        {
             let target = ResolvedFunctionOverrideTarget::External(
                 self.linker.external_override(&record.identity)?,
             );
@@ -1391,16 +1399,16 @@ impl<'a> BodyLowering<'a> {
         name: &str,
         getter: &KlibIrFunction,
         fun: FunId,
-        owner: TypeName,
+        (owner, property): (TypeName, u32),
         supertypes: &[Ty],
         ty: Ty,
     ) -> Lowered<bool> {
         use crate::fir::ResolvedPropertyOverrideTarget;
         let mut dispatched = false;
-        for symbol in &getter.overridden {
-            let Some(record) = self.linker.dependency_override(symbol, supertypes, true)? else {
-                continue;
-            };
+        for record in self
+            .linker
+            .dependency_overrides(&getter.overridden, supertypes, true)?
+        {
             let external = self.linker.external_override(&record.identity)?;
             let interface = self.linker.is_interface(record.owner)?;
             // An accessor a class this unit materializes declares is a method of that class,
@@ -1415,7 +1423,10 @@ impl<'a> BodyLowering<'a> {
                 .entry(owner)
                 .or_default()
                 .push(IrPropertyOverride {
-                    implementation: target,
+                    implementation: crate::ir::IrPropertyImplementation::Lexical {
+                        owner,
+                        property,
+                    },
                     implementation_getter: Some(fun),
                     implementation_setter: None,
                     implementation_owner: owner,

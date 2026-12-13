@@ -882,6 +882,11 @@ fn publish_property_members(
                 edge.implementation_getter = getter;
                 edge.implementation_setter = setter;
                 edge.implementation_owner = target_name;
+                if let crate::ir::IrPropertyImplementation::Lexical { owner, .. } =
+                    &mut edge.implementation
+                {
+                    *owner = target_name;
+                }
             }
             copied.push(edge);
         }
@@ -1604,11 +1609,11 @@ fn copied_property_accessors(
 ) -> Result<(Option<FunId>, Option<FunId>), super::super::FirLoweringFailure> {
     // A source property's accessors are materialized from its layout. A property lowered from a
     // dependency body has no source layout: the edge records every accessor it has.
-    let (layout_getter, layout_setter) = match edge.implementation {
-        crate::fir::ResolvedPropertyOverrideTarget::Module(_) => {
+    let (layout_getter, layout_setter) = match edge.implementation.checked() {
+        Some(crate::fir::ResolvedPropertyOverrideTarget::Module(_)) => {
             layout_accessors(ir, edge, source, source_name, cloned)?
         }
-        crate::fir::ResolvedPropertyOverrideTarget::External(_) => (None, None),
+        _ => (None, None),
     };
     let getter = match edge.implementation_getter {
         Some(function) => Some(require_clone(function, cloned, source_name)?),
@@ -1628,7 +1633,9 @@ fn layout_accessors(
     source_name: TypeName,
     cloned: &HashMap<FunId, FunId>,
 ) -> Result<(Option<FunId>, Option<FunId>), super::super::FirLoweringFailure> {
-    let crate::fir::ResolvedPropertyOverrideTarget::Module(property) = edge.implementation else {
+    let Some(crate::fir::ResolvedPropertyOverrideTarget::Module(property)) =
+        edge.implementation.checked()
+    else {
         return Err(malformed(source_name));
     };
     let Some(layout) = ir.local_property_layouts.get(&property) else {

@@ -431,7 +431,7 @@ fn copied_override(explicit: bool) -> (IrFile, u32) {
         ir.property_overrides.insert(
             owner,
             vec![crate::ir::IrPropertyOverride {
-                implementation: crate::fir::ResolvedPropertyOverrideTarget::Module(TARGET),
+                implementation: crate::fir::ResolvedPropertyOverrideTarget::Module(TARGET).into(),
                 implementation_getter: ir.classes[class as usize].properties[0].getter,
                 implementation_setter: ir.classes[class as usize].properties[0].setter,
                 implementation_owner: owner,
@@ -475,7 +475,10 @@ fn a_copied_default_field_override_keeps_its_declaration_slot_and_own_storage() 
     };
     use crate::fir::ResolvedPropertyOverrideTarget::Module;
     let (ir, copied) = copied_override(false);
-    assert_eq!(local_property_target(&ir, copied, 0), Some(Module(TARGET)));
+    assert_eq!(
+        local_property_target(&ir, copied, 0),
+        Some(Module(TARGET).into())
+    );
     let tables = build_numbered(
         &ReferenceMembers,
         &ir,

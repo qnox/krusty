@@ -6,9 +6,31 @@
 
 use super::{FunId, IrFile, Ty, TypeName};
 
+/// The property that implements an override, in the phase that owns its declaration.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum IrPropertyImplementation {
+    Checked(crate::fir::ResolvedPropertyOverrideTarget),
+    Lexical { owner: TypeName, property: u32 },
+}
+
+impl IrPropertyImplementation {
+    pub fn checked(self) -> Option<crate::fir::ResolvedPropertyOverrideTarget> {
+        match self {
+            Self::Checked(target) => Some(target),
+            Self::Lexical { .. } => None,
+        }
+    }
+}
+
+impl From<crate::fir::ResolvedPropertyOverrideTarget> for IrPropertyImplementation {
+    fn from(target: crate::fir::ResolvedPropertyOverrideTarget) -> Self {
+        Self::Checked(target)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IrPropertyOverride {
-    pub implementation: crate::fir::ResolvedPropertyOverrideTarget,
+    pub implementation: IrPropertyImplementation,
     /// Common-IR accessors of a compiler-generated implementation (see `IrFunctionOverride`).
     pub implementation_getter: Option<FunId>,
     pub implementation_setter: Option<FunId>,
