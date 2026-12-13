@@ -20,6 +20,7 @@ use krusty::metadata::fragment_text::render_fragment;
 const HEADERS: &[(&str, &str)] = &[
     ("basics.h", include_str!("testdata/basics.h")),
     ("defcode.h", include_str!("testdata/defcode.h")),
+    ("enumconstants.h", include_str!("testdata/enumconstants.h")),
     ("floatmacros.h", include_str!("testdata/floatmacros.h")),
     ("layouts.h", include_str!("testdata/layouts.h")),
     ("types.h", include_str!("testdata/types.h")),
@@ -162,5 +163,14 @@ fn builtin_floating_macros_are_expression_properties() {
         "floatmacros",
         include_str!("testdata/floatmacros.def"),
         include_str!("testdata/floatmacros.expected"),
+    );
+}
+
+#[test]
+fn an_enumerator_a_macro_also_names_is_the_macros_property() {
+    assert_matches_reference(
+        "enumconstants",
+        include_str!("testdata/enumconstants.def"),
+        include_str!("testdata/enumconstants.expected"),
     );
 }
