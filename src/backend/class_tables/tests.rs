@@ -123,7 +123,7 @@ fn a_frozen_class_dispatch_slot_rejects_an_inline_only_declaration() {
         slots: [(key, ANY_SLOTS)].into_iter().collect(),
         function_invokes: Vec::new(),
     };
-    let build = |ir| {
+    let build = |ir: &IrFile| {
         super::planned_vtable::planned_class_table(
             &IntsAndReferences,
             ir,
