@@ -65,7 +65,7 @@ fn a_reference_with_a_context_argument_is_one_class() {
             "FunInterfaceContextReferenceKt$box$p2$1$1",
             "FunInterfaceContextReferenceKt$box$p3$1$1",
             "FunInterfaceContextReferenceKt$box$t1$1$1",
-            "FunInterfaceContextReferenceKt$box$t2$1$stored$1",
+            "FunInterfaceContextReferenceKt$box$t2$1$1",
             "FunInterfaceContextReferenceKt$box$t3$1$1",
         ],
     );
@@ -109,4 +109,40 @@ fn a_library_value_class_hash_code_is_its_static() {
             "LibraryValueClassHashCodeImplKt$box$i$1",
         ],
     );
+}
+
+/// PLATFORM-SPECIFIC: kotlinc-native fails fused-vs-stored equality for a contextual value-class
+/// reference; pin JVM bytecode and runtime equality against kotlinc.
+#[test]
+fn a_value_class_context_reference_matches_stored_delegate() {
+    let source = "\
+        // LANGUAGE: +ContextParameters +CallableReferencesToContextual\n\
+        fun interface Named { fun name(): String }\n\
+        fun named(f: Named): Named = f\n\
+        @JvmInline value class Tag(val id: Int)\n\
+        context(tag: Tag) fun tagged(): String = \"T${tag.id}\"\n\
+        fun box(): String {\n\
+        \x20   val t1: Named = context(Tag(1)) { named(::tagged) }\n\
+        \x20   val t2: Named = context(Tag(1)) { val stored = ::tagged; named(stored) }\n\
+        \x20   if (t1 != t2) return \"FAIL fused value context differs from stored\"\n\
+        \x20   if (t1.hashCode() != t2.hashCode()) return \"FAIL fused value context hashes differ\"\n\
+        \x20   return \"OK\"\n\
+        }\n";
+    common::assert_classes_identical_to_kotlinc(
+        "FunInterfaceValueClassContextStoredDelegate",
+        source,
+        &[
+            "FunInterfaceValueClassContextStoredDelegateKt",
+            "Tag",
+            "FunInterfaceValueClassContextStoredDelegateKt$box$t1$1$1",
+            "FunInterfaceValueClassContextStoredDelegateKt$box$t2$1$stored$1",
+        ],
+    );
+    let output = common::compile_and_run_box(
+        source,
+        "FunInterfaceValueClassContextStoredDelegate",
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+    );
+    assert_eq!(output.as_deref(), Some("OK"));
 }

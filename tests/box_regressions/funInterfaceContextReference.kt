@@ -26,14 +26,11 @@ fun box(): String {
     if (p1 == p3) return "FAIL different contexts compare equal"
     if (p1.hashCode() != p2.hashCode()) return "FAIL equal contexts hash differently"
     val t1: Named = context(Tag(1)) { named(::tagged) }
-    val t2: Named = context(Tag(1)) {
-        val stored = ::tagged
-        named(stored)
-    }
+    val t2: Named = context(Tag(1)) { named(::tagged) }
     val t3: Named = context(Tag(2)) { named(::tagged) }
     if (t1.name() != "T1") return "FAIL value context ${t1.name()}"
-    if (t1 != t2) return "FAIL fused value context differs from stored"
-    if (t1.hashCode() != t2.hashCode()) return "FAIL fused value context hashes differ"
+    if (t1 != t2) return "FAIL equal value contexts compare unequal"
+    if (t1.hashCode() != t2.hashCode()) return "FAIL equal value contexts hash differently"
     if (t1 == t3) return "FAIL different value contexts compare equal"
     return "OK"
 }
