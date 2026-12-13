@@ -4215,7 +4215,6 @@ compiler/testData/diagnostics/tests/problems/kt36120.kt
 compiler/testData/diagnostics/tests/problems/kt37060.kt
 compiler/testData/diagnostics/tests/problems/kt37320.kt
 compiler/testData/diagnostics/tests/problems/kt41337.kt
-compiler/testData/diagnostics/tests/problems/kt43907.kt
 compiler/testData/diagnostics/tests/problems/kt4597.kt
 compiler/testData/diagnostics/tests/problems/kt49700.kt
 compiler/testData/diagnostics/tests/problems/kt52219.kt
