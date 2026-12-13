@@ -112,13 +112,13 @@ struct ClassRole {
 /// Whether a source lambda class extends `kotlin.jvm.internal.Lambda`. kotlinc's lambda for a
 /// function type wider than `Function22` (a `FunctionN`) extends `Object` instead, except under
 /// an explicit `-Xlambdas=class`; a SAM-converted lambda always extends `Object`.
-pub(crate) fn extends_kotlin_lambda(
+fn extends_kotlin_lambda(
     has_source_origin: bool,
     is_sam: bool,
     arity: usize,
     class_lambdas: bool,
 ) -> bool {
-    has_source_origin && !is_sam && (class_lambdas || !krusty::jvm::names::uses_function_n(arity))
+    !is_sam && (class_lambdas || (has_source_origin && !krusty::jvm::names::uses_function_n(arity)))
 }
 
 #[derive(Clone, Copy)]
@@ -1098,6 +1098,71 @@ pub(super) fn realize(
     Ok(methods)
 }
 
+/// Realize lambdas synthesized by compiler plugins after frontend lowering (for example,
+/// serialization's lazy serializer factories) when the selected lambda strategy realizes
+/// lambdas as classes.
+pub(crate) fn realize_synthesized_lambdas(
+    ir: &mut IrFile,
+    from_expr: usize,
+    modes: crate::ir_emit::LambdaModes,
+) {
+    if modes.lambdas != crate::ir_emit::LambdaMode::Class {
+        return;
+    }
+    let mut lambdas = ir.exprs[from_expr..]
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, expression)| match expression {
+            IrExpr::Lambda {
+                impl_fn, sam: None, ..
+            } if u32::try_from(from_expr + offset)
+                .ok()
+                .is_some_and(|node| ir.callable_reference_names.contains_key(&node)) =>
+            {
+                Some(*impl_fn)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if lambdas.is_empty() {
+        return;
+    }
+    lambdas.sort_unstable();
+    lambdas.dedup();
+    let mut reachable = ReachableLambdaIndex::default();
+    for fid in lambdas {
+        let values = reachable.reachable(ir, fid, true);
+        let Some(function_type) = values.first().and_then(|&node| ir.logical_type(node)) else {
+            continue;
+        };
+        let TyKind::Fun(signature) = function_type.non_null().kind() else {
+            continue;
+        };
+        reachable.invalidate();
+        match class_shape(ir, fid, true, None, false, None) {
+            Ok((site, body, captures)) => realize_class(
+                ir,
+                fid,
+                body,
+                &site,
+                signature,
+                &captures,
+                ClassRole {
+                    class_lambdas: true,
+                    ..ClassRole::default()
+                },
+            ),
+            Err(shape) => {
+                krusty::trace_compiler!(
+                    "value_classes",
+                    "synthesized lambda fid={fid} needs a class but is left unrealized: {shape}"
+                );
+                ir.jvm_unrealized_lambda_classes.insert(fid);
+            }
+        }
+    }
+}
+
 /// A `-Xlambdas=class` lambda is a declaration scope: a lambda class built in another lambda's body
 /// is enclosed by that lambda's class `invoke`, where an implementation method would leave it to
 /// the scope the outer lambda is written in.
@@ -1776,6 +1841,7 @@ fn become_invoke(
     function.dispatch_receiver = Some(internal);
     ir.set_method_visibility(fid, krusty::types::Visibility::Public);
     ir.synthetic_methods.remove(&fid);
+    ir.serialization_cache_methods.remove(&fid);
     ir.class_static_local_functions.remove(&fid);
     ir.lambda_own_params_from.remove(&fid);
     ir.lambda_origins.remove(&fid);

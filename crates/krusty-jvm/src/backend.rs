@@ -193,6 +193,12 @@ pub(crate) fn run_backend_passes(
         crate::module_calls::facade_for(source, facades)
             .expect("a local classifier's declaring source has a file stem")
     });
+    crate::lambda_classes::realize_synthesized_lambdas(
+        ir,
+        lowered_expressions,
+        target.lambda_modes,
+    );
+    facts.lambda_methods.include_owned_methods(ir);
     // The JVM publishes members kotlinc's plugins generate only in IR (serialization's
     // `write$Self`); they join each class's record before any lowering rewrites one.
     krusty::metadata::class_declarations::add_target_generated_functions(ir);
