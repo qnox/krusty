@@ -52,10 +52,7 @@ impl ProductionSignatureSemantics<'_> {
         // A projected argument (a lambda returning `Box<*>`) relates through its capture.
         let captures =
             crate::resolve::receiver_capture::projection_capture::CallCaptures::new(&source);
-        let arguments = &arguments
-            .iter()
-            .map(|argument| captures.operand(*argument))
-            .collect::<Vec<_>>();
+        let arguments = &captures.operands(arguments);
         // Constructor selection has already applied explicit arguments, literal adaptation,
         // generic bounds, and overload mapping to `member.ret`. Seed those selected classifier
         // arguments before filling any still-unbound variable from the raw expression types; doing

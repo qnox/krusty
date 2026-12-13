@@ -37,6 +37,10 @@ impl<'a> CallCaptures<'a> {
         })
     }
 
+    pub(in crate::resolve) fn operands(&self, tys: &[Ty]) -> Vec<Ty> {
+        tys.iter().map(|ty| self.operand(*ty)).collect()
+    }
+
     pub(in crate::resolve) fn operand(&self, ty: Ty) -> Ty {
         capture_projected_arguments(
             ty,
