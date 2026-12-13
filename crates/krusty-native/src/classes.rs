@@ -117,7 +117,9 @@ pub(super) const ENUM_FIELDS_END: u32 = HEADER_SIZE + 12;
 
 /// The field a value class's box holds its value in: the exact backing-field coordinate common IR
 /// recorded on its sole stored property. Never chosen by position or recovered from the property's
-/// spelling; a declaration with no coordinate or more than one declines.
+/// spelling; a declaration with no coordinate or more than one declines. The one exception is a
+/// class the target carries as a value without declaring one, whose single declared field is the
+/// storage.
 pub(super) fn value_field(ir: &IrFile, class: ClassId) -> Result<u32, Unsupported> {
     let declaration = &ir.classes[class as usize];
     let name = declaration.fq_name();
@@ -125,9 +127,18 @@ pub(super) fn value_field(ir: &IrFile, class: ClassId) -> Result<u32, Unsupporte
         .properties
         .iter()
         .filter_map(|property| property.backing_field);
-    let field = coordinates
-        .next()
-        .ok_or_else(|| format!("a value class whose property has no recorded field (`{name}`)"))?;
+    let Some(field) = coordinates.next() else {
+        // A class the target carries as a value without declaring one (`NativePointed`,
+        // [`krusty::backend::address_carriers`]) is its single declared field: a dependency class
+        // records its fields, not a property per field, so the declaration's one field is the exact
+        // storage the carrier stands for. A declared value class always records its coordinate.
+        return match declaration.fields.len() {
+            1 if !declaration.is_value => Ok(0),
+            _ => Err(format!(
+                "a value class whose property has no recorded field (`{name}`)"
+            )),
+        };
+    };
     if coordinates.next().is_some() {
         return Err(format!(
             "a single-field value class with more than one recorded property field (`{name}`)"
@@ -151,7 +162,10 @@ pub(super) fn field_storage_ty(
     index: u32,
 ) -> Result<Ty, Unsupported> {
     let declaration = &ir.classes[class as usize];
-    if values.is_value_class(declaration.fq_name) && value_field(ir, class)? == index {
+    if declaration.is_value
+        && values.is_value_class(declaration.fq_name)
+        && value_field(ir, class)? == index
+    {
         return values.underlying(declaration.fq_name).ok_or_else(|| {
             format!(
                 "a value class with no checked underlying type (`{}`)",
@@ -891,6 +905,44 @@ mod tests {
         let class = ir.add_class(value);
 
         assert_eq!(value_field(&ir, class), Ok(1));
+    }
+
+    #[test]
+    fn a_carried_class_that_is_no_value_class_stores_its_one_declared_field() {
+        let mut ir = IrFile::default();
+        let mut pointed = IrClass::synthetic(krusty::types::type_name("app/Pointed"));
+        pointed.fields = vec![field("rawPtr", Ty::Long)];
+        let class = ir.add_class(pointed);
+
+        assert_eq!(value_field(&ir, class), Ok(0));
+    }
+
+    #[test]
+    fn a_value_class_without_a_recorded_coordinate_declines() {
+        let mut ir = IrFile::default();
+        let mut value = IrClass::synthetic(krusty::types::type_name("app/Token"));
+        value.is_value = true;
+        value.ctor_param_count = 1;
+        value.fields = vec![field("payload", Ty::Int)];
+        let class = ir.add_class(value);
+
+        assert_eq!(
+            value_field(&ir, class),
+            Err("a value class whose property has no recorded field (`app/Token`)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_class_of_several_fields_without_a_coordinate_declines() {
+        let mut ir = IrFile::default();
+        let mut pointed = IrClass::synthetic(krusty::types::type_name("app/Pair"));
+        pointed.fields = vec![field("a", Ty::Long), field("b", Ty::Long)];
+        let class = ir.add_class(pointed);
+
+        assert_eq!(
+            value_field(&ir, class),
+            Err("a value class whose property has no recorded field (`app/Pair`)".to_string())
+        );
     }
 
     #[test]
