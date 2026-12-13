@@ -216,6 +216,7 @@ fn forwarders(ir: &IrFile, c: &krusty::ir::IrClass, env: &EmitEnv) -> Vec<Inheri
                 &class_type_params,
                 default,
                 env.dependency_callables,
+                env.override_results,
                 crate::declared_jvm_default::of_class(c, env.jvm_default),
             )?;
             forwarder.annotations = declaration_annotations::selected(default, env)?;
@@ -230,6 +231,7 @@ fn forwarder(
     class_type_params: &[String],
     default: &krusty::fir::ResolvedInheritedDefault,
     callables: &krusty::backend::CheckedBackendCallables,
+    override_results: &crate::override_results::OverrideResults,
     jvm_default: JvmDefaultMode,
 ) -> Option<InheritedForwarder> {
     use crate::inherited_default_realization::ForwarderRealization as Realization;
@@ -254,6 +256,34 @@ fn forwarder(
     let mut semantic_ret = types.semantic_ret;
     let mut value_class_params = types.value_class_params;
     let mut value_class_ret = types.value_class_ret;
+    if let Some(semantic) = override_results
+        .collection_boxed_parameters
+        .boxed_override_semantic_parameter(
+            ir,
+            callables,
+            default.function,
+            &declared.semantic_params,
+        )
+    {
+        if !param_tys.is_empty()
+            && !target_params.is_empty()
+            && !semantic_params.is_empty()
+            && !value_class_params.is_empty()
+        {
+            let boxed_jvm = jvm_declared_ty(&Ty::nullable(semantic));
+            param_tys[0] = boxed_jvm;
+            target_params[0] = if matches!(
+                realization,
+                Realization::DispatchHolder | Realization::DependencyHolder(_)
+            ) {
+                Ty::Int
+            } else {
+                boxed_jvm
+            };
+            semantic_params[0] = Ty::nullable(semantic);
+            value_class_params[0] = None;
+        }
+    }
     // A holder of the interface the member is inherited through republishes it as that interface's
     // supertype substitutes it: the call names that shape, and a value class it already carries
     // unboxed crosses as it is.

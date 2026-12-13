@@ -137,6 +137,50 @@ pub(super) fn finalize_inherited_bridges(
             }
         }
 
+        let mut visited_interfaces = HashSet::default();
+        let mut interface_work: Vec<TypeName> = if class.is_interface {
+            class.interfaces.iter().collect()
+        } else {
+            Vec::new()
+        };
+        while let Some(superinterface) = interface_work.pop() {
+            if !visited_interfaces.insert(superinterface) {
+                continue;
+            }
+            if let Some(&iface_cid) = file_class_index.get(&superinterface) {
+                if let Some(methods) = file_bridges.get(&superinterface) {
+                    inherited_bridges.extend(methods.iter().cloned());
+                }
+                interface_work.extend(ir.classes[iface_cid].interfaces.iter());
+                continue;
+            }
+            if let Some(members) = superclasses.module.source_class_members(superinterface) {
+                let inventory = match other_file_cache.entry(superinterface) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(slot) => slot.insert(other_file_class_bridges(
+                        ir,
+                        facts,
+                        superclasses,
+                        superinterface,
+                        members,
+                    )?),
+                };
+                inherited_bridges.extend(inventory.bridges.iter().cloned());
+                if let Some(classifier) = superclasses.module.classifier(superinterface) {
+                    interface_work.extend(classifier.supertypes.iter());
+                }
+                continue;
+            }
+            if let Some(info) = superclasses.classpath.find_name(superinterface) {
+                for method in &info.methods {
+                    if is_inherited_bridge(method) {
+                        inherited_bridges.insert((method.name.clone(), method.descriptor.clone()));
+                    }
+                }
+                interface_work.extend(info.interfaces.iter());
+            }
+        }
+
         let keep = class
             .bridges
             .iter()

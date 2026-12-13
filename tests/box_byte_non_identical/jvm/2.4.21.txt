@@ -86,7 +86,6 @@ bridges/kt46389.kt
 bridges/kt46389_jvmDefault.kt
 bridges/kt74377.kt
 bridges/methodWithDefaultParameter.kt
-bridges/returnTypeSignature.kt
 bridges/special.kt
 bridges/substitutionInSuperClass/delegation.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
@@ -188,7 +187,6 @@ classes/kt1120.kt
 classes/kt1157.kt
 classes/kt1247.kt
 classes/kt2224.kt
-classes/kt2390.kt
 classes/kt343.kt
 classes/kt471.kt
 classes/kt496.kt
@@ -666,7 +664,6 @@ evaluate/ulongOperations.kt
 evaluate/useCorrectToString.kt
 evaluate/ushortOperations.kt
 exclExcl/kt48440.kt
-extensionFunctions/defaultMethodInterfaceCallExtensionSuper.kt
 extensionFunctions/executionOrder.kt
 extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
@@ -981,7 +978,6 @@ inlineClasses/propertyDelegation/delegateCompanionVarToInlineClass.kt
 inlineClasses/propertyDelegation/delegateCompanionVarToInlineClassGeneric.kt
 inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClass.kt
 inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClassGeneric.kt
-inlineClasses/removeInInlineCollectionOfInlineClassAsInt.kt
 inlineClasses/result/inlineMethodOnResult.kt
 inlineClasses/resultRunCatchingOrElse.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBound.kt
@@ -1419,7 +1415,6 @@ specialBuiltins/noSpecialBridgeInSuperClass.kt
 specialBuiltins/notEmptyMap.kt
 specialBuiltins/redundantStubForSize.kt
 specialBuiltins/removeAtTwoSpecialBridges.kt
-specialBuiltins/removeSetInt.kt
 statics/incInClassObject.kt
 strings/charSequenceGet.kt
 strings/charSequenceSubSequence.kt
@@ -1440,7 +1435,6 @@ syntheticAccessors/superCallFromMultipleSubclasses.kt
 traits/doubleGenericDiamond.kt
 traits/interfaceWithNonAbstractFunIndirect.kt
 traits/interfaceWithNonAbstractFunIndirectGeneric.kt
-traits/kt2399.kt
 traits/receiverOfIntersectionType.kt
 try/finally12.kt
 try/finally9.kt

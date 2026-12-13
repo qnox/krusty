@@ -3527,7 +3527,8 @@ fn emit_placed_method(
     let f = &ir.functions[fid as usize];
     let method_name = placement.method_name(&f.name);
     let body = f.body.unwrap();
-    let param_tys = jvm_function_params(ir, fid);
+    let is_holder = holder_receiver.is_some();
+    let param_tys = override_result_emission::placed_method_params(ir, env, fid, is_holder);
     let ret = jvm_declared_ty(&env.override_results.physical_result(ir, fid));
     let mut e = Emitter::new(
         ir,
@@ -3560,11 +3561,7 @@ fn emit_placed_method(
         e.slots.insert(0, (receiver, Ty::obj(owner)));
     }
     e.singleton_receiver = singleton;
-    for (i, t) in param_tys.iter().enumerate() {
-        let vi = i as u32 + u32::from(receiver_value);
-        let slot = e.frame.enter(FrameKey::Value(vi), *t);
-        e.slots.insert(vi, (slot, *t));
-    }
+    e.enter_function_parameters(fid, &param_tys, receiver_value, is_holder);
     let transformed = transformed.map(|machine| {
         // A suspend lambda's `invokeSuspend` is its own continuation and takes no completion.
         let completion = machine.lambda.is_none().then(|| {
@@ -3651,31 +3648,15 @@ fn emit_placed_method(
     // still have a source-visible generic contract.
     // kotlinc maps a lambda literal's body without generics, and a compiler-synthesized lambda's;
     // an anonymous function's keeps them.
-    let synthesized = crate::lambda_classes::erases_adapter_signature(ir, fid);
-    let method_sig = (!ir.serialization_cache_methods.contains(&fid)
-        && !ir.is_lambda_literal(fid)
-        && !synthesized)
-        .then(|| declared_method_signature(&signature_formatter, ir, env.override_results, fid))
-        .flatten();
-    let reserved_sig = match holder_receiver {
-        Some(receiver) => default_impls::holder_method_signature(
-            &signature_formatter,
-            ir,
-            receiver,
-            method_sig.as_deref(),
-            &method_descriptor(&param_tys, ret),
-        ),
-        None => match ir.jvm_suspend_impl_bodies.get(&fid).copied() {
-            Some((receiver, _)) => default_impls::holder_method_signature(
-                &signature_formatter,
-                ir,
-                receiver,
-                method_sig.as_deref(),
-                &method_descriptor(f.params.get(1..).unwrap_or_default(), ret),
-            ),
-            None => method_sig,
-        },
-    };
+    let reserved_sig = override_result_emission::placed_method_signature(
+        &signature_formatter,
+        ir,
+        env,
+        fid,
+        holder_receiver,
+        &method_descriptor(&param_tys, ret),
+        ret,
+    );
     let access = placement.method_access(method_access::declared_method_access(
         ir,
         fid,
@@ -3696,7 +3677,7 @@ fn emit_placed_method(
     let declared_nullability::DeclaredNullability {
         result: ret_ann,
         parameters: param_anns,
-    } = override_result_emission::declared_nullability(ir, env, fid);
+    } = override_result_emission::placed_declared_nullability(ir, env, fid, is_holder);
     let emitted_param_anns = holder_receiver.map_or_else(
         || param_anns.clone(),
         |_| {

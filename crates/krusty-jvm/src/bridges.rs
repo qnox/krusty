@@ -490,6 +490,14 @@ fn superclass_method_bridges(
                 {
                     declared_result = Ty::nullable(declared_result);
                 }
+                if declared_parameters.len() == 1
+                    && override_results
+                        .collection_boxed_parameters
+                        .module_callable_semantic_parameter(ir, callable)
+                        .is_some()
+                {
+                    declared_parameters[0] = Ty::nullable(declared_parameters[0]);
+                }
             }
             krusty::fir::ResolvedFunctionOverrideTarget::External(target) => {
                 if crate::override_results::external_boxed_result(
@@ -500,6 +508,14 @@ fn superclass_method_bridges(
                 .is_some()
                 {
                     declared_result = Ty::nullable(declared_result);
+                }
+                if crate::collection_boxed_parameters::CollectionBoxedParameters::external_callable_boxes_int_param(
+                    ir,
+                    callables,
+                    edge.overridden,
+                    &declared_parameters,
+                ) {
+                    declared_parameters[0] = Ty::nullable(declared_parameters[0]);
                 }
             }
         }
@@ -512,6 +528,30 @@ fn superclass_method_bridges(
         let mut concrete_params = own_fid
             .map(|function| ir.functions[function as usize].params.clone())
             .unwrap_or_else(|| edge.implementation_parameters.clone());
+        if concrete_params.len() == 1
+            && (own_fid
+                .is_some_and(|function| override_results.collection_boxed_parameters.boxes(function))
+                || (own_fid.is_none()
+                    && match edge.implementation {
+                        krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                            override_results
+                                .collection_boxed_parameters
+                                .module_callable_semantic_parameter(ir, callable)
+                                .is_some()
+                        }
+                        krusty::fir::ResolvedFunctionOverrideTarget::External(_) => {
+                            crate::collection_boxed_parameters::CollectionBoxedParameters::external_implementation_boxes(
+                                ir,
+                                callables,
+                                edge,
+                                &concrete_params,
+                                superclasses.classpath,
+                            )
+                        }
+                    }))
+        {
+            concrete_params[0] = Ty::nullable(concrete_params[0]);
+        }
         // The implementation's JVM result: the wrapper where its primitive result is boxed, as it
         // is for an implementation inherited from another file's declaration (or a sibling
         // delegation forwarder whose implementation target is an interface slot).
@@ -704,16 +744,16 @@ fn superclass_method_bridges(
         }
         let target_name =
             (internal_name_bridge || bridge_name != target_name).then_some(target_name);
-        sink.order.push(match own_fid {
+        sink.order.push(match own_fid.filter(|_| declared_here) {
             Some(function) => {
                 BridgeOrder::declared(ir.facts(function).source_order.as_ref().copied())
             }
             None => match edge.implementation {
                 krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
                     BridgeOrder::inherited(
-                        superclasses
-                            .module
-                            .callable_source_order(callable)
+                        own_fid
+                            .and_then(|function| ir.facts(function).source_order.as_ref().copied())
+                            .or_else(|| superclasses.module.callable_source_order(callable))
                             .unwrap_or(u32::MAX),
                     )
                 }

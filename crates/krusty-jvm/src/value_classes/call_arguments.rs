@@ -39,7 +39,7 @@ pub(super) fn record_boundaries(
 /// Record the declared parameters of each member call into `functions`, overrides whose value-class
 /// parameter holds its box in the overridden declaration's generic slot. The emitter then passes
 /// the box a caller makes there as it is, rather than unboxing it to the carrier the slot shares.
-pub(super) fn record_method_parameters(
+pub(crate) fn record_method_parameters(
     ir: &mut IrFile,
     functions: &krusty::fx_hash::HashSet<FunId>,
     parameters: &[Vec<Ty>],

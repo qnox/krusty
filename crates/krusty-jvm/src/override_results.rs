@@ -40,6 +40,9 @@ pub(crate) struct OverrideResults {
     /// policy (`containsAll(Collection<?>)`).
     pub(super) collection_signatures:
         crate::collection_override_signatures::CollectionOverrideSignatures,
+    /// `MutableCollection.remove` overrides whose `int`-carried parameter is boxed on the JVM.
+    pub(super) collection_boxed_parameters:
+        crate::collection_boxed_parameters::CollectionBoxedParameters,
 }
 
 /// Whether a declaration result of `ty` maps to an unboxed JVM scalar of its own. An unsigned type

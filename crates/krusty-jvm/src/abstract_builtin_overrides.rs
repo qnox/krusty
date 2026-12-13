@@ -25,7 +25,8 @@ use krusty::jvm::classpath::mapped_builtin_realizations::DecodedBuiltinMember;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_class_map::to_jvm_type_name;
 use krusty::jvm::mapped_builtin_declarations::{
-    collection_bridge_policy_for_declaration, MappedBuiltinMemberKind,
+    boxes_int_carried_collection_parameter, collection_bridge_policy_for_declaration,
+    MappedBuiltinMemberKind,
 };
 use krusty::jvm::method_descriptors::{jvm_declared_ty, jvm_tys};
 use krusty::jvm::names::method_descriptor;
@@ -91,12 +92,17 @@ pub(super) struct AbstractBuiltinOverride {
     pub(super) parameter_names: Vec<String>,
     /// The declaration's result type, substituted in the class's context.
     pub(super) result: Ty,
+    pub(super) boxed_int_parameter: bool,
     pub(super) bridge: SpecialBridge,
 }
 
 impl AbstractBuiltinOverride {
     pub(super) fn physical_parameters(&self) -> Vec<Ty> {
-        jvm_tys(&self.parameters)
+        let mut parameters = jvm_tys(&self.parameters);
+        if self.boxed_int_parameter && !parameters.is_empty() {
+            parameters[0] = jvm_declared_ty(&Ty::nullable(self.parameters[0]));
+        }
+        parameters
     }
 
     pub(super) fn physical_result(&self) -> Ty {
@@ -296,7 +302,7 @@ fn class_overrides(
                 .iter()
                 .find(|entry| entry.classifier == member.declaration_owner)?
                 .applied;
-            materialization(classpath, &member, applied)
+            materialization(ir, classpath, &member, applied)
         });
     let ancestors = superclass_chain(
         ir,
@@ -376,6 +382,7 @@ fn same_declaration(left: &DecodedBuiltinMember, right: &DecodedBuiltinMember) -
 /// The materialization of an abstract builtin member in the substitution context `applied` of its
 /// declaring builtin, or `None` when Java reaches it at its Kotlin signature already.
 fn materialization(
+    ir: &IrFile,
     classpath: &Classpath,
     member: &DecodedBuiltinMember,
     applied: Ty,
@@ -416,6 +423,7 @@ fn materialization(
     };
     let own_parameters = jvm_tys(&parameters);
     let own_result = jvm_declared_ty(&result);
+    let mut boxed_int_parameter = false;
     let bridge = if member.physical_name != name {
         let own_descriptor = method_descriptor(&own_parameters, own_result);
         SpecialBridge::Renamed {
@@ -433,6 +441,18 @@ fn materialization(
             )
         })?;
         let barrier = stub_barrier(policy)?;
+        boxed_int_parameter = parameters.len() == 1
+            && crate::collection_boxed_parameters::is_int_carried_parameter(ir, parameters[0])
+            && overridden_declaration_policy(classpath, member.declaration_owner, |owner| {
+                boxes_int_carried_collection_parameter(
+                    owner,
+                    &member.source_name,
+                    &erased_descriptor,
+                    member.kind,
+                )
+                .then_some(())
+            })
+            .is_some();
         // A type parameter that erases like the declaration's needs no bridge (`contains(T)`).
         if parameter_descriptor(&parameters) == parameter_descriptor(&erased_parameters) {
             return None;
@@ -447,6 +467,7 @@ fn materialization(
         parameters,
         parameter_names: member.parameter_names.clone(),
         result,
+        boxed_int_parameter,
         bridge,
     })
 }

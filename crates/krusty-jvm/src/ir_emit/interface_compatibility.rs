@@ -36,7 +36,7 @@ pub(super) fn emit_inherited_default_surface(
         crate::declared_jvm_default::of_class(c, opts.jvm_default) == JvmDefaultMode::Disable;
     for default in ir.inherited_defaults.get(&c.fq_name).into_iter().flatten() {
         let interface = default.declaring_interface;
-        let types = match &default.body {
+        let mut types = match &default.body {
             // A Java default method never joins the Kotlin compatibility surface, and a dependency's
             // default method has no holder to republish under `disable`.
             krusty::fir::InheritedDefaultBody::JavaDefaultMethod => continue,
@@ -142,9 +142,41 @@ pub(super) fn emit_inherited_default_surface(
             }
             // A Kotlin default method somewhere above: bridge through this interface itself.
             _ => JdHolderTarget::AccessBridge {
+                params: &[],
+                boxed_int_param: None,
                 result: physical_ret,
             },
         };
+        if matches!(target, JdHolderTarget::AccessBridge { .. })
+            && !target_params.is_empty()
+            && !types.value_class_params.is_empty()
+        {
+            if let Some(semantic) = env
+                .override_results
+                .collection_boxed_parameters
+                .boxed_override_semantic_parameter(
+                    ir,
+                    callables,
+                    default.function,
+                    &declared.semantic_params,
+                )
+            {
+                target_params[0] = jvm_declared_ty(&Ty::nullable(semantic));
+                types.value_class_params[0] = match semantic.canonical_semantic() {
+                    Ty::Int => None,
+                    Ty::UInt => Some(crate::bridge_adaptations::ValueClassAdapter {
+                        owner: krusty::types::type_name("kotlin/UInt"),
+                        null_preserving: false,
+                    }),
+                    other => other.obj_internal().map(|owner| {
+                        crate::bridge_adaptations::ValueClassAdapter {
+                            owner,
+                            null_preserving: false,
+                        }
+                    }),
+                };
+            }
+        }
         // A suspend member's trailing continuation, not its vararg array, is the last physical
         // parameter, so only a non-suspend vararg member keeps ACC_VARARGS on this surface.
         let erased = InheritedMemberTarget {
@@ -311,16 +343,35 @@ pub(super) fn emit_own_member_forward(
         declared_method_signature(signature_formatter, ir, env.override_results, fid).as_deref(),
         &member_desc,
     );
-    let nullability = super::override_result_emission::declared_nullability(ir, env, fid);
+    let mut nullability = super::override_result_emission::declared_nullability(ir, env, fid);
     let physical_params = jvm_function_params(ir, fid);
+    let boxed_int_param = env
+        .override_results
+        .collection_boxed_parameters
+        .semantic_parameter(fid);
+    let holder_param_tys = if let Some(boxed) = boxed_int_param {
+        if let Some(annotation) = nullability.parameters.first_mut() {
+            *annotation = None;
+        }
+        vec![crate::collection_boxed_parameters::unboxed_jvm_carrier(
+            ir, boxed,
+        )]
+    } else {
+        physical_params.clone()
+    };
+    let signature = if boxed_int_param.is_some() {
+        None
+    } else {
+        signature
+    };
     let placed = |names| crate::parameter_names::placed(ir, fid, Some(c.fq_name), names);
     let assertion_names = placed(crate::parameter_names::function_assertions(
         ir,
         fid,
-        &physical_params,
+        &holder_param_tys,
     ))
     .expect("a compatibility declaration carries exact assertion identities");
-    let guards = if opts.param_assertions {
+    let guards = if opts.param_assertions && boxed_int_param.is_none() {
         f.param_checks
             .iter()
             .enumerate()
@@ -342,11 +393,11 @@ pub(super) fn emit_own_member_forward(
     let parameter_names = placed(crate::parameter_names::function_locals(
         ir,
         fid,
-        &physical_params,
+        &holder_param_tys,
     ))
     .expect("a compatibility declaration carries exact parameter identities");
     let reflected = if opts.java_parameters {
-        crate::method_parameters::function(ir, fid, &physical_params, Some(c.fq_name))
+        crate::method_parameters::function(ir, fid, &holder_param_tys, Some(c.fq_name))
     } else {
         Vec::new()
     };
@@ -357,14 +408,14 @@ pub(super) fn emit_own_member_forward(
         HolderForward {
             interface: c.fq_name,
             member_name: &f.name,
-            param_tys: &physical_params,
+            param_tys: &holder_param_tys,
             nullability,
             local_variable_names: &parameter_names,
             reflected: &reflected,
             guards: &guards,
             ret,
             erased: InheritedMemberTarget {
-                params: &physical_params,
+                params: &holder_param_tys,
                 ret,
                 value_class_params: &[],
                 value_class_ret: None,
@@ -390,6 +441,8 @@ pub(super) fn emit_own_member_forward(
             },
             varargs: method_access::varargs_access(ir, fid),
             target: JdHolderTarget::AccessBridge {
+                params: &physical_params,
+                boxed_int_param,
                 result: bridge_result,
             },
             annotations: ForwardAnnotations {
@@ -541,16 +594,50 @@ fn emit_holder_forward(cw: &mut ClassWriter, forward: HolderForward<'_>) {
         code.checkcast(declaring_class);
     }
     match target {
-        JdHolderTarget::AccessBridge { result } => {
+        JdHolderTarget::AccessBridge {
+            params: bridge_params,
+            boxed_int_param,
+            result,
+        } => {
+            let bridge_params = if bridge_params.is_empty() {
+                param_tys
+            } else {
+                bridge_params
+            };
             let mut slot = 1u16;
-            for ty in param_tys {
-                load(*ty, slot, &mut code);
-                slot += slot_words(*ty);
+            for (index, &ty) in param_tys.iter().enumerate() {
+                load(ty, slot, &mut code);
+                if index == 0 {
+                    if let Some(semantic) = boxed_int_param {
+                        match semantic.canonical_semantic() {
+                            Ty::Int => box_prim_free(cw, &mut code, Ty::Int),
+                            Ty::UInt => box_prim_free(cw, &mut code, Ty::UInt),
+                            other => {
+                                if let Some(owner) = other.obj_internal() {
+                                    super::value_class_adapters::emit_value_class_box_adapter(
+                                        cw,
+                                        &mut code,
+                                        owner,
+                                        Ty::Int,
+                                        false,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                slot += slot_words(ty);
             }
-            let bridge_desc = method_descriptor(&with_receiver, result);
+            let mut with_bridge_receiver = vec![Ty::obj_name(interface)];
+            with_bridge_receiver.extend_from_slice(bridge_params);
+            let bridge_desc = method_descriptor(&with_bridge_receiver, result);
+            let bridge_words = 1 + bridge_params
+                .iter()
+                .map(|t| slot_words(*t) as i32)
+                .sum::<i32>();
             let bridge =
                 cw.interface_methodref(&fq, &format!("access${member_name}$jd"), &bridge_desc);
-            code.invokestatic(bridge, argument_words as i32, slot_words(result) as i32);
+            code.invokestatic(bridge, bridge_words, slot_words(result) as i32);
             // kotlinc boxes the bridge's declared scalar back into the boxed result an override
             // of a generic member is declared with on the JVM.
             if result.is_jvm_scalar() && ret.is_reference() {
@@ -603,7 +690,11 @@ enum JdHolderTarget<'a> {
     /// The interface's own `access$<name>$jd` bridge (the member is a default method here),
     /// declared with `result`: the member's Kotlin result, even where an override of a generic
     /// member boxes it on the JVM.
-    AccessBridge { result: Ty },
+    AccessBridge {
+        params: &'a [Ty],
+        boxed_int_param: Option<Ty>,
+        result: Ty,
+    },
     /// The `$DefaultImpls` static holding the inherited body: a `disable`-compiled dependency's,
     /// or under `disable` an ancestor's of this module. There is no default method to bridge to.
     DependencyHolder {
