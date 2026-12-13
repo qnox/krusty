@@ -824,7 +824,6 @@ funInterface/irrelevantPrivateDeclarations.kt
 funInterface/kt46908_functionSupertype.kt
 funInterface/kt77685-sam.kt
 funInterface/kt79092-sam.kt
-funInterface/multiFieldValueClassCallableRefToFunInterface.kt
 funInterface/multimodule.kt
 funInterface/nonAbstractMethod.kt
 funInterface/nonTrivialProjectionInSuperType.kt
