@@ -1384,7 +1384,7 @@ fn an_actualized_superclass_publishes_the_dependency_dispatch_shape() {
     ) else {
         return;
     };
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let common = crate::source::SourceFragment::new(0, []);
     let platform = crate::source::SourceFragment::new(1, [0]);
     let sources = [

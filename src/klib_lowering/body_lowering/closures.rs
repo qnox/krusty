@@ -316,7 +316,7 @@ impl<'a> BodyLowering<'a> {
             self.builtins,
             self.ir,
             self.linker,
-        );
+        )?;
         lowering.instance_storage = self
             .instance_storage
             .as_ref()

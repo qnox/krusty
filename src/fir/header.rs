@@ -41,7 +41,7 @@ use type_use_annotations::HeaderTypeUseAnnotationArena;
 pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
 use visibility_suppressions::HeaderVisibilitySuppressionArena;
 
-pub(super) mod actualization;
+pub(crate) mod actualization;
 
 pub(crate) use actualization::AnnotationConstructorDefaults;
 pub use actualization::{

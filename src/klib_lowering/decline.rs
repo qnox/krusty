@@ -11,6 +11,8 @@ use crate::metadata::id_signature::KlibPublicIdSignature;
 #[derive(Clone, Debug, PartialEq)]
 pub struct KlibBodyDecline {
     declaration: Box<KlibDeclarationSignature>,
+    /// The source name of a file-private function, which its file-local signature does not carry.
+    file_private_name: Option<Box<str>>,
     reason: KlibBodyDeclineReason,
 }
 
@@ -65,8 +67,21 @@ impl KlibBodyDecline {
     ) -> Self {
         Self {
             declaration: Box::new(declaration),
+            file_private_name: None,
             reason,
         }
+    }
+
+    /// This decline of the function `name`, which a file-private declaration reports with its
+    /// source name because its signature is only a file and a slot.
+    pub(super) fn named(mut self, name: &str) -> Self {
+        if matches!(
+            *self.declaration,
+            KlibDeclarationSignature::FileLocal { .. }
+        ) {
+            self.file_private_name = Some(name.into());
+        }
+        self
     }
 
     pub fn declaration(&self) -> &KlibDeclarationSignature {
@@ -103,6 +118,9 @@ impl std::fmt::Display for KlibBodyDecline {
             }
             KlibDeclarationSignature::FileLocal { .. } => {
                 write!(formatter, "a file-private function")?;
+                if let Some(name) = &self.file_private_name {
+                    write!(formatter, " named {name}")?;
+                }
             }
         }
         write!(formatter, "` (")?;

@@ -33,6 +33,10 @@ pub struct SamSignature {
     pub(crate) declaration: Option<SamMethodDeclaration>,
     /// Call-site-specialized logical method shape used to type the converted function.
     pub(crate) params: Vec<Ty>,
+    /// Per parameter, whether it is an enhanced input the target's own type arguments wrote
+    /// (`Consumer<@NonNull String>`): a lambda binds that argument rigidly. An enhanced input that
+    /// only the method's own occurrence of a type variable made flexible stays flexible.
+    pub(crate) rigid_inputs: Vec<bool>,
     /// Parameters whose specialization came through a contravariant use-site capture. This is a
     /// source-type fact: targets decide whether and how that capture changes a physical adapter.
     pub(crate) contravariant_params: Vec<bool>,
@@ -58,6 +62,9 @@ pub struct SamSignature {
     pub(crate) default_methods: Vec<SamMethodFrame>,
     /// The interface is a Kotlin declaration, not a Java one.
     pub(crate) kotlin_interface: bool,
+    /// The converted type applies an intersection type as an argument. Recorded when the call
+    /// containing the conversion completes, once its type variables are solved.
+    pub(crate) intersection_argument: bool,
     /// The specializable Java result was a flexible variable before method enhancement.
     pub(crate) java_result_variable_enhanced: bool,
     /// Provider-normalized semantic identities parallel to `declared_params`.
@@ -129,11 +136,70 @@ impl SamSignature {
         self
     }
 
+    /// This signature with each enhanced input also rigid where `declaration`, the callee's own
+    /// Java parameter type, wrote a non-null type argument in that SAM parameter's position.
+    pub(crate) fn with_rigid_inputs(
+        mut self,
+        source: &dyn SymbolSource,
+        declaration: Ty,
+        enhanced_declaration: bool,
+    ) -> Self {
+        if !declaration.is_platform_nullable() && !enhanced_declaration {
+            return self;
+        }
+        let Some(declared_sam) = specialized_sam_signature(source, declaration) else {
+            return self;
+        };
+        if declared_sam.params.len() != self.params.len() {
+            return self;
+        }
+        self.rigid_inputs = self
+            .params
+            .iter()
+            .zip(declared_sam.params.iter())
+            .enumerate()
+            .map(|(index, (&parameter, &declared_parameter))| {
+                self.rigid_inputs.get(index).copied().unwrap_or(false)
+                    || (parameter.spells_enhanced_flexible()
+                        && declared_parameter.spells_enhanced_flexible())
+            })
+            .collect();
+        self
+    }
+
+    /// The inputs a lambda body binds at an ordinary argument boundary: an enhanced input the
+    /// target's type arguments wrote is its rigid lower bound, as kotlinc binds it.
+    pub(crate) fn argument_parameters(&self) -> Vec<Ty> {
+        self.params
+            .iter()
+            .enumerate()
+            .map(|(index, &parameter)| {
+                if self.rigid_inputs.get(index).copied().unwrap_or(false) {
+                    parameter.platform_lower_bound()
+                } else {
+                    parameter
+                }
+            })
+            .collect()
+    }
+
     /// The function type a lambda converted to this functional interface has: the abstract
     /// method's specialized parameters and result, with its receiver, context and suspend shape.
     pub(crate) fn function_shape(self) -> Ty {
         Ty::fun_with_shape(
             self.params,
+            self.ret,
+            self.context_count,
+            self.has_receiver,
+            self.suspend,
+        )
+    }
+
+    /// The rigid function shape a lambda body checks against: [`Self::argument_parameters`]
+    /// with the interface's receiver, context, and suspend shape.
+    pub(crate) fn argument_function_shape(&self) -> Ty {
+        Ty::fun_with_shape(
+            self.argument_parameters(),
             self.ret,
             self.context_count,
             self.has_receiver,
@@ -157,6 +223,7 @@ pub(crate) fn semantic_sam_signature(
     target: Ty,
 ) -> Option<SamSignature> {
     let mut signature = specialized_sam_signature(source, target)?;
+    signature.rigid_inputs = vec![false; signature.params.len()];
     let classifier = source.classifier(signature.internal)?;
     if !classifier.type_params().is_empty() {
         let open = Ty::obj_args_name(
@@ -441,6 +508,7 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
         internal,
         method: sam.name.clone(),
         declaration,
+        rigid_inputs: Vec::new(),
         params,
         contravariant_params,
         ret,
@@ -456,6 +524,7 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
         dispatch_methods,
         default_methods,
         kotlin_interface,
+        intersection_argument: false,
         java_result_variable_enhanced: !kotlin_interface
             && matches!(declared_result(&sam).kind(), TyKind::TyParam(_, bound) if bound.is_platform_nullable())
             && !ret.admits_null(),

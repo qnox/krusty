@@ -400,6 +400,7 @@ impl KlibBackend {
             .as_ref()
             .map(super::dependency_inline_bodies::DependencyInlineBodies::new);
         let facts = super::inline_ir::BodyFacts {
+            classifiers: &file.classifiers,
             callables: &file.callables,
             builtins: super::inline_ir::builtin_operators(),
             exports: &package_exports.executables,

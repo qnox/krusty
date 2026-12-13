@@ -29,6 +29,8 @@ mod e2e_support;
 mod inner_class_rows_support;
 #[path = "common/kotlin_native_multimodule.rs"]
 mod kotlin_native_multimodule_support;
+#[path = "common/mock_runtime.rs"]
+mod mock_runtime_support;
 #[path = "common/native_klib_consumer.rs"]
 mod native_klib_consumer_support;
 #[path = "common/reference_box.rs"]
@@ -60,8 +62,8 @@ mod common {
         kotlin_native_multimodule_outcome_with, FragmentCompilation, NativeModulesOutcome,
     };
     pub use super::native_klib_consumer_support::{
-        klib_tool_output, kotlin_native_cinterop, kotlinc_native_library,
-        kotlinc_native_program_against,
+        klib_tool_output, kotlin_native_cinterop, kotlinc_native_friend_program_against,
+        kotlinc_native_library, kotlinc_native_program_against,
     };
     pub use super::reference_box_support::*;
     pub use super::reference_compiler_support::*;

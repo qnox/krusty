@@ -82,7 +82,7 @@ fn handoff(
     struct Probe {
         target: CompilationTarget,
         common_ir_coroutines: bool,
-        seen: std::rc::Rc<std::cell::RefCell<Vec<Selected>>>,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<Selected>>>,
     }
 
     impl krusty::compiler::Backend for Probe {
@@ -126,7 +126,7 @@ fn handoff(
             _state: &mut Self::State,
             _diags: &mut DiagSink,
         ) -> Vec<krusty::compiler::Artifact> {
-            self.seen.borrow_mut().push(Selected {
+            self.seen.lock().unwrap().push(Selected {
                 runtime: file.ir.coroutine_runtime.is_some(),
             });
             Vec::new()
@@ -141,12 +141,12 @@ fn handoff(
         }
     }
 
-    let seen = std::rc::Rc::default();
+    let seen = std::sync::Arc::default();
     let stems = ["Main".to_owned()];
     let probe = Probe {
         target,
         common_ir_coroutines,
-        seen: std::rc::Rc::clone(&seen),
+        seen: std::sync::Arc::clone(&seen),
     };
     krusty::compiler::emit_analyzed(analysis, &stems, &probe, &mut diags);
     assert_eq!(
@@ -157,7 +157,7 @@ fn handoff(
             .collect::<Vec<_>>(),
         Vec::<String>::new()
     );
-    let mut seen = seen.take();
+    let mut seen = std::mem::take(&mut *seen.lock().unwrap());
     assert_eq!(seen.len(), 1);
     seen.pop().expect("one checked file")
 }
