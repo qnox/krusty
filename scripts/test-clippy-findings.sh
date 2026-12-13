@@ -49,11 +49,12 @@ expected="$(printf '1\tapp/src/lib.rs\tusing `clone` on type `u32` which impleme
 first="$(bash "$script")"
 [ "$first" = "$expected" ] || { echo "first run reported:"; echo "$first"; echo "expected:"; echo "$expected"; exit 1; }
 # Whichever profile or target directory the caller's Cargo environment selects.
-ext_fingerprint="$(find "$fixture/target" -type d -path '*/.fingerprint/ext-*' | head -n 1)"
+# (`.fingerprint/ext-<hash>` or, in the newer layout, `build/ext/<hash>/fingerprint`).
+ext_fingerprint="$(find "$fixture/target" -type d \( -path '*/.fingerprint/ext-*' -o -path '*/build/ext/*/fingerprint' \) | head -n 1)"
 [ -n "$ext_fingerprint" ] || { echo "no fingerprint for the dependency under $fixture/target" >&2; find "$fixture/target" -maxdepth 3 >&2; exit 1; }
 # A restored CI target can hold a fresh fingerprint without the diagnostics cargo replays for it
 # (the `output-*` files); only a unit that is dirty re-emits them.
-find "$fixture/target" -path '*/.fingerprint/*' -name 'output-*' -delete
+find "$fixture/target" \( -path '*/.fingerprint/*' -o -path '*/fingerprint/*' \) -name 'output-*' -delete
 ext_stamp="$(stat -c %Y.%y "$ext_fingerprint"/*)"
 second="$(bash "$script")"
 [ "$second" = "$expected" ] || { echo "second run reported:"; echo "$second"; exit 1; }

@@ -8,7 +8,8 @@
 # they are linted with their lints capped and never contribute a finding, so their checked
 # artifacts stay in the Clippy target and only the members' own fingerprints are dropped. That
 # is the whole workspace's build scripts and libraries, binaries and tests, and none of the dependency
-# builds, which are most of a cold run's crates.
+# builds, which are most of a cold run's crates. (`build/<member>/` also holds the member's build
+# script output, which is recomputed with it.)
 #
 # Dropping the fingerprints is done by name instead of `cargo clean -p`: on a restored CI target
 # `cargo clean -p` can report `Removed 0 files` and leave every first-party artifact fresh, which
@@ -22,13 +23,15 @@ clippy_target="${KRUSTY_CLIPPY_TARGET:-$PWD/target/clippy-baseline}"
 mkdir -p "$clippy_target"
 members="$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[].name')"
 [ -n "$members" ] || { echo "clippy-findings: the workspace has no members" >&2; exit 1; }
-# The dev profile's directory holds the check artifacts; a fingerprint directory is `<package>-<hash>`.
-for fingerprints in "$clippy_target"/*/.fingerprint; do
-  [ -d "$fingerprints" ] || continue
+# Cargo keeps a unit's fingerprint at `<profile>/.fingerprint/<package>-<hash>` or, from the layout
+# that moves the build directory under `build/`, at `<profile>/build/<package>/<hash>/fingerprint`.
+# Both are dropped, so the run is right under either, and the layout is not guessed from the toolchain.
+for profile_dir in "$clippy_target"/*/; do
   while IFS= read -r member; do
-    for stale in "$fingerprints/$member"-????????????????; do
+    for stale in "$profile_dir.fingerprint/$member"-????????????????; do
       [ ! -e "$stale" ] || rm -rf "$stale"
     done
+    rm -rf "${profile_dir}build/$member"
   done <<<"$members"
 done
 
