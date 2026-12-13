@@ -1134,6 +1134,15 @@ impl<'a> Body<'a> {
         } else {
             id
         };
+        if !self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::WasmSafeCallAlsoReboxesPrimitive)
+            && reference(target)
+            && self.emit_preserved_reference_value(id, target)?
+        {
+            return Ok(());
+        }
         let stored = match *self.ir.expr(id) {
             IrExpr::GetValue(slot) if !self.cells.contains_key(&slot) => {
                 self.values.get(&slot).copied()
@@ -1220,6 +1229,103 @@ impl<'a> Body<'a> {
         let plain_reference = narrowed.non_null().boxed_ref().is_none()
             && matches!(carrier(narrowed)?, Some(ValType::Ref { .. }));
         Ok((same_primitive || plain_reference).then_some((operand, inner_ty)))
+    }
+
+    /// Under `-Xjvm-platform-behavior`, keep the original guarded reference across an inline block
+    /// whose tail yields a reference-stored receiver (such as `value?.also {}`) instead of unboxing
+    /// and re-boxing it at the block's scalar completion type.
+    fn emit_preserved_reference_value(&mut self, id: u32, target: Ty) -> Result<bool, Unsupported> {
+        fn has_reference_tail(
+            body: &Body<'_>,
+            expr: u32,
+            pending: &mut HashMap<u32, Ty>,
+        ) -> Result<bool, Unsupported> {
+            match body.ir.expr(expr) {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(tail),
+                } if !body.diverges(expr) => {
+                    for &stmt in stmts {
+                        if let IrExpr::Variable {
+                            index, ty, init, ..
+                        } = body.ir.expr(stmt)
+                        {
+                            let is_cell = matches!(
+                                init,
+                                Some(init) if matches!(body.ir.expr(*init), IrExpr::RefNew { .. })
+                            );
+                            if !is_cell && carrier(*ty)?.is_some() {
+                                let declared =
+                                    body.ir.erased_inline_declaration_type(stmt).unwrap_or(*ty);
+                                pending.insert(*index, declared);
+                            }
+                        }
+                    }
+                    has_reference_tail(body, *tail, pending)
+                }
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } if !body.ir.declaration_result_coercions.contains(&expr) => {
+                    has_reference_tail(body, *arg, pending)
+                }
+                IrExpr::GetValue(slot) if !body.cells.contains_key(slot) => {
+                    let declared = pending
+                        .get(slot)
+                        .copied()
+                        .or_else(|| body.values.get(slot).map(|&(_, declared)| declared));
+                    Ok(declared.is_some_and(|declared| {
+                        matches!(carrier(declared), Ok(Some(ValType::Ref { .. })))
+                    }))
+                }
+                _ => Ok(false),
+            }
+        }
+        let reference = matches!(
+            self.completing_type(id)?,
+            Some(ty) if matches!(carrier(ty), Ok(Some(ValType::Ref { .. })))
+        );
+        if reference && matches!(self.ir.expr(id), IrExpr::GetValue(_)) {
+            return Ok(false);
+        }
+        let mut pending = HashMap::default();
+        if !has_reference_tail(self, id, &mut pending)? {
+            return Ok(false);
+        }
+        match self.ir.expr(id).clone() {
+            IrExpr::Block {
+                stmts,
+                value: Some(tail),
+            } => {
+                for statement in stmts {
+                    self.statement(statement)?;
+                }
+                if !self.emit_preserved_reference_value(tail, target)? {
+                    self.value(tail, target)?;
+                }
+                Ok(true)
+            }
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => {
+                if !self.emit_preserved_reference_value(arg, target)? {
+                    self.value(arg, target)?;
+                }
+                Ok(true)
+            }
+            IrExpr::GetValue(slot) => {
+                let Some((local, declared)) = self.values.get(&slot).copied() else {
+                    return Ok(false);
+                };
+                self.code.local_get(local);
+                self.coerce_emitted_value(declared, target)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// The type `id` completes with. An inline body spliced at its call keeps the `Nothing` (or no
