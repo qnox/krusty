@@ -201,7 +201,7 @@ impl Emitter<'_> {
             None
         };
 
-        let base = code.stack_height().max(0);
+        let base = code.stack_snapshot();
         if let Some((slot, ty)) = left_local {
             load(ty, slot, code);
         } else {
@@ -216,7 +216,7 @@ impl Emitter<'_> {
         code.push_int(0, self.cw);
         code.goto(done);
         self.bind(present, code);
-        code.set_stack(u16::try_from(base + 1).unwrap_or(u16::MAX));
+        code.restore_stack_with_result(&base, 1);
         unbox_prim_from(self.cw, code, self.value_ty(lhs), semantic);
         if let Some(slot) = right_local {
             load(carrier, slot, code);
@@ -224,7 +224,6 @@ impl Emitter<'_> {
             self.emit_value(rhs, code);
         }
         self.mark_comparison_decision(&[lhs, rhs], code);
-        let height = code.stack_height();
         let wide = matches!(carrier, Ty::Long);
         if wide {
             code.lcmp();
@@ -235,8 +234,7 @@ impl Emitter<'_> {
         code.push_int(1, self.cw);
         code.goto(done);
         self.bind(unequal, code);
-        let compared = if wide { height - 4 } else { height - 2 };
-        code.set_stack(u16::try_from(compared.max(0)).unwrap_or(0));
+        code.restore_stack(&base);
         code.push_int(0, self.cw);
         self.bind(done, code);
         for lease in releases.into_iter().rev() {

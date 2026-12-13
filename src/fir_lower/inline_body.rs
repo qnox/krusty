@@ -17,7 +17,7 @@ use super::BodyLowering;
 /// A type operation without a position of its own evaluates its operand first, so the operand's
 /// line is the first one: a lambda result converted to the inline function's return type
 /// (`s.let { parse(it) }` where an `Int?` is expected) starts on its value's line.
-fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
+pub(super) fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
     let mut expression = body;
     loop {
         if let Some(line) = ir.statement_line(expression) {
@@ -1017,6 +1017,7 @@ impl BodyLowering<'_> {
                     crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
                         implementation,
                         depth: 0,
+                        default_entry: false,
                     },
                 );
                 // A `Unit` lambda falls off its closing brace, which kotlinc marks on a `nop` while
@@ -1763,6 +1764,7 @@ impl BodyLowering<'_> {
             crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation,
                 depth: 0,
+                default_entry: false,
             },
         );
         if let Some(line) = call_line {

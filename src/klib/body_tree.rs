@@ -378,10 +378,7 @@ pub(super) enum VariableName {
 pub(super) fn function_body(scope: &BodyScope<'_>, body: ExprId) -> Option<FunctionBody> {
     let statements = function_statements(scope.ir, body)?;
     let mut translation = Translation::new(scope, assigned_locals(scope.ir, body));
-    let statements = statements
-        .iter()
-        .map(|statement| translation.statement(*statement))
-        .collect::<Option<Vec<_>>>()?;
+    let statements = translation.statements(statements)?;
     let mut body = translation.body;
     body.statements = statements;
     Some(body)
@@ -530,6 +527,8 @@ struct Frame {
     parameters: Vec<(ValueRef, Ty)>,
     /// The body-wide id and declared type of each local slot declared so far.
     locals: HashMap<u32, (u32, Ty)>,
+    /// Slots bound by an enclosing spliced lambda frame rather than a local declaration.
+    extra_values: HashMap<u32, (ValueRef, Ty)>,
     /// Every local slot a `SET_VAR` writes, which Kotlin declares `var`.
     assigned: HashSet<u32>,
     /// The loops enclosing the node being translated, innermost last.
@@ -554,6 +553,7 @@ impl<'a> Translation<'a> {
                     .map(|(slot, ty)| (ValueRef::Parameter(slot), *ty))
                     .collect(),
                 locals: HashMap::default(),
+                extra_values: HashMap::default(),
                 assigned,
                 loops: Vec::new(),
                 lambda: None,
@@ -569,6 +569,17 @@ impl<'a> Translation<'a> {
 }
 
 impl Translation<'_> {
+    pub(super) fn statements(&mut self, statements: &[ExprId]) -> Option<Vec<BodyStatement>> {
+        let mut translated = Vec::with_capacity(statements.len());
+        for &statement in statements {
+            if matches!(self.scope.ir.expr(statement), IrExpr::InlineFrameMarker) {
+                continue;
+            }
+            translated.push(self.statement(statement)?);
+        }
+        Some(translated)
+    }
+
     fn statement(&mut self, statement: ExprId) -> Option<BodyStatement> {
         if let IrExpr::Variable {
             index,
@@ -690,6 +701,14 @@ impl Translation<'_> {
 
     fn expr(&mut self, expression: ExprId) -> Option<BodyExprId> {
         let ir = self.scope.ir;
+        // A primitive lowering expanded in place is serialized as the call kotlinc writes.
+        if let Some(kept) = ir
+            .intrinsic_suspension_points
+            .get(&expression)
+            .and_then(|point| point.kept_call.as_deref())
+        {
+            return self.kept_suspension_call(expression, kept);
+        }
         match ir.expr(expression) {
             IrExpr::Const(constant) => {
                 self.push(constant_type(constant)?, BodyKind::Const(constant.clone()))
@@ -722,10 +741,7 @@ impl Translation<'_> {
                 }
             }
             IrExpr::Block { stmts, value } => {
-                let mut statements = stmts
-                    .iter()
-                    .map(|statement| self.statement(*statement))
-                    .collect::<Option<Vec<_>>>()?;
+                let mut statements = self.statements(stmts)?;
                 let ty = match value {
                     // A statement block's `Unit` result is the block's own.
                     Some(value) if matches!(ir.expr(*value), IrExpr::UnitInstance) => Ty::Unit,
@@ -1000,6 +1016,7 @@ impl Translation<'_> {
     fn declare(&mut self, slot: u32, ty: Ty) -> Option<u32> {
         if usize::try_from(slot).ok()? < self.frame.parameters.len()
             || self.frame.locals.contains_key(&slot)
+            || self.frame.extra_values.contains_key(&slot)
         {
             return None;
         }
@@ -1073,6 +1090,9 @@ impl Translation<'_> {
     }
 
     fn value(&self, slot: u32) -> Option<(ValueRef, Ty)> {
+        if let Some(value) = self.frame.extra_values.get(&slot) {
+            return Some(*value);
+        }
         match self.frame.parameters.get(usize::try_from(slot).ok()?) {
             Some(parameter) => Some(*parameter),
             None => {
@@ -1151,7 +1171,8 @@ impl Translation<'_> {
                 origin: match origin {
                     crate::ir::IrWhenOrigin::If => Some("IF"),
                     crate::ir::IrWhenOrigin::When => Some("WHEN"),
-                    crate::ir::IrWhenOrigin::Synthesized => None,
+                    crate::ir::IrWhenOrigin::Synthesized
+                    | crate::ir::IrWhenOrigin::SafeCallGuard { .. } => None,
                 },
             },
         )
@@ -1432,6 +1453,60 @@ impl Translation<'_> {
         self.push(
             Ty::Boolean,
             call(target, vec![left, right], Some(relation_origin(op))),
+        )
+    }
+
+    /// Serializes a spliced `suspendCoroutineUninterceptedOrReturn` expansion from its stored
+    /// declaration/substitutions and its own spliced block, without relying on off-tree `ExprId`s.
+    fn kept_suspension_call(
+        &mut self,
+        expression: ExprId,
+        kept: &crate::ir::IrKeptSuspensionCall,
+    ) -> Option<BodyExprId> {
+        let ir = self.scope.ir;
+        let IrExpr::Block {
+            stmts,
+            value: Some(body),
+        } = ir.expr(expression)
+        else {
+            return None;
+        };
+        let fact = self.scope.callables.callable(kept.target)?;
+        let type_arguments =
+            self.external_type_arguments(kept.target, fact, &kept.substitutions)?;
+        let raw_params = fact
+            .generic_sig
+            .as_deref()
+            .map_or(fact.params.as_slice(), |sig| sig.params.as_slice());
+        let [raw_block_ty] = raw_params else {
+            return None;
+        };
+        let block_ty = match fact.generic_sig.as_deref() {
+            Some(sig) => {
+                let substitutions = sig
+                    .formals
+                    .iter()
+                    .zip(type_arguments.iter().copied())
+                    .map(|(formal, arg)| (formal.as_str().to_owned(), arg))
+                    .collect::<crate::fx_hash::HashMap<_, _>>();
+                crate::types::ty_subst(*raw_block_ty, &substitutions)
+            }
+            None => *raw_block_ty,
+        };
+        let target = call_target(fact)?;
+        let ty = ir.logical_type(expression).unwrap_or(kept.ret);
+        if !self.supported(ty) {
+            return None;
+        }
+        let lambda = self.spliced_suspension_lambda(stmts, *body, block_ty)?;
+        self.push(
+            ty,
+            BodyKind::Call {
+                target,
+                type_arguments,
+                arguments: vec![lambda],
+                origin: None,
+            },
         )
     }
 
@@ -1810,6 +1885,7 @@ impl Translation<'_> {
             IrCheckedOperation::RangeLoop {
                 variable,
                 variable_name,
+                destructuring_container: false,
                 counter,
                 source,
                 unsigned_compare: None,

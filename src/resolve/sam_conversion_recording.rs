@@ -652,6 +652,7 @@ mod tests {
             internal: crate::types::type_name("fixture/Target"),
             method: "apply".into(),
             declaration: Some(crate::symbol_resolver::SamMethodDeclaration::FunctionTypeInvoke),
+            rigid_inputs: Vec::new(),
             params: Vec::new(),
             contravariant_params: Vec::new(),
             ret: Ty::Unit,

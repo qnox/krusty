@@ -114,7 +114,6 @@ privateCompanionFields.kt
 sam/callableRefGenericFunInterface.kt
 sam/indySamConversionViaProxyFun.kt
 sam/reusedSamWrapperClasses.kt
-sam/samWithContravariantProjection.kt
 sam/severalProxyFunsInInit.kt
 sam/wrapperInlinedFromAnotherClass.kt
 specialBridges/abstractIterables.kt
