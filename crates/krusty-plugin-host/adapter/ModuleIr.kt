@@ -305,11 +305,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     }
 
     private fun addAnyFakeOverrides(irClass: IrClass) {
-        val anyFunctions = builtIns.anyClass.owner.declarations
-            .filterIsInstance<IrSimpleFunction>()
-            .associateBy { it.name.asString() }
-        for (methodName in listOf("equals", "hashCode", "toString")) {
-            val base = anyFunctions.getValue(methodName)
+        val anyFunctions = builtIns.anyClass.owner.declarations.filterIsInstance<IrSimpleFunction>()
+        for (base in anyFunctions) {
             val fake = factory.buildFun {
                 startOffset = SYNTHETIC_OFFSET
                 endOffset = SYNTHETIC_OFFSET
