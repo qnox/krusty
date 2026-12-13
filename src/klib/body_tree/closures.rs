@@ -23,7 +23,6 @@ impl Translation<'_> {
         implementation: crate::ir::FunId,
         arity: u8,
         captures: &[ExprId],
-        inline_body: Option<ExprId>,
     ) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         // A lambda's value is a function of its implementation's own parameters.
@@ -62,7 +61,6 @@ impl Translation<'_> {
             overridden_class: "kotlin/Function",
             reflection_target: None,
             origin: Some("LAMBDA"),
-            inline_body,
         })
     }
 
@@ -111,7 +109,6 @@ impl Translation<'_> {
             overridden_class: "kotlin/reflect/KFunction",
             reflection_target: Some(signature.clone()),
             origin: None,
-            inline_body: None,
         })
     }
 
@@ -148,7 +145,7 @@ impl Translation<'_> {
                 self.supported(*ty).then_some((name, *ty))
             })
             .collect::<Option<Vec<_>>>()?;
-        let body = function.body.or(found.inline_body)?;
+        let body = function.body?;
         let frame =
             Frame {
                 parameters: found
@@ -159,6 +156,7 @@ impl Translation<'_> {
                     }))
                     .collect(),
                 locals: HashMap::default(),
+                extra_values: HashMap::default(),
                 assigned: assigned_locals(ir, body),
                 loops: Vec::new(),
                 lambda: Some(id),
@@ -166,25 +164,7 @@ impl Translation<'_> {
             };
         let enclosing = std::mem::replace(&mut self.frame, frame);
         let statements = match ir.expr(body) {
-            IrExpr::Block { stmts, value: None } => stmts
-                .iter()
-                .map(|statement| self.statement(*statement))
-                .collect::<Option<Vec<_>>>(),
-            // A body kept for an inline expansion yields its value, which the lambda returns.
-            IrExpr::Block {
-                stmts,
-                value: Some(value),
-            } if function.body.is_none() => stmts
-                .iter()
-                .map(|statement| self.statement(*statement))
-                .collect::<Option<Vec<_>>>()
-                .and_then(|mut statements| {
-                    let value = self.expr(*value)?;
-                    let returned =
-                        self.push(Ty::Nothing, BodyKind::LambdaReturn { lambda: id, value })?;
-                    statements.push(super::BodyStatement::Expression(returned));
-                    Some(statements)
-                }),
+            IrExpr::Block { stmts, value: None } => self.statements(stmts),
             _ => None,
         };
         self.frame = enclosing;
@@ -206,6 +186,124 @@ impl Translation<'_> {
                 overridden: class.member_function("invoke", &format!("invoke({operands}){{}}")),
                 reflection_target: found.reflection_target,
                 origin: found.origin,
+            })),
+        )
+    }
+
+    /// Rebuilds the 1-parameter `Function1` lambda for a spliced
+    /// `suspendCoroutineUninterceptedOrReturn` expansion from the splice's continuation binding
+    /// and rehomed body.
+    pub(super) fn spliced_suspension_lambda(
+        &mut self,
+        stmts: &[ExprId],
+        body: ExprId,
+    ) -> Option<BodyExprId> {
+        let ir = self.scope.ir;
+        let mut continuation_binding = None;
+        let mut implementation = None;
+        for &stmt in stmts {
+            match ir.expr(stmt) {
+                IrExpr::Variable {
+                    index,
+                    ty,
+                    init: Some(init),
+                    named: _,
+                } if matches!(ir.expr(*init), IrExpr::CurrentContinuation) => {
+                    if continuation_binding.is_some() {
+                        return None;
+                    }
+                    continuation_binding = Some((stmt, *index, *ty));
+                }
+                IrExpr::InlineFrameMarker => {
+                    if let Some(crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                        implementation: marker_fn,
+                        ..
+                    }) = ir.debug_local_provenance(stmt)
+                    {
+                        implementation = Some(marker_fn);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let (cont_stmt, cont_slot, cont_ty) = continuation_binding?;
+        let lambda_ret = Ty::nullable(Ty::obj("kotlin/Any"));
+        let lambda_ty = Ty::obj_args_name(
+            crate::types::TypeName::from("kotlin/Function1"),
+            &[cont_ty, lambda_ret],
+        );
+        if !self.supported(cont_ty) || !self.supported(lambda_ret) || !self.supported(lambda_ty) {
+            return None;
+        }
+        let cont_name = ir
+            .value_names
+            .get(&cont_stmt)
+            .cloned()
+            .or_else(|| {
+                implementation
+                    .and_then(|fid| ir.function_parameter_identities(fid))
+                    .and_then(|names| {
+                        names
+                            .last()
+                            .and_then(|identity| identity.source_name.clone())
+                    })
+            })
+            .unwrap_or_else(|| "p0".to_owned());
+        let id = self.next_lambda;
+        self.next_lambda += 1;
+        let mut extra_values = self.frame.extra_values.clone();
+        extra_values.insert(
+            cont_slot,
+            (
+                ValueRef::LambdaParameter {
+                    lambda: id,
+                    index: 0,
+                },
+                cont_ty,
+            ),
+        );
+        let frame = Frame {
+            parameters: self.frame.parameters.clone(),
+            locals: self.frame.locals.clone(),
+            extra_values,
+            assigned: assigned_locals(ir, body),
+            loops: Vec::new(),
+            lambda: Some(id),
+            inline_return: None,
+        };
+        let enclosing = std::mem::replace(&mut self.frame, frame);
+        let statements = match ir.expr(body) {
+            IrExpr::Block { stmts, value: None } => self.statements(stmts),
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } => self.statements(stmts).and_then(|mut statements| {
+                let value = self.expr(*value)?;
+                let returned =
+                    self.push(Ty::Nothing, BodyKind::LambdaReturn { lambda: id, value })?;
+                statements.push(super::BodyStatement::Expression(returned));
+                Some(statements)
+            }),
+            _ => self.expr(body).and_then(|value| {
+                let returned =
+                    self.push(Ty::Nothing, BodyKind::LambdaReturn { lambda: id, value })?;
+                Some(vec![super::BodyStatement::Expression(returned)])
+            }),
+        };
+        self.frame = enclosing;
+        let class =
+            KlibPublicIdSignature::classifier(crate::types::TypeName::from("kotlin/Function1"));
+        self.push(
+            lambda_ty,
+            BodyKind::Lambda(Box::new(BodyLambda {
+                id,
+                name: "<anonymous>".to_owned(),
+                parameters: vec![(cont_name, cont_ty)],
+                result: lambda_ret,
+                statements: statements?,
+                overridden: class.member_function("invoke", "invoke(1:0){}"),
+                reflection_target: None,
+                origin: Some("LAMBDA"),
             })),
         )
     }
@@ -303,8 +401,6 @@ pub(super) struct LocalFunction {
     overridden_class: &'static str,
     reflection_target: Option<CallTarget>,
     origin: Option<&'static str>,
-    /// The body a lambda keeps where its implementation's was handed to an inline expansion.
-    inline_body: Option<ExprId>,
 }
 
 /// The Kotlin class of a function value's type: `kotlin.FunctionN` for a function type, or the

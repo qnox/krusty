@@ -1357,7 +1357,7 @@ impl BodyFirChecker<'_> {
             .map(Vec::into_boxed_slice)
     }
 
-    fn external_call_target(
+    pub(super) fn external_call_target(
         &self,
         expression: ExprId,
         callable: &crate::libraries::LibraryCallable,
@@ -1622,37 +1622,9 @@ impl BodyFirChecker<'_> {
                 })
             },
         )?;
-        let selected_intrinsic = super::compiler_intrinsics::selected_top_level(
-            selected.callable.compiler_intrinsic,
-            self.file.language.assertions,
-            selected.callable.name.as_str(),
-        )
-        .or(reified_enum_operation);
-        let selected_intrinsic = match selected_intrinsic {
-            Some(crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn {
-                callee,
-                kept_call: _,
-            }) => {
-                let (target, substitutions) = self.external_call_target(
-                    expression,
-                    &selected.callable,
-                    dispatch_ty,
-                    selected.callable.params.iter().copied(),
-                    None,
-                    selected.callable.inline_body_plan.as_deref(),
-                )?;
-                Some(
-                    crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn {
-                        callee,
-                        kept_call: Some(Box::new(crate::fir::FirKeptCall {
-                            target,
-                            substitutions,
-                        })),
-                    },
-                )
-            }
-            other => other,
-        };
+        let selected_intrinsic = self
+            .selected_library_intrinsic(expression, &selected, dispatch_ty)?
+            .or(reified_enum_operation);
         let (target, substitutions) =
             if let Some((classifier, operation)) = selected_classifier_intrinsic {
                 if dispatch_receiver.is_some() {

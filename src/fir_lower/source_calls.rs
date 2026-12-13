@@ -265,7 +265,7 @@ impl BodyLowering<'_> {
             crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn {
                 kept_call: Some(kept),
                 ..
-            } => self.kept_primitive_call(kept, lambda),
+            } => super::BodyLowering::kept_suspension_call(kept),
             _ => None,
         };
         let invocation = self.ir.invoke_with_current_continuation(lambda)?;

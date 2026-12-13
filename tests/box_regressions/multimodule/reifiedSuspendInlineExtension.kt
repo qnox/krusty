@@ -4,8 +4,13 @@ package fixtures
 
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 
+private suspend inline fun <T> privateYield(value: T): T =
+    suspendCoroutineUninterceptedOrReturn { value }
+
 class Reply(val value: Any?) {
     suspend fun unwrap(): Any? = suspendCoroutineUninterceptedOrReturn { value }
+
+    suspend fun unwrapIndirect(): Any? = privateYield(value)
 }
 
 suspend inline fun <reified T> Reply.body(): T = unwrap() as T
@@ -38,5 +43,7 @@ fun box(): String {
     if (matched != "match") return "fail matched: $matched"
     val mismatched = await { Reply(1).bodyOrNull<String>() }
     if (mismatched != null) return "fail mismatched: $mismatched"
+    val indirect = await { Reply("indirect").unwrapIndirect() }
+    if (indirect != "indirect") return "fail indirect: $indirect"
     return "OK"
 }

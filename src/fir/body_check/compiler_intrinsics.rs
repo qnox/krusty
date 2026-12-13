@@ -1,7 +1,10 @@
 //! Checked FIR construction for provider-selected compiler intrinsics.
 
-use crate::fir::{FirBinaryOperation, FirIntrinsic};
+use super::{BodyCheckFailure, BodyFirChecker};
+use crate::ast::ExprId;
+use crate::fir::{FirBinaryOperation, FirIntrinsic, FirKeptCall};
 use crate::libraries::CompilerIntrinsic;
+use crate::resolve::ResolvedTopLevelCall;
 use crate::types::{AssertionCompilation, Ty};
 
 pub(super) fn primitive_arithmetic(
@@ -157,5 +160,45 @@ pub(super) fn selected_top_level(
             })
         }
         _ => None,
+    }
+}
+
+impl BodyFirChecker<'_> {
+    /// Intrinsic metadata for a selected library call, keeping the external declaration and
+    /// substitutions on `suspendCoroutineUninterceptedOrReturn` when serialized to a library.
+    pub(super) fn selected_library_intrinsic(
+        &self,
+        expression: ExprId,
+        selected: &ResolvedTopLevelCall,
+        dispatch_ty: Option<Ty>,
+    ) -> Result<Option<FirIntrinsic>, BodyCheckFailure> {
+        let intrinsic = selected_top_level(
+            selected.callable.compiler_intrinsic,
+            self.file.language.assertions,
+            selected.callable.name.as_str(),
+        );
+        match intrinsic {
+            Some(FirIntrinsic::SuspendCoroutineUninterceptedOrReturn { callee, .. })
+                if selected.stable_declaration.is_none()
+                    && selected.callable.external_identity.is_some() =>
+            {
+                let (target, substitutions) = self.external_call_target(
+                    expression,
+                    &selected.callable,
+                    dispatch_ty,
+                    selected.callable.params.iter().copied(),
+                    None,
+                    selected.callable.inline_body_plan.as_deref(),
+                )?;
+                Ok(Some(FirIntrinsic::SuspendCoroutineUninterceptedOrReturn {
+                    callee,
+                    kept_call: Some(Box::new(FirKeptCall {
+                        target,
+                        substitutions,
+                    })),
+                }))
+            }
+            other => Ok(other),
+        }
     }
 }

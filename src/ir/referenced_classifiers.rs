@@ -103,6 +103,19 @@ pub fn referenced_classifier_names(ir: &IrFile) -> Vec<TypeName> {
     for (_, ty) in ir.logical_types() {
         collect_classifier_names(ty, &mut out);
     }
+    for point in ir.intrinsic_suspension_points.values() {
+        collect_classifier_names(point.result, &mut out);
+        if let Some(kept) = point.kept_call.as_deref() {
+            collect_classifier_names(kept.ret, &mut out);
+            for substitution in &kept.substitutions {
+                collect_classifier_names(substitution.value, &mut out);
+                collect_classifier_names(substitution.reified_runtime, &mut out);
+                for &bound in &substitution.additional_bounds {
+                    collect_classifier_names(bound, &mut out);
+                }
+            }
+        }
+    }
     for expression in &ir.exprs {
         match expression {
             IrExpr::TypeOp { type_operand, .. } => {
