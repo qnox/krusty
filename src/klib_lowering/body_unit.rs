@@ -1798,6 +1798,13 @@ impl<'s> CallLinker for Linker<'_, 's> {
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
         let signature = KlibDeclarationSignature::Public(callee.clone());
         let identity = self.callee_identity(callee)?;
+        // A runtime entry calls the functions its library exports to the runtime back, which no
+        // body calls: they are emitted with the first body that reaches the entry.
+        for callback in self.sources.bodies.runtime_callbacks(&identity) {
+            if let KlibDeclarationSignature::Public(exported) = &callback.declaration {
+                self.link(ir, exported)?;
+            }
+        }
         if let Some(linked) = self.program_member(ir, &identity)? {
             return Ok(linked);
         }
