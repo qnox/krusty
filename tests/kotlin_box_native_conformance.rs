@@ -650,6 +650,16 @@ fn expect_native_klib_box(source: &str, stem: &str) {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+/// `StringBuilder.deleteAt` removes one UTF-16 unit and answers the builder; the program is the
+/// portable regression every backend runs, which the JVM oracle checks first.
+#[test]
+fn native_string_builder_delete_at_removes_one_unit() {
+    expect_native_klib_box(
+        include_str!("box_regressions/StringBuilderDeleteAt.kt"),
+        "nativeStringBuilderDeleteAt",
+    );
+}
+
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
 /// `GC.collect` is `external`, bound to the runtime by `@GCUnsafeCall`; every object reachable
 /// from the program must survive the collection it requests.

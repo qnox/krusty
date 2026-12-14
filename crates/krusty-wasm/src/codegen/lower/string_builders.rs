@@ -59,6 +59,8 @@ enum Member {
     /// `insert(index, value)`: the value at a unit of the builder, rendered as an `append`
     /// renders it.
     Insert(Inserted),
+    /// `deleteAt(index)`: one unit removed, the builder answered.
+    DeleteAt,
     Length,
     Get,
     /// `setLength(newLength)`: a shorter count drops units, a longer one appends NUL units.
@@ -129,6 +131,7 @@ fn member(fact: &BackendCallableFact) -> Option<Member> {
         ("insert", [Ty::Int, value]) if fact.ret == builder_type() => {
             inserted(*value).map(Member::Insert)
         }
+        ("deleteAt", [Ty::Int]) if fact.ret == builder_type() => Some(Member::DeleteAt),
         ("<get-length>", []) if fact.ret == Ty::Int => Some(Member::Length),
         ("get", [Ty::Int]) if fact.ret == Ty::Char => Some(Member::Get),
         ("reverse", []) if fact.ret == builder_type() => Some(Member::Reverse),
@@ -226,6 +229,7 @@ impl Body<'_> {
             length,
             get,
             insert_string,
+            delete_at,
             reverse,
             set_length,
             to_string,
@@ -235,6 +239,7 @@ impl Body<'_> {
             builders.length,
             builders.get,
             builders.insert_string,
+            builders.delete_at,
             builders.reverse,
             builders.set_length,
             builders.to_string,
@@ -328,6 +333,19 @@ impl Body<'_> {
                     .local_get(offset)
                     .local_get(inserted)
                     .call(insert_string);
+            }
+            (Member::DeleteAt, [index]) => {
+                // `deleteAt` throws for an index outside the units in use, before the builder
+                // changes.
+                let (builder, offset) = (self.local(REFERENCE), self.local(ValType::I32));
+                self.code.local_set(builder);
+                self.value(*index, Ty::Int)?;
+                self.code.local_tee(offset).local_get(builder).call(length);
+                self.throw_unless_index_below()?;
+                self.code
+                    .local_get(builder)
+                    .local_get(offset)
+                    .call(delete_at);
             }
             (Member::Length, []) => {
                 self.code.call(length);
