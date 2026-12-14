@@ -4,7 +4,8 @@ use crate::libraries::function_classifiers;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExpr, KlibIrExprId, KlibIrExprKind,
-    KlibIrFunctionId, KlibIrNullability, KlibIrParameter, KlibIrStatement, KlibIrType,
+    KlibIrFunctionId, KlibIrMemberAccess, KlibIrNullability, KlibIrParameter, KlibIrStatement,
+    KlibIrType,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::{Ty, TyKind};
@@ -12,7 +13,7 @@ use crate::types::{Ty, TyKind};
 pub(super) struct DeclarationReference<'a> {
     pub(super) invoke: KlibIrFunctionId,
     pub(super) target: &'a KlibPublicIdSignature,
-    pub(super) returned: KlibIrExprId,
+    pub(super) access: &'a KlibIrMemberAccess,
     pub(super) arity: usize,
     pub(super) receiver: Option<BoundReceiver<'a>>,
     /// Whether the forwarding call passes the wrapper's first parameter as the dispatch receiver
@@ -38,12 +39,19 @@ pub(super) fn declaration_reference<'a>(
         overridden,
         invoke,
         flags: 0,
-        ..
+        origin,
     } = &expression.kind
     else {
         return None;
     };
-    if bound_values.len() > 1 || target.kind != KlibIrSymbolKind::Function {
+    let constructor = target.kind == KlibIrSymbolKind::Constructor;
+    if bound_values.len() > 1
+        || !matches!(
+            target.kind,
+            KlibIrSymbolKind::Function | KlibIrSymbolKind::Constructor
+        )
+        || constructor && (!bound_values.is_empty() || origin.is_some())
+    {
         return None;
     }
     let KlibIrSignature::Public(target_signature) = &target.signature else {
@@ -111,12 +119,19 @@ pub(super) fn declaration_reference<'a>(
     if owner != &function.base.symbol {
         return None;
     }
-    let KlibIrExprKind::Call {
-        access,
-        super_qualifier: None,
-    } = &arena.expr(*value).kind
-    else {
-        return None;
+    let call = arena.expr(*value);
+    let access = match &call.kind {
+        KlibIrExprKind::Call {
+            access,
+            super_qualifier: None,
+        } if !constructor => access,
+        KlibIrExprKind::ConstructorCall {
+            access,
+            constructor_type_arguments: 0,
+        } if constructor && call.ty == Some(function.return_type) && access.origin.is_none() => {
+            access
+        }
+        _ => return None,
     };
     if &access.symbol != target || !access.type_arguments.is_empty() {
         return None;
@@ -157,18 +172,21 @@ pub(super) fn declaration_reference<'a>(
         }
         _ => return None,
     };
-    if values.len() != parameters.len() {
+    if values.len() != parameters.len() || constructor && dispatch.is_some() {
         return None;
     }
     for (value, parameter) in values.iter().zip(parameters) {
-        if !reads_parameter(arena, (*value)?, parameter) {
+        let value = (*value)?;
+        if !reads_parameter(arena, value, parameter)
+            || constructor && arena.expr(value).ty != Some(parameter.ty)
+        {
             return None;
         }
     }
     Some(DeclarationReference {
         invoke: *invoke,
         target: target_signature,
-        returned: *returned,
+        access,
         arity: family.arity(),
         receiver,
         dispatch,
