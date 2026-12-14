@@ -686,4 +686,25 @@ mod tests {
 
         assert_ne!(declaration, copied);
     }
+
+    #[test]
+    fn repeated_references_to_one_public_declaration_share_its_paths() {
+        let public = public_signature();
+        let entries = [public.as_slice()];
+        let strings = ["fixture".to_owned(), "probe".to_owned()];
+        let mut table = SignatureTable::new(0, &entries, &strings);
+
+        let first = table.symbol(0).expect("the public symbol decodes");
+        let second = table.symbol(0).expect("the public symbol decodes again");
+
+        let (KlibIrSignature::Public(first), KlibIrSignature::Public(second)) =
+            (first.signature, second.signature)
+        else {
+            panic!("both references are public");
+        };
+        assert!(first.package().shares_segments_with(second.package()));
+        assert!(first
+            .declaration()
+            .shares_segments_with(second.declaration()));
+    }
 }

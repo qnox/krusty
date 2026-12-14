@@ -122,7 +122,7 @@ impl<'a, T: SignatureType> DeclarationContainer<'a, T> {
     fn signature(&self, name: &str, mangled: Option<&str>, expect: bool) -> KlibPublicIdSignature {
         KlibPublicIdSignature {
             package: KlibNamePath {
-                segments: self.package.to_vec().into_boxed_slice(),
+                segments: self.package.to_vec().into(),
             },
             declaration: KlibNamePath {
                 segments: self
