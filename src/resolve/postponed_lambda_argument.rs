@@ -164,7 +164,9 @@ impl Checker<'_> {
         self.argument_lambda_inlining
             .insert(argument, inlining.argument_inlined);
         let checked = self.with_lambda_mutation(inlining.allows_mutation, |c| {
-            if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.kind()) {
+            // A nullable or Java platform-nullable parameter (`T?`, `V!`, `((A) -> B)?`) still
+            // gives a lambda literal its underlying function signature as its contextual shape.
+            if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
                 return if fixed == expected {
                     c.check_lambda_with_fixed_function_type_and_params_labeled(
                         scope,
