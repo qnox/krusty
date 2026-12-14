@@ -64,8 +64,6 @@ fileClassWithPrivateDeclarationsOnly_after.kt
 inline/InlineOnlyMultifile.kt
 inline/InlineOnlyPropertyMultifile.kt
 inline/enclosingInfo/crossinlineLambdaChain.kt
-inline/enclosingInfo/transformedConstructor.kt
-inline/enclosingInfo/transformedConstructorWithNestedInline.kt
 inline/inlineOnly.kt
 inline/inlineOnlyProperty.kt
 inline/simpleNamed.kt

@@ -798,6 +798,49 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
         Vec::<&String>::new(),
         "every sysroot header krusty records is one the stock library records"
     );
+    // The builtin-valued macros bind as the stock library binds them.
+    // 2.5 renamed the tool's signature dump. Its output is a `// Declared signatures` section and
+    // then a `// Imported signatures` one; the imports follow the call mode the library was built
+    // in (the stock 2.5 library annotates with `CCall`, krusty's direct one with `CCall.Direct`),
+    // so only the declarations are compared.
+    let dump = if release >= krusty::kotlin_version::KotlinVersion::V2_5_0 {
+        "dump-signatures"
+    } else {
+        "dump-metadata-signatures"
+    };
+    let signatures = |library: &Path| -> Vec<String> {
+        common::klib_tool_output(dump, library)
+            .lines()
+            .take_while(|line| !line.starts_with("// Imported signatures"))
+            .filter(|line| !line.starts_with("Picked up ") && !line.starts_with("//"))
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let stock_library =
+        distribution.join("klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix");
+    let our_signatures = signatures(&library);
+    let missing: Vec<String> = signatures(&stock_library)
+        .into_iter()
+        .filter(|signature| {
+            let name = signature
+                .strip_prefix("platform.posix/")
+                .unwrap_or(signature);
+            name.starts_with("ATOMIC_")
+                || ["HUGE_VAL", "HUGE_VALF", "INFINITY", "NAN"]
+                    .iter()
+                    .any(|macro_name| {
+                        name.starts_with(&format!("{macro_name}."))
+                            || name.starts_with(&format!("{macro_name}|"))
+                    })
+        })
+        .filter(|signature| !our_signatures.contains(signature))
+        .collect();
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "the stock builtin macros are all bound"
+    );
     assert_eq!(
         ours[..7],
         [

@@ -161,7 +161,7 @@ impl Emitter<'_> {
             load_after_brace,
             close_discarded_provider_frame,
             discard_after_scope,
-        } = self.emit_open_block(input, terminal_target, entry, true, code);
+        } = self.emit_open_block_with_frame_body(input, terminal_target, entry, code);
         let mut discard_after_frame = discard_after_frame;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.
@@ -2310,6 +2310,7 @@ impl Emitter<'_> {
                 i += 1;
             }
         }
+        let closed = self.copied_frames.body_locals.hold(depth, closed);
         self.record_open_locals(
             closed,
             |local| {
@@ -2632,7 +2633,7 @@ pub(super) struct InlineBodyEntry {
     pub(super) within_inline_lambda: bool,
     opening: Option<InlineBodyOpening>,
     /// The same-module copied function whose caller state is suspended at its frame marker.
-    copied_function: Option<u32>,
+    pub(super) copied_function: Option<u32>,
     /// A discarded same-module inline result emitted inside its copied frame and popped only after
     /// that frame's locals end.
     discarded_frame_result: Option<CopiedFrameTail>,
@@ -2861,6 +2862,8 @@ pub(super) struct CopiedFrames {
     pub(super) default_slots: Vec<(u32, u32)>,
     /// An explicit caller-line restoration awaiting this value expression's after-inline hook.
     pub(super) caller_line: Option<super::debug_lines::CopiedCallerLine>,
+    /// The body locals of a plain inline function's frame, held until the frame ends.
+    pub(super) body_locals: super::copied_frame_body_locals::CopiedFrameBodyLocals,
 }
 
 /// The jump kotlinc's inliner leaves where it replaces a return that falls through: to the

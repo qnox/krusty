@@ -216,16 +216,22 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
             contents.properties.push(property);
         }
     }
+    let mut macro_names: HashSet<String> = HashSet::new();
     for mut property in macros::macro_properties(&mapper, &constants) {
         while property_names.contains(property.name.as_str()) {
             property.name.push('_');
         }
+        macro_names.insert(property.name.clone());
         contents.properties.push(property);
     }
+    // An enumerator a macro also names (glibc's `# define DT_DIR DT_DIR`) is that macro's
+    // property: Kotlin/Native keeps the macro and drops the enumerator, whatever the macro's value.
     for &id in &registry.enums {
-        contents
-            .properties
-            .extend(enums::enum_constants(&mapper, id));
+        contents.properties.extend(
+            enums::enum_constants(&mapper, id)
+                .into_iter()
+                .filter(|property| !macro_names.contains(property.name.as_str())),
+        );
     }
 
     let mut writer = KlibWriter::new(request.unique_name, request.stamp, KlibPlatform::Native);

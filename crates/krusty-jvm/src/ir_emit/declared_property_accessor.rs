@@ -1,7 +1,7 @@
 //! A declared property's synthesized accessors: its default getter and setter.
 
 use super::*;
-use crate::declared_type_nullability::declared_reference_nullability;
+use crate::declared_type_nullability::declared_annotation;
 
 /// The class whose property accessors are emitted, with what their bodies and signatures need.
 pub(super) struct AccessorOwner<'a> {
@@ -165,10 +165,7 @@ pub(super) fn emit(
         // The header interns the declared type's annotation, so a bare type-parameter property
         // classifies by that occurrence exactly as its field does (`T : Cargo` and `T & Any` are
         // `@NotNull`, `T?` is `@Nullable`, a nullable-bounded `T` is unannotated).
-        let getter_ann = getter_jt
-            .is_reference()
-            .then(|| nullability_annotation(declared_reference_nullability(property.ty)))
-            .flatten();
+        let getter_ann = declared_annotation(property.ty, getter_jt);
         let annotations = &property.accessor_annotations.getter;
         cw.reserve_method_pool_with_annotations(
             getter,
@@ -237,10 +234,7 @@ pub(super) fn emit(
         let setter_desc = &planned.descriptor;
         {
             let sig = &signatures.setter;
-            let setter_ann = accessor_jt
-                .is_reference()
-                .then(|| nullability_annotation(declared_reference_nullability(property.ty)))
-                .flatten();
+            let setter_ann = declared_annotation(property.ty, accessor_jt);
             let annotations = &property.accessor_annotations.setter;
             let parameter_annotations =
                 std::slice::from_ref(&property.accessor_annotations.setter_parameter);
