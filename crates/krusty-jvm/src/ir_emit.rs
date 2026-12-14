@@ -4285,8 +4285,8 @@ struct Emitter<'a> {
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
-    /// The left value of an elvis over a safe call is being emitted (`restores_line_after_inline`).
-    inside_folded_elvis_safe_call: bool,
+    /// Words of the temporary of an elvis whose safe-call left value is being emitted.
+    inside_folded_elvis_safe_call: Option<u16>,
     /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
@@ -4431,7 +4431,7 @@ impl<'a> Emitter<'a> {
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
             inside_condition: false,
-            inside_folded_elvis_safe_call: false,
+            inside_folded_elvis_safe_call: None,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
