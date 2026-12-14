@@ -47,12 +47,12 @@ pub(super) fn define(
             }
             IrJsExternalType::Kotlin(ty) => {
                 params.push(carried.ok_or("a Unit parameter of a JavaScript external")?);
-                crossings.push(if ty.non_null() == Ty::String {
-                    Crossing::String
-                } else if ty == Ty::Boolean {
-                    Crossing::Boolean
-                } else {
-                    Crossing::Number
+                crossings.push(match ty {
+                    _ if ty.non_null() == Ty::String => Crossing::String,
+                    Ty::Boolean => Crossing::Boolean,
+                    Ty::UInt => Crossing::UnsignedInt,
+                    Ty::ULong => Crossing::UnsignedLong,
+                    _ => Crossing::Number,
                 });
                 code.local_get(index as u32);
             }
@@ -85,7 +85,10 @@ pub(super) fn define(
     code.call(import);
     // JavaScript returns a Wasm i32 here. Fit it to the declared signed Kotlin result before
     // callers consume the carrier as a Byte or Short.
-    if let IrJsExternalType::Kotlin(ty @ (Ty::Byte | Ty::Short)) = external.result {
+    if let IrJsExternalType::Kotlin(
+        ty @ (Ty::Byte | Ty::Short | Ty::Char | Ty::UByte | Ty::UShort),
+    ) = external.result
+    {
         crate::numeric_conversions::fit(&mut code, Ty::Int, ty);
     }
     module.define(
@@ -140,7 +143,11 @@ fn callback_value(ty: Ty) -> Result<CallbackValue, Unsupported> {
     Ok(match ty {
         Ty::Unit => CallbackValue::Unit,
         Ty::Boolean => CallbackValue::Boolean,
-        Ty::Byte | Ty::Short | Ty::Int | Ty::Float | Ty::Double => CallbackValue::Number,
+        Ty::UInt => CallbackValue::UnsignedInt,
+        Ty::ULong => CallbackValue::UnsignedLong,
+        _ if IrJsExternalType::crosses_by_value(ty) && ty.non_null() != Ty::String => {
+            CallbackValue::Number
+        }
         _ if ty.non_null() == Ty::String => CallbackValue::String {
             nullable: ty.is_nullable(),
         },
@@ -221,18 +228,7 @@ fn crossing_type(ty: Ty, crossing: IrJsExternalType) -> Result<Option<ValType>, 
             Ok(carried)
         }
         IrJsExternalType::Kotlin(declared)
-            if ty == declared
-                && (ty.non_null() == Ty::String
-                    || matches!(
-                        ty,
-                        Ty::Unit
-                            | Ty::Boolean
-                            | Ty::Byte
-                            | Ty::Short
-                            | Ty::Int
-                            | Ty::Float
-                            | Ty::Double
-                    )) =>
+            if ty == declared && IrJsExternalType::crosses_by_value(ty) =>
         {
             Ok(carried)
         }

@@ -17,6 +17,31 @@ pub enum IrJsExternalType {
     },
 }
 
+impl IrJsExternalType {
+    /// Whether a value of `ty` crosses by value, as Kotlin/Wasm's JavaScript interop passes it: a
+    /// number, `Char` (its code), `Long` (a `BigInt`), the unsigned integers (their unsigned value),
+    /// `Boolean`, `String`, or a `Unit` result.
+    pub fn crosses_by_value(ty: Ty) -> bool {
+        ty.non_null() == Ty::String
+            || matches!(
+                ty,
+                Ty::Unit
+                    | Ty::Boolean
+                    | Ty::Byte
+                    | Ty::Short
+                    | Ty::Char
+                    | Ty::Int
+                    | Ty::Long
+                    | Ty::Float
+                    | Ty::Double
+                    | Ty::UByte
+                    | Ty::UShort
+                    | Ty::UInt
+                    | Ty::ULong
+            )
+    }
+}
+
 /// The operation the JavaScript host implements for an external Kotlin declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IrJsExternalOperation {

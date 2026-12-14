@@ -266,6 +266,31 @@ fn a_serialized_caller_authenticates_each_global_function_it_calls() {
             vec![IrJsExternalType::Function { nullable: true }],
             IrJsExternalType::Kotlin(Ty::Unit),
         ),
+        function(
+            "hostChar",
+            vec![IrJsExternalType::Kotlin(Ty::Char)],
+            IrJsExternalType::Kotlin(Ty::Char),
+        ),
+        function(
+            "hostLong",
+            vec![IrJsExternalType::Kotlin(Ty::Long)],
+            IrJsExternalType::Kotlin(Ty::Long),
+        ),
+        function(
+            "hostUnsigned",
+            vec![
+                IrJsExternalType::Kotlin(Ty::UByte),
+                IrJsExternalType::Kotlin(Ty::UShort),
+                IrJsExternalType::Kotlin(Ty::UInt),
+                IrJsExternalType::Kotlin(Ty::ULong),
+            ],
+            IrJsExternalType::Kotlin(Ty::UInt),
+        ),
+        function(
+            "hostWide",
+            vec![IrJsExternalType::Function { nullable: false }],
+            IrJsExternalType::Kotlin(Ty::ULong),
+        ),
     ];
     // `recorded` calls `hostRecord` twice.
     operations.dedup();

@@ -19,3 +19,16 @@ globalThis.hostDescribe = (flag, name, render) => render(flag, name.toUpperCase(
 globalThis.hostMaybe = (task) => {
     if (task !== null) throw new Error("expected null");
 };
+
+globalThis.hostChar = (code) => code + 1;
+globalThis.hostLong = (value) => {
+    if (typeof value !== "bigint") throw new Error("expected a BigInt");
+    return value + 1n;
+};
+globalThis.hostUnsigned = (byte, short, int, long) => {
+    if (byte !== 250 || short !== 65000 || int !== 4000000000 || long !== 18446744073709551615n) {
+        throw new Error("unexpected unsigned values");
+    }
+    return int + 1;
+};
+globalThis.hostWide = (visit) => visit(66, 1n, 4000000000, 18446744073709551615n);

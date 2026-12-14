@@ -27,6 +27,10 @@ pub(super) enum Crossing {
     Boolean,
     /// A `String` (or `null`), which the loader turns into a JavaScript string.
     String,
+    /// A `UInt`, carried as a signed i32, which JavaScript reads as its unsigned value.
+    UnsignedInt,
+    /// A `ULong`, carried as a signed i64, which JavaScript reads as its unsigned `BigInt`.
+    UnsignedLong,
     /// The Wasm adapter has unwrapped the opaque host value.
     Reference,
     /// A Kotlin function value, which the loader wraps as a JavaScript function calling it
@@ -38,6 +42,8 @@ pub(super) enum Crossing {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CallbackValue {
     Number,
+    UnsignedInt,
+    UnsignedLong,
     Boolean,
     String { nullable: bool },
     Unit,
@@ -62,7 +68,10 @@ impl Closure {
             .map(|(index, parameter)| {
                 let argument = format!("args[{index}]");
                 match parameter {
-                    CallbackValue::Number | CallbackValue::Unit => argument,
+                    CallbackValue::Number
+                    | CallbackValue::UnsignedInt
+                    | CallbackValue::UnsignedLong
+                    | CallbackValue::Unit => argument,
                     CallbackValue::Boolean => format!("({argument} ? 1 : 0)"),
                     CallbackValue::String { nullable } => {
                         format!("kotlinStringFromJs({argument}, {nullable})")
@@ -80,6 +89,8 @@ impl Closure {
         );
         let wrapper = match self.result {
             CallbackValue::Number => format!("(...args) => {call}"),
+            CallbackValue::UnsignedInt => format!("(...args) => {call} >>> 0"),
+            CallbackValue::UnsignedLong => format!("(...args) => BigInt.asUintN(64, {call})"),
             CallbackValue::Boolean => format!("(...args) => Boolean({call})"),
             CallbackValue::String { .. } => format!("(...args) => kotlinString({call})"),
             CallbackValue::Unit => format!("(...args) => {{ {call}; }}"),
@@ -329,6 +340,8 @@ impl JsFunctions {
                     Crossing::Number | Crossing::Reference => parameter.clone(),
                     Crossing::Closure(closure) => closure.wrapper(exports, parameter),
                     Crossing::Boolean => format!("Boolean({parameter})"),
+                    Crossing::UnsignedInt => format!("({parameter} >>> 0)"),
+                    Crossing::UnsignedLong => format!("BigInt.asUintN(64, {parameter})"),
                     Crossing::String => format!("kotlinString({parameter})"),
                 })
                 .collect::<Vec<_>>();

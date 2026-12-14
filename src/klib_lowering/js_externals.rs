@@ -214,12 +214,7 @@ fn crossing(
     ty: Ty,
 ) -> Result<IrJsExternalType, KlibBodyDeclineReason> {
     let value = ty.non_null();
-    if value == Ty::String
-        || matches!(
-            ty,
-            Ty::Unit | Ty::Boolean | Ty::Byte | Ty::Short | Ty::Int | Ty::Float | Ty::Double
-        )
-    {
+    if IrJsExternalType::crosses_by_value(ty) {
         return Ok(IrJsExternalType::Kotlin(ty));
     }
     if let TyKind::Fun(signature) = value.kind() {

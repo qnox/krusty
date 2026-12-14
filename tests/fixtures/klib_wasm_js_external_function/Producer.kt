@@ -58,3 +58,19 @@ fun absent(): Boolean {
     hostMaybe(null)
     return true
 }
+
+external fun hostChar(code: Char): Char
+
+external fun hostLong(value: Long): Long
+
+external fun hostUnsigned(byte: UByte, short: UShort, int: UInt, long: ULong): UInt
+
+external fun hostWide(visit: (Char, Long, UInt, ULong) -> Long): ULong
+
+fun chars(): Char = hostChar('a')
+
+fun longs(): Long = hostLong(5_000_000_000L)
+
+fun unsigned(): UInt = hostUnsigned(250u, 65000u, 4_000_000_000u, 18_446_744_073_709_551_615uL)
+
+fun wide(): ULong = hostWide { c, l, u, ul -> if (c == 'B' && l == 1L && u == 4_000_000_000u && ul == 18_446_744_073_709_551_615uL) -1L else 0L }
