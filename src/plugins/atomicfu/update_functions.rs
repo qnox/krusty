@@ -131,27 +131,105 @@ pub(super) fn lower(ir: &mut IrFile, calls: &[UpdateCall], updaters: &[LoweredUp
 
 /// The function `update` calls, declared after the class's own functions as kotlinc adds it.
 fn generate(ir: &mut IrFile, update: &UpdateCall, updater: &LoweredUpdater) -> FunId {
-    const HANDLER: u32 = 1;
-    const SELECTOR: u32 = 2;
-    const ACTION: u32 = 3;
-    const CURRENT: u32 = 4;
-    const UPDATED: u32 = 5;
-    let value = updater.value;
-    let handler = updater.handler;
-    let (selector, selector_ty) = handler
-        .selector()
-        .expect("a field updater selects the instance it updates, an array its element");
+    let shape = shape(
+        ir,
+        update.function,
+        updater.value,
+        updater.handler,
+        &update.get,
+        &update.compare_and_set,
+        Placement::Member,
+    );
+    let class = updater.class;
+    let owner = ir.classes[class as usize].fq_name;
+    let function = member(
+        ir,
+        owner,
+        shape.name.clone(),
+        shape.params.clone(),
+        shape.ret,
+        shape.body,
+    );
+    ir.classes[class as usize].methods.push(function);
+    shape.declare(ir, function);
+    function
+}
+
+/// Where an update function's generated function is declared, which numbers its values.
+#[derive(Clone, Copy)]
+pub(super) enum Placement {
+    /// A member of the class whose atomic it updates, whose value 0 is its receiver.
+    Member,
+    /// A static function of a file.
+    File,
+}
+
+/// An update function's generated function: its name, signature and body, before it is declared
+/// as a member of a class or as a function of a file.
+pub(super) struct UpdateShape {
+    pub(super) name: String,
+    pub(super) params: Vec<Ty>,
+    pub(super) ret: Ty,
+    pub(super) body: ExprId,
+    identities: Vec<IrParameterIdentity>,
+}
+
+impl UpdateShape {
+    /// Publish `function`, which has this shape, as kotlinc does: a private synthetic inline
+    /// function whose lines are none, yet which names its parameters.
+    pub(super) fn declare(&self, ir: &mut IrFile, function: FunId) {
+        ir.set_method_visibility(function, crate::types::Visibility::Private);
+        ir.inline_fns.insert(function);
+        // kotlinc's generated function has no source line, yet it names its receiver and parameters.
+        ir.facts_mut(function).debug_locals = true;
+        let parameters = ir
+            .facts_mut(function)
+            .params
+            .get_or_insert_with(Default::default);
+        parameters.identities.clone_from(&self.identities);
+        let count = self.params.len();
+        parameters.inline_modifiers = vec![InlineParameterModifier::None; count];
+        parameters.expansion_modes = (0..count)
+            .map(|index| {
+                if index + 1 == count {
+                    InlineExpansionMode::Splice
+                } else {
+                    InlineExpansionMode::Materialize
+                }
+            })
+            .collect();
+    }
+}
+
+pub(super) fn shape(
+    ir: &mut IrFile,
+    function: UpdateFunction,
+    value: AtomicValue,
+    handler: ExtensionHandler,
+    get: &BoundRuntimeFunction,
+    compare_and_set: &BoundRuntimeFunction,
+    placement: Placement,
+) -> UpdateShape {
+    // A member's values follow its receiver; a function of a file starts at its handler.
+    let first = match placement {
+        Placement::Member => 1,
+        Placement::File => 0,
+    };
+    let selector_values = u32::from(handler.selector().is_some());
+    let (handler_slot, selector_slot) = (first, first + 1);
+    let action_slot = first + 1 + selector_values;
+    let (current_slot, updated_slot) = (action_slot + 1, action_slot + 2);
     // A reference atomic's function takes and returns the `Any?` its updater stores.
     let operand = match value {
         AtomicValue::Reference(_) => Ty::nullable(Ty::obj("kotlin/Any")),
         _ => value.ty(),
     };
-    let action_ret = match update.function {
+    let action_ret = match function {
         UpdateFunction::Loop => Ty::Unit,
         _ => operand,
     };
     let action_ty = Ty::fun(vec![operand], action_ret);
-    let ret = match update.function {
+    let ret = match function {
         UpdateFunction::Loop | UpdateFunction::Update => Ty::Unit,
         UpdateFunction::GetAndUpdate | UpdateFunction::UpdateAndGet => operand,
     };
@@ -161,56 +239,56 @@ fn generate(ir: &mut IrFile, update: &UpdateCall, updater: &LoweredUpdater) -> F
         ir.clear_position(read);
         read
     };
-    let handler_value = read(ir, HANDLER);
-    let selected = read(ir, SELECTOR);
-    let current = call(ir, &update.get, Some(handler_value), vec![selected]);
+    let handler_value = read(ir, handler_slot);
+    let selected = handler.selector().map(|_| read(ir, selector_slot));
+    let current = call(ir, get, Some(handler_value), selected.into_iter().collect());
     // A reference atomic's current value stays the exact reference its field holds: the action
     // takes it erased, and `compareAndSet` compares that reference by identity, so narrowing it
     // to a primitive value would box a different object and never match.
     let current = if value.is_reference() {
-        ir.call_declared_ret.insert(current, update.get.ret);
+        ir.call_declared_ret.insert(current, get.ret);
         current
     } else {
-        operation_result(ir, current, &update.get, value)
+        operation_result(ir, current, get, value)
     };
     let current = ir.add_expr(IrExpr::Variable {
-        index: CURRENT,
+        index: current_slot,
         ty: operand,
         init: Some(current),
         named: false,
     });
-    let action = read(ir, ACTION);
-    let argument = read(ir, CURRENT);
+    let action = read(ir, action_slot);
+    let argument = read(ir, current_slot);
     let invoked = ir.add_expr(IrExpr::InvokeFunction {
         func: action,
         args: vec![argument],
         params: vec![operand],
         ret: action_ret,
     });
-    let statements = if update.function == UpdateFunction::Loop {
+    let statements = if function == UpdateFunction::Loop {
         vec![current, invoked]
     } else {
         let updated = ir.add_expr(IrExpr::Variable {
-            index: UPDATED,
+            index: updated_slot,
             ty: operand,
             init: Some(invoked),
             named: false,
         });
-        let handler_value = read(ir, HANDLER);
-        let selected = read(ir, SELECTOR);
-        let expected = read(ir, CURRENT);
+        let handler_value = read(ir, handler_slot);
+        let selected = handler.selector().map(|_| read(ir, selector_slot));
+        let expected = read(ir, current_slot);
         let expected = value.stored(ir, expected);
-        let next = read(ir, UPDATED);
+        let next = read(ir, updated_slot);
         let next = value.stored(ir, next);
         let stored = call(
             ir,
-            &update.compare_and_set,
+            compare_and_set,
             Some(handler_value),
-            vec![selected, expected, next],
+            selected.into_iter().chain([expected, next]).collect(),
         );
-        let result = match update.function {
-            UpdateFunction::GetAndUpdate => Some(read(ir, CURRENT)),
-            UpdateFunction::UpdateAndGet => Some(read(ir, UPDATED)),
+        let result = match function {
+            UpdateFunction::GetAndUpdate => Some(read(ir, current_slot)),
+            UpdateFunction::UpdateAndGet => Some(read(ir, updated_slot)),
             UpdateFunction::Loop | UpdateFunction::Update => None,
         };
         let returned = ir.add_expr(IrExpr::Return(result));
@@ -241,43 +319,25 @@ fn generate(ir: &mut IrFile, update: &UpdateCall, updater: &LoweredUpdater) -> F
         ir.clear_position(expression);
     }
 
-    let class = updater.class;
-    let owner = ir.classes[class as usize].fq_name;
     let name = format!(
         "{}$atomicfu${}${}",
-        update.function.name(),
+        function.name(),
         handler.name(),
         value.jvm_suffix()
     );
     let handler_ty = Ty::obj_name(handler.class(value));
-    let function = member(
-        ir,
-        owner,
+    let selector = handler.selector();
+    UpdateShape {
         name,
-        vec![handler_ty, selector_ty, action_ty],
+        params: std::iter::once(handler_ty)
+            .chain(selector.map(|(_, ty)| ty))
+            .chain([action_ty])
+            .collect(),
         ret,
         body,
-    );
-    ir.set_method_visibility(function, crate::types::Visibility::Private);
-    ir.inline_fns.insert(function);
-    // kotlinc's generated function has no source line, yet it names its receiver and parameters.
-    ir.facts_mut(function).debug_locals = true;
-    ir.classes[class as usize].methods.push(function);
-    let identities = vec![
-        IrParameterIdentity::producer_value("handler$atomicfu"),
-        IrParameterIdentity::producer_value(selector),
-        IrParameterIdentity::producer_value("action$atomicfu"),
-    ];
-    let parameters = ir
-        .facts_mut(function)
-        .params
-        .get_or_insert_with(Default::default);
-    parameters.identities = identities;
-    parameters.inline_modifiers = vec![InlineParameterModifier::None; 3];
-    parameters.expansion_modes = vec![
-        InlineExpansionMode::Materialize,
-        InlineExpansionMode::Materialize,
-        InlineExpansionMode::Splice,
-    ];
-    function
+        identities: std::iter::once(IrParameterIdentity::producer_value("handler$atomicfu"))
+            .chain(selector.map(|(name, _)| IrParameterIdentity::producer_value(name)))
+            .chain([IrParameterIdentity::producer_value("action$atomicfu")])
+            .collect(),
+    }
 }

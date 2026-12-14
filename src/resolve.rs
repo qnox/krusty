@@ -186,6 +186,8 @@ mod capture_storage;
 mod cast_erasure;
 mod cast_narrowing;
 mod catch_flow;
+mod checked_symbol_publication;
+pub(crate) use checked_symbol_publication::CheckedSource;
 mod checker_module_symbols;
 mod checker_symbol_environment;
 mod scope_type_parameter_bounds;
@@ -1364,6 +1366,9 @@ pub struct TypeInfo {
     /// Pass 2. `SourceMember` embeds parser-arena coordinates, so a reparsed unit must never use it
     /// to join against a candidate collected in Pass 1.
     pub(crate) checked_declaration_results: HashMap<crate::fir::DeclarationId, Ty>,
+    /// What a check that only read the module's symbols found for them, until the module
+    /// publishes it.
+    unpublished_symbols: Option<checked_symbol_publication::CheckedSymbolPublication>,
     /// Provider-normalized metadata facts for inferred declaration results, keyed by their stable
     /// identities. The metadata handoff consumes this contract without reopening source bodies.
     inferred_declaration_publications: declaration_publication::InferredDeclarationPublications,
@@ -24088,169 +24093,15 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let delegate_provide_targets = delegate_provide_targets.into_entries();
     let resolved_sam_conversions =
         intersection_inference::completed(resolved_sam_conversions, &selected_generic_calls);
-    if !capture_discovery && !fragment.publishes_annotation_metadata() {
-        if let Some(syms) = syms.pass_one_symbols_mut() {
-            publish_checked_primary_constructor_types(
-                file,
-                file_index,
-                syms,
-                &resolved_declaration_types,
-                active_declarations,
-                resolved_index,
-            );
-            for (internal, params) in super_ctor_params {
-                if let Some(cs) = syms.class_by_type_name_mut(internal) {
-                    cs.super_ctor_params = params;
-                }
-            }
-            for ((file, decl), ret) in inferred_fun_rets {
-                if let Some(sig) = syms.funs.values_mut().find_map(|sigs| {
-                    sigs.iter_mut().find(|s| {
-                        s.source_file == Some(file) && s.source_decl == Some(DeclId(decl))
-                    })
-                }) {
-                    sig.set_inferred_return(ret);
-                }
-            }
-            for ((file, decl, name), ret) in inferred_ext_fun_rets {
-                if let Some(sig) = syms.ext_funs.get_mut(&name).and_then(|families| {
-                    families.values_mut().find_map(|overloads| {
-                        overloads.iter_mut().find(|signature| {
-                            signature.source_file == Some(file)
-                                && signature.source_decl == Some(DeclId(decl))
-                        })
-                    })
-                }) {
-                    sig.set_inferred_return(ret);
-                }
-            }
-            for (&declaration, &ret) in &inferred_stable_declaration_rets {
-                if let Some(signature) = syms.funs.values_mut().find_map(|overloads| {
-                    overloads
-                        .iter_mut()
-                        .find(|signature| signature.stable_declaration == Some(declaration))
-                }) {
-                    signature.set_inferred_return(ret);
-                    continue;
-                }
-                if let Some(signature) = syms
-                    .ext_funs
-                    .values_mut()
-                    .flat_map(HashMap::values_mut)
-                    .find_map(|overloads| {
-                        overloads
-                            .iter_mut()
-                            .find(|signature| signature.stable_declaration == Some(declaration))
-                    })
-                {
-                    signature.set_inferred_return(ret);
-                    continue;
-                }
-                if let Some(signature) = syms
-                    .classes
-                    .values_mut()
-                    .flat_map(|class| class.methods.values_mut())
-                    .flat_map(|overloads| overloads.iter_mut())
-                    .find(|signature| signature.stable_declaration == Some(declaration))
-                {
-                    signature.set_inferred_return(ret);
-                    continue;
-                }
-                if let Some(signature) = syms
-                    .classes
-                    .values_mut()
-                    .flat_map(|class| class.member_ext_funs.values_mut())
-                    .flat_map(|overloads| overloads.iter_mut())
-                    .find(|signature| signature.signature.stable_declaration == Some(declaration))
-                {
-                    signature.signature.set_inferred_return(ret);
-                }
-            }
-            for ((internal, name, params), ret) in inferred_method_rets {
-                if let Some(sig) = syms
-                    .class_by_type_name_mut(internal)
-                    .and_then(|c| c.methods.get_mut(&name))
-                    .and_then(|ov| ov.iter_mut().find(|s| s.params == params))
-                {
-                    sig.set_inferred_return(ret);
-                }
-            }
-            for ((internal, name, receiver, params), ret) in inferred_member_ext_fun_rets {
-                if let Some(signature) = syms
-                    .class_by_type_name_mut(internal)
-                    .and_then(|class| class.member_ext_funs.get_mut(&name))
-                    .and_then(|overloads| {
-                        overloads.iter_mut().find(|signature| {
-                            signature.receiver_ty == receiver
-                                && signature.signature.params == params
-                        })
-                    })
-                {
-                    signature.signature.set_inferred_return(ret);
-                }
-            }
-            for (internal, supertypes) in resolved_body_local_supertypes {
-                if let Some(class) = syms.class_by_type_name_mut(internal) {
-                    let mut interfaces_seen = 0;
-                    for supertype in supertypes.iter().copied() {
-                        let Some(super_internal) = supertype.kotlin_class_internal() else {
-                            continue;
-                        };
-                        if let Some(ordinal) = class
-                            .interfaces
-                            .iter()
-                            .position(|interface| interface == super_internal)
-                        {
-                            interfaces_seen += 1;
-                            if class.interface_type_args.len() <= ordinal {
-                                class.interface_type_args.resize(ordinal + 1, Vec::new());
-                            }
-                            class.interface_type_args[ordinal] = supertype.type_args().to_vec();
-                        } else {
-                            class.super_internal = Some(super_internal);
-                            class.interfaces_before_superclass = interfaces_seen;
-                            class.super_type_args = supertype.type_args().to_vec();
-                        }
-                    }
-                }
-            }
-            let checked_interface_arguments = checked_local_supertypes
-                .iter()
-                .filter_map(|(&declaration, supertypes)| {
-                    let class = syms.class_by_stable_declaration(declaration)?;
-                    let arguments = class
-                        .interfaces
-                        .iter()
-                        .enumerate()
-                        .map(|(ordinal, interface)| {
-                            supertypes
-                                .iter()
-                                .find(|supertype| {
-                                    supertype.kotlin_class_internal() == Some(interface)
-                                })
-                                .map(|supertype| supertype.type_args().to_vec())
-                                .unwrap_or_else(|| {
-                                    class
-                                        .interface_type_args
-                                        .get(ordinal)
-                                        .cloned()
-                                        .unwrap_or_default()
-                                })
-                        })
-                        .collect::<Vec<_>>();
-                    Some((class.internal, arguments))
-                })
-                .collect::<Vec<_>>();
-            for (internal, arguments) in checked_interface_arguments {
-                if let Some(class) = syms.class_by_type_name_mut(internal) {
-                    class.interface_type_args = arguments;
-                }
-            }
-        }
-    }
-    if let Some(syms) = syms.pass_one_symbols_mut() {
-        syms.finish_module_mutation();
-    }
+    let symbol_publication = (!capture_discovery && !fragment.publishes_annotation_metadata())
+        .then_some(checked_symbol_publication::CheckedSymbolPublication {
+            super_ctor_params,
+            inferred_fun_rets,
+            inferred_ext_fun_rets,
+            inferred_method_rets,
+            inferred_member_ext_fun_rets,
+            resolved_body_local_supertypes,
+        });
     let used_extension_receivers = extension_receiver_expr_uses
         .into_iter()
         .chain(extension_receiver_stmt_uses)
@@ -24302,7 +24153,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         name_reads: reference_name_reads(file, fragment, &expr_lowers),
     };
     let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
-    TypeInfo {
+    let mut info = TypeInfo {
         expr_types: captured_call_results::approximate_expression_types(file, expr_types),
         callable_reference_types: captured_call_results::approximate_reference_types(
             callable_reference_types,
@@ -24389,7 +24240,23 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegated_property_references,
         context_args,
         lambda_body_facts,
+        unpublished_symbols: None,
+    };
+    let source = checked_symbol_publication::CheckedSource {
+        file,
+        file_index,
+        active_declarations,
+        resolved_index,
+    };
+    // Pass 2 checks against frozen symbols, which nothing is published into. Pass 1 symbols that
+    // are only read are published into by whoever shares them, in source order.
+    if syms.pass_one_symbols().is_some() {
+        info.unpublished_symbols = symbol_publication;
     }
+    if let Some(syms) = syms.pass_one_symbols_mut() {
+        info.publish_checked_symbols(&source, syms);
+    }
+    info
 }
 
 /// Check only the active declaration fragment that owns inline body work. Every non-active source
@@ -24417,7 +24284,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
     selection: SpanBodySelection<'_>,
     active_declarations: &crate::fir::ActiveSourceDeclarations,
     resolved_index: &crate::fir::ResolvedModuleIndex,
-    syms: &mut SymbolTable,
+    syms: &SymbolTable,
     diags: &mut DiagSink,
 ) -> TypeInfo {
     crate::wide_stack::on_wide_stack(move || {
@@ -24425,7 +24292,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             file: unit.file,
             file_index: unit.file_index,
             source_files: None,
-            syms,
+            syms: &mut checker_symbol_environment::ReadPassOneSymbols(syms),
             declarations: CheckerDeclarationIndex::Streamed(resolved_index),
             diags,
             captures: CaptureDiscovery::Published,
@@ -24476,7 +24343,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
     unit: SourceFileUnit<'_>,
     active_declarations: &crate::fir::ActiveSourceDeclarations,
     selection: StableDefaultSelection<'_>,
-    syms: &mut SymbolTable,
+    syms: &SymbolTable,
     index: &crate::fir::ResolvedModuleIndex,
     diags: &mut DiagSink,
 ) -> TypeInfo {
@@ -24485,7 +24352,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             file: unit.file,
             file_index: unit.file_index,
             source_files: None,
-            syms,
+            syms: &mut checker_symbol_environment::ReadPassOneSymbols(syms),
             declarations: CheckerDeclarationIndex::Streamed(index),
             diags,
             captures: CaptureDiscovery::AtConstruction,
