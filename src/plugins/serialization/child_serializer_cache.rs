@@ -11,14 +11,15 @@
 //! order that is not the source one. No single ordering could fix that — two `@Serializable`
 //! classes may hold collections of each other — so the cache cannot be built while the loop that
 //! creates those classes is still running.
+use super::runtime_bindings::SerializationRuntime;
 use super::{
-    class_ty, declare_runtime_call,
+    class_ty,
     element_serializer::{
         child_cache_element_plan, contextual_property_plan, emit_cached_element_serializer,
         ElementSerializerPlan, UnderivableChildCacheElement,
     },
-    kserializer_of, type_name, Callee, ClassId, ExprId, InlineKind, IrConst, IrExpr, IrFile,
-    IrFunction, IrTypeOp, PluginContext, Ty, TypeName,
+    kserializer_of, type_name, Callee, ClassId, ExprId, IrConst, IrExpr, IrFile, IrFunction,
+    IrTypeOp, PluginContext, Ty, TypeName,
 };
 
 /// One slot of the `Lazy[]` cache: a `Lazy<KSerializer<Any>>`, nullable because a property whose
@@ -132,15 +133,8 @@ fn read_cached_slot(ir: &mut IrFile, cache_local: u32, k: usize) -> ExprId {
         dispatch_receiver: Some(cache),
         args: vec![index],
     });
-    ir.add_expr(IrExpr::Call {
-        callee: Box::new(super::virtual_iface(
-            "kotlin/Lazy",
-            "getValue",
-            "()Ljava/lang/Object;",
-        )),
-        dispatch_receiver: Some(slot),
-        args: vec![],
-    })
+    let runtime = SerializationRuntime::of(ir);
+    SerializationRuntime::call(ir, &runtime.lazy_value, Some(slot), Vec::new())
 }
 
 /// What one class's `$childSerializers` cache IS, published by the pass that builds it.
@@ -355,31 +349,12 @@ pub(super) fn add_child_serializer_cache(
                 Some("$childSerializers"),
                 Ty::obj_args(super::KSERIALIZER_FQ, &[element_arg]),
             );
-            let mode = ir.add_expr(IrExpr::ExternalStaticField {
-                owner: type_name("kotlin/LazyThreadSafetyMode"),
-                name: "PUBLICATION".to_string(),
-                descriptor: "Lkotlin/LazyThreadSafetyMode;".to_string(),
+            let mode = ir.add_expr(IrExpr::EnumEntry {
+                classifier: type_name("kotlin/LazyThreadSafetyMode"),
+                name: "PUBLICATION".into(),
             });
-            let lazy = ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::Static {
-                    owner: type_name("kotlin/LazyKt"),
-                    name: "lazy".to_string(),
-                    descriptor:
-                        "(Lkotlin/LazyThreadSafetyMode;Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy;"
-                            .to_string(),
-                    inline: InlineKind::None,
-                }),
-                dispatch_receiver: None,
-                args: vec![mode, supplier],
-            });
-            declare_runtime_call(
-                ir,
-                lazy,
-                &[
-                    class_ty("kotlin/LazyThreadSafetyMode"),
-                    class_ty("kotlin/jvm/functions/Function0"),
-                ],
-            );
+            let runtime = SerializationRuntime::of(ir);
+            let lazy = SerializationRuntime::call(ir, &runtime.lazy, None, vec![mode, supplier]);
             elems.push(lazy);
         }
         let arr = ir.add_expr(IrExpr::Vararg {
@@ -611,6 +586,7 @@ mod tests {
 
     fn holder(element: Ty) -> (IrFile, crate::ir::ClassId, Vec<super::super::WireElement>) {
         let mut ir = IrFile::default();
+        crate::plugins::serialization::runtime_bindings::record_for_test(&mut ir);
         let mut holder = synthetic_class("demo/Holder");
         holder.fields = vec![crate::ir::IrField::new("tags".to_string(), element)];
         holder.ctor_param_count = 1;

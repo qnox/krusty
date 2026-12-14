@@ -62,7 +62,6 @@ impl PluginRuntimeInventory {
 struct Declared {
     deprecated_hidden: bool,
     params: Vec<Ty>,
-    ret: Ty,
     identity: Option<ExternalCallableId>,
 }
 
@@ -118,7 +117,6 @@ fn declared_overloads(
         .map(|candidate| Declared {
             deprecated_hidden: candidate.flags.deprecated_hidden,
             params: candidate.callable.params.clone(),
-            ret: candidate.callable.ret,
             identity: candidate.callable.external_identity,
         })
         .collect()
@@ -136,8 +134,40 @@ fn same_declared_type(declared: Ty, required: Ty) -> bool {
                 declared.is_nullable() == required.is_nullable()
                     && same_declared_type(declared_bound, required_bound)
             }
-            _ => false,
+            _ => same_declared_shape(declared, required),
         }
+}
+
+/// Whether two declared types have the same function shape or classifier with pairwise-matching
+/// arguments, so a type variable nested in an argument matches by its bound too.
+fn same_declared_shape(declared: Ty, required: Ty) -> bool {
+    if declared.is_nullable() != required.is_nullable() {
+        return false;
+    }
+    if let (Some(declared_params), Some(required_params)) =
+        (declared.fun_params(), required.fun_params())
+    {
+        return declared_params.len() == required_params.len()
+            && declared_params
+                .iter()
+                .zip(required_params)
+                .all(|(declared, required)| same_declared_type(*declared, *required))
+            && matches!(
+                (declared.fun_ret(), required.fun_ret()),
+                (Some(declared), Some(required)) if same_declared_type(declared, required)
+            );
+    }
+    match (declared.obj_parts(), required.obj_parts()) {
+        (Some((declared_name, declared_args)), Some((required_name, required_args))) => {
+            declared_name == required_name
+                && declared_args.len() == required_args.len()
+                && declared_args
+                    .iter()
+                    .zip(required_args)
+                    .all(|(declared, required)| same_declared_type(*declared, *required))
+        }
+        _ => false,
+    }
 }
 
 /// The getters of the member properties `owner` declares under `name`.
@@ -154,7 +184,6 @@ fn declared_getters(source: &dyn SymbolSource, owner: TypeName, name: &str) -> V
         .map(|property| Declared {
             deprecated_hidden: property.deprecated_hidden,
             params: property.getter.params.clone(),
-            ret: property.ty,
             identity: property.getter.external_identity,
         })
         .collect()
@@ -171,7 +200,6 @@ fn constructor_overloads(source: &dyn SymbolSource, owner: TypeName) -> Vec<Decl
                 .map(|constructor| Declared {
                     deprecated_hidden: constructor.deprecated_hidden(),
                     params: constructor.params.clone(),
-                    ret: Ty::obj_name(owner),
                     identity: constructor.external_identity,
                 })
                 .collect()
@@ -179,7 +207,8 @@ fn constructor_overloads(source: &dyn SymbolSource, owner: TypeName) -> Vec<Decl
         .unwrap_or_default()
 }
 
-/// The one overload with the requirement's exact signature.
+/// The one overload with the requirement's exact parameter list. Kotlin cannot overload by result
+/// type, so the parameters identify a declaration; a provider may spell a generic result raw.
 fn select(
     overloads: &[Declared],
     requirement: &RuntimeRequirement,
@@ -202,7 +231,6 @@ fn select(
                 .iter()
                 .zip(&requirement.params)
                 .all(|(declared, required)| same_declared_type(*declared, *required))
-            && same_declared_type(overload.ret, requirement.ret)
     });
     let (Some(candidate), None) = (candidates.next(), candidates.next()) else {
         return Err(format!(
@@ -298,6 +326,37 @@ mod tests {
             declared.queries.get(),
             1,
             "selecting never queries the provider"
+        );
+    }
+
+    #[test]
+    fn a_type_variable_nested_in_a_parameter_matches_by_its_bound() {
+        let bound = Ty::nullable(Ty::obj("kotlin/Any"));
+        let required = Ty::fun(Vec::new(), Ty::ty_param("T", bound));
+        let declared = Ty::fun(Vec::new(), Ty::ty_param("\0metadata-tp:9", bound));
+        assert!(same_declared_type(declared, required));
+        let other_bound = Ty::fun(
+            Vec::new(),
+            Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Number"))),
+        );
+        assert!(!same_declared_type(declared, other_bound));
+        let list = |element| Ty::obj_args("kotlin/collections/List", &[element]);
+        assert!(same_declared_type(
+            list(Ty::ty_param("\0metadata-tp:2", bound)),
+            list(Ty::ty_param("T", bound)),
+        ));
+        assert!(!same_declared_type(list(Ty::String), list(Ty::Int)));
+    }
+
+    #[test]
+    fn parameters_identify_an_overload_whatever_result_the_provider_spells() {
+        let owner = type_name("example/Runtime");
+        let (declared, mut runtime) = runtime(owner);
+        runtime.ret = Ty::obj("kotlin/Any");
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(7)
         );
     }
 

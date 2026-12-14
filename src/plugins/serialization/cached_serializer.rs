@@ -8,7 +8,8 @@
 //! over its own class; a sealed class's is a `SealedClassSerializer` over its subclasses. None has
 //! a generated `$serializer` class.
 
-use super::{class_ty, declare_runtime_call};
+use super::class_ty;
+use super::runtime_bindings::SerializationRuntime;
 use crate::ir::{Callee, ClassId, ExprId, FunId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
 use crate::libraries::InlineKind;
 use crate::types::{type_name, Ty, TypeName};
@@ -155,26 +156,8 @@ pub(super) fn add_cached_serializer_delegate(
         classifier: type_name("kotlin/LazyThreadSafetyMode"),
         name: "PUBLICATION".into(),
     });
-    let lazy = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlin/LazyKt"),
-            name: "lazy".to_string(),
-            descriptor:
-                "(Lkotlin/LazyThreadSafetyMode;Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy;"
-                    .to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![mode, block],
-    });
-    declare_runtime_call(
-        ir,
-        lazy,
-        &[
-            class_ty("kotlin/LazyThreadSafetyMode"),
-            class_ty("kotlin/jvm/functions/Function0"),
-        ],
-    );
+    let runtime = SerializationRuntime::of(ir);
+    let lazy = SerializationRuntime::call(ir, &runtime.lazy, None, vec![mode, block]);
     ir.statics.push(crate::ir::IrStatic {
         name: CACHED_SERIALIZER_DELEGATE.to_string(),
         ty: lazy_ty,
@@ -249,17 +232,8 @@ pub(super) fn add_companion_cached_serializer(
         dispatch_receiver: None,
         args: vec![],
     });
-    let get_value = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::realized_virtual(
-            type_name("kotlin/Lazy"),
-            "getValue".to_string(),
-            String::new(),
-            Some((vec![], class_ty("kotlin/Any"))),
-            true,
-        )),
-        dispatch_receiver: Some(acc_call),
-        args: vec![],
-    });
+    let runtime = SerializationRuntime::of(ir);
+    let get_value = SerializationRuntime::call(ir, &runtime.lazy_value, Some(acc_call), Vec::new());
     let cast = ir.add_expr(IrExpr::type_op(
         IrTypeOp::Cast,
         get_value,
@@ -553,17 +527,8 @@ pub(super) fn add_object_serializer(
         name: CACHED_SERIALIZER_DELEGATE.to_string(),
         descriptor: "Lkotlin/Lazy;".to_string(),
     });
-    let get_value = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::realized_virtual(
-            type_name("kotlin/Lazy"),
-            "getValue".to_string(),
-            String::new(),
-            Some((vec![], class_ty("kotlin/Any"))),
-            true,
-        )),
-        dispatch_receiver: Some(read),
-        args: vec![],
-    });
+    let runtime = SerializationRuntime::of(ir);
+    let get_value = SerializationRuntime::call(ir, &runtime.lazy_value, Some(read), Vec::new());
     let cast = ir.add_expr(IrExpr::type_op(
         IrTypeOp::Cast,
         get_value,

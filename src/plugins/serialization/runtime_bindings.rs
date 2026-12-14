@@ -48,6 +48,11 @@ pub(super) struct SerializationRuntime {
     pub(super) unknown_field: BoundRuntimeFunction,
     /// `SerializationException(message)`.
     pub(super) serialization_exception: BoundRuntimeFunction,
+    /// `lazy(LazyThreadSafetyMode, () -> T)`, the cache a serializer's child serializers and
+    /// companion `serializer()` read through.
+    pub(super) lazy: BoundRuntimeFunction,
+    /// `Lazy<T>.value`'s getter.
+    pub(super) lazy_value: BoundRuntimeFunction,
     /// The encoder and decoder members the generated `serialize` and `deserialize` call, by the
     /// interface that declares each and its name.
     codec: Vec<CodecFunction>,
@@ -61,6 +66,8 @@ struct CodecFunction {
     function: BoundRuntimeFunction,
 }
 
+pub(super) const LAZY: &str = "kotlin/Lazy";
+pub(super) const LAZY_THREAD_SAFETY_MODE: &str = "kotlin/LazyThreadSafetyMode";
 pub(super) const UNKNOWN_FIELD_EXCEPTION: &str = "kotlinx/serialization/UnknownFieldException";
 pub(super) const SERIALIZATION_EXCEPTION: &str = "kotlinx/serialization/SerializationException";
 pub(super) const KSERIALIZER: &str = "kotlinx/serialization/KSerializer";
@@ -241,6 +248,23 @@ impl SerializationRuntime {
                 name: CONSTRUCTOR_NAME,
                 params: vec![Ty::nullable(Ty::String)],
                 ret: Ty::obj(SERIALIZATION_EXCEPTION),
+                appended: Vec::new(),
+            })?,
+            lazy: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::Package(type_name("kotlin")),
+                name: "lazy",
+                params: vec![
+                    Ty::obj(LAZY_THREAD_SAFETY_MODE),
+                    Ty::fun(Vec::new(), strategy_type_variable()),
+                ],
+                ret: Ty::obj_args(LAZY, &[strategy_type_variable()]),
+                appended: Vec::new(),
+            })?,
+            lazy_value: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::MemberGetter(type_name(LAZY)),
+                name: "value",
+                params: Vec::new(),
+                ret: strategy_type_variable(),
                 appended: Vec::new(),
             })?,
             codec: codec_signatures()
@@ -448,6 +472,15 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
         ),
         unknown_field: bound(Ty::obj(UNKNOWN_FIELD_EXCEPTION), vec![Ty::Int], 6),
         serialization_exception: bound(Ty::obj(SERIALIZATION_EXCEPTION), vec![Ty::String], 7),
+        lazy: bound(
+            Ty::obj(LAZY),
+            vec![
+                Ty::obj(LAZY_THREAD_SAFETY_MODE),
+                Ty::fun(Vec::new(), strategy_type_variable()),
+            ],
+            13,
+        ),
+        lazy_value: bound(strategy_type_variable(), Vec::new(), 14),
         codec: codec_signatures()
             .into_iter()
             .enumerate()
@@ -468,4 +501,25 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             5,
         ),
     });
+}
+
+#[cfg(test)]
+mod lazy_requirement_tests {
+    use super::*;
+
+    #[test]
+    fn the_cache_reads_through_the_kotlin_lazy_declarations() {
+        let required = requirements();
+        assert_eq!(
+            required
+                .iter()
+                .filter(|requirement| requirement.name == "lazy" || requirement.name == "value")
+                .map(|requirement| (requirement.declaration, requirement.name))
+                .collect::<Vec<_>>(),
+            vec![
+                (RuntimeDeclaration::Package(type_name("kotlin")), "lazy"),
+                (RuntimeDeclaration::MemberGetter(type_name(LAZY)), "value"),
+            ]
+        );
+    }
 }
