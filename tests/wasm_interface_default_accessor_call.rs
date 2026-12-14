@@ -37,7 +37,7 @@ fn wasm_dependency_dispatches_a_delegated_call_of_an_inherited_accessor() {
         &work,
         &[entry],
         &[],
-        &[library.to_path_buf()],
+        std::slice::from_ref(library),
     )
     .expect("the Kotlin/Wasm reference compiler is provisioned")
     .unwrap_or_else(|failure| panic!("{name} reference: {failure}"));
