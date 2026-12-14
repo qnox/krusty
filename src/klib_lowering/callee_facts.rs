@@ -72,6 +72,10 @@ pub struct KlibCalleeFacts<'a> {
     /// The declarations recorded over `callables` since the table was frozen. A copy that adds a
     /// declaration or two layers them here and shares the frozen table instead of cloning it.
     layer: HashMap<&'a KlibDependencyCallable, IndexedKlibCallee<'a>>,
+    /// The identities of the frozen table by their declaration signature: the producers of one
+    /// declaration across modules, read without walking the table.
+    producers:
+        Rc<HashMap<crate::libraries::KlibDeclarationSignature, Vec<&'a KlibDependencyCallable>>>,
     superclass_admissions: SuperclassAdmissions,
     class_materializations: ClassMaterializations,
     /// Builtin dispatch facts derived for each exact member identity before common-IR lowering.
@@ -678,11 +682,9 @@ impl<'a> KlibCalleeFacts<'a> {
         };
         let reachable = bodies.body_provider_modules(module);
         let mut known = self
-            .identities()
-            .into_iter()
+            .producers_of(&declaration)
             .filter(|identity| {
-                identity.declaration == declaration
-                    && reachable.contains(&identity.module)
+                reachable.contains(&identity.module)
                     && exact.as_ref().is_none_or(|exact| *identity == exact)
             })
             .collect::<Vec<_>>();
@@ -1033,7 +1035,16 @@ impl<'a> KlibCalleeFacts<'a> {
     /// Move the layered declarations into the shared table, so copies of these facts share them.
     fn freeze(mut self) -> Self {
         let layer = std::mem::take(&mut self.layer);
-        Rc::make_mut(&mut self.callables).extend(layer);
+        let callables = Rc::make_mut(&mut self.callables);
+        let producers = Rc::make_mut(&mut self.producers);
+        for (identity, fact) in layer {
+            if callables.insert(identity, fact).is_none() {
+                producers
+                    .entry(identity.declaration.clone())
+                    .or_default()
+                    .push(identity);
+            }
+        }
         self
     }
 
@@ -1050,14 +1061,24 @@ impl<'a> KlibCalleeFacts<'a> {
         facts.freeze()
     }
 
-    /// Every identity the table holds, a layered one once.
-    fn identities(&self) -> Vec<&'a KlibDependencyCallable> {
-        self.callables
-            .keys()
-            .filter(|identity| !self.layer.contains_key(**identity))
-            .chain(self.layer.keys())
+    /// The identities of the table that declare `declaration`, a layered one once.
+    fn producers_of<'s>(
+        &'s self,
+        declaration: &'s crate::libraries::KlibDeclarationSignature,
+    ) -> impl Iterator<Item = &'a KlibDependencyCallable> + 's {
+        let frozen = self
+            .producers
+            .get(declaration)
+            .into_iter()
+            .flatten()
             .copied()
-            .collect()
+            .filter(|identity| !self.layer.contains_key(*identity));
+        let layered = self
+            .layer
+            .keys()
+            .copied()
+            .filter(move |identity| identity.declaration == *declaration);
+        frozen.chain(layered)
     }
 
     pub(super) fn is_selected(&self, identity: &KlibDependencyCallable) -> bool {
