@@ -2162,3 +2162,20 @@ fun make(): KClassAnn = KClassAnn(String::class, arrayOf(Int::class), arrayOf(Lo
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn stepped_narrow_bounds_are_byte_identical_to_kotlinc() {
+    let source = include_str!("box_regressions/steppedNarrowBoundsByteParity.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("SteppedNarrowBoundsByteParity.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    let result = common::compile_and_run_box(
+        source,
+        "SteppedNarrowBoundsByteParity",
+        &[common::stdlib_jar()],
+        Some(&common::jdk_modules()),
+    )
+    .expect("stepped narrow bounds box execution should succeed");
+    assert_eq!(result, "OK");
+}
