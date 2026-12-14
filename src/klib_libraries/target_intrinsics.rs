@@ -32,7 +32,7 @@ mod unchecked_array_elements;
 mod wasm_imports;
 mod wasm_operations;
 
-use ir_annotation_arguments::ir_string_annotation;
+pub(crate) use ir_annotation_arguments::ir_string_annotation;
 pub(crate) use wasm_imports::wasm_import;
 use wasm_operations::authenticate_ir;
 pub(super) use wasm_operations::is_wasm_operation;

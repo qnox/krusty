@@ -11,7 +11,10 @@ impl<'a> FileLowering<'a> {
         &mut self,
         file_init: FuncId,
         records: &[super::super::super::c_abi::Record],
-        dependency_exports: &HashMap<FunId, super::super::DependencyExportDefinition>,
+        dependency_exports: &std::collections::BTreeMap<
+            FunId,
+            super::super::DependencyExportDefinition,
+        >,
     ) -> Result<(), Unsupported> {
         self.define_c_exports(file_init, records)?;
         self.define_dependency_exports(file_init, dependency_exports)?;
@@ -79,7 +82,7 @@ impl<'a> FileLowering<'a> {
     fn define_dependency_exports(
         &mut self,
         file_init: FuncId,
-        exports: &HashMap<FunId, super::super::DependencyExportDefinition>,
+        exports: &std::collections::BTreeMap<FunId, super::super::DependencyExportDefinition>,
     ) -> Result<(), Unsupported> {
         for (&function, export) in exports {
             self.define_dependency_export(file_init, function, export)?;

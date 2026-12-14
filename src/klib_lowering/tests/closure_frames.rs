@@ -1,6 +1,6 @@
 //! Serialized lexical captures and invocation parameters keep distinct value frames.
 
-use super::demo_package::{demo, Body, T};
+use super::demo_package::{demo, eqeq, not, Body, T};
 use super::{base, local_symbol, public_symbol, validated};
 use crate::ir::{IrExpr, IrParameterRole};
 use crate::klib_lowering::DependencyBodyUnit;
@@ -9,7 +9,7 @@ use crate::metadata::klib_ir::tree::{
     KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrFunction, KlibIrParameter, KlibIrStatement,
     KlibIrType, KlibIrTypeArgument, KlibIrVariance,
 };
-use crate::metadata::klib_ir::KlibIrSymbolKind;
+use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbolKind};
 use crate::types::Ty;
 
 fn closure(
@@ -394,6 +394,38 @@ fn a_mutable_serialized_capture_is_a_shared_cell() {
         .filter(|expression| matches!(expression, IrExpr::RefGet { elem, .. } if *elem == Ty::Int))
         .count();
     assert_eq!(reads, 1);
+}
+
+#[test]
+fn a_null_test_does_not_narrow_a_shared_cell_inside_its_closure() {
+    let fixture = demo(&[("a", &[T::Int, T::String], T::Int)], |_, body| {
+        let initial = body.boolean(true);
+        let (declaration, symbol) = body.var(T::NullableBoolean, initial);
+        let read = body.get(&symbol, T::NullableBoolean);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![read, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let assignment = body.set(&symbol, null);
+        let read = body.get(&symbol, T::NullableBoolean);
+        let negated = body.builtin(not(), vec![read], None);
+        let branch = body.block(
+            vec![assignment, KlibIrStatement::Expression(negated)],
+            T::Boolean,
+        );
+        let otherwise = body.boolean(false);
+        let guarded = body.when_("IF", vec![(condition, branch)], otherwise, T::Boolean);
+        let lambda = closure(body, Some(2), Some(guarded), false, Some("LAMBDA"));
+        let answer = body.int(0);
+        Some(vec![
+            declaration,
+            KlibIrStatement::Expression(lambda),
+            body.ret(answer),
+        ])
+    });
+    assert_eq!(
+        fixture.declined("a", &[]),
+        "the KLIB body of `demo.a` (it converts a value implicitly)"
+    );
 }
 
 #[test]

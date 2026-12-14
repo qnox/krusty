@@ -147,13 +147,28 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         self.map.values().map(|(value, _)| value)
     }
 
-    /// Remove one entry. Its heap record is left stale and discarded by the ordinary eviction walk.
+    /// Remove one entry. Its heap record is left stale: the eviction walk discards it once the cache
+    /// is full, and a cache that keeps being emptied this way, and so never fills, rebuilds the heap
+    /// from its live entries whenever stale records reach twice the cap.
     pub fn remove<Q>(&mut self, k: &Q) -> Option<V>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.map.remove(k).map(|(value, _)| value)
+        let (value, _) = self.map.remove(k)?;
+        if self.recency.len() >= 2 * self.cap {
+            self.recency = self
+                .map
+                .iter()
+                .map(|(key, (_, tick))| {
+                    Reverse(Recency {
+                        tick: *tick,
+                        key: key.clone(),
+                    })
+                })
+                .collect();
+        }
+        Some(value)
     }
 
     /// Keep the entries whose key `keep` accepts. A removed entry's heap record goes with it: the
@@ -222,6 +237,30 @@ mod tests {
         assert_eq!(c.get(&"b"), None);
         assert_eq!(c.get(&"c"), Some(&3));
         assert_eq!(c.get(&"d"), Some(&4));
+    }
+
+    #[test]
+    fn removing_from_a_cache_that_never_fills_keeps_the_heap_bounded() {
+        let mut c = LruCache::new_fixed(4);
+        for key in 0..10_000 {
+            c.insert(key, key);
+            assert_eq!(c.remove(&key), Some(key));
+        }
+        assert!(c.is_empty());
+        assert!(c.recency.len() <= 8, "{} heap records", c.recency.len());
+        // Live entries survive a rebuild and keep their order.
+        c.insert(1, 1);
+        c.insert(2, 2);
+        for key in 10..20 {
+            c.insert(key, key);
+            assert_eq!(c.remove(&key), Some(key));
+        }
+        assert_eq!(c.get(&1), Some(&1));
+        c.insert(3, 3);
+        c.insert(4, 4);
+        c.insert(5, 5);
+        assert_eq!(c.get(&2), None);
+        assert_eq!(c.get(&1), Some(&1));
     }
 
     #[test]
