@@ -63,6 +63,7 @@ cargo build --locked -p krusty-browser --target wasm32-unknown-unknown \
     target/wasm32-unknown-unknown/browser/krusty_browser.wasm
 
 cp -- "$bindings/compiler.js" "$assets/compiler.js"
+cp -- site/src/demo/archive-host.mjs "$assets/archive-host.mjs"
 gzip -n -9 -c "$bindings/compiler_bg.wasm" > "$assets/compiler_bg.wasm.gz.tmp"
 mv -- "$assets/compiler_bg.wasm.gz.tmp" "$assets/compiler_bg.wasm.gz"
 wc -c "$bindings/compiler_bg.wasm" "$assets/compiler_bg.wasm.gz"

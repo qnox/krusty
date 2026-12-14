@@ -1,5 +1,10 @@
 import { readLibraries } from "./libraries.mjs";
 
+const jspiMissing =
+    "This browser is too old to run the compiler: it lacks WebAssembly JSPI " +
+    "(JavaScript Promise Integration). Use Chrome or Edge 137 or later, Safari 27 or later, " +
+    "or Firefox 153 or later.";
+
 const assets = new URL("/demo-assets/", self.location.origin);
 
 async function loadAsset(name) {
@@ -9,26 +14,31 @@ async function loadAsset(name) {
 }
 
 async function prepareCompiler() {
+    if (typeof WebAssembly.Suspending !== "function" || typeof WebAssembly.promising !== "function") {
+        throw new Error(jspiMissing);
+    }
     const bindings = new URL("compiler.js", assets);
-    const [module, archive, manifest] = await Promise.all([
+    const [module, archiveHost, archive, manifest] = await Promise.all([
         import(/* @vite-ignore */ bindings.href),
+        import(/* @vite-ignore */ new URL("archive-host.mjs", assets).href),
         loadAsset("compiler_bg.wasm.gz"),
         loadAsset("libraries.json").then((response) => response.json()),
     ]);
     const binary = new Response(archive.body.pipeThrough(new DecompressionStream("gzip")), {
         headers: { "Content-Type": "application/wasm" },
     });
-    const [, { stdlib, dependencies }] = await Promise.all([
+    const [exports, { stdlib, dependencies }] = await Promise.all([
         module.default({ module_or_path: binary }),
         readLibraries(manifest, async (name) => {
             const response = await loadAsset(name);
             return [name, new Uint8Array(await response.arrayBuffer())];
         }),
     ]);
-    return new module.Compiler(
-        new module.Archive(...stdlib),
-        dependencies.map((library) => new module.Archive(...library)),
-    );
+    archiveHost.useMemory(exports.memory);
+    for (const library of [stdlib, ...dependencies]) module.stage_archive(new module.Archive(...library));
+    // Inflating and digesting suspend on the browser's own APIs, so the open runs as a promising export.
+    await WebAssembly.promising(exports.krusty_open)();
+    return module.Compiler.opened();
 }
 
 let compiler;
