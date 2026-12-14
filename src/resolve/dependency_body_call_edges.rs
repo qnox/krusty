@@ -379,11 +379,9 @@ impl BodyGraph {
                 // Emission emits each member dispatch reaches with the class, though no walked body
                 // calls it.
                 pending.extend(initialization.dispatched_members().unwrap_or_default());
-                // Inherited interface defaults are reached when a walked call dispatches through
-                // a declaration they implement, just as for objects and local classes.
-                if let Ok(defaults) = initialization.inherited_defaults() {
-                    inherited_defaults.extend(defaults);
-                }
+                // The interface defaults the class inherits wait, as an object's do, for a walked
+                // body to call a declaration one implements, as emission holds them.
+                inherited_defaults.extend(initialization.inherited_defaults().unwrap_or_default());
             }
             if expansions == 0 {
                 break;
