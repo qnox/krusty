@@ -42,9 +42,9 @@ Usage: krusty kotlinc-native <options> <source files>
 Options:
     -library, -l <path> -> link with the library (a .klib or an unpacked library directory)
     -produce, -p {program|library} -> what to produce [program]
-    -output, -o <name> -> the program or library to write; .kexe or .klib is appended [program]
+    -output, -o <name> -> the program or library to write; .kexe, .exe (Windows), or .klib is appended [program]
     -nopack -> don't pack the library into a klib file; write it as a directory
-    -target <target> -> native target to compile to (linux_x64, linux_arm64) [host]
+    -target <target> -> native target to compile to (linux_x64, linux_arm64, mingw_x64, macos_arm64) [host]
     -module-name <name> -> the program's module name [the output's file name]
     -no-default-libs -> don't link the libraries from dist/klib automatically
     -nostdlib -> accepted; the standard library is always the distribution's
@@ -165,7 +165,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             .ok_or("this host is not a Kotlin/Native target; name one with -target")?,
         Some(name) => NativeTarget::from_konan_name(name).ok_or_else(|| {
             format!(
-                "unknown target {name}; krusty kotlinc-native supports linux_x64 and linux_arm64"
+                "unknown target {name}; krusty kotlinc-native supports linux_x64, linux_arm64, mingw_x64 and macos_arm64"
             )
         })?,
     };
@@ -246,6 +246,21 @@ mod tests {
         expected.output = Some(PathBuf::from("out/app"));
         expected.module_name = Some("app".to_string());
         assert_eq!(*options, expected);
+    }
+
+    #[test]
+    fn windows_programs_take_the_exe_suffix_once() {
+        for (command, expected) in [
+            ("-target mingw_x64 main.kt", "program.exe"),
+            ("-target mingw_x64 -o out/app main.kt", "out/app.exe"),
+            ("-target mingw_x64 -o app.exe main.kt", "app.exe"),
+            ("-target mingw_x64 -p library -o app main.kt", "app.klib"),
+        ] {
+            let Invocation::Compile(options) = parse(&arguments(command)).expect("parses") else {
+                panic!("not a compilation");
+            };
+            assert_eq!(options.output_path(), PathBuf::from(expected));
+        }
     }
 
     #[test]
@@ -404,11 +419,9 @@ mod tests {
             )
         );
         assert_eq!(
-            parse(&arguments("-target mingw_x64 main.kt")),
+            parse(&arguments("-target unsupported main.kt")),
             Err(
-                "unknown target mingw_x64; krusty kotlinc-native supports linux_x64 and \
-                 linux_arm64"
-                    .to_string()
+                "unknown target unsupported; krusty kotlinc-native supports linux_x64, linux_arm64, mingw_x64 and macos_arm64".to_string()
             )
         );
         assert_eq!(

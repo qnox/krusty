@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use krusty::backend::{Artifact, Backend as _};
 use krusty::diag::DiagSink;
 use krusty::source::SourceInput;
-use krusty_native::{CraneliftBackend, NativeTarget};
+use krusty_native::{Arch, CraneliftBackend, NativeTarget, Os};
 
 use super::common;
 
@@ -38,6 +38,14 @@ impl Scratch {
 
     fn path(&self) -> &Path {
         &self.0
+    }
+
+    fn executable(&self, target: NativeTarget) -> PathBuf {
+        self.path().join(if target.os == Os::Windows {
+            "program.exe"
+        } else {
+            "program"
+        })
     }
 }
 
@@ -137,7 +145,7 @@ fn run(source: &str) -> String {
         .unwrap_or_else(|error| panic!("krusty's linker must link the program: {error}"));
 
     let scratch = Scratch::new("run");
-    let executable = scratch.path().join("program");
+    let executable = scratch.executable(target);
     std::fs::write(&executable, &image).expect("write executable");
     #[cfg(unix)]
     {
@@ -171,10 +179,11 @@ fn hello_world_runs_through_krustys_own_code_generator_and_linker() {
 
 #[test]
 fn the_executable_is_a_static_elf_with_no_interpreter() {
-    let Some(target) = host() else {
-        eprintln!("skipping: this build of krusty has no prebuilt native runtime for the host");
+    let target = NativeTarget::new(Arch::X86_64, Os::Linux);
+    if !krusty_native::can_link(target) {
+        eprintln!("skipping: this build of krusty has no prebuilt runtime for {target}");
         return;
-    };
+    }
     let (artifacts, diagnostics) = compile(&[("Main", "fun main() { println(\"hi\") }")], target);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let names = artifacts
@@ -261,16 +270,29 @@ fn one_host_links_a_static_executable_for_every_supported_architecture() {
         let objects = objects_of(&artifacts);
         let image = krusty_native::link_program(&objects, target)
             .unwrap_or_else(|error| panic!("linking for {target} must succeed: {error}"));
-        assert_eq!(&image[..4], b"\x7fELF", "{target}");
-        assert_eq!(image[16], 2, "{target}: ET_EXEC");
-        assert_eq!(
-            elf_machine(&image),
-            target.arch.elf_machine(),
-            "{target}: wrong machine"
-        );
+        match target.os {
+            Os::Linux => {
+                assert_eq!(&image[..4], b"\x7fELF", "{target}");
+                assert_eq!(image[16], 2, "{target}: ET_EXEC");
+                assert_eq!(
+                    elf_machine(&image),
+                    target.arch.elf_machine(),
+                    "{target}: wrong machine"
+                );
+            }
+            Os::MacOs => {
+                assert_eq!(&image[..4], b"\xcf\xfa\xed\xfe", "{target}: Mach-O 64");
+                assert_eq!(&image[4..8], b"\x0c\0\0\x01", "{target}: CPU_TYPE_ARM64");
+            }
+            Os::Windows => {
+                assert_eq!(&image[..2], b"MZ");
+                let offset = u32::from_le_bytes(image[60..64].try_into().unwrap()) as usize;
+                assert_eq!(&image[offset..offset + 6], b"PE\0\0\x64\x86");
+            }
+        }
         if Some(target) == NativeTarget::host() {
             let scratch = Scratch::new(&format!("cross-{target}"));
-            let executable = scratch.path().join("program");
+            let executable = scratch.executable(target);
             std::fs::write(&executable, &image).expect("write");
             #[cfg(unix)]
             {
@@ -931,7 +953,7 @@ fn a_not_null_assertion_passes_a_value_through_and_fails_on_null() {
     let objects = objects_of(&artifacts);
     let image = krusty_native::link_program(&objects, target).expect("link");
     let scratch = Scratch::new("notnull");
-    let executable = scratch.path().join("program");
+    let executable = scratch.executable(target);
     std::fs::write(&executable, &image).expect("write");
     #[cfg(unix)]
     {
@@ -976,7 +998,7 @@ fn a_slice_between_the_halves_of_one_character_keeps_the_selected_utf16_units() 
     let objects = objects_of(&artifacts);
     let image = krusty_native::link_program(&objects, target).expect("link");
     let scratch = Scratch::new("surrogate");
-    let executable = scratch.path().join("program");
+    let executable = scratch.executable(target);
     std::fs::write(&executable, &image).expect("write");
     #[cfg(unix)]
     {
@@ -1026,7 +1048,7 @@ fn a_throw_a_program_wrote_stops_it_and_says_what_happened() {
         let objects = objects_of(&artifacts);
         let image = krusty_native::link_program(&objects, target).expect("link");
         let scratch = Scratch::new("throw");
-        let executable = scratch.path().join("program");
+        let executable = scratch.executable(target);
         std::fs::write(&executable, &image).expect("write");
         #[cfg(unix)]
         {
@@ -1251,7 +1273,7 @@ fn an_array_index_outside_its_bounds_fails_loudly() {
             .collect::<Vec<_>>();
         let image = krusty_native::link_program(&objects, target).expect("link");
         let scratch = Scratch::new("bounds");
-        let executable = scratch.path().join("program");
+        let executable = scratch.executable(target);
         std::fs::write(&executable, &image).expect("write");
         #[cfg(unix)]
         {
@@ -1606,6 +1628,47 @@ fn a_floating_point_data_class_field_compares_by_its_bits() {
              }\n"),
         "true\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\nWide(x=1.5)\nNarrow(y=2.5)\n"
     );
+}
+
+#[test]
+fn same_module_interface_records_link_across_object_files() {
+    let source = include_str!("box_regressions/funInterfaceLambdaAcrossFiles.kt");
+    let (_, source) = source
+        .split_once("// FILE: interfaces.kt")
+        .expect("interfaces file");
+    let (interfaces, body) = source.split_once("// FILE: box.kt").expect("box file");
+    assert_eq!(
+        common::compile_and_run_files_with_stdlib(&[("interfaces", interfaces), ("box", body)])
+            .as_deref(),
+        Some("OK"),
+    );
+    let entry = format!("{body}\nfun main() {{ println(box()) }}");
+    for &target in NativeTarget::ALL {
+        if !krusty_native::can_link(target) {
+            continue;
+        }
+        let (artifacts, diagnostics) =
+            compile(&[("interfaces", interfaces), ("box", &entry)], target);
+        assert!(diagnostics.is_empty(), "{target}: {diagnostics:?}");
+        let image =
+            krusty_native::link_program(&objects_of(&artifacts), target).unwrap_or_else(|error| {
+                panic!("{target} could not link the interface records: {error}")
+            });
+        if Some(target) == NativeTarget::host() {
+            let scratch = Scratch::new("native-interface-records");
+            let path = scratch.executable(target);
+            std::fs::write(&path, image).expect("write linked interface regression");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let output = common::run_freshly_written(&mut std::process::Command::new(path))
+                .expect("run same-module interface regression");
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"OK\n");
+        }
+    }
 }
 
 #[test]

@@ -705,7 +705,7 @@ fn link_with(
         &mut image,
         layout.interface_stubs_at,
         BASE + layout.interface_stubs_at,
-        target.arch,
+        target,
     )?;
 
     // ---- apply relocations -------------------------------------------------------------------
@@ -951,7 +951,10 @@ mod tests {
     /// of over the code's last page, which starting it at 0x401000 would do.
     #[test]
     fn the_segments_are_laid_out_for_each_architecture_s_largest_page() {
-        for target in NativeTarget::ALL {
+        for target in NativeTarget::ALL
+            .iter()
+            .filter(|target| target.os == crate::Os::Linux)
+        {
             let (ret, expected) = match target.arch {
                 Arch::X86_64 => (
                     vec![0xc3, 0x90, 0x90, 0x90],
@@ -1159,7 +1162,10 @@ mod tests {
     /// with the reference 8 bytes short.
     #[test]
     fn a_rel_relocation_table_is_refused() {
-        for target in NativeTarget::ALL {
+        for target in NativeTarget::ALL
+            .iter()
+            .filter(|target| target.os == crate::Os::Linux)
+        {
             let rel = absolute_reference(target.arch, 9);
             // The input is what the test says it is: a REL table whose one entry has no addend.
             let file = Elf::parse(rel.as_slice()).expect("the REL object parses");
@@ -1193,7 +1199,10 @@ mod tests {
     /// `SHT_CREL` is refused the same way, whether or not its entries would carry addends.
     #[test]
     fn a_crel_relocation_table_is_refused() {
-        for target in NativeTarget::ALL {
+        for target in NativeTarget::ALL
+            .iter()
+            .filter(|target| target.os == crate::Os::Linux)
+        {
             let crel = absolute_reference(target.arch, 0x4000_0014);
             let error = link_static(&[&crel], *target).expect_err("a CREL table is refused");
             assert_eq!(
@@ -1219,7 +1228,10 @@ mod tests {
     /// refusals above are about the table, not the relocation.
     #[test]
     fn the_same_reference_in_a_rela_table_links() {
-        for target in NativeTarget::ALL {
+        for target in NativeTarget::ALL
+            .iter()
+            .filter(|target| target.os == crate::Os::Linux)
+        {
             let rela = absolute_reference(target.arch, 4);
             let bytes =
                 link_static(&[&rela], *target).unwrap_or_else(|error| panic!("{target}: {error}"));

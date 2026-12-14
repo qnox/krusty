@@ -19,16 +19,22 @@ pub enum Arch {
 
 /// A supported operating system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Os {
+pub enum OperatingSystem {
     Linux,
+    Windows,
+    MacOs,
 }
+
+pub use OperatingSystem as Os;
 
 /// Every target the runtime has a syscall and entry-point implementation for, in the order the
 /// build script builds them and the compiler lists them.
-pub const SUPPORTED: [(Arch, Os); 3] = [
+pub const SUPPORTED: [(Arch, Os); 5] = [
     (Arch::X86_64, Os::Linux),
     (Arch::Aarch64, Os::Linux),
     (Arch::Riscv64, Os::Linux),
+    (Arch::X86_64, Os::Windows),
+    (Arch::Aarch64, Os::MacOs),
 ];
 
 impl Arch {
@@ -91,6 +97,8 @@ impl Os {
     pub const fn triple_name(self) -> &'static str {
         match self {
             Self::Linux => "linux",
+            Self::Windows => "windows",
+            Self::MacOs => "macos",
         }
     }
 }
@@ -98,5 +106,9 @@ impl Os {
 /// The triple passed to the C compiler for `arch` on `os`. The `gnu` component names the ABI, not a
 /// libc: the emitted program is freestanding and links against no C library.
 pub fn triple(arch: Arch, os: Os) -> String {
-    format!("{}-unknown-{}-gnu", arch.triple_name(), os.triple_name())
+    match os {
+        Os::Linux => format!("{}-unknown-linux-gnu", arch.triple_name()),
+        Os::Windows => format!("{}-pc-windows-msvc", arch.triple_name()),
+        Os::MacOs => format!("{}-apple-darwin", arch.triple_name()),
+    }
 }

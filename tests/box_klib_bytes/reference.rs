@@ -194,6 +194,14 @@ pub(super) fn toolchain(target: TestTarget) -> Result<Toolchain, String> {
         identities.insert(inputs, identity.clone());
         identity
     };
+    let identity = if target == TestTarget::Native {
+        let target = super::native_target()?
+            .konan_name()
+            .ok_or("unsupported Konan target")?;
+        format!("{identity}/{target}")
+    } else {
+        identity
+    };
     Ok(Toolchain {
         compiler,
         stdlib,

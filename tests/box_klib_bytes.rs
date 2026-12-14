@@ -216,11 +216,7 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests;
 
-/// The runnable Native lane targets Linux on the runner's architecture. Library comparison uses
-/// that same explicit target even when its metadata-only smoke test runs on another host OS.
+/// The runnable Native lane uses the same host target for libraries and executables.
 fn native_target() -> Result<krusty_native::NativeTarget, String> {
-    Ok(krusty_native::NativeTarget::new(
-        krusty_native::Arch::host().ok_or("unsupported Native architecture")?,
-        krusty_native::Os::Linux,
-    ))
+    krusty_native::NativeTarget::host().ok_or_else(|| "unsupported Native host".into())
 }
