@@ -930,9 +930,6 @@ inlineClasses/boxReturnValueOnOverride/genericOverrideGeneric.kt
 inlineClasses/boxReturnValueOnOverride/kt31585.kt
 inlineClasses/boxReturnValueOnOverride/kt31585Generic.kt
 inlineClasses/boxReturnValueOnOverride/kt35234a.kt
-inlineClasses/boxReturnValueOnOverride/overrideGenericWithNullableInlineClassUpperBoundWithNonNullAny.kt
-inlineClasses/boxReturnValueOnOverride/overrideNullableInlineClassWithNonNullAny.kt
-inlineClasses/boxReturnValueOnOverride/overrideNullableInlineClassWithNonNullAnyGeneric.kt
 inlineClasses/boxReturnValueOnOverride/uncastInlineClassToAnyAndBack.kt
 inlineClasses/boxReturnValueOnOverride/uncastInlineClassToAnyAndBackGeneric.kt
 inlineClasses/boxReturnValueOnOverride/unrelatedGenerics.kt
@@ -1229,7 +1226,6 @@ operatorConventions/kt14201_2.kt
 operatorConventions/operatorSetLambda.kt
 operatorConventions/overloadedSet.kt
 operatorConventions/suspendOperators.kt
-operatorConventions/untilOperator.kt
 optimizations/kt20844.kt
 package/initializationOrder.kt
 platformTypes/primitives/dec.kt
@@ -1270,7 +1266,6 @@ properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
 ranges/contains/evaluationOrderForCollection.kt
 ranges/contains/evaluationOrderForComparableRange.kt
-ranges/contains/inCustomObjectRange.kt
 ranges/contains/inPrimitiveRange.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/contains/uintInUByteRangeWithPossibleOverflow.kt
@@ -1627,7 +1622,6 @@ traits/interfaceWithNonAbstractFunIndirect.kt
 traits/interfaceWithNonAbstractFunIndirectGeneric.kt
 traits/kt2399.kt
 traits/receiverOfIntersectionType.kt
-traits/traitWithPrivateExtension.kt
 try/finally12.kt
 try/finally9.kt
 try/returnsDifferentTypes.kt
