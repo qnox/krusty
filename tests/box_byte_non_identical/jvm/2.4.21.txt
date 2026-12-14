@@ -750,7 +750,6 @@ ieee754/equalsDouble_properIeeeComparisons.kt
 ieee754/equalsFloat_properIeeeComparisons.kt
 ieee754/equalsNullableDouble_properIeeeComparisons.kt
 ieee754/equalsNullableFloat_properIeeeComparisons.kt
-ieee754/nullableIntEquals.kt
 ieee754/smartCastOnWhenSubjectAfterCheckInBranch_properIeeeComparisons.kt
 ieee754/smartCastToDifferentTypesWithNumericPromotion_properIeeeComparisons.kt
 increment/arrayElement.kt
@@ -1150,10 +1149,6 @@ platformTypes/primitives/hashCode.kt
 platformTypes/primitives/inc.kt
 platformTypes/primitives/notEquals.kt
 platformTypes/primitives/plusAssign.kt
-primitiveTypes/equalityWithObject/boxedEqPrimitiveEvaluationOrder.kt
-primitiveTypes/equalityWithObject/generated/primitiveEqBoxedByte.kt
-primitiveTypes/equalityWithObject/generated/primitiveEqBoxedShort.kt
-primitiveTypes/equalityWithObject/intEqualsNullableInt.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 primitiveTypes/equalsHashCodeToString.kt

@@ -1388,10 +1388,10 @@ pub enum FirExprKind {
         /// The nullable operand is the source's left one; source order is evaluation order.
         nullable_first: bool,
     },
-    /// Kotlin numeric equality between two nullable scalar values. Both operands are evaluated,
-    /// nulls compare structurally, and two present values are unboxed and promoted to `comparison`
-    /// before IEEE primitive equality. The checker fixes every type; lowering only expands control
-    /// flow and conversions.
+    /// Kotlin numeric equality between two nullable scalar values. Same-primitive non-floating
+    /// pairs (`Int?`, `Long?`, `Byte?`, `Short?`) lower directly to structural equality (after
+    /// `safe_numeric_conversion` when promoted to `Int?`). Floating and mixed-type pairs expand
+    /// null handling and conversions to `comparison` before IEEE/primitive equality.
     NullableNumericComparison {
         operation: FirBinaryOperation,
         lhs: FirExprId,
