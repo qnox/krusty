@@ -2144,3 +2144,21 @@ fun withDeadUnsignedZeroStepLoop(): Throwable? = catchFailure {
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn annotation_impl_kclass_array_constructor_matches_kotlinc() {
+    let source = r#"
+import kotlin.reflect.KClass
+
+annotation class KClassAnn(
+    val single: KClass<*>,
+    val first: Array<KClass<*>>,
+    val second: Array<KClass<*>>,
+)
+
+fun make(): KClassAnn = KClassAnn(String::class, arrayOf(Int::class), arrayOf(Long::class))
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("KClassAnn.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
