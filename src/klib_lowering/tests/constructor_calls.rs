@@ -217,11 +217,7 @@ fn a_compiled_constructor_authenticates_the_provider_paired_callback_type() {
     let TyKind::Fun(callback) = declaration.declared_parameters()[0].kind() else {
         panic!("the compiled callback is a function type");
     };
-    assert_eq!(
-        callback.params.len(),
-        2,
-        "the callback takes Composer and the change mask"
-    );
+    assert_eq!(callback.params.len(), 2, "the callback takes Composer and the change mask");
 
     let trees = read_declaration_trees(&KlibArchive::open(&path).unwrap()).unwrap();
     let mut trees = trees.into_trees();
