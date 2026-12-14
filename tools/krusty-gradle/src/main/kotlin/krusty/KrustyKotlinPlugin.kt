@@ -311,15 +311,14 @@ private fun replaceKotlinJvmCompiles(
         // Both krusty compiles of this Kotlin task, the replacement and the verify compile beside
         // kotlinc, receive the same request.
         val configureCompilation: KrustyCompilation.() -> Unit = {
+            dependsOn(classpathFingerprint)
             sourceFiles.from(
                 kotlinTask.sources.asFileTree.matching { include("**/*.kt") },
             )
             libraries.from(kotlinTask.libraries)
             friendPaths.from(kotlinTask.friendPaths)
-            val providers = project.providers
-            val absentFingerprint = project.objects.fileProperty()
             this.classpathFingerprint.set(
-                classpathFingerprint.flatMap { it.fingerprint }.onlyExistingFile(providers, absentFingerprint),
+                classpathFingerprint.flatMap { it.fingerprint }.onlyExistingFile(project.providers),
             )
             val jvmCompilation = compilation
             if (jvmCompilation != null) {
@@ -935,14 +934,15 @@ abstract class KrustySupportCheckTask @Inject constructor(
 private fun File.refuses(): Boolean = length() > 0
 
 /**
- * Returns this file provider when the file exists on disk, or [absent] otherwise, using
- * Gradle 5+ [Provider.flatMap] instead of Gradle 8.5+ [Provider.filter].
+ * Returns this file provider when the file exists on disk, or an absent provider otherwise, using
+ * Gradle 4+ [Provider.flatMap] and [ProviderFactory.provider] instead of Gradle 8.5+ [Provider.filter].
+ * Note: tasks consuming this via `@InputFile @Optional` must still declare `dependsOn` on the
+ * producer task because [ProviderFactory.provider] does not carry the upstream producer task dependency.
  */
 internal fun Provider<RegularFile>.onlyExistingFile(
     providers: ProviderFactory,
-    absent: Provider<RegularFile>,
 ): Provider<RegularFile> = flatMap { file ->
-    if (file.asFile.isFile) providers.provider { file } else absent
+    providers.provider { file.takeIf { it.asFile.isFile } }
 }
 
 private fun errorLines(errors: ByteArrayOutputStream): List<String> =
