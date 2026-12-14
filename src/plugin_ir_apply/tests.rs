@@ -8,7 +8,7 @@ use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
 use krusty_plugin_api::ir::{
     CallOrigin, CallableIdentity, CallableKind, ClassName, Classifier, FunctionExpressionIr,
-    Span as IrSpan, TypeIdentity,
+    Span as IrSpan, TypeIdentity, ValueId,
 };
 
 struct NoopBackend(CompilationTarget);
@@ -640,8 +640,20 @@ fn scalar_calls_lower_through_shared_path_and_record_builtin_provenance() {
                 templates: DependencyTemplateCache::default(),
                 encoded: &encoded,
                 line_starts: utf16_line_starts("package demo\nfun host(): Int = 0\n"),
-                values: Vec::new(),
-                next_ir_slot: 0,
+                values: vec![Some(ScopedLocal {
+                    ir_slot: 0,
+                    ty: Ty::Boolean,
+                    mutable: false,
+                    is_parameter: false,
+                    name: "flag".into(),
+                })],
+                next_ir_slot: 1,
+            };
+            let local = |slot: u32| {
+                Some(ExpressionIr {
+                    span: IrSpan::UNDEFINED,
+                    kind: ExpressionKind::GetValue(ValueId(slot)),
+                })
             };
 
             let scalar_ty = |name: &str| TypeIdentity {
@@ -672,10 +684,7 @@ fn scalar_calls_lower_through_shared_path_and_record_builtin_provenance() {
                         origin: CallOrigin::None,
                         ty: scalar_ty("Boolean"),
                         type_arguments: Vec::new(),
-                        arguments: vec![Some(ExpressionIr {
-                            span: IrSpan::UNDEFINED,
-                            kind: ExpressionKind::Constant(Constant::Boolean(true)),
-                        })],
+                        arguments: vec![local(0)],
                     },
                     Ty::Boolean,
                     &boolean_not,
@@ -877,8 +886,57 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                 templates: DependencyTemplateCache::default(),
                 encoded: &encoded,
                 line_starts: utf16_line_starts("package demo\nfun host(): Int = 0\n"),
-                values: Vec::new(),
-                next_ir_slot: 0,
+                values: vec![
+                    Some(ScopedLocal {
+                        ir_slot: 0,
+                        ty: Ty::Int,
+                        mutable: false,
+                        is_parameter: false,
+                        name: "i".into(),
+                    }),
+                    Some(ScopedLocal {
+                        ir_slot: 1,
+                        ty: Ty::Long,
+                        mutable: false,
+                        is_parameter: false,
+                        name: "l".into(),
+                    }),
+                    Some(ScopedLocal {
+                        ir_slot: 2,
+                        ty: Ty::Char,
+                        mutable: false,
+                        is_parameter: false,
+                        name: "c".into(),
+                    }),
+                    Some(ScopedLocal {
+                        ir_slot: 3,
+                        ty: Ty::Byte,
+                        mutable: false,
+                        is_parameter: false,
+                        name: "b".into(),
+                    }),
+                    Some(ScopedLocal {
+                        ir_slot: 4,
+                        ty: Ty::String,
+                        mutable: false,
+                        is_parameter: false,
+                        name: "s".into(),
+                    }),
+                    Some(ScopedLocal {
+                        ir_slot: 5,
+                        ty: Ty::nullable(Ty::String),
+                        mutable: false,
+                        is_parameter: false,
+                        name: "ns".into(),
+                    }),
+                ],
+                next_ir_slot: 6,
+            };
+            let local = |slot: u32| {
+                Some(ExpressionIr {
+                    span: IrSpan::UNDEFINED,
+                    kind: ExpressionKind::GetValue(ValueId(slot)),
+                })
             };
 
             let kotlin_ty = |name: &str, nullable: bool| TypeIdentity {
@@ -910,16 +968,7 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                         origin: CallOrigin::None,
                         ty: scalar_ty("Int"),
                         type_arguments: Vec::new(),
-                        arguments: vec![
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Int(10)),
-                            }),
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Int(2)),
-                            }),
-                        ],
+                        arguments: vec![local(0), local(0)],
                     },
                     Ty::Int,
                     &int_div_int,
@@ -962,16 +1011,7 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                         origin: CallOrigin::None,
                         ty: scalar_ty("Long"),
                         type_arguments: Vec::new(),
-                        arguments: vec![
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Int(1)),
-                            }),
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Long(2)),
-                            }),
-                        ],
+                        arguments: vec![local(0), local(1)],
                     },
                     Ty::Long,
                     &int_plus_long,
@@ -1021,16 +1061,7 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                         origin: CallOrigin::None,
                         ty: scalar_ty("Char"),
                         type_arguments: Vec::new(),
-                        arguments: vec![
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Char('a' as u16)),
-                            }),
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Int(1)),
-                            }),
-                        ],
+                        arguments: vec![local(2), local(0)],
                     },
                     Ty::Char,
                     &char_plus_int,
@@ -1045,8 +1076,8 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                     lhs,
                     rhs,
                     ..
-                } if matches!(decoder.ir.expr(*lhs), IrExpr::Const(IrConst::Char(c)) if *c == b'a' as u16)
-                    && matches!(decoder.ir.expr(*rhs), IrExpr::Const(IrConst::Int(1)))
+                } if matches!(decoder.ir.expr(*lhs), IrExpr::GetValue(2))
+                    && matches!(decoder.ir.expr(*rhs), IrExpr::GetValue(0))
             ));
             assert_eq!(
                 decoder.ir.builtin_calls.get(&char_expr),
@@ -1073,16 +1104,7 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                         origin: CallOrigin::None,
                         ty: scalar_ty("Int"),
                         type_arguments: Vec::new(),
-                        arguments: vec![
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Int(3)),
-                            }),
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Int(1)),
-                            }),
-                        ],
+                        arguments: vec![local(0), local(0)],
                     },
                     Ty::Int,
                     &int_and,
@@ -1115,16 +1137,7 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                         origin: CallOrigin::None,
                         ty: scalar_ty("Long"),
                         type_arguments: Vec::new(),
-                        arguments: vec![
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Long(1)),
-                            }),
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Int(2)),
-                            }),
-                        ],
+                        arguments: vec![local(1), local(0)],
                     },
                     Ty::Long,
                     &long_shl,
@@ -1159,10 +1172,7 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                         origin: CallOrigin::None,
                         ty: scalar_ty("Int"),
                         type_arguments: Vec::new(),
-                        arguments: vec![Some(ExpressionIr {
-                            span: IrSpan::UNDEFINED,
-                            kind: ExpressionKind::Constant(Constant::Byte(5)),
-                        })],
+                        arguments: vec![local(3)],
                     },
                     Ty::Int,
                     &byte_unary_minus,
@@ -1209,10 +1219,7 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                         origin: CallOrigin::None,
                         ty: scalar_ty("Int"),
                         type_arguments: Vec::new(),
-                        arguments: vec![Some(ExpressionIr {
-                            span: IrSpan::UNDEFINED,
-                            kind: ExpressionKind::Constant(Constant::Int(7)),
-                        })],
+                        arguments: vec![local(0)],
                     },
                     Ty::Int,
                     &int_inv,
@@ -1254,16 +1261,7 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                         origin: CallOrigin::None,
                         ty: scalar_ty("String"),
                         type_arguments: Vec::new(),
-                        arguments: vec![
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::String("a".into())),
-                            }),
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Int(1)),
-                            }),
-                        ],
+                        arguments: vec![local(4), local(0)],
                     },
                     Ty::String,
                     &string_plus,
@@ -1295,18 +1293,7 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                         origin: CallOrigin::None,
                         ty: scalar_ty("String"),
                         type_arguments: Vec::new(),
-                        arguments: vec![
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Null(kotlin_ty(
-                                    "String", true,
-                                ))),
-                            }),
-                            Some(ExpressionIr {
-                                span: IrSpan::UNDEFINED,
-                                kind: ExpressionKind::Constant(Constant::Int(2)),
-                            }),
-                        ],
+                        arguments: vec![local(5), local(0)],
                     },
                     Ty::String,
                     &nullable_string_plus,
@@ -1319,7 +1306,81 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                 IrExpr::StringConcat(parts, IrConcatForm::Template) if parts.len() == 2
             ));
             assert_eq!(decoder.ir.builtin_calls.get(&null_str_expr), None);
-            assert_eq!(decoder.ir.builtin_calls.len(), 7);
+
+            let int_plus_int = CallableIdentity {
+                kind: CallableKind::Function {
+                    name: "plus".into(),
+                },
+                package: "kotlin".into(),
+                classes: vec!["Int".into()],
+                type_parameters: 0,
+                context_parameters: Vec::new(),
+                extension_receiver: None,
+                value_parameters: vec![scalar_ty("Int")],
+            };
+            let (folded_expr, folded_ty) = decoder
+                .external_call(
+                    &CallIr {
+                        callee: Callee::External(Box::new(int_plus_int.clone())),
+                        origin: CallOrigin::None,
+                        ty: scalar_ty("Int"),
+                        type_arguments: Vec::new(),
+                        arguments: vec![
+                            Some(ExpressionIr {
+                                span: IrSpan::UNDEFINED,
+                                kind: ExpressionKind::Constant(Constant::Int(1)),
+                            }),
+                            Some(ExpressionIr {
+                                span: IrSpan::UNDEFINED,
+                                kind: ExpressionKind::Constant(Constant::Int(1)),
+                            }),
+                        ],
+                    },
+                    Ty::Int,
+                    &int_plus_int,
+                    -1,
+                )
+                .expect("constant Int.plus(Int) folds");
+            assert_eq!(folded_ty, Ty::Int);
+            assert!(matches!(
+                decoder.ir.expr(folded_expr),
+                IrExpr::Const(IrConst::Int(2))
+            ));
+            assert_eq!(decoder.ir.builtin_calls.get(&folded_expr), None);
+
+            let (div_zero_expr, div_zero_ty) = decoder
+                .external_call(
+                    &CallIr {
+                        callee: Callee::External(Box::new(int_div_int.clone())),
+                        origin: CallOrigin::None,
+                        ty: scalar_ty("Int"),
+                        type_arguments: Vec::new(),
+                        arguments: vec![
+                            Some(ExpressionIr {
+                                span: IrSpan::UNDEFINED,
+                                kind: ExpressionKind::Constant(Constant::Int(10)),
+                            }),
+                            Some(ExpressionIr {
+                                span: IrSpan::UNDEFINED,
+                                kind: ExpressionKind::Constant(Constant::Int(0)),
+                            }),
+                        ],
+                    },
+                    Ty::Int,
+                    &int_div_int,
+                    -1,
+                )
+                .expect("division by zero stays runtime call");
+            assert_eq!(div_zero_ty, Ty::Int);
+            assert!(matches!(
+                decoder.ir.expr(div_zero_expr),
+                IrExpr::PrimitiveBinOp {
+                    op: IrBinOp::Div,
+                    zero_divisor,
+                    ..
+                } if *zero_divisor == ZeroDivisorCheck::for_primitive(PrimitiveBinaryIntrinsic::Divide, Ty::Int)
+            ));
+            assert_eq!(decoder.ir.builtin_calls.len(), 8);
         }
     }
 

@@ -2527,6 +2527,13 @@ pub(crate) fn lower_plugin_unary(
     result: Ty,
 ) -> ExprId {
     with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        if let Some(constant) =
+            super::constant_evaluation::fold_ir_unary(lowering.ir, operation, operand, result)
+        {
+            let expr = lowering.ir.add_expr(IrExpr::Const(constant));
+            lowering.ir.set_logical_type(expr, result);
+            return expr;
+        }
         let (operand_id, operand_ty) = operand;
         let (operand_id, effective_ty) = if matches!(
             operation,
@@ -2572,6 +2579,17 @@ pub(crate) fn lower_plugin_binary(
     request: PluginBinaryRequest,
 ) -> ExprId {
     with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        if let Some(constant) = super::constant_evaluation::fold_ir_binary(
+            lowering.ir,
+            request.operation,
+            request.lhs,
+            request.rhs,
+            request.result,
+        ) {
+            let expr = lowering.ir.add_expr(IrExpr::Const(constant));
+            lowering.ir.set_logical_type(expr, request.result);
+            return expr;
+        }
         let widen = |lowering: &mut BodyLowering<'_>, (id, actual, target): (ExprId, Ty, Ty)| {
             if actual == target {
                 return id;
@@ -2615,6 +2633,17 @@ pub(crate) fn lower_plugin_string_plus(
     rhs: (ExprId, Ty),
 ) -> ExprId {
     with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        if let Some(constant) = super::constant_evaluation::fold_ir_binary(
+            lowering.ir,
+            crate::fir::FirBinaryOperation::Add,
+            (lhs.0, lhs.1, lhs.1),
+            (rhs.0, rhs.1, rhs.1),
+            Ty::String,
+        ) {
+            let expr = lowering.ir.add_expr(IrExpr::Const(constant));
+            lowering.ir.set_logical_type(expr, Ty::String);
+            return expr;
+        }
         let (lhs_id, lhs_ty) = lhs;
         let (rhs_id, rhs_ty) = rhs;
         lowering.ir.set_logical_type(lhs_id, lhs_ty);
