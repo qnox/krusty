@@ -434,6 +434,25 @@ impl FileLowering<'_> {
         Ok(id)
     }
 
+    /// Whether `class` or a superclass of it in this file inherits the dependency interface's
+    /// default `declaration`: the class whose supertypes name the interface records it, and the
+    /// classes below it in an abstract chain answer through its record.
+    fn inherits_default_from(
+        &self,
+        class: ClassId,
+        declaration: krusty::fir::ExternalCallableId,
+    ) -> bool {
+        let mut current = Some(class);
+        while let Some(owner) = current {
+            let name = self.ir.classes[owner as usize].fq_name_id();
+            if self.inherits_default(name, declaration) {
+                return true;
+            }
+            current = self.model.layout(owner).superclass;
+        }
+        false
+    }
+
     /// Whether the class named `class` inherits the dependency interface default `declaration`
     /// without overriding it.
     fn inherits_default(
@@ -554,7 +573,7 @@ impl FileLowering<'_> {
                     // implement it.
                     ResolvedFunctionOverrideTarget::External(implementation)
                         if edge.implementation_function.is_none()
-                            && self.inherits_default(name, implementation) =>
+                            && self.inherits_default_from(owner, implementation) =>
                     {
                         continue;
                     }

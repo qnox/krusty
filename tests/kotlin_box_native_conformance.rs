@@ -725,6 +725,17 @@ fn native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue
     );
 }
 
+/// A class inherits a stdlib interface's defaults through abstract classes, one of which also
+/// implements another interface: the interface table of the concrete class carries the record of
+/// the stdlib interface, so a call through it reaches the default and not another interface's slot.
+#[test]
+fn native_a_class_inherits_a_stdlib_interface_default_through_an_abstract_chain() {
+    expect_native_klib_box(
+        include_str!("box_regressions/InheritedStdlibInterfaceDefaultThroughAbstractChain.kt"),
+        "nativeInheritedStdlibInterfaceDefaultThroughAbstractChain",
+    );
+}
+
 /// `StringBuilder.deleteAt` removes one UTF-16 unit and answers the builder; the program is the
 /// portable regression every backend runs, which the JVM oracle checks first.
 #[test]
