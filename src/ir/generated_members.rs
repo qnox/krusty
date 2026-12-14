@@ -226,6 +226,44 @@ impl IrFile {
             })
     }
 
+    fn validate_generated_function_publication(&self, member: &IrGeneratedFunctionPublication) {
+        assert!(
+            self.generated_function_publication(member.function)
+                .is_none(),
+            "a generated function has one owning publication"
+        );
+        assert!(
+            !self.facts(member.function).params.is_some(),
+            "a generated publication is the function's sole parameter-identity contract"
+        );
+        let function = self
+            .functions
+            .get(member.function as usize)
+            .expect("a generated publication names an existing function");
+        assert_eq!(
+            member.parameter_identities.len(),
+            function.params.len(),
+            "generated parameter identities exactly match semantic function arity"
+        );
+        assert!(
+            member
+                .parameter_identities
+                .iter()
+                .all(|identity| identity.source_name.as_deref() != Some("")),
+            "generated semantic parameter identities are never empty"
+        );
+        assert!(
+            member.parameter_identities.iter().all(|identity| {
+                identity.provenance == IrParameterProvenance::CompilerGenerated
+            }),
+            "a generated declaration publishes generated parameter provenance"
+        );
+        assert!(
+            member.debug.fallthrough_line().is_none() || function.ret == crate::types::Ty::Unit,
+            "only a Unit function can publish implicit void-return debug provenance"
+        );
+    }
+
     pub(crate) fn publish_generated_members(
         &mut self,
         owner: TypeName,
@@ -237,41 +275,7 @@ impl IrFile {
                 identities.insert(member.function),
                 "a generated function has one publication entry"
             );
-            assert!(
-                self.generated_function_publication(member.function)
-                    .is_none(),
-                "a generated function has one owning publication"
-            );
-            assert!(
-                !self.facts(member.function).params.is_some(),
-                "a generated publication is the function's sole parameter-identity contract"
-            );
-            let function = self
-                .functions
-                .get(member.function as usize)
-                .expect("a generated publication names an existing function");
-            assert_eq!(
-                member.parameter_identities.len(),
-                function.params.len(),
-                "generated parameter identities exactly match semantic function arity"
-            );
-            assert!(
-                member
-                    .parameter_identities
-                    .iter()
-                    .all(|identity| identity.source_name.as_deref() != Some("")),
-                "generated semantic parameter identities are never empty"
-            );
-            assert!(
-                member.parameter_identities.iter().all(|identity| {
-                    identity.provenance == IrParameterProvenance::CompilerGenerated
-                }),
-                "a generated declaration publishes generated parameter provenance"
-            );
-            assert!(
-                member.debug.fallthrough_line().is_none() || function.ret == crate::types::Ty::Unit,
-                "only a Unit function can publish implicit void-return debug provenance"
-            );
+            self.validate_generated_function_publication(member);
         }
         assert!(
             self.generated_member_publications
@@ -304,6 +308,28 @@ impl IrFile {
             .push(member);
     }
 
+    /// Publish debug-only local provenance for a target-generated member, creating an additive
+    /// class publication when `owner` has none yet.
+    pub fn publish_generated_debug_member(
+        &mut self,
+        owner: TypeName,
+        member: IrGeneratedFunctionPublication,
+    ) {
+        assert!(
+            member.metadata.is_none(),
+            "a generated debug member publishes debug only"
+        );
+        self.validate_generated_function_publication(&member);
+        self.generated_member_publications
+            .entry(owner)
+            .or_insert_with(|| IrGeneratedMemberPublication {
+                metadata_scope: IrGeneratedFunctionMetadataScope::Additive,
+                functions: Vec::new(),
+            })
+            .functions
+            .push(member);
+    }
+
     /// Publish the debug contract of a generated top-level function, which the file facade owns.
     pub(crate) fn publish_generated_facade_function(
         &mut self,
@@ -313,21 +339,7 @@ impl IrFile {
             member.metadata.is_none(),
             "a generated facade function publishes debug only"
         );
-        assert!(
-            self.generated_function_publication(member.function)
-                .is_none(),
-            "a generated function has one owning publication"
-        );
-        assert!(
-            !self.facts(member.function).params.is_some(),
-            "a generated publication is the function's sole parameter-identity contract"
-        );
-        assert!(
-            member.parameter_identities.iter().all(|identity| {
-                identity.provenance == IrParameterProvenance::CompilerGenerated
-            }),
-            "a generated declaration publishes generated parameter provenance"
-        );
+        self.validate_generated_function_publication(&member);
         self.generated_facade_functions.push(member);
     }
 

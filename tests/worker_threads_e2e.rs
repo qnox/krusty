@@ -94,6 +94,69 @@ const FAILING_MODULE: &[(&str, &str)] = &[
     ),
 ];
 
+/// Files whose parameter defaults and inline bodies read one another's declarations and declare
+/// classes of their own: a default that is a lambda building an object, a constructor default
+/// that reads an earlier parameter, an inline body with an anonymous object.
+const DEFAULTS_MODULE: &[(&str, &str)] = &[
+    (
+        "Limits.kt",
+        "package defaults\n\
+         const val STEP = 2\n\
+         fun limit(base: Int = STEP * 3): Int = base\n\
+         inline fun <T> twice(value: T, combine: (T, T) -> T = { first, _ -> first }): T =\n    \
+             combine(value, value)\n",
+    ),
+    (
+        "Labels.kt",
+        "package defaults\n\
+         interface Label { fun text(): String }\n\
+         fun label(\n    \
+             prefix: String = \"n\",\n    \
+             make: (String) -> Label = { name -> object : Label { override fun text() = prefix + name } },\n\
+         ): Label = make(limit().toString())\n",
+    ),
+    (
+        "Counters.kt",
+        "package defaults\n\
+         class Counter(val start: Int = limit(), val step: Int = start + STEP) {\n    \
+             fun next(times: Int = twice(step)): Int = start + step * times\n\
+         }\n\
+         inline fun counted(count: Int = Counter().next(), crossinline render: (Int) -> String): String {\n    \
+             val shown = object { fun show() = render(count) }\n    \
+             return shown.show()\n\
+         }\n",
+    ),
+    (
+        "Main.kt",
+        "package defaults\n\
+         fun box(): String {\n    \
+             val text = counted { it.toString() } + label().text()\n    \
+             return if (text == \"70n6\") \"OK\" else text\n\
+         }\n",
+    ),
+];
+
+/// An error in a parameter default of the first file and of the third, and one in an inline
+/// body of the last. The file between them is sound.
+const FAILING_DEFAULTS_MODULE: &[(&str, &str)] = &[
+    (
+        "First.kt",
+        "package broken\nfun first(count: Int = \"one\"): Int = count\n",
+    ),
+    (
+        "Second.kt",
+        "package broken\nfun second(): Int = 2\n",
+    ),
+    (
+        "Third.kt",
+        "package broken\ninline fun third(text: String = 3): String = text\n",
+    ),
+    (
+        "Fourth.kt",
+        "package broken\ninline fun fourth(): Int {\n    val text: String = 4\n    return text.length\n}\n",
+    ),
+];
+
 struct Compiled {
     classes: Vec<(String, Vec<u8>)>,
     /// Every diagnostic as the command line prints it: file, line, column, message and source
@@ -115,7 +178,13 @@ enum Files {
 struct Untouched;
 
 impl krusty::compiler::CheckedModuleTransform for Untouched {
-    fn transform(&mut self, _: &mut [krusty::compiler::ModuleFile<'_>], _: &mut DiagSink) {}
+    fn transform(
+        &mut self,
+        _: &mut [krusty::compiler::ModuleFile<'_>],
+        _: &krusty::compiler::ModuleTransformContext<'_>,
+        _: &mut DiagSink,
+    ) {
+    }
 }
 
 fn compile(sources: &[(&str, &str)], files: Files) -> Compiled {
@@ -270,6 +339,55 @@ fn a_failing_module_reports_on_the_pool_what_it_reports_in_order() {
     let in_order = compile(FAILING_MODULE, Files::InOrder);
     assert_eq!(in_order.diagnostics, failing_module_diagnostics());
     assert!(in_order.classes.is_empty());
+}
+
+/// Parameter defaults and inline bodies are checked before any file's ordinary bodies, each
+/// file's on the pool, and what they declare is published in source order.
+#[test]
+fn defaults_and_inline_bodies_compile_to_the_same_classes_on_any_number_of_threads() {
+    let one = compile(DEFAULTS_MODULE, Files::Pooled(1));
+    assert_eq!(one.diagnostics, "");
+    let names: Vec<&str> = one.classes.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(names.contains(&"defaults/Counter.class"), "{names:?}");
+    let in_order = compile(DEFAULTS_MODULE, Files::InOrder);
+    assert_eq!(in_order.diagnostics, "");
+    assert_same_classes(&in_order, &one, "in order");
+    for threads in [2, 3, 8] {
+        for _ in 0..4 {
+            let many = compile(DEFAULTS_MODULE, Files::Pooled(threads));
+            assert_eq!(many.diagnostics, one.diagnostics, "{threads} threads");
+            assert_same_classes(&many, &one, &format!("on {threads} threads"));
+        }
+    }
+}
+
+/// What the module with failing defaults reports, whichever way its files are taken.
+const FAILING_DEFAULTS_MODULE_DIAGNOSTICS: &str = "\
+First.kt:2:22: error: initializer type mismatch: expected 'Int', actual 'String'.
+fun first(count: Int = \"one\"): Int = count
+                     ^
+Third.kt:2:31: error: initializer type mismatch: expected 'String', actual 'Int'.
+inline fun third(text: String = 3): String = text
+                              ^
+Fourth.kt:3:22: error: initializer type mismatch: expected 'String', actual 'Int'.
+    val text: String = 4
+                     ^
+";
+
+#[test]
+fn failing_defaults_and_inline_bodies_report_the_same_diagnostics_on_any_number_of_threads() {
+    let in_order = compile(FAILING_DEFAULTS_MODULE, Files::InOrder);
+    assert_eq!(in_order.diagnostics, FAILING_DEFAULTS_MODULE_DIAGNOSTICS);
+    for threads in [1, 2, 3, 8] {
+        for _ in 0..4 {
+            let pooled = compile(FAILING_DEFAULTS_MODULE, Files::Pooled(threads));
+            assert_eq!(
+                pooled.diagnostics, FAILING_DEFAULTS_MODULE_DIAGNOSTICS,
+                "{threads} threads"
+            );
+            assert!(pooled.classes.is_empty(), "{threads} threads");
+        }
+    }
 }
 
 /// `-Xbackend-threads` is kotlinc's count of threads for independent work. A value kotlinc

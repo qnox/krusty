@@ -7,8 +7,8 @@ use std::rc::Rc;
 use super::super::layout::{LayoutEngine, LayoutError};
 use super::super::lexer::{Kind, Token};
 use super::super::model::{
-    Declarations, Declared, EnumId, Field, Function, IntRank, Origin, Record, RecordId, RecordKind,
-    Signedness, Storage, Type, TypeId, Typedef, TypedefId, Variable,
+    Declarations, Declared, EnumId, Field, FloatKind, Function, FunctionType, IntRank, Origin,
+    Record, RecordId, RecordKind, Signedness, Storage, Type, TypeId, Typedef, TypedefId, Variable,
 };
 use super::constant::Value;
 use super::declarators::{Declarator, DeclaratorKind};
@@ -74,7 +74,41 @@ impl<'t> Parser<'t> {
             });
             parser.ordinary.insert(name, Ordinary::Typedef(id));
         }
+        parser.declare_floating_builtins();
         parser
+    }
+
+    /// The compiler builtins that produce a floating constant (`__builtin_inff ()`,
+    /// `__builtin_nanf ("")`), declared with the prototypes clang gives them so a call is typed
+    /// like any call of a declared function. They are names in scope, not header declarations,
+    /// so nothing binds them.
+    fn declare_floating_builtins(&mut self) {
+        let char_type = self.int_type(IntRank::Char, Signedness::Plain);
+        let tag = self.declarations.intern(Type::Pointer(char_type));
+        for (suffix, kind) in [
+            ("", FloatKind::Double),
+            ("f", FloatKind::Float),
+            ("l", FloatKind::LongDouble),
+        ] {
+            let result = self.declarations.intern(Type::Float(kind));
+            for (stem, params) in [
+                ("__builtin_huge_val", Vec::new()),
+                ("__builtin_inf", Vec::new()),
+                ("__builtin_nan", vec![tag]),
+                ("__builtin_nans", vec![tag]),
+            ] {
+                let function = self.declarations.intern(Type::Function(FunctionType {
+                    result,
+                    params,
+                    variadic: false,
+                    prototyped: true,
+                }));
+                self.ordinary.insert(
+                    Rc::from(format!("{stem}{suffix}")),
+                    Ordinary::Object(function),
+                );
+            }
+        }
     }
 
     /// The target's `__builtin_va_list`, as clang declares it: on x86-64 an array of one
@@ -271,6 +305,24 @@ impl<'t> Parser<'t> {
     }
 
     /// Skip a balanced `(…)`, `[…]` or `{…}` group starting at the next token.
+    /// How many arguments the parenthesized call at the cursor passes, then skip past it.
+    pub(super) fn skip_call_arguments(&mut self) -> Result<usize, ParseError> {
+        let start = self.at;
+        self.skip_group()?;
+        let inner = &self.tokens[start + 1..self.at - 1];
+        let mut depth = 0usize;
+        let mut commas = 0;
+        for token in inner.iter().filter(|token| token.kind == Kind::Punctuator) {
+            match &*token.text {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth -= 1,
+                "," if depth == 0 => commas += 1,
+                _ => {}
+            }
+        }
+        Ok(if inner.is_empty() { 0 } else { commas + 1 })
+    }
+
     pub(super) fn skip_group(&mut self) -> Result<(), ParseError> {
         let origin = self.origin();
         let mut depth = 0usize;

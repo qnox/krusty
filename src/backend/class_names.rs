@@ -70,6 +70,19 @@ fn copied_declaration(ir: &IrFile, class: ClassId) -> Option<ClassId> {
     ir.classes.get(current as usize).map(|_| current)
 }
 
+/// The names of a classifier a plugin generates as a named member of a source class (the
+/// `$serializer` of a serializable class): Kotlin's IR names it as it names any member classifier,
+/// after its owner. `None` for any other generated classifier, which has no spelling from source.
+fn plugin_member_class_names(ir: &IrFile, declaration: &crate::ir::IrClass) -> Option<ClassNames> {
+    let name = declaration.fq_name_id();
+    if !ir.is_synthetic_class(name) {
+        return None;
+    }
+    let owner = ir.class_id_by_name(name.nested_owner()?)?;
+    source_class_names(ir, owner)?;
+    Some(member_class_names(name))
+}
+
 /// The names Kotlin's IR gives the source classifier `class` of `ir`. Its qualified name
 /// (`kotlinFqName`) is the package, then each enclosing classifier, then the classifier itself,
 /// joined with `.`; its simple name is its own segment. An executable scope contributes no segment,
@@ -98,7 +111,7 @@ pub fn source_class_names(ir: &IrFile, class: ClassId) -> Option<ClassNames> {
         return site_class_names(ir, site);
     }
     if !declaration.is_source_declared {
-        return None;
+        return plugin_member_class_names(ir, declaration);
     }
     let Some(provenance) = ir.local_class_name_provenance.get(&class) else {
         if declaration.is_local_class || declaration.is_anonymous_object {

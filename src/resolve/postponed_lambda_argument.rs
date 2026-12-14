@@ -54,6 +54,74 @@ pub(super) struct PostponedCallSettlement<'a> {
 }
 
 impl Checker<'_> {
+    /// Select a callable reference under the call's open formals and retain its constraints.
+    pub(super) fn check_postponed_reference_argument(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (call, argument): (ExprId, ExprId),
+        formals: &[crate::types::TyParamName],
+        expected: Ty,
+        aggregate: &mut PostponedCallConstraints,
+    ) -> (Ty, Ty) {
+        let (instantiated, collects) = PostponedCallConstraints::enter_for_type(
+            self.postponed_call_site(call, argument),
+            &mut self.postponed_call_constraints,
+            formals,
+            expected,
+        );
+        let diagnostic_mark = collects.then_some(self.diags.diags.len());
+        let nominal = self.expr_expected(scope, argument, instantiated);
+        if let Some(mark) = diagnostic_mark {
+            self.postponed_diagnostics
+                .capture_since(argument, self.diags, mark);
+        }
+        let mut function = self
+            .expression_function_type(scope, argument, nominal)
+            .unwrap_or(nominal);
+        if collects {
+            let frame = self
+                .postponed_call_constraints
+                .pop()
+                .expect("postponed callable-reference binding frame");
+            function = self.merge_postponed_function_argument(argument, function, aggregate, frame);
+            aggregate.constrain_callable_reference(
+                &self.fed_source(),
+                argument,
+                formals,
+                expected,
+                crate::types::ty_declared_at_call(function, self.call_site(call)),
+            );
+        }
+        (nominal, function)
+    }
+
+    /// Publish the selected reference's evidence for arguments that follow it.
+    pub(super) fn record_reference_argument_bindings(
+        &self,
+        (signature, parameter, declared): (&crate::libraries::GenericSig, usize, Ty),
+        (vararg_index, whole_argument): (Option<usize>, bool),
+        type_arguments: &[Ty],
+        reference: CallArgKind,
+        (known, constraints): (
+            &mut crate::symbol_resolver::GSigBinds,
+            Option<&mut crate::fx_hash::HashSet<crate::types::TyParamName>>,
+        ),
+    ) {
+        let source = self.fed_source();
+        let actual = reference.inference_type(&source, declared);
+        let constrained = crate::symbol_resolver::update_preliminary_argument_bindings(
+            &source,
+            signature,
+            type_arguments,
+            (parameter, actual, whole_argument),
+            vararg_index,
+            known,
+        );
+        if let Some(constraints) = constraints {
+            constraints.extend(constrained);
+        }
+    }
+
     /// Check a lambda argument against the callable's expected function type with the call's open
     /// formals instantiated as variables, so its body's calls constrain them.
     pub(super) fn check_postponed_lambda_argument(
@@ -96,7 +164,9 @@ impl Checker<'_> {
         self.argument_lambda_inlining
             .insert(argument, inlining.argument_inlined);
         let checked = self.with_lambda_mutation(inlining.allows_mutation, |c| {
-            if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.kind()) {
+            // A nullable or Java platform-nullable parameter (`T?`, `V!`, `((A) -> B)?`) still
+            // gives a lambda literal its underlying function signature as its contextual shape.
+            if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
                 return if fixed == expected {
                     c.check_lambda_with_fixed_function_type_and_params_labeled(
                         scope,

@@ -1750,21 +1750,21 @@ fn captured_declaration(
                 .get(field as usize)
                 .filter(|_| field < class.constructor_prefix_count)
                 .ok_or(FirLoweringFailure::InvalidConstructorCapture { owner, field })?;
-            let receiver = argument.provenance == crate::ir::IrCtorParameterProvenance::Capture
-                && argument
-                    .capture
-                    .as_ref()
-                    .is_some_and(|capture| capture.receiver.is_some());
-            CapturedDeclaration {
-                name: None,
-                declaration: if receiver {
-                    crate::ir::IrCapturedDeclaration::ConstructorReceiver {
+            let capture = argument
+                .capture
+                .as_ref()
+                .filter(|_| argument.provenance == crate::ir::IrCtorParameterProvenance::Capture);
+            match capture {
+                Some(capture) if capture.receiver.is_some() => CapturedDeclaration {
+                    name: None,
+                    declaration: crate::ir::IrCapturedDeclaration::ConstructorReceiver {
                         owner,
                         parameter: field,
-                    }
-                } else {
-                    // Value captures and other legacy prefix roles keep their existing identity.
-                    crate::ir::IrCapturedDeclaration::Parameter
+                    },
+                },
+                capture => CapturedDeclaration {
+                    name: capture.map(|value| value.source_name.to_string()),
+                    declaration: crate::ir::IrCapturedDeclaration::Parameter,
                 },
             }
         }

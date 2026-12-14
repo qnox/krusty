@@ -39,12 +39,7 @@ pub(super) fn emit_lambda_class(
     let formatter = JvmSignatureFormatter::new(ir, env);
     // Outside `-Xlambdas=class`, a function type wider than `Function22` is a `FunctionN`:
     // kotlinc's lambda class for it extends `Object`, not `Lambda`, and writes no reflection record.
-    let extends_lambda = crate::lambda_classes::extends_kotlin_lambda(
-        lambda.lambda_origin.is_some(),
-        lambda.sam.is_some(),
-        usize::from(arity),
-        opts.lambda_modes.lambdas == crate::ir_emit::LambdaMode::Class,
-    );
+    let extends_lambda = c.superclass == krusty::types::type_name(LAMBDA);
     // A source lambda class carries kotlinc's reflection record. It extends `Lambda` only for
     // `-Xlambdas=class`; a SAM class uses the source record while extending `Object`.
     let wide_function_lambda = lambda.sam.is_none() && !extends_lambda;
@@ -690,9 +685,19 @@ fn emit_sam_bridge(
                     slot_ty,
                     semantic_scalar_adapter(semantic, parameter),
                 );
-            } else if let Some(internal) = checkcast_internal(parameter) {
-                let class_ref = cw.class_ref(&internal);
-                code.checkcast(class_ref);
+            } else {
+                let boxed_internal = if slot_ty.is_jvm_scalar() {
+                    box_prim_free(cw, &mut code, slot_ty);
+                    slot_ty.jvm_boxed_ref().and_then(Ty::obj_internal)
+                } else {
+                    None
+                };
+                if let Some(internal) = checkcast_internal(parameter) {
+                    if boxed_internal.is_none_or(|boxed| !boxed.matches(&internal)) {
+                        let class_ref = cw.class_ref(&internal);
+                        code.checkcast(class_ref);
+                    }
+                }
             }
         }
     }

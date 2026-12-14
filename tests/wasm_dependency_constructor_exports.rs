@@ -20,6 +20,14 @@ fn wasm_official_dependency_constructor_roots_allocate_and_rebind() {
     run_against_official_producer(source, "DependencyConstructorAllocation");
 }
 
+#[test]
+fn wasm_official_dependency_array_initializers_run_once_per_element() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyArrayInitialization.kt"),
+        "DependencyArrayInitialization",
+    );
+}
+
 /// A public final class's members are lowered from the official producer's bodies: the consumer
 /// constructs it, calls its function and reads and writes its properties.
 #[test]
@@ -147,6 +155,16 @@ fn wasm_official_dependency_generic_property_reads_have_the_applied_type() {
     run_against_official_producer(
         include_str!("box_regressions/multimodule/dependencyGenericPropertyReads.kt"),
         "DependencyGenericPropertyReads",
+    );
+}
+
+/// A serialized interface setter and a checked property write use the same dispatch slot, which
+/// the dependency's concrete override implements with its narrower property type.
+#[test]
+fn wasm_official_dependency_setter_and_property_write_use_the_same_slot() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyMutableInterfaceProperty.kt"),
+        "DependencyMutableInterfaceProperty",
     );
 }
 
@@ -654,6 +672,65 @@ fn wasm_official_dependency_abstract_member_called_before_construction_dispatche
         ),
         "DependencyAbstractMemberCalledBeforeConstruction",
     );
+}
+
+/// Kotlin/Wasm 2.3.20 writes the data-class copy defaults as reads of the original instance.
+#[test]
+fn wasm_legacy_dependency_copy_defaults_read_the_original_instance() {
+    let source = include_str!("fixtures/klib_copy_member_defaults/Main.kt");
+    let producer = include_str!("fixtures/klib_copy_member_defaults/Producer.kt");
+    let archive = include_bytes!("fixtures/klib_copy_member_defaults/copyDefaults.klib");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, "copyMemberDefaults") {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let work =
+        crate::common::scratch_dir().expect("allocate the copy member defaults fixture directory");
+    let producer_path = work.join("Producer.kt");
+    let consumer_path = work.join("Main.kt");
+    let library_path = work.join("copyDefaults.klib");
+    std::fs::write(&producer_path, producer).expect("write the reference producer");
+    std::fs::write(&consumer_path, source).expect("write the reference consumer");
+    std::fs::write(&library_path, archive).expect("write the Kotlin/Wasm 2.3.20 archive");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program(
+        backend.compilation_target(),
+        &work,
+        &[producer_path, consumer_path],
+    )
+    .expect("the exact Wasm reference compiler is provisioned")
+    .expect("the copy member defaults reference program runs");
+    assert_eq!(reference, "OK\n");
+
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_dependency_consumer(library_path, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let mut node = Command::new("node");
+    node.arg("--no-warnings").arg(work.join("box.mjs"));
+    let run = crate::reference_recording_support::run_program_bounded(node);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), reference.as_bytes());
+    std::fs::remove_dir_all(work).expect("remove the copy member defaults fixture directory");
 }
 
 /// An official producer's lambda takes a value of a class private to the library's file: the
