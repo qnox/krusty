@@ -8,7 +8,7 @@
    (`Worker.cpp`):
 
    * Every thread that runs Kotlin has one worker, created the first time it asks for it, with the
-     next id from 1. A worker started with `Worker.start` is not supported.
+     next id from 1. `Worker.start` makes a worker of its own, whose thread runs its queue.
    * `executeAfter(0)` appends to the worker's queue; a positive delay waits in a list ordered by
      its due time, and moves to the queue once due. Only `park` moves due jobs; `processQueue`
      runs one job already in the queue.
@@ -110,6 +110,11 @@ typedef struct KWorker {
     struct KWorker *next;
     int32_t id;
     bool terminated;
+    /* A worker `Worker.start` made, whose thread runs `kt_worker_thread` until it is asked to stop. */
+    bool started;
+    bool stop;
+    /* On stop: run the jobs already queued (otherwise drop them). */
+    bool drain;
     KThread *thread;
     KWorkerJob *queue_head;
     KWorkerJob *queue_tail;
@@ -342,11 +347,74 @@ void *Kotlin_Worker_getNameInternal(int32_t id) {
     return Kotlin_native_internal_ref_createRetainedExternalRCRef(NULL);
 }
 
+/* ---- starting and ending workers ---------------------------------------------------------------
+
+   `Worker.start` makes a thread that runs the worker's queue until it is asked to stop: the thread
+   parks for jobs the way `Worker.park` does and runs each as it arrives, so a job added from any
+   thread wakes it. A job's exception ends the process (`Worker.start`'s default error reporting).
+   The worker's name is not kept: Kotlin/Native reports a null name for an unnamed worker, which
+   is what `getNameInternal` answers here. */
+static uint32_t kt_worker_exits;
+
+static KWorker *kt_worker_claim_unbound(void) {
+    KWorker *oldest = NULL;
+    for (KWorker *worker = kt_workers; worker != NULL; worker = worker->next) {
+        if (worker->started && worker->thread == NULL && !worker->terminated &&
+            (oldest == NULL || worker->id < oldest->id)) {
+            oldest = worker;
+        }
+    }
+    return oldest;
+}
+
+static void kt_worker_finish(KWorker *worker) {
+    if (worker->drain) {
+        for (;;) {
+            kt_worker_promote_due(worker);
+            if (!kt_worker_process_one(worker)) {
+                break;
+            }
+        }
+    }
+    worker->terminated = true;
+    worker->thread = NULL;
+    kt_worker_drop_jobs(worker->queue_head);
+    kt_worker_drop_jobs(worker->delayed);
+    worker->queue_head = worker->queue_tail = worker->delayed = NULL;
+    __atomic_fetch_add(&kt_worker_exits, 1, __ATOMIC_RELEASE);
+    kt_sys_futex_wake(&kt_worker_exits, 1 << 30);
+}
+
+static void kt_worker_thread(KRef unused) {
+    (void)unused;
+    KWorker *worker = kt_worker_claim_unbound();
+    if (worker == NULL) {
+        return;
+    }
+    worker->thread = kt_running;
+    while (!worker->stop) {
+        Kotlin_Worker_parkInternal(worker->id, -1, true);
+    }
+    kt_worker_finish(worker);
+}
+
+int32_t Kotlin_Worker_startInternal(bool error_reporting, void *name) {
+    (void)error_reporting;
+    (void)name;
+    KWorker *worker = (KWorker *)kt_map(sizeof(KWorker));
+    worker->id = kt_next_worker_id++;
+    worker->started = true;
+    worker->next = kt_workers;
+    kt_workers = worker;
+    kt_thread_start(kt_worker_thread, NULL);
+    return worker->id;
+}
+
 /* `Worker.requestTermination(processScheduledJobs)`: the worker takes no more jobs and its handle
    stops naming a worker, as Kotlin/Native's termination job leaves it. With `process_scheduled`
    the jobs already queued run first, as the termination job queues behind them; without it they
-   are dropped. The answer is the id of the future the termination completes, which no worker here
-   consumes: only the thread's own worker exists. */
+   are dropped. A started worker's own thread does both, and ends. The answer is the id of the
+   future the termination completes, which no worker here consumes. */
 static int32_t kt_next_termination_future = 1;
 
 int32_t Kotlin_Worker_requestTerminationWorkerInternal(int32_t id, bool process_scheduled) {
@@ -355,15 +423,27 @@ int32_t Kotlin_Worker_requestTerminationWorkerInternal(int32_t id, bool process_
         KT_WORKER_FAIL("Worker is already terminated");
         return 0;
     }
-    if (process_scheduled) {
-        kt_worker_promote_due(worker);
-        while (kt_worker_process_one(worker)) {
-        }
+    worker->drain = process_scheduled;
+    if (worker->started) {
+        worker->stop = true;
+        kt_worker_wake(worker);
+    } else {
+        kt_worker_finish(worker);
     }
-    worker->terminated = true;
-    worker->thread = NULL;
-    kt_worker_drop_jobs(worker->queue_head);
-    kt_worker_drop_jobs(worker->delayed);
-    worker->queue_head = worker->queue_tail = worker->delayed = NULL;
     return kt_next_termination_future++;
+}
+
+/* `Worker.waitTermination`: block until the worker has ended. A worker that is not there, or is
+   already over, has ended. */
+void Kotlin_Worker_waitTermination(int32_t id) {
+    for (;;) {
+        KWorker *worker = kt_worker_by_id(id);
+        if (worker == NULL) {
+            return;
+        }
+        uint32_t seen = __atomic_load_n(&kt_worker_exits, __ATOMIC_ACQUIRE);
+        KThread *released = kt_native_enter();
+        kt_sys_futex_wait(&kt_worker_exits, seen);
+        kt_native_leave(released);
+    }
 }

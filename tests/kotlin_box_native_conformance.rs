@@ -681,6 +681,45 @@ fun box(): String {
     assert_eq!(outcome, Outcome::Pass, "nativeWorkerTermination");
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle. `Worker.start` is `external`, bound to the runtime by
+/// `@GCUnsafeCall("Kotlin_Worker_startInternal")`: the worker it makes runs the jobs sent to it on a
+/// thread of its own, in order, and wakes a thread parked on its own worker when it answers.
+#[test]
+fn native_a_started_worker_runs_jobs_on_its_own_thread() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val main = Worker.current
+    val worker = Worker.start()
+    if (worker.id == main.id) return "same worker"
+    var log = ""
+    var onWorker = -1
+    worker.executeAfter(0) { log += "a"; onWorker = Worker.current.id }
+    worker.executeAfter(0) { log += "b"; main.executeAfter(0) {} }
+    if (!main.park(5_000_000, true)) return "no answer, log=" + log
+    if (log != "ab") return "log=" + log
+    if (onWorker != worker.id) return "ran on " + onWorker
+    worker.requestTermination(true)
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeStartedWorker",
+        &[("nativeStartedWorker.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeStartedWorker");
+}
+
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
 /// `GC.collect` is `external`, bound to the runtime by `@GCUnsafeCall`; every object reachable
 /// from the program must survive the collection it requests.
