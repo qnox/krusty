@@ -1320,6 +1320,39 @@ fun box(): String {
     compile_native_against_official_producer(&source, "libraryProcessesUnhandledException");
 }
 
+// PLATFORM-SPECIFIC: `kotlin.native.processUnhandledException` is Kotlin/Native only. A library body
+// calls the runtime entry while no module of the program ever installs an unhandled exception hook,
+// so nothing in the program reaches the hook holder: the library's hook runner, which the runtime
+// calls back through, must still be emitted with the holder object and its internal accessor. The
+// call is never made, so the program answers; what is pinned is that it compiles and links.
+#[test]
+fn native_a_library_body_reaching_the_entry_emits_the_hook_holder_without_a_program_hook() {
+    let producer = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+import kotlin.native.processUnhandledException
+
+fun report(message: String) {
+    processUnhandledException(IllegalStateException(message))
+}
+"#;
+    let consumer = r#"
+fun box(): String {
+    var calls = 0
+    if (calls > 0) report("never")
+    return "OK"
+}
+"#;
+    let source = format!("// MODULE: lib\n{producer}// MODULE: main(lib)\n{consumer}");
+    use super::kotlin_native_multimodule_support::{
+        kotlin_native_multimodule_outcome, NativeModulesOutcome,
+    };
+    assert_eq!(
+        kotlin_native_multimodule_outcome(&source),
+        Some(NativeModulesOutcome::Answer("OK".into())),
+    );
+    compile_native_against_official_producer(&source, "libraryReachesEntryWithoutHook");
+}
+
 fn compile_native_against_official_producer(source: &str, stem: &str) {
     let Some(target) = host() else {
         if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
