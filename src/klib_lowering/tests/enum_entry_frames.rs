@@ -291,6 +291,7 @@ fn mode_contract() -> KlibBodyClassContract {
         is_expect: false,
         is_external: false,
         primary_constructor: Some(mode_constructor()),
+        compiled_constructors: Default::default(),
     }
 }
 
