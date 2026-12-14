@@ -178,6 +178,10 @@ fn a_serialized_caller_authenticates_each_global_function_it_calls() {
         "mapped",
         "described",
         "absent",
+        "chars",
+        "longs",
+        "unsigned",
+        "wide",
     ] {
         let symbols =
             libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), caller);
