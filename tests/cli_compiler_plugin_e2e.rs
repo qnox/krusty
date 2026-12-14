@@ -933,6 +933,19 @@ fn the_compose_pass_compiles_a_lambda_passing_a_captured_local() {
     );
 }
 
+/// A computed argument of a concrete unstable type passed to an interface-typed parameter is
+/// compared by the formal type's stability, as kotlinc does: no stability bit is set.
+#[test]
+fn the_compose_pass_compiles_an_unstable_argument_for_an_interface_parameter() {
+    assert_compose_classes_match_kotlinc(
+        "compose-unstable-argument-for-interface",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         interface ModelInterface\nclass Model(var value: Int) : ModelInterface\n\
+         fun makeModel(): Model = Model(1)\n@Composable fun Take(m: ModelInterface) {}\n\
+         @Composable fun Caller() {\nTake(makeModel())\n}\n",
+    );
+}
+
 /// The getter of a composable extension property takes its receiver, here the `WindowInsets`
 /// companion object, as its first argument: a value the callee need not compare.
 #[test]
