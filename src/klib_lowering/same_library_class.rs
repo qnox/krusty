@@ -35,7 +35,7 @@ use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrClass, KlibIrExprId, KlibIrExprKind,
     KlibIrFunction, KlibIrMember, KlibIrMemberAccess, KlibIrStatement, KlibIrType,
-    KlibIrTypeParameter, KlibIrVariance,
+    KlibIrTypeParameter, KlibIrValueClassRepresentation, KlibIrVariance,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::metadata::semantic::{
@@ -114,6 +114,8 @@ pub(super) struct LocalMemberFields<'a> {
     pub(super) outer: Option<OuterInstance<'a>>,
     /// The storage of the class holding an inner class's instance, once it is materialized.
     pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
+    /// Whether the receiver is a value class instance, whose one field is only ever read.
+    pub(super) value: bool,
 }
 
 /// Work a file-local class adds to the body queue.
@@ -469,6 +471,9 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) object: bool,
     /// The annotations that decide where an object keeps its instance.
     pub(super) instance_annotations: crate::ir::DeclarationAnnotations,
+    /// Whether the class is a value class: its one stored field is the value itself, which the
+    /// target carries unboxed wherever it can, so the class has no initialization of its own.
+    pub(super) value: bool,
 }
 
 /// A same-library superclass constructor a class's constructor delegates to, and the serialized
@@ -535,8 +540,11 @@ pub(super) fn classifier(
     {
         return Ok(None);
     }
-    if class_is_value(class.base.flags) || class.value_class_representation.is_some() {
-        return Err(unsupported("a non-public value class"));
+    // A value class serializes its representation; the two never come apart.
+    if class_is_value(class.base.flags) != class.value_class_representation.is_some() {
+        return Err(mismatch(
+            "a class's value flag disagrees with its value class representation",
+        ));
     }
     match class_kind(class.base.flags) {
         TypeKind::Class | TypeKind::Object | TypeKind::Interface => Ok(Some(name)),
@@ -1297,6 +1305,10 @@ fn prepare_class<'a>(
         mut defaults,
         arguments: mut ctor_args,
     } = constructor_parameters(arena, function, &types, &resolve)?;
+    let value = value_class_storage(class, function, object, &fields, &params)?;
+    if value {
+        ctor_args = vec![value_ctor_arg(fields[0].name.clone(), params[0])];
+    }
     // An inner class stores the outer instance its constructor receives first in a field after
     // its own, before the superclass constructor runs, and its members read the outer class's
     // `this` from there.
@@ -1424,7 +1436,58 @@ fn prepare_class<'a>(
         naming,
         object,
         instance_annotations,
+        value,
     })
+}
+
+/// Whether `class` is a value class, after checking that its storage is exactly one value
+/// field the primary constructor takes. A value class with several fields, or one that is
+/// an object or inner, is not one the unit can lay out.
+fn value_class_storage(
+    class: &KlibIrClass,
+    constructor: &KlibIrFunction,
+    object: bool,
+    fields: &[IrField],
+    parameters: &[Ty],
+) -> Result<bool, KlibBodyDeclineReason> {
+    if !class_is_value(class.base.flags) {
+        return Ok(false);
+    }
+    if !matches!(
+        class.value_class_representation,
+        Some(KlibIrValueClassRepresentation::Inline { .. })
+    ) {
+        return Err(unsupported("a non-public multi-field value class"));
+    }
+    if object || constructor.dispatch_receiver.is_some() {
+        return Err(mismatch("a value class is an object or an inner class"));
+    }
+    match (fields, parameters) {
+        ([field], [parameter]) if field.ty == *parameter => Ok(true),
+        _ => Err(unsupported(
+            "a non-public value class without exactly one backing field its constructor takes",
+        )),
+    }
+}
+
+/// The constructor parameter of a value class: its value, stored as the class's one field.
+fn value_ctor_arg(name: String, ty: Ty) -> IrCtorArg {
+    IrCtorArg {
+        name: Some(name),
+        context_kind: crate::types::ContextParameterKind::None,
+        ty,
+        declared_ty: Some(ty),
+        is_field: true,
+        field_index: Some(0),
+        has_default: false,
+        is_vararg: false,
+        type_param: None,
+        check: None,
+        anonymous_super_forward: None,
+        capture: None,
+        provenance: IrCtorParameterProvenance::Value,
+        capture_identity: None,
+    }
 }
 
 /// The naming provenance of the class `key` names when it is a class private to its file:
@@ -2391,8 +2454,26 @@ pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
     }
     class.fields = prepared.fields.clone();
     class.ctor_args = prepared.ctor_args.clone();
-    class.ctor_param_count = 0;
-    class.explicit_param_stores = true;
+    if prepared.value {
+        // A box stores the value its construction receives; the class runs no initialization.
+        class.is_value = true;
+        class.ctor_param_count = 1;
+        class.properties = prepared
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                crate::ir::IrProperty::stored_value(
+                    field.name.clone(),
+                    field.ty,
+                    u32::try_from(index).expect("a field list fits u32"),
+                )
+            })
+            .collect();
+    } else {
+        class.ctor_param_count = 0;
+        class.explicit_param_stores = true;
+    }
     class.is_open = prepared.open;
     class.is_abstract = prepared.is_abstract;
     if let Some(outer) = &prepared.outer {

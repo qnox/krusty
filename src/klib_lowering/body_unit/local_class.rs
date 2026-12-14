@@ -94,6 +94,11 @@ impl<'s> Linker<'_, 's> {
             }
         }
         let class_id = ir.add_class(class);
+        // A value class private to its library has no checked declaration of its own: its one
+        // field is the declaration, which the target reads to carry the value unboxed.
+        if let (true, [field]) = (prepared.value, prepared.fields.as_slice()) {
+            ir.insert_external_value_class_name(prepared.classifier, field.ty);
+        }
         if prepared
             .members
             .iter()
@@ -110,65 +115,67 @@ impl<'s> Linker<'_, 's> {
             ir.local_class_name_provenance.insert(class_id, naming);
         }
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
-        let init = declare_function(ir, &prepared.init_header);
-        ir.set_method_visibility(init, crate::types::Visibility::Private);
-        ir.classes[class_id as usize].methods.push(init);
-        ir.note_class_method(class_id, init);
-        let receiver = ir.add_expr(IrExpr::GetValue(0));
-        ir.set_logical_type(receiver, prepared.self_type);
-        // The initialization takes the constructor's parameters, an outer instance among them,
-        // at the slots the constructor numbers them.
-        let args = prepared
-            .init_header
-            .params()
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| {
-                let value = ir.add_expr(IrExpr::GetValue(
-                    u32::try_from(index + 1).expect("a value index fits u32"),
-                ));
-                ir.set_logical_type(value, *ty);
-                Some(value)
-            })
-            .collect();
-        let initialize = ir.add_expr(IrExpr::MethodCall {
-            class: class_id,
-            index: 0,
-            receiver,
-            args,
-        });
-        ir.set_logical_type(initialize, Ty::Unit);
-        ir.classes[class_id as usize].init_body = Some(initialize);
         let constructor_signature = prepared.constructor_symbol.signature.clone();
         let identity = self.active_identity.clone();
-        self.pending.push_back(PendingBody {
-            identity: identity.clone(),
-            arena: prepared.arena,
-            symbol: prepared.constructor_symbol,
-            statements: &[],
-            header: prepared.init_header,
-            function: init,
-            initialization: None,
-            value_member: None,
-            local_body: Some(super::super::same_library_class::LocalBody::Initialize(
-                super::super::same_library_class::LocalInitialize {
-                    class: class_id,
-                    declaring: prepared.declaring,
-                    receiver_symbol: prepared.receiver_symbol,
-                    receiver_ty: prepared.receiver_ty,
-                    fields: prepared.stored.clone(),
-                    steps: prepared.steps,
-                    outer: prepared.outer,
-                    superclass_arguments: prepared
-                        .superclass
-                        .map(|superclass| superclass.arguments)
-                        .unwrap_or_default(),
-                },
-            )),
-            static_initialization: None,
-            constructor_instance: None,
-            abstract_slot: false,
-        });
+        if !prepared.value {
+            let init = declare_function(ir, &prepared.init_header);
+            ir.set_method_visibility(init, crate::types::Visibility::Private);
+            ir.classes[class_id as usize].methods.push(init);
+            ir.note_class_method(class_id, init);
+            let receiver = ir.add_expr(IrExpr::GetValue(0));
+            ir.set_logical_type(receiver, prepared.self_type);
+            // The initialization takes the constructor's parameters, an outer instance among them,
+            // at the slots the constructor numbers them.
+            let args = prepared
+                .init_header
+                .params()
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| {
+                    let value = ir.add_expr(IrExpr::GetValue(
+                        u32::try_from(index + 1).expect("a value index fits u32"),
+                    ));
+                    ir.set_logical_type(value, *ty);
+                    Some(value)
+                })
+                .collect();
+            let initialize = ir.add_expr(IrExpr::MethodCall {
+                class: class_id,
+                index: 0,
+                receiver,
+                args,
+            });
+            ir.set_logical_type(initialize, Ty::Unit);
+            ir.classes[class_id as usize].init_body = Some(initialize);
+            self.pending.push_back(PendingBody {
+                identity: identity.clone(),
+                arena: prepared.arena,
+                symbol: prepared.constructor_symbol,
+                statements: &[],
+                header: prepared.init_header,
+                function: init,
+                initialization: None,
+                value_member: None,
+                local_body: Some(super::super::same_library_class::LocalBody::Initialize(
+                    super::super::same_library_class::LocalInitialize {
+                        class: class_id,
+                        declaring: prepared.declaring,
+                        receiver_symbol: prepared.receiver_symbol,
+                        receiver_ty: prepared.receiver_ty,
+                        fields: prepared.stored.clone(),
+                        steps: prepared.steps,
+                        outer: prepared.outer,
+                        superclass_arguments: prepared
+                            .superclass
+                            .map(|superclass| superclass.arguments)
+                            .unwrap_or_default(),
+                    },
+                )),
+                static_initialization: None,
+                constructor_instance: None,
+                abstract_slot: false,
+            });
+        }
         if let Some(constructor) = constructor {
             self.classes.insert(constructor.clone(), class_id);
         }
@@ -260,6 +267,7 @@ impl<'s> Linker<'_, 's> {
                             fields: prepared.stored.clone(),
                             properties: prepared.properties.clone(),
                             outer: prepared.outer,
+                            value: prepared.value,
                             enclosing: prepared.enclosing.and_then(
                                 |(classifier, declaration, receiver)| {
                                     super::super::body_lowering::EnclosingStorage::of(
