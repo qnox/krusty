@@ -707,8 +707,12 @@ impl<'s> Linker<'_, 's> {
             self.install_local_interface(ir, &class.base.symbol.signature)?;
             return self.linked_local_member(ir, &key);
         }
-        let constructor = super::super::same_library_class::initializing_constructor(class_arena, class)?
-            .base.symbol.signature.clone();
+        let constructor =
+            super::super::same_library_class::initializing_constructor(class_arena, class)?
+                .base
+                .symbol
+                .signature
+                .clone();
         self.link_local_constructor(ir, &constructor)?;
         self.linked_local_member(ir, &key)
     }
@@ -735,7 +739,10 @@ impl<'s> Linker<'_, 's> {
             ));
         };
         let constructor = super::super::same_library_class::initializing_constructor(arena, class)?
-            .base.symbol.signature.clone();
+            .base
+            .symbol
+            .signature
+            .clone();
         if !self.link_local_constructor(ir, &constructor)?.object {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "an object value names a class other than an object".to_owned(),
@@ -900,7 +907,6 @@ pub(super) fn registered_override_handle(
             "an override whose declaration handle was not registered",
         ))
 }
-
 
 impl<'s> Linker<'_, 's> {
     /// Whether an earlier unit of the program materialized the class of the member `candidate`:
