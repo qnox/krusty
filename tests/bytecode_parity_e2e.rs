@@ -2267,3 +2267,49 @@ fn default_parameter_value_class_interface_boxing_matches_kotlinc() {
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn explicit_loop_variable_types_are_byte_identical_to_kotlinc() {
+    let source = include_str!("box_regressions/explicitLoopVariableTypes.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("ExplicitLoopVariableTypes.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn explicit_loop_variable_type_rejects_mismatched_and_narrowing_uses() {
+    let nullable_range = "\
+fun bad() {\n\
+    for (i: Int? in 1..3) {\n\
+        val a: Int = i\n\
+    }\n\
+}\n";
+    let diags = common::front_end_diagnostics_files_with_stdlib(&[nullable_range]);
+    assert_eq!(
+        diags,
+        vec!["initializer type mismatch: expected 'Int', actual 'Int?'.".to_string()],
+    );
+
+    let mismatched_range = "\
+fun badRange() {\n\
+    for (i: String in 1..3) {}\n\
+}\n";
+    let diags = common::front_end_diagnostics_files_with_stdlib(&[mismatched_range]);
+    assert_eq!(
+        diags,
+        vec!["type mismatch: inferred type is 'Int', but 'String' was expected.".to_string()],
+    );
+
+    let mismatched_list = "\
+open class Base\n\
+class Derived : Base()\n\
+fun badList(xs: List<Base>) {\n\
+    for (d: Derived in xs) {}\n\
+}\n";
+    let diags = common::front_end_diagnostics_files_with_stdlib(&[mismatched_list]);
+    assert_eq!(
+        diags,
+        vec!["type mismatch: inferred type is 'Base', but 'Derived' was expected.".to_string()],
+    );
+}

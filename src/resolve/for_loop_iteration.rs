@@ -224,12 +224,18 @@ impl SelectsExternalMembers for CharSequenceIndexing {
     }
 }
 
+/// Syntax for a `for` loop's declared iteration variable (`name (: Type)?`).
+pub(super) struct ForLoopVariable<'a> {
+    pub(super) name: &'a str,
+    pub(super) ty: Option<&'a crate::ast::TypeRef>,
+}
+
 impl Checker<'_> {
     pub(super) fn stmt_for(
         &mut self,
         scope: &CheckerScope<'_>,
         statement: StmtId,
-        name: String,
+        variable: ForLoopVariable<'_>,
         range: ForRange,
         body: ExprId,
         label: Option<String>,
@@ -337,12 +343,13 @@ impl Checker<'_> {
                 }
             }
         };
+        let variable_ty = self.resolve_loop_variable_type(scope, variable.ty, elem);
         let body_scope = scope.child(ScopeKind::Block);
         let scope = &body_scope;
-        self.declare_loop_variable(scope, &name, elem, true);
+        self.declare_loop_variable(scope, variable.name, variable_ty, true);
         self.record_lexical_declaration(
             scope,
-            &name,
+            variable.name,
             super::lexical_bindings::LexicalValueRole::Statement {
                 declaration: self.file.stmt_spans[statement.0 as usize],
                 slot: 0,
@@ -355,7 +362,7 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         statement: StmtId,
-        name: String,
+        variable: ForLoopVariable<'_>,
         iterable: ExprId,
         body: ExprId,
         label: Option<String>,
@@ -385,19 +392,40 @@ impl Checker<'_> {
                 Err(()) => Ty::Error,
             }
         };
+        let variable_ty = self.resolve_loop_variable_type(scope, variable.ty, elem);
         let body_scope = scope.child(ScopeKind::Block);
         let scope = &body_scope;
-        let flow_identity = self.declare_loop_variable(scope, &name, elem, false);
+        let flow_identity = self.declare_loop_variable(scope, variable.name, variable_ty, false);
         self.record_lexical_declaration(
             scope,
-            &name,
+            variable.name,
             super::lexical_bindings::LexicalValueRole::Statement {
                 declaration: self.file.stmt_spans[statement.0 as usize],
                 slot: 0,
             },
         );
-        self.record_enhanced_loop_variable(flow_identity, iterable, elem);
+        if variable.ty.is_none() {
+            self.record_enhanced_loop_variable(flow_identity, iterable, elem);
+        }
         self.check_loop_body(scope, body, &label);
+    }
+
+    fn resolve_loop_variable_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        ty: Option<&crate::ast::TypeRef>,
+        elem: Ty,
+    ) -> Ty {
+        let Some(annotation) = ty else {
+            return elem;
+        };
+        let declared = self.type_ref_ty(scope, annotation);
+        if declared == Ty::Error {
+            self.report_unresolved_type_ref(annotation);
+            return Ty::Error;
+        }
+        self.expect_assignable(declared, elem, annotation.span, "loop variable");
+        declared
     }
 
     /// A source `for` variable is an immutable local property. The counted-loop lowering mutates

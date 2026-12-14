@@ -103,7 +103,7 @@ impl Translation<'_> {
     /// counter never steps past the type's last value.
     pub(super) fn range_loop(&mut self, found: RangeLoop<'_>) -> Option<BodyExprId> {
         let counter = found.counter;
-        if counter != Ty::Int && counter != Ty::Long {
+        if (counter != Ty::Int && counter != Ty::Long) || found.variable_ty != counter {
             return None;
         }
         let (start, end, operation) = match found.source {
@@ -316,6 +316,7 @@ pub(super) enum LoopTarget {
 pub(super) struct RangeLoop<'a> {
     pub(super) variable: u32,
     pub(super) variable_name: Option<&'a str>,
+    pub(super) variable_ty: Ty,
     pub(super) counter: Ty,
     pub(super) source: &'a IrProgressionSource,
     pub(super) body: ExprId,

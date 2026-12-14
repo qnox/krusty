@@ -367,3 +367,28 @@ fn stepped_narrow_bounds_keep_operand_type_in_header_temporaries() {
     let mixed_temps = temporary_types("mixedIntLong");
     assert_eq!(mixed_temps.iter().filter(|&&ty| ty == Ty::Int).count(), 1);
 }
+
+#[test]
+fn explicit_nullable_loop_variable_preserves_variable_type_on_range_loop() {
+    let ir = lower_single_source(
+        "fun sum(): Int { var s = 0; for (i: Int? in 1..3) { s += i ?: 0 }; return s }\n",
+        "NullableRangeLoop",
+    );
+    let loops = ir
+        .exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            IrExpr::Checked(checked_op)
+                if let IrCheckedOperation::RangeLoop {
+                    variable_ty,
+                    counter,
+                    ..
+                } = &**checked_op =>
+            {
+                Some((*variable_ty, *counter))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(loops, vec![(Ty::nullable(Ty::Int), Ty::Int)]);
+}
