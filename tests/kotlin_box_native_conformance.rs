@@ -651,11 +651,12 @@ fn expect_native_klib_box(source: &str, stem: &str) {
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.processUnhandledException` exists only on Native, so there is
-/// no JVM oracle. It is `external`, bound to the runtime by `@GCUnsafeCall`; it reports the
-/// exception, causes included, and the program carries on (it is `terminateWithUnhandledException`
-/// that ends it), which is how kotlinx.coroutines' last-resort handler uses it.
+/// no JVM oracle. It is `external`, bound to the runtime by `@GCUnsafeCall`; with no hook
+/// installed it reports the exception, causes included, and ends the program as
+/// `terminateWithUnhandledException` does, which is how kotlinx.coroutines' last-resort handler
+/// uses it.
 #[test]
-fn native_processing_an_unhandled_exception_reports_it_and_carries_on() {
+fn native_processing_an_unhandled_exception_reports_it_and_terminates() {
     const SOURCE: &str = r#"
 @file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
 
@@ -663,9 +664,7 @@ import kotlin.native.processUnhandledException
 
 fun box(): String {
     processUnhandledException(IllegalStateException("outer", RuntimeException("inner")))
-    var after = 0
-    for (i in 1..3) after += i
-    return if (after == 6) "OK" else "after=" + after
+    return "returned"
 }
 "#;
     let target = host().expect("Native KLIB/runtime is required for this test");
@@ -681,7 +680,18 @@ fun box(): String {
         )],
         SOURCE,
     );
-    assert_eq!(outcome, Outcome::Pass, "nativeProcessUnhandledException");
+    let Outcome::Failed(reason) = outcome else {
+        panic!("the program must not return from processUnhandledException: {outcome:?}");
+    };
+    for expected in [
+        "Uncaught Kotlin exception: ",
+        "outer",
+        "Caused by: ",
+        "inner",
+    ] {
+        assert!(reason.contains(expected), "missing {expected:?} in {reason}");
+    }
+    assert!(!reason.contains("returned"), "{reason}");
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
