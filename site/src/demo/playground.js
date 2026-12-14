@@ -104,6 +104,7 @@ function startCompilation() {
         }), compilationTimeout),
     };
     compiler.postMessage(job);
+    prepareRunner();
 }
 
 function compilationFinished(data) {
@@ -135,24 +136,34 @@ function failed(label, message) {
     showDiagnostics(message);
 }
 
-function execute({ diagnostics: warnings, loader, wasm }) {
-    status.textContent = "Running…";
-    showDiagnostics(warnings);
+function prepareRunner() {
     const frame = document.createElement("iframe");
     frame.hidden = true;
     frame.title = "Krusty program runner";
     frame.setAttribute("sandbox", "allow-scripts");
     frame.src = "/demo/runner/";
     frame.onload = () => {
-        if (runner?.frame === frame) {
-            frame.contentWindow.postMessage({ loader, wasm }, "*", [wasm.buffer]);
-        }
+        if (runner?.frame !== frame) return;
+        runner.ready = true;
+        sendProgram();
     };
-    runner = {
-        frame,
-        timeout: setTimeout(() => failed("Timed out", "The program exceeded 30 seconds."), 30_000),
-    };
+    runner = { frame, ready: false };
     document.body.append(frame);
+}
+
+function sendProgram() {
+    if (!runner?.ready || !runner.program) return;
+    const program = runner.program;
+    runner.program = undefined;
+    runner.frame.contentWindow.postMessage(program, "*", [program.wasm.buffer]);
+}
+
+function execute({ diagnostics: warnings, loader, wasm }) {
+    status.textContent = "Running…";
+    showDiagnostics(warnings);
+    runner.program = { loader, wasm };
+    runner.timeout = setTimeout(() => failed("Timed out", "The program exceeded 30 seconds."), 30_000);
+    sendProgram();
 }
 
 window.addEventListener("message", ({ source: sender, origin, data }) => {
@@ -167,11 +178,11 @@ window.addEventListener("message", ({ source: sender, origin, data }) => {
 });
 
 source.addEventListener("input", () => {
-    refreshHighlight();
     if (live.checked) {
         invalidate();
         debounce = setTimeout(compile, loaded ? warmEditDelay : coldEditDelay);
     }
+    refreshHighlight();
 });
 source.addEventListener("focus", loadHighlight);
 source.addEventListener("scroll", syncScroll);
