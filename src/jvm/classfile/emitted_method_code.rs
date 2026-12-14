@@ -195,22 +195,27 @@ impl ClassWriter {
             .collect();
         // A line number whose label no node places was written at offset 0: a dead line, which
         // stands ahead of the instruction that follows it in the node.
-        let mut resumes = std::collections::VecDeque::new();
+        let code_end = u16::try_from(assembled.code.len()).ok()?;
+        let mut resumes: Vec<Option<u16>> = Vec::new();
         let mut ordinal = 0;
         for entry in &node.nodes {
             match entry {
                 crate::jvm::method_node::Node::Insn(_) => ordinal += 1,
-                crate::jvm::method_node::Node::Line { start, .. }
-                    if assembled.offset_of(*start).is_none() =>
-                {
-                    resumes.push_back(assembled.insn_offsets.get(ordinal).copied());
+                // The table lists one entry per line node, in node order.
+                crate::jvm::method_node::Node::Line { start, .. } => {
+                    resumes.push(assembled.offset_of(*start).is_none().then(|| {
+                        assembled
+                            .insn_offsets
+                            .get(ordinal)
+                            .copied()
+                            .unwrap_or(code_end)
+                    }))
                 }
                 _ => {}
             }
         }
-        let code_end = u16::try_from(assembled.code.len()).ok()?;
-        let (lines, dead_lines) = split_dead_lines(&assembled.line_numbers, |_| {
-            resumes.pop_front().map(|resume| resume.unwrap_or(code_end))
+        let (lines, dead_lines) = split_dead_lines(&assembled.line_numbers, |index| {
+            resumes.get(index).copied().flatten()
         });
         Some(MethodCode {
             max_stack: assembled.max_stack,
@@ -268,5 +273,63 @@ fn pool_entry(entry: &Const) -> C {
         Const::MethodHandle(kind, member) => C::MethodHandle(*kind, *member),
         Const::MethodType(desc) => C::MethodType(*desc),
         Const::InvokeDynamic(bootstrap, member) => C::InvokeDynamic(*bootstrap, *member),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jvm::classfile::{CodeBuilder, ACC_PUBLIC, ACC_STATIC};
+    use crate::jvm::method_node::{Insn, Node};
+
+    /// A dead line at offset 0 is not counted as one by the table split, yet it is still an
+    /// unplaced line of the node: the resume offsets must stay keyed by table entry, or a later
+    /// dead line takes the earlier line's offset.
+    #[test]
+    fn a_reassembled_body_keeps_each_dead_lines_resume_offset() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.nop();
+        code.nop();
+        code.nop();
+        code.ret_void();
+        code.link();
+        writer.add_method(ACC_PUBLIC | ACC_STATIC, "f", "()V", &code);
+        let emitted = writer.sole_emitted_method().expect("emitted method");
+        let mut node = MethodNode::read(
+            ACC_PUBLIC | ACC_STATIC,
+            &emitted.name,
+            &emitted.descriptor,
+            &emitted.body,
+        )
+        .expect("node");
+        let first_dead = node.new_label();
+        let live = node.new_label();
+        let second_dead = node.new_label();
+        let nop = || Node::Insn(Insn::Op(0x00));
+        node.nodes = vec![
+            Node::Line {
+                line: 5,
+                start: first_dead,
+            },
+            nop(),
+            Node::Label(live),
+            Node::Line {
+                line: 7,
+                start: live,
+            },
+            nop(),
+            Node::Line {
+                line: 6,
+                start: second_dead,
+            },
+            nop(),
+            Node::Insn(Insn::Op(0xb1)),
+        ];
+        let body = writer
+            .reassemble_inline_method(&node, &emitted.body, None)
+            .expect("reassembled body");
+        assert_eq!(body.lines, vec![(0, 5), (1, 7)]);
+        assert_eq!(body.dead_lines, vec![(2, 6, Some(2))]);
     }
 }
