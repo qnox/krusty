@@ -10,9 +10,12 @@ import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileCollection
 import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.file.RegularFile
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.Provider
+import org.gradle.api.provider.ProviderFactory
 import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.api.tasks.Classpath
 import org.gradle.api.tasks.CacheableTask
@@ -313,8 +316,10 @@ private fun replaceKotlinJvmCompiles(
             )
             libraries.from(kotlinTask.libraries)
             friendPaths.from(kotlinTask.friendPaths)
+            val providers = project.providers
+            val absentFingerprint = project.objects.fileProperty()
             this.classpathFingerprint.set(
-                classpathFingerprint.flatMap { it.fingerprint }.filter { it.asFile.isFile },
+                classpathFingerprint.flatMap { it.fingerprint }.onlyExistingFile(providers, absentFingerprint),
             )
             val jvmCompilation = compilation
             if (jvmCompilation != null) {
@@ -928,6 +933,17 @@ abstract class KrustySupportCheckTask @Inject constructor(
 }
 
 private fun File.refuses(): Boolean = length() > 0
+
+/**
+ * Returns this file provider when the file exists on disk, or [absent] otherwise, using
+ * Gradle 5+ [Provider.flatMap] instead of Gradle 8.5+ [Provider.filter].
+ */
+internal fun Provider<RegularFile>.onlyExistingFile(
+    providers: ProviderFactory,
+    absent: Provider<RegularFile>,
+): Provider<RegularFile> = flatMap { file ->
+    if (file.asFile.isFile) providers.provider { file } else absent
+}
 
 private fun errorLines(errors: ByteArrayOutputStream): List<String> =
     errors.toString(Charsets.UTF_8).lines().map(String::trimEnd).filter(String::isNotBlank)
