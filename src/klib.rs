@@ -447,6 +447,16 @@ impl KlibArchive {
         Ok(*self.fingerprint.get_or_init(|| fingerprint))
     }
 
+    /// The bytes of the selected channels this snapshot has read so far: all of them once the
+    /// content fingerprint is known. This is what a decode of the archive scales with.
+    pub(crate) fn frozen_bytes(&self) -> usize {
+        self.semantic_entries
+            .values()
+            .filter_map(|bytes| bytes.get())
+            .map(Vec::len)
+            .sum()
+    }
+
     fn digest_semantic_entries(&self) -> Result<[u8; 32], KlibError> {
         use sha2::{Digest as _, Sha256};
 
