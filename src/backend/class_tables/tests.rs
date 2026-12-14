@@ -418,3 +418,29 @@ fn an_inline_only_member_of_an_open_class_is_never_dispatched_through_a_slot() {
     assert_eq!(ir.overridable_method(emitted), Some((queue, 0)));
     assert_eq!(ir.overridable_method(inline), None);
 }
+
+#[test]
+fn an_inline_only_member_that_overrides_keeps_the_slot_it_overrides() {
+    // An inline member may override (kotlinc accepts `override inline`). Its entry must not become
+    // an abstract slot a call through the supertype would reach: it keeps naming the function, so
+    // the missing body is declined where it is needed.
+    let mut ir = IrFile::default();
+    let base = class(&mut ir, "Base", "kotlin/Any", 0);
+    let declared = add_method(
+        &mut ir,
+        base,
+        function("withState", "Base", vec![], Ty::Int, false),
+    );
+    let derived = class(&mut ir, "Derived", "Base", 1);
+    let inline = add_method(
+        &mut ir,
+        derived,
+        function("withState", "Derived", vec![], Ty::Int, false),
+    );
+    record_override(&mut ir, derived, inline, declared);
+    ir.inline_only_fns.insert(inline);
+    let table = tables(&ir).expect("tables");
+    let vtable = &table.table(derived).vtable;
+    assert!(vtable.contains(&Slot::Function(inline)));
+    assert!(!vtable.contains(&Slot::Function(declared)));
+}
