@@ -896,11 +896,12 @@ mod tests {
                 || path == source_path("src/klib_libraries/shared_libraries.rs")
                 || path == source_path("src/klib_libraries/shared_signed.rs")
             {
-                // Decoded archive trees, signed archive fragments and the builds of whole input sets stay resident in the
-                // count-bounded cache the JVM classpath also uses for its per-entry facts. `lru`
-                // is a leaf container, not a layer.
+                // Decoded archive trees, signed archive fragments and the builds of whole input
+                // sets stay resident in the byte-bounded cache, and the prepared-inline selections
+                // in the count-bounded one the JVM classpath also uses for its per-entry facts.
+                // Both are leaf containers, not layers.
                 let mut budget = provider.to_vec();
-                budget.push("lru");
+                budget.extend(["lru", "weighted_lru"]);
                 assert_allowed_crate_modules_in_file(&path, &budget);
             } else {
                 assert_allowed_crate_modules_in_file(&path, &provider);
