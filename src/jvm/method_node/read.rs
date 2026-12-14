@@ -228,20 +228,23 @@ impl MethodNode {
             .map(|(extra, target)| (target, LabelId((labels.len() + extra) as u32)))
             .collect();
         let after_line = &after_line;
+        // The recorded jumps by the instruction they stand in and the target offset they name.
+        let behind: BTreeSet<(usize, usize)> = body
+            .jumps_after_line
+            .iter()
+            .map(|&(at, target)| {
+                let insn = starts.partition_point(|&start| start <= usize::from(at));
+                (
+                    starts.get(insn.wrapping_sub(1)).copied().unwrap_or(0),
+                    usize::from(target),
+                )
+            })
+            .collect();
+        let behind = &behind;
         let jump_label = |pc: usize| {
-            let end = starts
-                .iter()
-                .find(|&&start| start > pc)
-                .copied()
-                .unwrap_or(end);
-            move |offset: isize| {
-                let behind = body.jumps_after_line.iter().any(|&(at, target)| {
-                    (pc..end).contains(&usize::from(at)) && usize::from(target) == offset as usize
-                });
-                match after_line.get(&(offset as usize)) {
-                    Some(&label) if behind => label,
-                    _ => label(offset),
-                }
+            move |offset: isize| match after_line.get(&(offset as usize)) {
+                Some(&label) if behind.contains(&(pc, offset as usize)) => label,
+                _ => label(offset),
             }
         };
 
