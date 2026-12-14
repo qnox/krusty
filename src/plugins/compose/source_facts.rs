@@ -19,6 +19,7 @@ use super::runtime::ComposeRuntime;
 use super::singleton_lambdas::SingletonCreation;
 use super::{ComposeOptions, COMPOSABLE};
 
+mod argument_types;
 mod bodiless;
 mod branches;
 mod call_values;
@@ -1164,7 +1165,7 @@ refusal: true,
             lambda.calls.iter_mut().map(move |site| (caller, site))
         }));
     for (caller, site) in sites {
-        match argument_stability(ir, &*runtime, site, caller) {
+        match argument_types::argument_stability(ir, &*runtime, site, caller) {
             Ok(stability) => site.stability = stability,
             Err(what) => rejections.push(PluginRejection {
                 refusal: true,
@@ -1664,88 +1665,6 @@ pub(super) fn takes_composer_frame(synthetic: &[Ty], parameters: usize, defaults
             && rest.iter().all(|word| *word == Ty::Int))
 }
 
-/// What each argument of `site` tells its callee of its stability: the classes whose `$stable` the
-/// call reads, or why the call cannot say yet.
-fn argument_stability(
-    ir: &IrFile,
-    runtime: &dyn PluginRuntime,
-    site: &ComposableCallSite,
-    caller: FunId,
-) -> Result<Vec<Vec<TypeName>>, &'static str> {
-    let none = vec![Vec::new(); site.arguments.len()];
-    let (params, library) = match &ir.exprs[site.call as usize] {
-        IrExpr::MethodCall { class, index, .. } => {
-            let function = ir.classes[*class as usize].methods[*index as usize];
-            (ir.functions[function as usize].params.clone(), false)
-        }
-        IrExpr::Call { callee, .. } => match &**callee {
-            Callee::External { params, .. } => (params.to_vec(), true),
-            Callee::Local(function) => (ir.functions[*function as usize].params.clone(), false),
-            _ => return Ok(none),
-        },
-        _ => return Ok(none),
-    };
-    // A library extension's receiver is its dispatch receiver, which the callee's parameters do
-    // not include; its type is not known here, so only the caller's own parameter or a
-    // constant says what it is.
-    let receivers = usize::from(site.receiver && library);
-    let (receiver, declared) = site.arguments.split_at(receivers);
-    // A member's dispatch receiver follows the declared arguments, as its last tracked value.
-    let (declared, dispatch) = declared.split_at(declared.len().min(params.len()));
-    let known = |argument: &ArgumentState| match argument {
-        ArgumentState::Static | ArgumentState::Omitted => Ok(Vec::new()),
-        ArgumentState::Forwarded(parameter) => forwarded_stability(ir, runtime, caller, *parameter),
-        ArgumentState::Uncertain => {
-            Err("a call argument whose type's stability is decided when it runs")
-        }
-    };
-    let declared = declared
-        .iter()
-        .zip(&params)
-        .map(|(argument, &ty)| match argument {
-            ArgumentState::Uncertain => {
-                // The argument's own type may be narrower than the formal one, so only a formal
-                // type whose stability is certain says what the argument's is.
-                match super::class_stability::parameter_stability(ir, runtime, ty)? {
-                    ParameterStability::Undecided => {
-                        Err("a call argument whose type's stability is decided when it runs")
-                    }
-                    ParameterStability::Stable | ParameterStability::Unstable => Ok(Vec::new()),
-                }
-            }
-            argument => known(argument),
-        });
-    // Tracked order: library extension receiver, declared arguments, member dispatch receiver.
-    receiver
-        .iter()
-        .map(known)
-        .chain(declared)
-        .chain(dispatch.iter().map(known))
-        .collect()
-}
-
-/// The classes whose `$stable` a call reads for an argument that forwards `parameter` of `caller`:
-/// the stability of what is passed is that of the caller's own parameter, which may be a subtype of
-/// the callee's formal type.
-fn forwarded_stability(
-    ir: &IrFile,
-    runtime: &dyn PluginRuntime,
-    caller: FunId,
-    parameter: u32,
-) -> Result<Vec<TypeName>, &'static str> {
-    let declared = &ir.functions[caller as usize];
-    let ty = match declared.params.get(parameter as usize) {
-        Some(&ty) => ty,
-        // The value past the declared ones is a member's dispatch receiver.
-        None => Ty::obj_name(
-            declared
-                .dispatch_receiver
-                .expect("a tracked value past the parameters is the dispatch receiver"),
-        ),
-    };
-    super::class_stability::parameter_stability_reads(ir, runtime, ty)
-}
-
 /// What a call to a composable function of another file of the module does that the pass does not
 /// cover yet. The callee's own file gives it its composer parameters, so the call is covered
 /// where the callee's declaration shape is one that pass transforms and the call selects it
@@ -2103,8 +2022,16 @@ impl BodyScope<'_> {
         });
         // A library extension's receiver is its dispatch receiver, ahead of the arguments. An
         // extension of the file takes it as its first argument.
+        // A library member's dispatch receiver is tracked after the arguments, as a file member's
+        // is; only a library extension's receiver comes first.
+        let library_member = matches!(found.origin, CalleeOrigin::Library(target)
+            if self
+                .source
+                .checked
+                .dependency_shape(target)
+                .is_some_and(|shape| !shape.extension));
         let receiver = match found.origin {
-            CalleeOrigin::Library(_) => *dispatch_receiver,
+            CalleeOrigin::Library(_) if !library_member => *dispatch_receiver,
             _ => None,
         };
         let file_receiver = function.is_some_and(|function| {
@@ -2115,6 +2042,7 @@ impl BodyScope<'_> {
         // A member of the file takes its dispatch receiver as its last tracked value.
         let file_dispatch = match found.origin {
             CalleeOrigin::File => *dispatch_receiver,
+            CalleeOrigin::Library(_) if library_member => *dispatch_receiver,
             _ => None,
         };
         let omitted = omitted_parameters(callee);
@@ -2122,9 +2050,7 @@ impl BodyScope<'_> {
         let arguments = receiver
             .into_iter()
             .map(|receiver| {
-                if matches!(ir.exprs[receiver as usize], IrExpr::Lambda { .. })
-                    || values.reads_captured_local(ir, receiver)
-                {
+                if matches!(ir.exprs[receiver as usize], IrExpr::Lambda { .. }) {
                     return None;
                 }
                 argument_state(ir, receiver, values)
@@ -2152,10 +2078,6 @@ impl BodyScope<'_> {
                         self.composable,
                     )
                     .then_some(ArgumentState::Static);
-                }
-                // A captured local's state is its declaration's, which a lambda's body cannot see.
-                if values.reads_captured_local(ir, argument) {
-                    return None;
                 }
                 // The result of a composable call is computed in the body, never a static value.
                 let mut computed = Vec::new();

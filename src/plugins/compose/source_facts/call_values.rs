@@ -151,7 +151,7 @@ pub(super) fn argument_state(
                 .tracked(index)
                 .map_or(ArgumentState::Uncertain, ArgumentState::Forwarded),
         ),
-        _ => reads_parameter(ir, argument, values.count()).then_some(ArgumentState::Uncertain),
+        _ => Some(ArgumentState::Uncertain),
     }
 }
 
