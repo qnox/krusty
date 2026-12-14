@@ -1012,7 +1012,6 @@ regressions/dataClassInRegularFunctionWithTypeParameters.kt
 regressions/dependencyMemberExtensionPropertyCarrier.kt
 regressions/emptyArrayOfConstructorDelegation.kt
 regressions/finallyOnEveryExit.kt
-regressions/finallyValueAndKotlinThrow.kt
 regressions/floatingSign.kt
 regressions/floatingToString.kt
 regressions/functionClassInvokeProtocol.kt
@@ -1031,7 +1030,6 @@ regressions/inlineDefaultStubRun.kt
 regressions/inlineJvmStaticDefaultStub.kt
 regressions/inlineLibraryFunctionReference.kt
 regressions/inlinePropertyReferenceIdentity.kt
-regressions/inlinedLibraryErrorInsideTry.kt
 regressions/interfaceDelegateCaptureLifetimes.kt
 regressions/interfaceDelegationForwardsHiddenDeprecatedMembers.kt
 regressions/intersectionArgumentFixedByInvariantSibling.kt
@@ -1064,7 +1062,6 @@ regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
 regressions/multimodule/inlineNarrowElementInRange.kt
 regressions/multimodule/inlineSuspendValueDirectInvoke.kt
-regressions/multimodule/inlineTodoDefaultMessage.kt
 regressions/multimodule/libraryExtensionBoundThroughReceiverSupertype.kt
 regressions/multimodule/librarySuspendExpressionBody.kt
 regressions/multimodule/multimoduleFloatingBitReferences.kt
@@ -1108,7 +1105,6 @@ regressions/valueClassNullableNestedToString.kt
 regressions/valueClassWritableComputedProperty.kt
 regressions/valueClassWritablePropertyAcrossFiles.kt
 regressions/wasmClassLiterals.kt
-regressions/wasmErasedAnyToString.kt
 reified/arraysReification/jaggedArray.kt
 reified/arraysReification/jaggedDeep.kt
 reified/callableReferenceInlinedFun.kt

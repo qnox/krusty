@@ -76,9 +76,31 @@ fn remap_range(
     nodes: Range<usize>,
     first_local: u16,
     liveness: &mut Option<BoundaryLiveness>,
+    preview: Option<(&MethodNode, &Positions, Range<usize>)>,
 ) -> Option<Remap> {
     let body = positions.instructions(nodes.clone());
     let mut sorter = Sorter::new(first_local);
+    if let Some((preview, preview_positions, preview_nodes)) = preview {
+        if preview_nodes.start <= preview_nodes.end && preview_nodes.end <= preview.nodes.len() {
+            let preview_body = preview_positions.instructions(preview_nodes.clone());
+            for node in &preview.nodes[preview_nodes] {
+                let Node::Insn(original) = node else {
+                    continue;
+                };
+                let mut scratch = original.clone();
+                if let Some((slot, width)) = instruction_slot(&mut scratch) {
+                    sorter.remap(*slot, width)?;
+                }
+            }
+            for local in &preview.local_variables {
+                let range =
+                    preview_positions.instructions(preview_positions.nodes(local.start, local.end));
+                if preview_body.start <= range.start && range.end <= preview_body.end {
+                    sorter.remap(local.slot, local_width(local))?;
+                }
+            }
+        }
+    }
     let mut moved = BTreeSet::new();
     let mut instructions = Vec::new();
     for (offset, node) in method.nodes[nodes.clone()].iter().enumerate() {
@@ -138,7 +160,7 @@ fn remap_range(
 
 /// Apply the ranges in close order. An inner lambda's laid-out slots become inputs to the outer
 /// lambda's sorter, as when the inliner inserts its node before visiting the enclosing body.
-fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
+fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<LabelId>) {
     let ranges = std::mem::take(&mut method.inline_local_ranges);
     if ranges.is_empty() {
         return (false, BTreeSet::new());
@@ -167,12 +189,23 @@ fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
         }) {
             continue;
         }
+        let preview = preprocess.then(|| {
+            let mut copy = method.clone();
+            super::dead_code::eliminate(&mut copy);
+            super::temporaries::eliminate_before_inlining(&mut copy, &(0..scope.first_local));
+            let preview_positions = Positions::new(&copy);
+            let preview_nodes = preview_positions.nodes(scope.start, scope.end);
+            (copy, preview_positions, preview_nodes)
+        });
         let Some(remap) = remap_range(
             method,
             &positions,
             nodes.clone(),
             scope.first_local,
             &mut liveness,
+            preview
+                .as_ref()
+                .map(|(copy, pos, range)| (copy, pos, range.clone())),
         ) else {
             continue;
         };
@@ -188,14 +221,24 @@ fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
     (!applied.is_empty(), boundaries)
 }
 
-pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
-    let (changed, boundaries) = sort_ranges(method);
+fn sort_scoped_locals_with_mode(method: &mut MethodNode, preprocess: bool) -> bool {
+    let (changed, boundaries) = sort_ranges(method, preprocess);
     if !boundaries.is_empty() {
         method
             .nodes
             .retain(|node| !matches!(node, Node::Label(label) if boundaries.contains(label)));
     }
     changed
+}
+
+pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
+    sort_scoped_locals_with_mode(method, false)
+}
+
+/// Lay out spliced inline-body locals as kotlinc's `LocalVariablesSorter` sees them after
+/// `preprocessNodeBeforeInline`, before `OptimizationMethodVisitor` transforms temporaries.
+pub(crate) fn sort_scoped_locals_before_optimization(method: &mut MethodNode) -> bool {
+    sort_scoped_locals_with_mode(method, true)
 }
 
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
@@ -205,7 +248,7 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod) {
         return;
     }
     let mut method = body.snapshot();
-    let (changed, boundaries) = sort_ranges(&mut method);
+    let (changed, boundaries) = sort_ranges(&mut method, false);
     body.method.inline_local_ranges.clear();
     for (id, node) in body.insns.ids().into_iter().zip(method.nodes) {
         if matches!(&node, Node::Label(label) if boundaries.contains(label)) {
