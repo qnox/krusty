@@ -282,7 +282,6 @@ compiler/testData/diagnostics/tests/delegation/clashes/varOverriddenByVal.kt
 compiler/testData/diagnostics/tests/delegation/covariantOverrides/fromClass.kt
 compiler/testData/diagnostics/tests/delegation/covariantOverrides/irrelevant.kt
 compiler/testData/diagnostics/tests/delegation/covariantOverrides/simple.kt
-compiler/testData/diagnostics/tests/delegation/kt40510.kt
 compiler/testData/diagnostics/tests/deprecated/deprecatedSinceKotlin/checkValuesAreParseableAsVersion.kt
 compiler/testData/diagnostics/tests/deprecated/deprecatedSinceKotlin/deprecatedSinceKotlinDeclaration.kt
 compiler/testData/diagnostics/tests/deprecated/deprecatedSinceKotlin/deprecatedSinceKotlinOutsideKotlinPackage.kt

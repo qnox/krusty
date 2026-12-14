@@ -2162,3 +2162,13 @@ fun make(): KClassAnn = KClassAnn(String::class, arrayOf(Int::class), arrayOf(Lo
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn delegated_member_skips_private_function() {
+    let source = include_str!("box_regressions/delegatedPrivateMemberIgnored.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("DelegatedPrivateMemberIgnored.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "DelegatedPrivateMemberIgnored");
+}
