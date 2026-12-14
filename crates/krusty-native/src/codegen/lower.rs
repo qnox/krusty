@@ -1495,6 +1495,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     self.unit_values.insert(index);
                     return Ok(());
                 }
+                // A declaration that rebinds a value already bound (an inlined default lambda's
+                // parameter, stored again inside its frame) reads that value's earlier binding in
+                // its initializer.
+                let previous = self.values.get(&index).copied();
                 let variable = self.declare_value(index, ty)?;
                 let deferred_zero = self.file.ir.deferred_local_types.contains_key(&id)
                     && init.is_some_and(|initializer| {
@@ -1515,7 +1519,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     let zero = self.zero_of(ty);
                     self.builder.def_var(variable, zero);
                 } else if let Some(init) = init {
-                    let value = self.coerce(init, ty)?;
+                    let rebound = self.values.get(&index).copied();
+                    if let Some(previous) = previous {
+                        self.values.insert(index, previous);
+                    }
+                    let value = self.coerce(init, ty);
+                    if let Some(rebound) = rebound {
+                        self.values.insert(index, rebound);
+                    }
+                    let value = value?;
                     if self.terminated {
                         return Ok(());
                     }

@@ -1520,7 +1520,10 @@ impl<'a> Body<'a> {
                 Some(value) => {
                     let ty = self.ir.erased_inline_declaration_type(id).unwrap_or(ty);
                     let local = self.local(carrier(ty)?.unwrap_or(value));
-                    self.values.insert(index, (local, ty));
+                    // A declaration that rebinds a value already bound (an inlined default
+                    // lambda's parameter, stored again inside its frame) reads the earlier
+                    // binding in its initializer.
+                    let previous = self.values.insert(index, (local, ty));
                     if self.inert_singleton_bindings.contains(&id) {
                         // The nullable reference local's Wasm default is sufficient: every read
                         // is erased at an authenticated dependency call, and the exact singleton
@@ -1531,7 +1534,15 @@ impl<'a> Body<'a> {
                         // carrier, where the placeholder constant has no value of an unsigned
                         // type's carrier.
                     } else if let Some(init) = init {
-                        self.value(init, ty)?;
+                        let rebound = self.values.get(&index).copied();
+                        if let Some(previous) = previous {
+                            self.values.insert(index, previous);
+                        }
+                        let evaluated = self.value(init, ty);
+                        if let Some(rebound) = rebound {
+                            self.values.insert(index, rebound);
+                        }
+                        evaluated?;
                         self.code.local_set(local);
                     }
                 }
