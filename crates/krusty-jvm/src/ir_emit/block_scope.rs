@@ -558,9 +558,19 @@ impl Emitter<'_> {
             && self.erases_copied_frame_result(block)
             && self.erased_suspension_point(value).is_some()
         {
+            let caller_line = self
+                .declared_initializer_is(block)
+                .then(|| {
+                    self.ir
+                        .inline_copy_provenance(value)
+                        .and_then(|provenance| provenance.last()?.call_line)
+                })
+                .flatten();
             return Some(CopiedFrameResult::Suspension {
                 value,
                 ty: self.value_ty(value),
+                caller_line,
+                object_consumer: self.object_consumed_frames.contains(&block),
             });
         }
         let tail = self.copied_frame_tail(block, value)?;
@@ -841,6 +851,14 @@ impl Emitter<'_> {
         let mut returned = value;
         loop {
             returned = match *self.ir.expr(returned) {
+                // A lambda the returned call runs closes its own frame, which resumes the call's
+                // line before the `nop`: the body's last line is not the return's.
+                IrExpr::Block { ref stmts, .. }
+                    if !crate::line_numbers::realizes_inlined_call(self.ir, returned)
+                        && opens_spliced_lambda_frame(self.ir, stmts) =>
+                {
+                    return;
+                }
                 IrExpr::Block {
                     value: Some(inner), ..
                 } if !crate::line_numbers::realizes_inlined_call(self.ir, returned) => inner,
@@ -875,6 +893,25 @@ impl Emitter<'_> {
             && !self.diverges(value)
             && self.transformed_result(value).is_none()
             && !self.machine_suspensions.contains_key(&value)
+    }
+
+    /// Whether `block` is the value of the source declaration's initializer under its coercions.
+    fn declared_initializer_is(&self, block: u32) -> bool {
+        let mut current = self.declared_initializer;
+        while let Some(expression) = current {
+            if expression == block {
+                return true;
+            }
+            current = match self.ir.expr(expression) {
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => Some(*arg),
+                _ => None,
+            };
+        }
+        false
     }
 
     fn erases_copied_frame_result(&self, block: u32) -> bool {
@@ -990,8 +1027,20 @@ impl Emitter<'_> {
                     self.narrow_invocation_result(ret, code);
                 }
             }
-            CopiedFrameResult::Suspension { ty, .. } => {
+            CopiedFrameResult::Suspension {
+                object_consumer: true,
+                ..
+            } => {}
+            CopiedFrameResult::Suspension {
+                ty, caller_line, ..
+            } => {
                 if !code.is_dead() {
+                    // The frame has returned: kotlinc resets the line and writes the caller's
+                    // again at the instruction that narrows the erased result.
+                    if let Some(line) = caller_line {
+                        code.forget_line();
+                        code.mark_line(line);
+                    }
                     self.coerce_erased_suspension_result(ty, code);
                 }
             }
@@ -2691,6 +2740,9 @@ enum CopiedFrameResult {
     Suspension {
         value: u32,
         ty: Ty,
+        caller_line: Option<u32>,
+        /// An `Object` coercion consumes the body, which is returned as the point left it.
+        object_consumer: bool,
     },
     /// A nested provider plan still owns the adaptation; the copied frame only delays it until
     /// its own locals have ended.

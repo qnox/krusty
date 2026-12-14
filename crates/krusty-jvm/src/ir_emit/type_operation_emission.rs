@@ -91,6 +91,41 @@ impl Emitter<'_> {
         type_operand: Ty,
         code: &mut CodeBuilder,
     ) {
+        let jvm_ty = ir_ty_to_jvm(&type_operand);
+        // The frames an `Object` coercion consumes through reference coercions: a suspension
+        // point's erased result they return needs no narrowing cast.
+        let mut object_consumed = Vec::new();
+        if op == IrTypeOp::ImplicitCoercion && jvm_ty == Ty::obj("java/lang/Object") {
+            let mut consumed = arg;
+            loop {
+                if self.object_consumed_frames.insert(consumed) {
+                    object_consumed.push(consumed);
+                }
+                match self.ir.expr(consumed) {
+                    IrExpr::TypeOp {
+                        op: IrTypeOp::ImplicitCoercion,
+                        arg,
+                        type_operand,
+                        ..
+                    } if ir_ty_to_jvm(type_operand).is_reference() => consumed = *arg,
+                    _ => break,
+                }
+            }
+        }
+        self.emit_type_operation_consuming(expression, op, arg, type_operand, code);
+        for frame in object_consumed {
+            self.object_consumed_frames.remove(&frame);
+        }
+    }
+
+    fn emit_type_operation_consuming(
+        &mut self,
+        expression: ExprId,
+        op: IrTypeOp,
+        arg: ExprId,
+        type_operand: Ty,
+        code: &mut CodeBuilder,
+    ) {
         // A primitive target of `instanceof`/`checkcast` (`x is Int`) tests the boxed wrapper.
         // A primitive-array value class records whether this operation names the box or the
         // carrier; those two classes share one descriptor, so the record decides.

@@ -552,6 +552,7 @@ impl Emitter<'_> {
                 // later migration changes which lowering pass creates them.
                 if named {
                     let previous = self.enter_declared_initializer(initializer);
+                    let enclosing_initializer = self.declared_initializer.replace(initializer);
                     let declared_try = matches!(self.ir.expr(initializer), IrExpr::Try { .. })
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
@@ -567,6 +568,7 @@ impl Emitter<'_> {
                     };
                     self.declared_try = outer_try;
                     self.leave_declared_initializer(previous);
+                    self.declared_initializer = enclosing_initializer;
                     source
                 } else if self.ir.destructuring_containers.contains(&declaration) {
                     // kotlinc declares the `<destruct>` container as a variable, so a `try`
