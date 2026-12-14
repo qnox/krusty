@@ -38,6 +38,7 @@ use crate::types::{Ty, TypeName};
 
 mod class_construction;
 mod constructor_linking;
+mod default_forwarders;
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
@@ -263,6 +264,9 @@ pub struct DependencyBodyUnit {
     /// Private members of value classes and file-private functions, which only this unit's bodies
     /// call, each with its own formals and their bounds: no provider records them.
     private_members: HashMap<KlibDependencyCallable, OwnFormals>,
+    /// The static function standing for each dependency member this unit's calls leave arguments
+    /// of to their defaults, which fills them and calls the member.
+    default_forwarders: HashMap<KlibDependencyCallable, FunId>,
     /// The dispatch receiver type of each class member this unit emits, its `this`.
     member_receivers: HashMap<KlibDependencyCallable, Ty>,
     /// File-local classes materialized for bodies of their own library, keyed by that library.
@@ -323,6 +327,7 @@ impl Default for DependencyBodyUnit {
             authenticated_singleton_dispatches: HashMap::default(),
             authenticated_singleton_classifiers: HashMap::default(),
             private_members: HashMap::default(),
+            default_forwarders: HashMap::default(),
             member_receivers: HashMap::default(),
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
@@ -955,6 +960,7 @@ impl DependencyBodyUnit {
             authenticated_singleton_dispatches: &mut self.authenticated_singleton_dispatches,
             authenticated_singleton_classifiers: &mut self.authenticated_singleton_classifiers,
             private_members: &mut self.private_members,
+            default_forwarders: &mut self.default_forwarders,
             member_receivers: &mut self.member_receivers,
             local_classes: &mut self.local_classes,
             local_functions: &mut self.local_functions,
@@ -1007,6 +1013,7 @@ struct Linker<'u, 's> {
     authenticated_singleton_dispatches: &'u mut HashMap<KlibDependencyCallable, Ty>,
     authenticated_singleton_classifiers: &'u mut HashMap<KlibDependencyCallable, TypeName>,
     private_members: &'u mut HashMap<KlibDependencyCallable, OwnFormals>,
+    default_forwarders: &'u mut HashMap<KlibDependencyCallable, FunId>,
     member_receivers: &'u mut HashMap<KlibDependencyCallable, Ty>,
     local_classes: &'u mut HashMap<
         super::same_library_class::LocalIdentity,
@@ -1890,7 +1897,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 .map_err(callee_declined)?;
             let (params, ret, context_count, extension_receiver, receiver) =
                 header.linked_signature();
-            return Ok(LinkedCallee {
+            let linked = LinkedCallee {
                 callee: Callee::External {
                     target: emitted.target(),
                     default_provider: None,
@@ -1921,7 +1928,16 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 } else {
                     super::CallEdge::default()
                 },
-            });
+            };
+            return self
+                .with_default_forwarder(
+                    ir,
+                    &identity,
+                    (selected, purpose),
+                    (arena, declaration),
+                    linked,
+                )
+                .map_err(callee_declined);
         }
         if declaration.dispatch_receiver.is_some() && selected.is_none() {
             if let Some(linked) = self

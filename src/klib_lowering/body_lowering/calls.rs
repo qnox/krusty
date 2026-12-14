@@ -1032,12 +1032,20 @@ impl BodyLowering<'_> {
         };
         // A linked local function or a published dependency can fill omitted arguments at its
         // default entry. Preserve the omitted parameter indices for the target to realize.
+        // A member of a class the target realizes, linked as the static forwarder that takes its
+        // receiver first, passes the receiver as the leading argument, ahead of every ordinal.
+        let forwards_receiver = matches!(&callee, Callee::Local(function) if self.ir.facts(*function).forwards_receiver);
         if !operands.omitted.is_empty() {
             match &mut callee {
                 Callee::Local(function) => {
+                    let shift = u32::from(forwards_receiver);
                     callee = Callee::LocalWithDefaults {
                         function: *function,
-                        defaults: operands.omitted.into_boxed_slice(),
+                        defaults: operands
+                            .omitted
+                            .iter()
+                            .map(|ordinal| ordinal + shift)
+                            .collect(),
                     };
                 }
                 Callee::External { defaults, .. } => *defaults = operands.omitted,
@@ -1045,6 +1053,11 @@ impl BodyLowering<'_> {
             }
         }
         let (mut dispatch_receiver, mut args) = (operands.receiver, operands.args);
+        if forwards_receiver {
+            if let Some(receiver) = dispatch_receiver.take() {
+                args.insert(0, receiver);
+            }
+        }
         if matches!(&callee, Callee::Local(function) if self.ir.js_externals.contains_key(function))
         {
             if let Some(receiver) = dispatch_receiver.take() {

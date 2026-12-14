@@ -1134,6 +1134,18 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
     );
 }
 
+/// A library body calls an interface member with only the leading arguments: the call reaches the
+/// member's default entry through the interface.
+#[test]
+fn native_official_dependency_interface_call_leaving_defaults_runs_the_default_entry() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsInterfaceMemberLeavingDefaults.kt"
+        ),
+        "DependencyBodyCallsInterfaceMemberLeavingDefaults",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //

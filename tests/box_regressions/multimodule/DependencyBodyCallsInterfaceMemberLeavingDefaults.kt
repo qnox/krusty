@@ -1,0 +1,51 @@
+// A dependency body that calls an interface member with only the leading arguments
+// (`sink.close()`, the cause a declared default) runs the member's default-argument entry on every
+// lane: on Native and Wasm the body is lowered from the library's KLIB.
+// MODULE: lib
+interface Sink {
+    fun close(cause: Throwable? = null): Boolean
+}
+
+class Pipe : Sink {
+    var closedWith: Throwable? = null
+    var closed = 0
+    override fun close(cause: Throwable?): Boolean {
+        closed++
+        closedWith = cause
+        return closed == 1
+    }
+}
+
+interface Cell<T> {
+    fun put(value: T, times: Int = 2, note: String = "n" + times): String
+}
+
+class Store<T> : Cell<T> {
+    override fun put(value: T, times: Int, note: String): String = "$value*$times/$note"
+}
+
+class Holder<T>(private val cell: Cell<T>) {
+    fun once(value: T): String = cell.put(value)
+    fun thrice(value: T): String = cell.put(value, 3)
+    fun named(value: T): String = cell.put(value, note = "x")
+}
+
+class Owner(private val sink: Sink) {
+    fun finish(): Boolean = sink.close()
+    fun fail(): Boolean = sink.close(IllegalStateException("boom"))
+}
+
+// MODULE: main(lib)
+fun box(): String {
+    val pipe = Pipe()
+    val owner = Owner(pipe)
+    if (!owner.finish()) return "FAIL first close"
+    if (pipe.closedWith != null) return "FAIL cause ${pipe.closedWith}"
+    if (owner.fail()) return "FAIL second close"
+    if (pipe.closedWith?.message != "boom") return "FAIL cause ${pipe.closedWith}"
+    val holder = Holder(Store<String>())
+    if (holder.once("a") != "a*2/n2") return "FAIL once ${holder.once("a")}"
+    if (holder.thrice("b") != "b*3/n3") return "FAIL thrice ${holder.thrice("b")}"
+    if (holder.named("c") != "c*2/x") return "FAIL named ${holder.named("c")}"
+    return "OK"
+}

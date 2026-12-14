@@ -75,6 +75,35 @@ pub(super) struct FunctionHeader {
 }
 
 impl FunctionHeader {
+    /// This member's header as the header of the static function that takes its dispatch receiver
+    /// as the first parameter, every value slot after it moved up by one. `None` for a header that
+    /// has no plain dispatch receiver, or one a receiver parameter would change the meaning of
+    /// (context parameters, an extension receiver, a suspend function).
+    pub(super) fn with_receiver_parameter(mut self) -> Option<FunctionHeader> {
+        if self.receiver_slot.is_some()
+            || self.value_receiver.is_some()
+            || self.context_count != 0
+            || self.extension_receiver
+            || self.suspend
+        {
+            return None;
+        }
+        let receiver = self.dispatch_receiver.take()?;
+        for value in self.values.values_mut() {
+            value.index += 1;
+        }
+        self.params.insert(0, receiver);
+        self.identities.insert(
+            0,
+            IrParameterIdentity::generated(
+                crate::ir::IrGeneratedParameterRole::DelegateMethodReceiver,
+                None,
+            ),
+        );
+        self.defaults.insert(0, None);
+        Some(self)
+    }
+
     /// Whether `ty` is a formal this function declares `reified`.
     pub(super) fn is_reified(&self, ty: Ty) -> bool {
         self.type_parameters.is_reified(ty)

@@ -35,6 +35,8 @@ impl UnitCheckpoint {
             .retain(|identity, _| functions.contains_key(identity));
         unit.private_members
             .retain(|identity, _| functions.contains_key(identity));
+        unit.default_forwarders
+            .retain(|_, function| *function < first);
         unit.member_receivers
             .retain(|identity, _| functions.contains_key(identity));
         unit.local_classes
