@@ -434,6 +434,35 @@ impl FileLowering<'_> {
         Ok(id)
     }
 
+    /// The function that implements the dependency interface default `declaration` for a class
+    /// inheriting it, when its body is exported to this module.
+    fn inherited_default_function(
+        &mut self,
+        declaration: krusty::fir::ExternalCallableId,
+        source_modules: &krusty::fx_hash::HashSet<&str>,
+    ) -> Result<Option<DependencyImplementation>, Unsupported> {
+        let Some(member) = self
+            .callables
+            .callable(declaration)
+            .and_then(|fact| fact.dependency_callable.as_ref())
+            .filter(|member| source_modules.contains(member.module.as_str()))
+        else {
+            return Ok(None);
+        };
+        let Some(export) = self.dependency_symbols.get(member) else {
+            return Ok(None);
+        };
+        let (symbol, parameters, result) = (
+            export.symbol.clone(),
+            export.signature.parameters().to_vec(),
+            export.signature.result(),
+        );
+        let function = self.import(&symbol, &parameters, result)?;
+        Ok(Some(DependencyImplementation::Function(
+            self.object_function(function),
+        )))
+    }
+
     /// Whether `class` or a superclass of it in this file inherits the dependency interface's
     /// default `declaration`: the class whose supertypes name the interface records it, and the
     /// classes below it in an abstract chain answer through its record.
@@ -562,18 +591,25 @@ impl FileLowering<'_> {
                         });
                 let implementation = match edge.implementation {
                     ResolvedFunctionOverrideTarget::Module(callable) => Some(callable),
+                    // A dependency interface's default the class inherits: the member implemented
+                    // by the default stands at the identity of each interface member it
+                    // overrides (`ContinuationInterceptor.get` for `Element.get`), as the
+                    // default's own record does below.
+                    ResolvedFunctionOverrideTarget::External(implementation)
+                        if edge.implementation_function.is_none()
+                            && self.inherits_default_from(owner, implementation) =>
+                    {
+                        if let Some(function) =
+                            self.inherited_default_function(implementation, &source_modules)?
+                        {
+                            implemented.push((identity, function));
+                        }
+                        continue;
+                    }
                     // A dependency class's member a class here inherits: the record of the
                     // superclass an earlier file laid out answers it below.
                     ResolvedFunctionOverrideTarget::External(_)
                         if edge.implementation_function.is_none() && inherits_record =>
-                    {
-                        continue;
-                    }
-                    // A dependency interface's default the class inherits: the defaults below
-                    // implement it.
-                    ResolvedFunctionOverrideTarget::External(implementation)
-                        if edge.implementation_function.is_none()
-                            && self.inherits_default_from(owner, implementation) =>
                     {
                         continue;
                     }

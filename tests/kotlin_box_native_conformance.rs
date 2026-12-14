@@ -736,6 +736,18 @@ fn native_a_class_inherits_a_stdlib_interface_default_through_an_abstract_chain(
     );
 }
 
+/// A class below an abstract chain extends a stdlib class that implements a stdlib interface's
+/// members and itself implements a subinterface overriding them with defaults, beside an
+/// interface of its own: a call through each stdlib interface reaches the member, not the slot
+/// another interface's member holds.
+#[test]
+fn native_a_class_inherits_stdlib_class_members_of_stdlib_interfaces_through_an_abstract_chain() {
+    expect_native_klib_box(
+        include_str!("box_regressions/InheritedStdlibInterfaceDefaultOverriddenByStdlibClass.kt"),
+        "nativeInheritedStdlibInterfaceDefaultOverriddenByStdlibClass",
+    );
+}
+
 /// `StringBuilder.deleteAt` removes one UTF-16 unit and answers the builder; the program is the
 /// portable regression every backend runs, which the JVM oracle checks first.
 #[test]
