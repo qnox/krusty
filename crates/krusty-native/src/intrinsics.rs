@@ -1501,14 +1501,6 @@ pub(super) fn scalar_member(
                 };
                 return Some((symbol, vec![reference, Ty::Int, reference], reference));
             }
-            // `sb.deleteAt(index)` removes one UTF-16 unit and answers the builder itself.
-            ("deleteAt", [Ty::Int]) if owner.classifier_matches("kotlin/text/StringBuilder") => {
-                return Some((
-                    "kt_string_builder_delete_at",
-                    vec![reference, Ty::Int],
-                    reference,
-                ));
-            }
             // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
             // result, which the call site already knows.
             ("subSequence", [Ty::Int, Ty::Int])

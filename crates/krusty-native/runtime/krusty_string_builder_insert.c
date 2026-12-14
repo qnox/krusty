@@ -39,18 +39,3 @@ KRef kt_string_builder_insert_chars(KRef self, kt_int index, KRef chars) {
     }
     return kt_string_builder_insert_text(self, index, text);
 }
-
-/* `deleteAt(index)`: the UTF-16 unit at `index` removed, answering the builder. An index outside
-   `0 until length` raises with the builder unchanged. The tail is cut and put back as `insert`
-   does, so an index on the high half of a pair leaves its low half as the lone unit it becomes. */
-KRef kt_string_builder_delete_at(KRef self, kt_int index) {
-    kt_int units = kt_string_length(self);
-    if (index < 0 || index >= units) {
-        kt_index_out_of_bounds(index, units);
-        return self;
-    }
-    KRef tail = kt_string_substring_from(self, index + 1);
-    kt_string_builder_set_length(self, index);
-    (void)kt_string_builder_append(self, tail);
-    return self;
-}
