@@ -8,7 +8,8 @@
 //! the body, and the expansion never ends; such a call terminates its body here too. A producer
 //! that inlines before it serializes leaves that expansion in the body instead: the container of
 //! the call's arguments, and the returnable block of the inlined body, terminate when their
-//! statements do and no `return` leaves the returnable block.
+//! statements do and no `return` leaves the returnable block. A `try` terminates when its body
+//! and every catch do, or when its `finally` block does.
 
 use crate::fx_hash::HashSet;
 use crate::metadata::klib_ir::tree::{
@@ -88,6 +89,17 @@ impl Termination<'_> {
             } if origin == "IF" => {
                 has_else(self.arena, branches)
                     && branches.iter().all(|branch| self.terminates(branch.result))
+            }
+            // The end of a `try` is reached from the end of its body, of a catch, or of its
+            // `finally` block, which runs on every path.
+            KlibIrExprKind::Try {
+                result,
+                catches,
+                finally,
+            } => {
+                (self.terminates(*result)
+                    && catches.iter().all(|catch| self.terminates(catch.result)))
+                    || finally.is_some_and(|finally| self.terminates(finally))
             }
             KlibIrExprKind::Call {
                 access,

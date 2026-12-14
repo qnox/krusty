@@ -664,6 +664,48 @@ fn try_lowers_as_the_source_try_does() {
 }
 
 #[test]
+fn a_valued_body_ending_in_a_try_that_leaves_on_every_path_lowers_as_its_source_does() {
+    // try { return a } finally { }
+    let demo = demo(&[("f", &[T::Int], T::Int)], |_, body| {
+        let a = body.param(0);
+        let returned = body.return_(a);
+        let attempt = body.block(vec![KlibIrStatement::Expression(returned)], T::Unit);
+        let finalizer = body.block(Vec::new(), T::Unit);
+        let guarded = body.try_finally(attempt, finalizer, T::Nothing);
+        Some(vec![KlibIrStatement::Expression(guarded)])
+    });
+    let source = "fun f(a: Int): Int {\n try { return a } finally { }\n}\n";
+    assert_eq!(lowered(&demo, "f", &[]), source_body(source, "f", 1));
+}
+
+#[test]
+fn a_valued_body_ending_in_a_try_that_can_end_declines() {
+    // try { a } finally { } reaches its end, as does a try whose catch does.
+    let finalized = demo(&[("f", &[T::Int], T::Int)], |_, body| {
+        let a = body.param(0);
+        let attempt = body.block(vec![KlibIrStatement::Expression(a)], T::Int);
+        let finalizer = body.block(Vec::new(), T::Unit);
+        let guarded = body.try_finally(attempt, finalizer, T::Int);
+        Some(vec![KlibIrStatement::Expression(guarded)])
+    });
+    assert_eq!(
+        finalized.declined("f", &[]),
+        "the KLIB body of `demo.f` (it ends without a `return`)"
+    );
+    let demo = demo(&[("f", &[T::Int], T::Int)], |_, body| {
+        let a = body.param(0);
+        let returned = body.return_(a);
+        let attempt = body.block(vec![KlibIrStatement::Expression(returned)], T::Unit);
+        let caught = body.try_catch(attempt, |body, _| body.block(Vec::new(), T::Unit), T::Unit);
+        Some(vec![KlibIrStatement::Expression(caught)])
+    });
+    assert_eq!(
+        demo.declined("f", &[]),
+        "the KLIB body of `demo.f` (it ends without a `return`)"
+    );
+}
+
+#[test]
 fn a_constructor_call_requires_an_exact_serialized_constructor() {
     let demo = demo(&[("f", &[T::Throwable], T::Nothing)], |_, body| {
         let KlibIrSignature::Public(signature) = body.function.signature.clone() else {

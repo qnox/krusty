@@ -811,6 +811,23 @@ impl Body {
         )
     }
 
+    /// `try { body } finally { finalizer }` typed `ty`.
+    pub(super) fn try_finally(
+        &mut self,
+        body: KlibIrExprId,
+        finalizer: KlibIrExprId,
+        ty: T,
+    ) -> KlibIrExprId {
+        self.expr(
+            ty,
+            KlibIrExprKind::Try {
+                result: body,
+                catches: Vec::new(),
+                finally: Some(finalizer),
+            },
+        )
+    }
+
     pub(super) fn throw(&mut self, value: KlibIrExprId) -> KlibIrExprId {
         self.expr(T::Nothing, KlibIrExprKind::Throw(value))
     }
