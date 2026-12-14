@@ -252,6 +252,13 @@ pub enum FirCallArgument {
     },
 }
 
+/// An intrinsic's selected declaration, as the ordinary call a library keeps.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FirKeptCall {
+    pub target: FirCallTarget,
+    pub substitutions: Box<[FirTypeSubstitution]>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FirIntrinsic {
     /// The exact `kotlin.assert` declaration selected by resolution. Its operands remain lazy until
@@ -284,6 +291,10 @@ pub enum FirIntrinsic {
     /// named after it.
     SuspendCoroutineUninterceptedOrReturn {
         callee: Box<str>,
+        /// The selected declaration as an ordinary call. A compilation that writes a library keeps
+        /// the primitive a call, as kotlinc serializes it, and the program linking the library
+        /// realizes it.
+        kept_call: Option<Box<FirKeptCall>>,
     },
     UnsignedToString {
         source: ResolvedTy,
@@ -928,6 +939,10 @@ pub enum FirAdaptedReferenceArgument {
         /// before binding the vararg's element type to it (KT-90169). The input is still
         /// collected, but the reference reports no vararg conversion.
         mapped_whole: bool,
+        /// Whether any target parameter up to and including this vararg parameter declares a default
+        /// argument: kotlinc 2.4 (`!ConstructorReferenceReportsVarargConversion`) stops checking for
+        /// vararg conversion once it encounters a defaulted parameter.
+        default_at_or_before: bool,
         /// The declaration's vararg parameter type under the reference's specialization, which a
         /// collected vararg is built as.
         array_type: ResolvedTy,
@@ -965,16 +980,22 @@ impl FirReferenceAdaptation {
     }
 
     /// Whether the reference reports a vararg conversion: it collects inputs into a vararg that
-    /// kotlinc's argument mapping did not take as the whole array.
-    pub fn vararg_conversion(&self) -> bool {
+    /// kotlinc's argument mapping did not take as the whole array. Prior to
+    /// `reports_empty_and_after_default` (`!ConstructorReferenceReportsVarargConversion`), kotlinc
+    /// omits the flag when no arguments are collected or when a default parameter occurs at or
+    /// before the vararg parameter.
+    pub fn vararg_conversion(&self, reports_empty_and_after_default: bool) -> bool {
         self.arguments.iter().any(|argument| {
             matches!(
                 argument,
                 FirAdaptedReferenceArgument::Vararg {
+                    values,
                     whole_array: false,
                     mapped_whole: false,
+                    default_at_or_before,
                     ..
-                }
+                } if reports_empty_and_after_default
+                    || (!values.is_empty() && !*default_at_or_before)
             )
         })
     }
@@ -1509,6 +1530,7 @@ pub enum FirIteratorReceiver {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FirIteratorCall {
     pub target: FirCallTarget,
+    pub substitutions: Box<[FirTypeSubstitution]>,
     pub receiver: FirIteratorReceiver,
     /// Checker-selected implicit context operands for this convention call. Iterator protocol
     /// calls have no source value arguments, but their declarations may have context parameters.

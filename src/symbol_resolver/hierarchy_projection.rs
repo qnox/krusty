@@ -94,6 +94,50 @@ pub(crate) fn applied_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(Typ
     })
 }
 
+/// Ordered non-interface superclass chain of `root`, nearest superclass first, stopping before
+/// `kotlin/Any` / `java/lang/Object` / `TypeName::ROOT` or on any cycle.
+///
+/// Interfaces have no inherited superclass bridge chain and return empty. Every source/dependency
+/// hierarchy walk shares this single traversal rule.
+pub(crate) fn superclass_chain_through(
+    root: TypeName,
+    mut is_interface: impl FnMut(TypeName) -> bool,
+    mut direct_supertypes: impl FnMut(TypeName) -> Vec<TypeName>,
+) -> Vec<TypeName> {
+    if is_interface(root) {
+        return Vec::new();
+    }
+    let any = crate::types::wk::any();
+    let object = crate::types::wk::java_object();
+    let mut seen = crate::fx_hash::HashSet::default();
+    seen.insert(root);
+    let mut current = root;
+    let mut chain = Vec::new();
+    while let Some(superclass) = direct_supertypes(current)
+        .into_iter()
+        .find(|&sup| sup != any && sup != object && sup != TypeName::ROOT && !is_interface(sup))
+        .filter(|&sc| seen.insert(sc))
+    {
+        chain.push(superclass);
+        current = superclass;
+    }
+    chain
+}
+
+/// Ordered non-interface superclass chain of `root` over a unified [`SymbolSource`].
+pub(crate) fn superclass_chain(source: &dyn SymbolSource, root: TypeName) -> Vec<TypeName> {
+    superclass_chain_through(
+        root,
+        |owner| source.classifier(owner).is_some_and(|c| c.is_interface()),
+        |owner| {
+            source
+                .classifier(owner)
+                .map(|c| c.supertypes.iter().collect())
+                .unwrap_or_default()
+        },
+    )
+}
+
 /// Apply a runtime subtype named without source arguments to the generic arguments already known on
 /// one of its supertypes. A typealias can expand that bare spelling to a star-applied semantic type,
 /// so callers decide from syntax whether contextual recovery is allowed; this operation derives the
@@ -623,5 +667,45 @@ mod tests {
             Ty::obj_args("sample/Function1", &[Ty::Int, Ty::Int]),
             function,
         ));
+    }
+
+    #[test]
+    fn superclass_chain_skips_interfaces_root_any_and_stops_on_cycles() {
+        let leaf = TypeName::from("p/Leaf");
+        let iface = TypeName::from("p/Iface");
+        let java_mid = TypeName::from("p/JavaMid");
+        let kt_base = TypeName::from("p/KtBase");
+        let any = crate::types::wk::any();
+        let is_iface = |name| name == iface;
+        let parents = |name: TypeName| match () {
+            _ if name == leaf => vec![iface, java_mid],
+            _ if name == java_mid => vec![kt_base, iface],
+            _ if name == kt_base => vec![any],
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            superclass_chain_through(leaf, is_iface, parents),
+            vec![java_mid, kt_base]
+        );
+        assert!(superclass_chain_through(iface, is_iface, parents).is_empty());
+
+        let cyc_a = TypeName::from("p/A");
+        let cyc_b = TypeName::from("p/B");
+        assert_eq!(
+            superclass_chain_through(
+                cyc_a,
+                |_| false,
+                |name| {
+                    if name == cyc_a {
+                        vec![cyc_b]
+                    } else if name == cyc_b {
+                        vec![cyc_a]
+                    } else {
+                        Vec::new()
+                    }
+                }
+            ),
+            vec![cyc_b]
+        );
     }
 }

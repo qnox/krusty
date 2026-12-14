@@ -485,6 +485,11 @@ pub(crate) fn class_is_inner(flags: u64) -> bool {
     flags & (1 << 9) != 0
 }
 
+/// Class flag `IS_EXTERNAL_CLASS` (bit 11).
+pub(crate) fn class_is_external(flags: u64) -> bool {
+    flags & (1 << 11) != 0
+}
+
 /// Class flag `IS_DATA` (bit 10): a `data class` or `data object`.
 pub(crate) fn class_is_data(flags: u64) -> bool {
     flags & (1 << 10) != 0

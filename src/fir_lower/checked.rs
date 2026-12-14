@@ -374,11 +374,13 @@ impl BodyLowering<'_> {
         let dispatch_capture_slot = dispatch_capture.map(|value| {
             let slot = captures.len() as u32;
             captures.push(value);
-            capture_types.push(crate::types::Ty::obj_name(
-                enclosing
-                    .expect("a checked dispatch receiver has a classifier")
-                    .classifier,
-            ));
+            capture_types.push(crate::types::Ty::obj_name(reflection_owner.unwrap_or_else(
+                || {
+                    enclosing
+                        .expect("a checked dispatch receiver has a classifier")
+                        .classifier
+                },
+            )));
             slot
         });
         let extension_capture_slot = extension_capture.map(|value| {
@@ -591,7 +593,10 @@ impl BodyLowering<'_> {
             .expect("too many callable-reference adapter parameters");
         let call = self.same_file_call(super::source_calls::SameFileCall {
             target: callable.id,
-            dispatch: super::source_calls::DispatchOperand::plain(dispatch_receiver),
+            dispatch: super::source_calls::DispatchOperand {
+                receiver: dispatch_receiver,
+                class: dispatch_capture_slot.and(reflection_owner),
+            },
             extension_receiver,
             arguments: &arguments,
             specialized_parameters: &signature_parameters,
@@ -749,6 +754,26 @@ impl BodyLowering<'_> {
                 function_type: Some(reference.reference_ty),
             },
         ))))
+    }
+
+    /// The declaration and substitutions a library serializes for a primitive that lowering
+    /// expands in place.
+    pub(super) fn kept_suspension_call(
+        kept: &crate::fir::FirKeptCall,
+    ) -> Option<Box<crate::ir::IrKeptSuspensionCall>> {
+        let FirCallTarget::External {
+            declaration,
+            result,
+            ..
+        } = &kept.target
+        else {
+            return None;
+        };
+        Some(Box::new(crate::ir::IrKeptSuspensionCall {
+            target: *declaration,
+            ret: result.get(),
+            substitutions: lower_substitutions(&kept.substitutions),
+        }))
     }
 
     pub(super) fn checked_call(

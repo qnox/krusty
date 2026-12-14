@@ -129,9 +129,31 @@ pub(super) fn emitted_inherited_default_targets(
         })
 }
 
+/// The dependency interface defaults the emitted bodies of `ir` enter through a `super` call: the
+/// call runs the body of the declaration it selected, an emitted use no dispatch record names.
+pub(super) fn emitted_super_default_targets(
+    ir: &IrFile,
+) -> impl Iterator<Item = crate::fir::ExternalCallableId> + '_ {
+    crate::ir::emitted_body_roots(ir)
+        .into_iter()
+        .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
+        .filter_map(|expression| match ir.expr(expression) {
+            IrExpr::Call { callee, .. } => match &**callee {
+                Callee::Super {
+                    declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::External(target)),
+                    ..
+                } => Some(*target),
+                _ => None,
+            },
+            _ => None,
+        })
+}
+
 /// The declarations a unit's closure freezes.
 pub(super) struct FrozenClosure {
     pub(super) declarations: Vec<(crate::fir::ExternalCallableId, ExternalCallableRealization)>,
+    pub(super) js_externals:
+        HashMap<KlibDependencyCallable, crate::klib_lowering::js_externals::JsExternalDeclaration>,
     /// Edges that authorize a provider call of a member realized outside the unit. Function edges
     /// are the ones the checker froze. An accessor has no function-hierarchy edge; the closure's
     /// empty edge is the authorization the provider call consumes.
@@ -180,6 +202,7 @@ pub(super) fn declarations(
     // Each callee, with the materialized class whose member's body calls it.
     let root_objects = roots.objects;
     let mut visited = HashSet::default();
+    let mut js_externals = HashMap::default();
     let mut authorized_member_edges = HashMap::default();
     let mut indices_bounds = HashMap::default();
     let mut state = ClosureState {
@@ -396,6 +419,18 @@ pub(super) fn declarations(
         let selected = realization
             .klib_body_callable()
             .ok_or("a dependency provider has no KLIB body contract")?;
+        if capabilities.target_imports_js_externals && !externals.contains_key(&identity) {
+            if let Some(contract) = crate::klib_lowering::js_externals::authenticate(
+                platform, bodies, selected,
+            )
+            .map_err(|reason| {
+                format!("an invalid KLIB JavaScript external declaration {identity:?}: {reason:?}")
+            })? {
+                js_externals.insert(identity, contract);
+                state.declarations.push((declaration_target, realization));
+                continue;
+            }
+        }
         // An enum class's implicit `values`, `valueOf` or `entries` is realized by the common
         // enum realization of its class, which the unit builds from the class's initialization.
         if let Some(class) = implicit_enum_member_class(platform, selected) {
@@ -713,6 +748,7 @@ pub(super) fn declarations(
     }
     Ok(FrozenClosure {
         declarations: state.declarations,
+        js_externals,
         authorized_member_edges,
         indices_bounds,
         read_classes: state.read_classes,
@@ -1244,16 +1280,22 @@ pub(super) fn ordinary_roots<'a>(
     // A class of this file inherits a dependency interface's default and does not override it, so
     // its dispatch record calls that default's body. The body is an emitted use of the class, not
     // of an expression, and dispatches statically from the record.
-    let mut defaults = emitted_inherited_default_targets(&source.ir).collect::<Vec<_>>();
+    let mut defaults = emitted_inherited_default_targets(&source.ir)
+        .chain(emitted_super_default_targets(&source.ir))
+        .collect::<Vec<_>>();
     defaults.sort_unstable_by_key(|target| target.raw());
     defaults.dedup();
     for target in defaults {
-        let Some(selected) = source
+        let frozen = source
             .callables
             .callable(target)
-            .ok_or("an inherited dependency default has no frozen fact")?
-            .klib_body_callable()
-        else {
+            .ok_or("an inherited dependency default has no frozen fact")?;
+        // Only an interface default runs from a library body through a `super` call; a class
+        // member (`kotlin.Any`, `kotlin.Throwable`) is realized by the target.
+        if !frozen.owner_is_interface {
+            continue;
+        }
+        let Some(selected) = frozen.klib_body_callable() else {
             continue;
         };
         if intrinsics.get(selected.identity()).is_none()

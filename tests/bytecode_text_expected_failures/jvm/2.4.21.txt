@@ -48,12 +48,7 @@ forLoop/forInRangeWithUpperBoundMinus1/set.kt
 forLoop/forInRangeWithUpperBoundMinus1/shortArray.kt
 forLoop/forInRangeWithUpperBoundMinus1/string.kt
 forLoop/forInSequenceWithIndex/forInSequenceWithIndexWithExplicitlyTypedIndexVariable.kt
-forLoop/iincGeneration.kt
-forLoop/stepped/stepNonConst.kt
-forLoop/stepped/stepThenStepNonConst.kt
 forLoop/unsigned/forInConstBoundUnsignedRange.kt
-forLoop/unsigned/forInRangeToUByteMaxValue.kt
-forLoop/unsigned/forInRangeToUShortMaxValue.kt
 forLoop/unsigned/forInUnsignedArrayWithIndex.kt
 ieee754/smartCastsForDouble.kt
 ieee754/smartCastsForFloat.kt
@@ -66,7 +61,6 @@ inlineClasses/passInlineClassesWithSpreadOperatorToVarargs.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
 inlineClasses/toStringOfReferenceInlineClassValue.kt
 innerClasses/kt27936.kt
-interfaces/addedInterfaceBridge.kt
 interfaces/noPrivateMemberInJavaInterface.kt
 intrinsics/javaObjectType.kt
 intrinsics/javaPrimitiveType.kt
@@ -83,7 +77,6 @@ kt82651_before.kt
 localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
 mapGetOrDefault.kt
-nullCheckOptimization/localLateinit/checkedOnce.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
 optimizedDelegatedProperties/definedInSources.kt
 optimizedDelegatedProperties/withNonNullMetadataParameter.kt

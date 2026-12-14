@@ -659,7 +659,10 @@ impl Emitter<'_> {
             .live()
             .into_iter()
             .map(|(slot, ty)| slot + slot_words(ty))
-            .fold(frame_size, u16::max)
+            .fold(
+                frame_size + self.inside_folded_elvis_safe_call.unwrap_or(0),
+                u16::max,
+            )
     }
 
     /// Inline `target`, a call without literal lambda arguments its body invokes, through the
@@ -1251,7 +1254,7 @@ impl Emitter<'_> {
         // Inside the bracket the body runs over the empty stack FixStack leaves.
         let saved = code.stack_height();
         if spills_operands {
-            code.set_stack_height(0);
+            code.save_inline_stack_prefix();
         }
         let started_live = code.can_fall_through();
         self.write_inlined_node(&inlined, placement, code);
@@ -1260,11 +1263,12 @@ impl Emitter<'_> {
         }
         if spills_operands {
             code.inline_call_marker(false);
-            code.set_stack_height(saved + code.stack_height());
+            code.restore_inline_stack_prefix(saved);
         }
         // kotlinc's `markLineNumberAfterInlineIfNeeded`: inside a condition the caller's line is
         // marked again for the jump that follows; elsewhere it is forgotten, so the next mark of
         // any line is written.
+        let restores_line = self.restores_line_after_inline();
         // KotlinNothingValueExceptionLowering gives the synthetic throw the call's offsets.
         // An inlined Nothing body can make the throw unreachable while its line still survives.
         if let Some(line) = call_mark.filter(|_| {
@@ -1272,9 +1276,9 @@ impl Emitter<'_> {
                 && !code.can_fall_through()
                 && self.value_ty(call_expression) == Ty::Nothing
         }) {
-            code.line_after_inlined_bottom(self.inside_condition, line);
+            code.line_after_inlined_bottom(restores_line, line);
         } else {
-            code.line_after_inline(self.inside_condition);
+            code.line_after_inline(restores_line);
         }
 
         for lease in leases {
@@ -1739,6 +1743,7 @@ impl Emitter<'_> {
         let mut returning = None;
         // A marked return that leaves a loop was written as the jump to it: the return goes.
         let mut jumped = false;
+        let baseline_snapshot = code.stack_snapshot();
         let under = |brackets: &[bool]| {
             if brackets.contains(&true) {
                 0
@@ -1746,6 +1751,16 @@ impl Emitter<'_> {
                 baseline
             }
         };
+        let restore_stack_shape =
+            |brackets: &[bool], stack: &[Category], code: &mut CodeBuilder| {
+                let suffix = stack.iter().map(|category| category.words() as u8);
+                if brackets.contains(&true) {
+                    code.set_stack_widths(suffix);
+                } else {
+                    code.restore_stack_with_widths(&baseline_snapshot, suffix);
+                }
+            };
+        let prev_kept_dead_lines = code.set_kept_dead_lines(true);
         for (at, node) in inlined.nodes.iter().enumerate() {
             match node {
                 Node::Label(label) => {
@@ -1753,11 +1768,11 @@ impl Emitter<'_> {
                     match &shapes[at] {
                         Some(stack) if code.is_dead() => {
                             code.bind_external_target(caller);
-                            code.set_stack_height(under(&brackets) + words(stack));
+                            restore_stack_shape(&brackets, stack, code);
                         }
                         Some(stack) => {
                             code.bind(caller);
-                            code.set_stack_height(under(&brackets) + words(stack));
+                            restore_stack_shape(&brackets, stack, code);
                         }
                         None => code.bind(caller),
                     }
@@ -1804,7 +1819,7 @@ impl Emitter<'_> {
                     if brackets.pop().unwrap_or(false) {
                         code.inline_call_marker(false);
                         if let Some(stack) = shapes.get(at + 1).cloned().flatten() {
-                            code.set_stack_height(under(&brackets) + words(&stack));
+                            restore_stack_shape(&brackets, &stack, code);
                         }
                     }
                 }
@@ -1846,6 +1861,7 @@ impl Emitter<'_> {
                 }
             }
         }
+        code.set_kept_dead_lines(prev_kept_dead_lines);
         code.ensure_locals(top_local);
         if !self.record_locals {
             return;
