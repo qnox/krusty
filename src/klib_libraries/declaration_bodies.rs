@@ -24,6 +24,7 @@ use crate::metadata::klib_ir::{
 use crate::types::{type_name_child, TypeName};
 
 mod body_facts;
+mod direct_member_slots;
 mod inheritance;
 mod signature_links;
 mod stock_only;
@@ -36,6 +37,7 @@ pub(super) use stock_only::parse as parse_stock_only;
 pub struct KlibDeclarationBodies {
     /// Decoded trees are immutable and may be shared with other compilations over the same archive.
     libraries: Vec<std::sync::Arc<KlibIrModuleTrees>>,
+    direct_member_slots: Box<[direct_member_slots::DirectMemberSlots]>,
     wasm_js_libraries: HashSet<usize>,
     modules: HashMap<String, usize>,
     /// Which library defines each linkable identity.
@@ -287,46 +289,13 @@ impl KlibDeclarationBodies {
         let Some((arena, class)) = self.class_header(&identity.module, signature)? else {
             return Ok(None);
         };
-        let target = ir_signature(&identity.declaration);
-        let functions = class
-            .members
-            .iter()
-            .flat_map(|member| match (&identity.declaration, member) {
-                (KlibDeclarationSignature::Public(_), KlibIrMember::Function(id)) => {
-                    [Some(*id), None]
-                }
-                (
-                    KlibDeclarationSignature::Accessor(accessor),
-                    KlibIrMember::Property(property),
-                ) if property.base.symbol.kind == KlibIrSymbolKind::Property
-                    && property.base.symbol.signature
-                        == KlibIrSignature::Public(accessor.property().clone()) =>
-                {
-                    use crate::libraries::KlibAccessorRole::{Getter, Setter};
-                    let slot = |accessor: Option<
-                        crate::metadata::klib_ir::tree::KlibIrFunctionId,
-                    >,
-                                parameters: usize| {
-                        accessor
-                            .filter(|id| arena.function(*id).regular_parameters.len() == parameters)
-                    };
-                    [
-                        slot(property.getter, 0).filter(|_| role != Some(Setter)),
-                        slot(property.setter, 1).filter(|_| role != Some(Getter)),
-                    ]
-                }
-                _ => [None, None],
-            })
-            .flatten()
-            .filter(|id| arena.function(*id).base.symbol.signature == target)
-            .collect::<Vec<_>>();
-        let [function] = functions.as_slice() else {
-            return Err("the serialized callable is not a unique direct class member");
-        };
+        let function = self.direct_member_slots[self.modules[&identity.module]]
+            .unique(signature, arena, class, &identity.declaration, role)
+            .ok_or("the serialized callable is not a unique direct class member")?;
         Ok(Some(KlibClassMember {
             arena,
             class,
-            function: arena.function(*function),
+            function: arena.function(function),
         }))
     }
 
@@ -539,6 +508,7 @@ impl KlibDeclarationBodies {
         );
         let input_order = libraries.iter().map(|input| input.module.clone()).collect();
         Ok(Self {
+            direct_member_slots: (0..libraries.len()).map(|_| Default::default()).collect(),
             wasm_js_libraries: libraries
                 .iter()
                 .enumerate()
@@ -2346,6 +2316,8 @@ fn declaration_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationS
 
 #[cfg(test)]
 mod tests {
+    mod direct_member_slots;
+
     use super::*;
     use crate::metadata::id_signature::{
         callable_signature, class_signature, CallableShape, ClassScope, DeclarationContainer,
