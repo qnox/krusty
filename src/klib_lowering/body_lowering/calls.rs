@@ -716,8 +716,7 @@ impl BodyLowering<'_> {
         // value is invoked only under a null proof of this exact read, the same smart cast checked
         // FIR lowering places; without one it declines, as any other bare smart-cast read does.
         let func = if function_type.is_nullable() {
-            match self.null_proven_read(*function, func, function_type, function_type.non_null())?
-            {
+            match self.null_proven_read(*function, func, function_type, function_type.non_null())? {
                 Some(proven) => proven,
                 None => return unsupported("an invocation of a nullable function value"),
             }
