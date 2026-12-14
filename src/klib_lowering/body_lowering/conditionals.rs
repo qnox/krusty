@@ -213,6 +213,18 @@ impl BodyLowering<'_> {
         if !actual.is_nullable() || ty.is_nullable() {
             return Ok(lowered);
         }
+        // A block yields its last expression.
+        let mut result = result;
+        while let KlibIrExprKind::Block {
+            statements,
+            origin: None,
+        } = &self.arena.expr(result).kind
+        {
+            let Some(KlibIrStatement::Expression(last)) = statements.last() else {
+                break;
+            };
+            result = *last;
+        }
         Ok(self
             .null_proven_read(result, lowered, actual, ty)?
             .unwrap_or(lowered))
