@@ -666,22 +666,6 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
         1,
     );
     assert_compose_rejects(
-        "compose-local-argument",
-        "@Composable fun Show(text: String) {}\n@Composable fun Greeting() {\nval text = \"a\"\nShow(text)\n}\n",
-        &[],
-        "6:1: error: krusty's Compose compiler plugin does not support a composable call argument \
-         that is not a constant, a parameter, or computed from a parameter yet",
-        10,
-    );
-    assert_compose_rejects(
-        "compose-computed-argument-of-runtime-stability",
-        "@Composable fun Show(items: List<Int>) {}\n@Composable fun Greeting(n: Int) {\nShow(listOf(n))\n}\n",
-        &[],
-        "5:1: error: krusty's Compose compiler plugin does not support a call argument whose type's \
-         stability is decided when it runs yet",
-        15,
-    );
-    assert_compose_rejects(
         "compose-lambda-value",
         "@Composable fun Greeting(content: @Composable () -> Unit) {\nval saved = content\n}\n",
         &[],
@@ -758,16 +742,6 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
         45,
     );
     let frame = "@Composable fun Frame(content: @Composable () -> Unit) {\ncontent()\n}\n";
-    assert_compose_rejects(
-        "compose-lambda-passing-captured-local",
-        &format!(
-            "{frame}@Composable fun Show(text: String) {{}}\n@Composable fun Greeting(text: String) {{\nval shown = text\nFrame {{ Show(shown) }}\n}}\n"
-        ),
-        &[],
-        "9:9: error: krusty's Compose compiler plugin does not support a composable call argument \
-         that is not a constant, a parameter, or computed from a parameter yet",
-        11,
-    );
     assert_compose_rejects(
         "compose-lambda-capturing-lambda-parameter",
         &format!(
@@ -911,9 +885,8 @@ fn the_compose_pass_compiles_a_read_of_a_composable_property() {
     );
 }
 
-/// A read of a composable member property calls its getter on the receiver, here a top-level
-/// property's value, which is no constant or parameter the callee compares yet, so the pass hands
-/// the module to kotlinc with its own refusal.
+/// A read of a composable member property is a library call with a result, which the pass does not
+/// cover yet, so it hands the module to kotlinc with its own refusal.
 #[test]
 fn the_compose_pass_refuses_a_read_of_a_composable_member_property() {
     assert_compose_rejects(
@@ -921,9 +894,42 @@ fn the_compose_pass_refuses_a_read_of_a_composable_member_property() {
         "val LocalName = androidx.compose.runtime.compositionLocalOf { \"a\" }\n\
          @Composable fun Greeting() {\nval name = LocalName.current\nprintln(name)\n}\n",
         &[],
-        "5:12: error: krusty's Compose compiler plugin does not support a composable call \
-         argument that is not a constant, a parameter, or computed from a parameter yet",
+        "5:12: error: krusty's Compose compiler plugin does not support a call to a library \
+         composable function with a result yet",
         17,
+    );
+}
+
+/// A local the caller computes is passed on as it is: the callee compares it itself.
+#[test]
+fn the_compose_pass_compiles_a_local_call_argument() {
+    assert_compose_classes_match_kotlinc(
+        "compose-local-argument",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         @Composable fun Show(text: String) {}\n@Composable fun Greeting() {\nval text = \"a\"\nShow(text)\n}\n",
+    );
+}
+
+/// An argument the caller computes, of a type whose stability only the running code decides, is
+/// compared by the callee, which the call tells with the class's `$stable`.
+#[test]
+fn the_compose_pass_compiles_a_computed_call_argument_of_runtime_stability() {
+    assert_compose_classes_match_kotlinc(
+        "compose-computed-argument-of-runtime-stability",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         @Composable fun Show(items: List<Int>) {}\n@Composable fun Greeting(n: Int) {\nShow(listOf(n))\n}\n",
+    );
+}
+
+/// A composable lambda that passes a local of the function that writes it hands the callee that
+/// value to compare, as a call outside a lambda does.
+#[test]
+fn the_compose_pass_compiles_a_lambda_passing_a_captured_local() {
+    assert_compose_classes_match_kotlinc(
+        "compose-lambda-passing-captured-local",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         @Composable fun Frame(content: @Composable () -> Unit) {\ncontent()\n}\n\
+         @Composable fun Show(text: String) {}\n@Composable fun Greeting(text: String) {\nval shown = text\nFrame { Show(shown) }\n}\n",
     );
 }
 
