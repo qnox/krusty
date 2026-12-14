@@ -205,6 +205,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.api_version = read.language_settings.api_version;
     options.libraries = libraries;
     options.plugins = read.plugins;
+    options.worker_threads = read.worker_threads;
     options.output = output;
     options.module_name = module_name;
     options.separate_fragment_libraries = read.separate_fragment_libraries.clone();
@@ -261,6 +262,12 @@ mod tests {
                 "{line}"
             );
         }
+        let threads = |line: &str| match parse(&arguments(line)) {
+            Ok(Invocation::Compile(options)) => options.worker_threads.map(|n| n.get()),
+            other => panic!("{line}: {other:?}"),
+        };
+        assert_eq!(threads("-Xbackend-threads=4 a.kt"), Some(4));
+        assert_eq!(threads("-Xbackend-threads 0 a.kt"), None);
         assert_eq!(
             parse(&arguments("-Xbackend-threads=-1 a.kt")),
             Err("-Xbackend-threads value cannot be negative".to_string())
