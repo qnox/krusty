@@ -713,13 +713,14 @@ impl BodyLowering<'_> {
             ));
         };
         // `Function.invoke` is declared on the non-null function class, so a nullable function
-        // value is invoked only where the producer's front end proved it non-null, as `if (f !=
-        // null) f(x)` does. kotlinc serializes no cast for that smart cast; the invocation is the
-        // proof, and checked FIR lowering places the same coercion to the non-null function type.
+        // value is invoked only under a null proof of this exact read, the same smart cast checked
+        // FIR lowering places; without one it declines, as any other bare smart-cast read does.
         let func = if function_type.is_nullable() {
-            let narrowed = function_type.non_null();
-            let cast = self.coercion(func, narrowed);
-            self.typed(cast, narrowed)
+            match self.null_proven_read(*function, func, function_type, function_type.non_null())?
+            {
+                Some(proven) => proven,
+                None => return unsupported("an invocation of a nullable function value"),
+            }
         } else {
             func
         };

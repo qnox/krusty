@@ -682,20 +682,18 @@ fn a_negation_with_the_origin_older_producers_serialize_lowers_as_the_bare_negat
 }
 
 #[test]
-fn a_nullable_function_value_is_invoked_as_its_smart_cast() {
-    // The invocation of a `(() -> Int)?` is the proof that a producer without the cast of a smart
-    // cast already found it non-null.
+fn a_nullable_function_value_without_a_null_proof_is_not_invoked() {
+    // `Function.invoke` is declared on the non-null function class, so a bare read of a nullable
+    // function value is invoked only under the null proof every smart-cast read needs.
     let demo = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
         let function = body.param(0);
         let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
         let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
         Some(vec![body.ret(invocation)])
     });
-    // Checked FIR lowering places the same coercion where `a` is smart cast to `() -> Int`.
     assert_eq!(
-        lowered_f(&demo),
-        "scope {scope {return@Some(0) invoke(ImplicitCoercion<() -> Int>(v0!: () -> Int?): \
-         () -> Int): Int: Nothing}: Nothing}"
+        demo.declined("f", &[]),
+        "the KLIB body of `demo.f` (it uses an invocation of a nullable function value)"
     );
 }
 

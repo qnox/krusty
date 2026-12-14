@@ -785,22 +785,6 @@ fn a_concatenation_of_literals_lowers_as_its_folded_source_does() {
 }
 
 #[test]
-fn a_template_of_literal_text_alone_lowers_as_the_constant_checked_fir_folds_it_to() {
-    // A producer serializes `"a" + "b"` and a template over `const val`s as one template whose
-    // parts are all literal text.
-    let demo = demo(&[("f", &[], T::String)], |_, body| {
-        let first = body.string("a");
-        let second = body.string("b");
-        let value = body.concat(vec![first, second]);
-        Some(vec![body.ret(value)])
-    });
-    assert_eq!(
-        lowered(&demo, "f", &[]),
-        source_body("fun f(): String {\n return \"a\" + \"b\"\n}\n", "f", 0)
-    );
-}
-
-#[test]
 fn a_string_template_checked_fir_folds_declines() {
     let demo = demo(&[("f", &[T::Int], T::String)], |_, body| {
         let one = body.int(1);
