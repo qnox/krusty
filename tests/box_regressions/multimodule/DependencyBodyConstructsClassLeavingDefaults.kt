@@ -1,13 +1,13 @@
-// A dependency body that constructs a class of its library with only the leading arguments
-// (`Settled(value, handler)`, the rest declared defaults) runs the constructor's default entry on
-// every lane: on Native and Wasm the body is lowered from the library's KLIB. Nothing else of the
-// library reads the class, so its construction is all the body asks of it.
+// A dependency body that constructs a class private to its library file with only the leading
+// arguments (`Settled(value, tag)`, the rest declared defaults) runs the constructor's
+// default-argument entry on every lane: on Native and Wasm the body is lowered from the library's
+// KLIB, and the class with it.
 // MODULE: lib
-internal abstract class Handler
+private class Tag(val name: String)
 
-internal data class Settled<R>(
+private data class Settled<R>(
     val value: R,
-    val handler: Handler? = null,
+    val tag: Tag? = null,
     val onCancel: ((cause: Throwable, value: R, context: Any?) -> Unit)? = null,
     val resumed: Any? = null,
     val cause: Throwable? = null,
@@ -16,19 +16,22 @@ internal data class Settled<R>(
 class Slot {
     private var state: Any? = null
 
-    fun settle(value: Int, handler: Any?) {
+    fun settle(value: Int, name: String) {
         val current = state
-        run { state = Settled(current ?: value, (handler ?: object : Handler() {}) as Handler) }
+        run { state = Settled(current ?: value, Tag(name)) }
     }
 
-    fun isSettled(): Boolean = state != null
+    fun describe(): String {
+        val settled = state as? Settled<*> ?: return "empty"
+        return "${settled.value}/${settled.tag?.name}/${settled.onCancel}/${settled.resumed}/${settled.cause}"
+    }
 }
 
 // MODULE: main(lib)
 fun box(): String {
     val slot = Slot()
-    if (slot.isSettled()) return "FAIL empty"
-    slot.settle(4, null)
-    if (!slot.isSettled()) return "FAIL settled"
+    if (slot.describe() != "empty") return "FAIL empty: ${slot.describe()}"
+    slot.settle(4, "h")
+    if (slot.describe() != "4/h/null/null/null") return "FAIL settled: ${slot.describe()}"
     return "OK"
 }
