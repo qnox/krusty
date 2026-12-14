@@ -19,6 +19,10 @@ pub enum AdaptedRefArgument {
         /// ([`CallSig::vararg_element_mapped_whole`]), so the reference reports no vararg
         /// conversion although it collects the input.
         mapped_whole: bool,
+        /// Whether any target parameter up to and including this vararg parameter declares a default
+        /// argument: kotlinc 2.4 (`!ConstructorReferenceReportsVarargConversion`) stops inspecting
+        /// parameters once it meets a default value, so it reports no vararg conversion here.
+        default_at_or_before: bool,
         /// The declaration's vararg parameter type after the reference's specialization, which
         /// a collected vararg is built as (`Array<out String>` for `vararg xs: E` with `E :=
         /// String`).
@@ -35,11 +39,25 @@ pub(super) struct AdaptedReferenceSpecificity<'a> {
     pub(super) is_vararg: bool,
 }
 
-/// The type each input mapped onto a vararg of type `declared` must supply: the whole array, or
-/// one element read from it.
+/// The type each input mapped onto a vararg of type `declared` must supply: the whole array
+/// (covariant `Array<out T>` for reference arrays), or one element read from it.
 pub(super) fn vararg_input_type(declared: Ty, whole_array: bool) -> Ty {
     if whole_array {
-        declared
+        match declared.kind() {
+            TyKind::Obj(name, args)
+                if name == crate::types::wk::array()
+                    && args.len() == 1
+                    && !matches!(
+                        args[0].kind(),
+                        TyKind::OutProjection(_)
+                            | TyKind::InProjection(_)
+                            | TyKind::StarProjection(_)
+                    ) =>
+            {
+                Ty::obj_args_name(name, &[Ty::out_projection(args[0])])
+            }
+            _ => declared,
+        }
     } else {
         declared.array_read_elem().unwrap_or(declared)
     }
@@ -847,14 +865,20 @@ pub(super) fn realize_expected_shape(
         crate::symbol_resolver::unify_inferred_ty(shape, actual, &mut bindings);
         crate::symbol_resolver::ty_subst_keep_unbound(shape, &bindings)
     };
-    // An inferred intersection constrains which declaration may be selected. The selected
-    // declaration still owns the adapter input. Erasing the intersection itself would turn a
-    // primitive input into an Object bridge parameter, for example.
+    // kotlinc types each reference input as the declaration's own specialized parameter type
+    // (or vararg element type for collected varargs), not a narrower expected subtype such as
+    // `Int` for a declared `Number` or `Array<String>` for a declared `vararg Any`. Only when
+    // the declaration parameter still carries an unresolved type parameter/variable does the
+    // expected shape supply it.
     let realize_input = |shape: Ty, actual: Ty| {
         if matches!(shape.non_null().kind(), TyKind::Intersection(_)) {
             actual
-        } else {
+        } else if actual.mentions_ty_param()
+            || matches!(actual.non_null().kind(), TyKind::Error | TyKind::Pending)
+        {
             specialize_occurrence(shape, actual)
+        } else {
+            actual
         }
     };
     let mut parameters = expected.params.clone();
@@ -963,6 +987,7 @@ pub(super) fn parameter_plan(
             let Some(element) = array.array_elem() else {
                 return false;
             };
+            let default_at_or_before = (0..=target).any(|index| call_sig.param_has_default(index));
             if value < expected_params.len()
                 && whole_vararg_array_fits(expected_params[value], array, is_assignable)
             {
@@ -970,6 +995,7 @@ pub(super) fn parameter_plan(
                     values: vec![value],
                     whole_array: true,
                     mapped_whole: false,
+                    default_at_or_before,
                     array,
                 });
                 if map_from(
@@ -999,6 +1025,7 @@ pub(super) fn parameter_plan(
                     mapped_whole: call_sig.vararg_element_mapped_whole
                         && count == 1
                         && value + 1 == expected_params.len(),
+                    default_at_or_before,
                     array,
                 });
                 if map_from(
@@ -1021,6 +1048,7 @@ pub(super) fn parameter_plan(
                     values: Vec::new(),
                     whole_array: false,
                     mapped_whole: false,
+                    default_at_or_before,
                     array,
                 });
             }
@@ -1583,11 +1611,36 @@ mod tests {
     }
 
     #[test]
+    fn declared_parameter_is_kept_under_a_narrower_expected_subtype() {
+        let number = Ty::obj("kotlin/Number");
+        let TyKind::Fun(expected) = Ty::fun(vec![Ty::Int], Ty::String).kind() else {
+            unreachable!()
+        };
+        let realized = realize_expected_shape(
+            expected,
+            &[number],
+            Ty::String,
+            &[AdaptedRefArgument::Value(0)],
+        );
+        assert_eq!(realized, Ty::fun(vec![number], Ty::String));
+    }
+
+    #[test]
+    fn whole_array_vararg_input_preserves_reference_array_covariance() {
+        let number = Ty::obj("kotlin/Number");
+        assert_eq!(
+            vararg_input_type(Ty::obj_args("kotlin/Array", &[number]), true),
+            Ty::obj_args("kotlin/Array", &[Ty::out_projection(number)]),
+        );
+    }
+
+    #[test]
     fn whole_array_vararg_input_is_an_identity_mapping() {
         let whole = |values| AdaptedRefArgument::Vararg {
             values,
             whole_array: true,
             mapped_whole: false,
+            default_at_or_before: false,
             array: Ty::array(Ty::Int),
         };
         assert!(plan_is_identity_from(&[whole(vec![0])], 0));

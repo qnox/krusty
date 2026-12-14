@@ -1285,7 +1285,7 @@ impl BodyFirChecker<'_> {
 
     /// The selected type arguments of the call published for `expression`. The range builder of
     /// `x in a..b` shares its expression key with the `contains` call, so it reads none.
-    fn external_call_target(
+    pub(super) fn external_call_target(
         &self,
         expression: ExprId,
         callable: &crate::libraries::LibraryCallable,
@@ -1518,12 +1518,9 @@ impl BodyFirChecker<'_> {
                 })
             },
         )?;
-        let selected_intrinsic = super::compiler_intrinsics::selected_top_level(
-            selected.callable.compiler_intrinsic,
-            self.file.language.assertions,
-            selected.callable.name.as_str(),
-        )
-        .or(reified_enum_operation);
+        let selected_intrinsic = self
+            .selected_library_intrinsic(expression, &selected, dispatch_ty)?
+            .or(reified_enum_operation);
         let (target, substitutions) =
             if let Some((classifier, operation)) = selected_classifier_intrinsic {
                 if dispatch_receiver.is_some() {

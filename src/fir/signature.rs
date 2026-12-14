@@ -1417,6 +1417,7 @@ pub struct ResolvedModuleIndex {
     /// itself at depth zero. Pass 1 computes this while providers are live; lowering and backends
     /// must consume this closed fact instead of reopening source/module/classpath lookup.
     classifier_hierarchies: SharedMap<DeclarationId, Box<[ResolvedAppliedClassifier]>>,
+    superclass_chains: SharedMap<DeclarationId, Box<[TypeName]>>,
     /// Exact property override edges selected while module/dependency declarations are live. These
     /// are semantic declaration headers; target erasure and bridge materialization are absent.
     pub(super) override_relations: super::OverrideRelations,
@@ -2066,10 +2067,15 @@ impl ResolvedModuleIndex {
             .map(Box::as_ref)
     }
 
+    pub fn superclass_chain(&self, declaration: DeclarationId) -> Option<&[TypeName]> {
+        self.superclass_chains.get(&declaration).map(Box::as_ref)
+    }
+
     pub(crate) fn publish_classifier_hierarchy(
         &mut self,
         declaration: DeclarationId,
         hierarchy: impl IntoIterator<Item = (TypeName, Ty, usize)>,
+        superclass_chain: Vec<TypeName>,
     ) {
         assert!(
             self.classifiers.contains_key(&declaration),
@@ -2100,6 +2106,12 @@ impl ResolvedModuleIndex {
                 .insert(declaration, hierarchy)
                 .is_none(),
             "a source classifier may publish its applied hierarchy only once"
+        );
+        assert!(
+            self.superclass_chains
+                .insert(declaration, superclass_chain.into_boxed_slice())
+                .is_none(),
+            "a source classifier may publish its superclass chain only once"
         );
     }
 

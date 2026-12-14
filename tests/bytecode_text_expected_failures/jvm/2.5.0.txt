@@ -63,7 +63,6 @@ inlineClasses/passInlineClassesWithSpreadOperatorToVarargs.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
 inlineClasses/toStringOfReferenceInlineClassValue.kt
 innerClasses/kt27936.kt
-interfaces/addedInterfaceBridge.kt
 interfaces/noPrivateMemberInJavaInterface.kt
 intrinsics/javaObjectType.kt
 intrinsics/javaPrimitiveType.kt
@@ -80,7 +79,6 @@ kt82651_before.kt
 localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
 mapGetOrDefault.kt
-nullCheckOptimization/localLateinit/checkedOnce.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
 optimizedDelegatedProperties/definedInSources.kt
 optimizedDelegatedProperties/withNonNullMetadataParameter.kt

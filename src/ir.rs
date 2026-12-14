@@ -75,6 +75,8 @@ mod enums;
 mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
+mod js_externals;
+pub use js_externals::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
 mod expect_actualization;
 pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
@@ -102,16 +104,18 @@ mod specialized_copies;
 pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
-pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
+pub use suspension_points::*;
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
 pub use klib_checks::{IrKlibChecks, IrTypeCheck, NullablePrimitiveUnbox};
+mod interface_delegation;
+pub use interface_delegation::IrInterfaceDelegationOrigin;
 mod jvm_accessor_names;
 pub use jvm_accessor_names::{JvmAccessorNames, JvmAccessorSide};
 mod jvm_delegate_realization;
 mod jvm_static_realization;
-mod lambda_classes;
+pub mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
 mod local_class_names;
@@ -133,8 +137,7 @@ mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
 pub use node_positions::IrNodePosition;
-pub use node_types::IrNodeTypeColumn;
-pub use node_types::IrNodeTypes;
+pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod null_checks;
 mod operators;
 mod overrides;
@@ -168,7 +171,8 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 /// A declared type's checked source spelling, which the IR carries per declaration
 /// ([`IrFile::prop_declared_spellings`]) as part of its contract with backends and plugins.
 pub use crate::fir::{
-    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, SourceFileId,
+    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, ResolvedFunctionOverrideTarget,
+    ResolvedParameterIdentity, ResolvedPropertyOverrideTarget, SourceFileId,
 };
 pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
@@ -212,10 +216,7 @@ pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
 pub use intrinsic::IrIntrinsic;
-pub use lambda_classes::{
-    DelegateBoundValueClass, IrFunctionDelegate, IrInvokeBridge, IrLambdaCapture, IrLambdaClass,
-    IrSamWrapperClass,
-};
+pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;
 pub use lifting_sequences::{IrLiftingRoot, IrLiftingSequence};
 pub use local_class_names::{
@@ -255,19 +256,6 @@ pub use static_properties::{
 pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
-
-/// The delegation (`: I by d`) an interface-delegation forwarder belongs to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IrInterfaceDelegationOrigin {
-    /// The delegated interface, as the class declares it.
-    pub interface: TypeName,
-    /// The class's delegations in declaration order.
-    pub delegation: u32,
-    /// The interface itself declares the forwarded member; otherwise a supertype does.
-    pub declared_by_interface: bool,
-    /// How the forwarded member is realized on its platform.
-    pub platform: crate::fir::PlatformMember,
-}
 
 /// What checking decided about a context argument's evaluation, recorded with the argument so a copy
 /// of the call keeps it.
@@ -1587,6 +1575,7 @@ pub struct IrFile {
     /// Common lowering copies it from the stable FIR index; target passes may inspect target-specific
     /// representation rules but must not reconstruct semantic inheritance through frontend lookup.
     pub classifier_hierarchies: crate::fx_hash::HashMap<TypeName, Vec<IrAppliedClassifier>>,
+    pub superclass_chains: crate::fx_hash::HashMap<TypeName, Vec<TypeName>>,
     /// The interface defaults each source classifier inherits without overriding, as override
     /// resolution selected them; a target backend realizes each record without selecting one.
     /// The function names of each source classifier that keep more than one member slot, as
@@ -2034,6 +2023,8 @@ pub struct IrFile {
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
+    /// JavaScript host implementations of dependency declarations.
+    pub js_externals: crate::fx_hash::HashMap<FunId, IrJsExternal>,
     /// Compiler-generated functions that guard and run dependency files' top-level initialization.
     pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,
     /// The same, for a CLASS HEADER (supertypes, primary-constructor parameters, type-parameter

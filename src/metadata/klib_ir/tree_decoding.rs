@@ -61,6 +61,7 @@ pub struct KlibIrModuleTrees {
     packages: Vec<Vec<String>>,
     /// The ordinary file entry of each serialized file, by file index.
     source_files: Vec<Option<Arc<KlibIrFileEntry>>>,
+    file_annotations: Vec<Vec<KlibIrSymbol>>,
     functions: HashMap<KlibIrSignature, (usize, KlibIrFunctionId)>,
     /// File-local functions, meaningful only inside this library.
     local_functions: HashMap<KlibIrSignature, (usize, KlibIrFunctionId)>,
@@ -92,6 +93,17 @@ impl KlibIrModuleTrees {
         let (tree, function) = *self.functions.get(signature)?;
         let arena = &self.trees[tree].arena;
         Some((arena, arena.function(function)))
+    }
+
+    /// Annotation constructors of the ordinary serialized file owning this function.
+    pub(crate) fn function_file_annotations(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<&[KlibIrSymbol]> {
+        let (tree, _) = *self.functions.get(signature)?;
+        self.file_annotations
+            .get(self.files[tree] as usize)
+            .map(Vec::as_slice)
     }
 
     /// The original source file of a function indexed under `signature`, including a prepared
@@ -566,6 +578,14 @@ pub fn read_declaration_trees_where(
 fn read_declaration_trees_from(
     archive: &KlibArchive,
     inlinable: bool,
+    keep: impl FnMut(&KlibIrSignature) -> bool,
+) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
+    crate::wide_stack::on_wide_stack(|| decode_declaration_trees(archive, inlinable, keep))
+}
+
+fn decode_declaration_trees(
+    archive: &KlibArchive,
+    inlinable: bool,
     mut keep: impl FnMut(&KlibIrSignature) -> bool,
 ) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
     let super::wire::DeclarationTreeTables {
@@ -612,6 +632,7 @@ fn read_declaration_trees_from(
         };
         let ir_file = ir_file_header(&mut file, &files[index])?;
         module.packages.push(ir_file.package);
+        module.file_annotations.push(ir_file.annotations);
         module
             .source_files
             .push(if inlinable { None } else { ir_file.source });
@@ -674,6 +695,7 @@ struct IrFileHeader {
     declarations: Vec<u64>,
     package: Vec<String>,
     source: Option<Arc<KlibIrFileEntry>>,
+    annotations: Vec<KlibIrSymbol>,
 }
 
 /// The declaration ids, package and provenance of an `IrFile`. Older inputs can omit the source
@@ -690,7 +712,13 @@ fn ir_file_header(
         .into_iter()
         .map(|segment| decoder.string(segment, "file package"))
         .collect::<Result<_, _>>()?;
+    let annotations = ir_file
+        .messages(4, "file annotation")?
+        .iter()
+        .map(|annotation| decoder.required_symbol(annotation, 1, "file annotation constructor"))
+        .collect::<Result<_, _>>()?;
     Ok(IrFileHeader {
+        annotations,
         declarations: ir_file.packed(1, "declaration ids")?,
         package,
         source,
@@ -850,7 +878,8 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             return Err(at.error(format!("nesting exceeds {MAX_DEPTH} levels")));
         }
         self.depth += 1;
-        let result = decode(self);
+        // The serialized nesting limit applies even on an embedder's small initial stack.
+        let result = crate::wide_stack::on_wide_stack(|| decode(self));
         self.depth -= 1;
         result
     }
@@ -2310,6 +2339,33 @@ mod tests {
         ));
         assert_eq!(decoder.depth, 0);
         assert_eq!(decoder.arena.types.len(), MAX_DEPTH);
+    }
+
+    #[test]
+    fn tree_decoding_reaches_its_depth_limit_on_a_small_caller_stack() {
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let strings = strings();
+                let signatures = [public_signature(0, 1)];
+                let signatures = signatures.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                let types = definitely_not_null_chain(MAX_DEPTH);
+                let mut file = FileTables {
+                    strings: &strings,
+                    signatures: SignatureTable::new(0, &signatures, &strings),
+                    types: types.iter().map(Vec::as_slice).collect(),
+                    bodies: Vec::new(),
+                    file_entries: FileEntryTable::default(),
+                };
+                let mut decoder = TreeDecoder::new(&mut file);
+                decoder
+                    .ty(0)
+                    .expect("a type within the nesting limit decodes");
+                assert_eq!(decoder.arena.types.len(), MAX_DEPTH);
+            })
+            .expect("start the small-stack decoder")
+            .join()
+            .expect("decode on an embedded caller stack");
     }
 
     /// `BinaryLattice.encode(even, odd)`.
