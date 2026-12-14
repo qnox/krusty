@@ -80,10 +80,7 @@ boxingOptimization/unsignedArrayForEach.kt
 bridges/delegationComplex.kt
 bridges/delegationComplexWithList.kt
 bridges/fakeOverride/abstractFakeOverride.kt
-bridges/fakeOverride/fakeOverrideAbstractAndConcreteDeclarations.kt
-bridges/fakeOverride/fakeOverrideInheritsBridgeFromFakeOverride.kt
 bridges/fakeOverride/fakeOverrideMisleadingImplementation.kt
-bridges/fakeOverride/fakeOverrideShouldNotInheritBridgeFromAbstractDeclaration.kt
 bridges/fakeOverride/longTreeOfFakeOverrideBridgeInheritance.kt
 bridges/fakeOverrideWithSeveralSuperDeclarations.kt
 bridges/internalMethodOverrideInOtherModule.kt
@@ -95,7 +92,6 @@ bridges/methodWithDefaultParameter.kt
 bridges/returnTypeSignature.kt
 bridges/special.kt
 bridges/substitutionInSuperClass/delegation.kt
-bridges/test6.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
 callableReference/adaptedReferences/contextPropertyWithSam.kt
 callableReference/adaptedReferences/contextTypeWithSam.kt
@@ -691,7 +687,6 @@ extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
 extensionProperties/kt9897.kt
 extensionProperties/kt9897_topLevel.kt
-fakeOverride/kt40180_3.kt
 finally/kt3867.kt
 finally/loopAndFinally.kt
 finally/notChainCatch.kt

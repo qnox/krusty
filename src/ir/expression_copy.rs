@@ -241,6 +241,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         referenced_module_properties: _,
         referenced_module_classifiers: _,
         classifier_hierarchies: _,
+        superclass_chains: _,
         inherited_defaults: _,
         function_slot_families: _,
         custom_serializer_constructions: _,
