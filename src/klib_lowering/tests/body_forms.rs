@@ -660,6 +660,40 @@ fn negation_lowers_as_the_source_operator_does() {
 }
 
 #[test]
+fn a_negation_with_the_origin_older_producers_serialize_lowers_as_the_bare_negation() {
+    // A producer before the K2 front end marks a source `!` with the `EXCL` origin.
+    let lowered = |origin: Option<&'static str>| {
+        let demo = demo(&[("f", &[T::Boolean], T::Boolean)], move |_, body| {
+            let a = body.param(0);
+            let negated = body.builtin(not(), vec![a], origin);
+            Some(vec![body.ret(negated)])
+        });
+        lowered_f(&demo)
+    };
+    assert_eq!(lowered(Some("EXCL")), lowered(None));
+    assert_eq!(
+        lowered(Some("EXCL")),
+        source_body("fun f(a: Boolean): Boolean {\n return !a\n}\n", "f", 1)
+    );
+}
+
+#[test]
+fn a_nullable_function_value_without_a_null_proof_is_not_invoked() {
+    // `Function.invoke` is declared on the non-null function class, so a bare read of a nullable
+    // function value is invoked only under the null proof every smart-cast read needs.
+    let demo = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
+        let function = body.param(0);
+        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
+        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
+        Some(vec![body.ret(invocation)])
+    });
+    assert_eq!(
+        demo.declined("f", &[]),
+        "the KLIB body of `demo.f` (it uses an invocation of a nullable function value)"
+    );
+}
+
+#[test]
 fn an_equality_the_checker_would_classify_otherwise_declines() {
     let ints = binary(&[T::Int, T::Int], |body, a, b| {
         body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"))
