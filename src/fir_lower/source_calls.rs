@@ -1973,6 +1973,7 @@ impl BodyLowering<'_> {
         // arguments, as kotlinc does; every other omission expands the template.
         let inlines_default_stub = has_defaults
             && dispatch_receiver.is_some()
+            && declared_extension_receiver.is_none()
             && self
                 .index
                 .enclosing_classifier(callable.declaration)
