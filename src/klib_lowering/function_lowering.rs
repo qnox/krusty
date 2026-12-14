@@ -5,10 +5,11 @@
 //! structurally into semantic types. A dependency-only callee, one no checked call of the module
 //! selected, is declared from that header alone. When a provider record describes the same
 //! identity too ([`KlibBodyCallable`], the declaration a checked call selected and the backend
-//! handoff froze), both views must agree parameter by parameter in role, identity and type, and in
-//! the result; a disagreement is an internal inconsistency and declines rather than picking either
-//! side. Agreement also maps each serialized parameter symbol to the value index the body reads it
-//! by.
+//! handoff froze), the source parameter roles and identities and the result must agree. When a
+//! compiler transformed the entry's parameter types, the provider records the compiled types and
+//! generated parameter identities for that exact entry. Otherwise the source parameter types must
+//! agree too. Authentication also maps each serialized parameter symbol to the value index the
+//! body reads it by.
 
 use crate::fx_hash::HashMap;
 
@@ -16,6 +17,7 @@ use super::decline::KlibBodyDeclineReason;
 use super::klib_types::{classifier_name, semantic_type, semantic_type_in, KlibTypeParameters};
 use crate::fir::ResolvedParameterIdentity;
 use crate::ir::{FnParamInfo, FunId, IrFile, IrFunction, IrParameterIdentity};
+use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::KlibBodyCallable;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrExprId, KlibIrFunction, KlibIrParameter, KlibIrTypeId,
@@ -240,6 +242,7 @@ pub(super) fn prepared_inline_header(
     selected: KlibBodyCallable<'_>,
     formals: &[Ty],
     classifiers: &dyn crate::symbol_source::SymbolSource,
+    main_bodies: &KlibDeclarationBodies,
     arena: &KlibIrArena,
     function: &KlibIrFunction,
 ) -> Result<FunctionHeader, KlibBodyDeclineReason> {
@@ -259,6 +262,14 @@ pub(super) fn prepared_inline_header(
             "a companion extension",
         ));
     }
+    let compiled = compiled_function_header(selected, main_bodies)?;
+    let declared = compiled
+        .as_ref()
+        .map_or_else(|| selected.params(), FunctionHeader::params);
+    let mut identities = selected.parameter_identities().to_vec();
+    if let Some(compiled) = selected.compiled_parameters() {
+        identities.extend(compiled.appended_identities());
+    }
     // Kotlin's prepared copy of a member declares the dispatch receiver as its leading value
     // parameter, ahead of the selected declaration's parameters; a copy may instead keep it in
     // its own slot.
@@ -266,7 +277,7 @@ pub(super) fn prepared_inline_header(
         && function.dispatch_receiver.is_none()
         && function.context_parameters.is_empty()
         && function.extension_receiver.is_none()
-        && function.regular_parameters.len() == selected.params().len() + 1;
+        && function.regular_parameters.len() == declared.len() + 1;
     let dispatch_receiver = if flattened_dispatch {
         function.regular_parameters.first()
     } else {
@@ -387,8 +398,6 @@ pub(super) fn prepared_inline_header(
         .chain(&function.extension_receiver)
         .chain(regular)
         .collect::<Vec<_>>();
-    let declared = selected.params();
-    let identities = selected.parameter_identities();
     if serialized.len() != declared.len() || identities.len() != declared.len() {
         return Err(mismatch(format!(
             "{} serialized parameters, {} selected parameters with {} identities",
@@ -465,12 +474,29 @@ pub(super) fn prepared_inline_header(
         None => None,
     };
     let first_slot = u32::from(receiver_slot.is_some());
+    let first_regular =
+        function.context_parameters.len() + usize::from(function.extension_receiver.is_some());
     let mut defaults = Vec::with_capacity(serialized.len());
     let mut extension_receiver = false;
     let mut varargs = vararg_parameters::VarargParameters::default();
     for (index, ((parameter, &ty), identity)) in
-        serialized.iter().zip(declared).zip(identities).enumerate()
+        serialized.iter().zip(declared).zip(&identities).enumerate()
     {
+        if let ResolvedParameterIdentity::ProducerValue(name) = identity {
+            if index < first_regular {
+                return Err(mismatch(
+                    "a prepared copy places an appended parameter outside its regular value slots"
+                        .to_owned(),
+                ));
+            }
+            if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
+                || parameter.name != name.as_ref()
+            {
+                return Err(mismatch(
+                    "a prepared copy changes an appended parameter's identity".to_owned(),
+                ));
+            }
+        }
         if let Some(element) = parameter.vararg_element_type {
             varargs.record(
                 index,
@@ -530,6 +556,34 @@ pub(super) fn prepared_inline_header(
         erasures,
         erased_result,
     })
+}
+
+/// Authenticate the main serialized declaration before comparing a prepared copy with its ABI.
+/// A prepared copy is indexed by the exact public producer identity, but its own symbol and types
+/// can be private and erased. The main entry is where the provider's raw ABI proof applies.
+pub(super) fn compiled_function_header(
+    selected: KlibBodyCallable<'_>,
+    bodies: &KlibDeclarationBodies,
+) -> Result<Option<FunctionHeader>, KlibBodyDeclineReason> {
+    if selected.compiled_parameters().is_none() {
+        return Ok(None);
+    }
+    if selected.is_member() {
+        let class = super::class_headers::authenticate(selected, bodies)?;
+        super::class_headers::authenticate_receiver(class.contract, class.arena, class.function)?;
+        return raw_function_header_with_class(
+            Some(selected),
+            HeaderPurpose::External,
+            class.arena,
+            class.function,
+            class.types,
+        )
+        .map(Some);
+    }
+    let (arena, function) = bodies.function(selected.identity()).ok_or_else(|| {
+        mismatch("the compiled function has no main serialized declaration".to_owned())
+    })?;
+    raw_function_header(Some(selected), HeaderPurpose::External, arena, function).map(Some)
 }
 
 /// The erasure kotlinc's prepared copy gives a type parameter with the declared `bounds`, each
@@ -931,6 +985,40 @@ fn header(
                 .map(|parameter| (SerializedRole::Value, parameter)),
         )
         .collect::<Vec<_>>();
+    let compiled = selected.and_then(|selected| {
+        let compiled = selected.compiled_parameters()?;
+        Some((selected.signature(), compiled))
+    });
+    let declared_count = if let Some((signature, compiled)) = compiled {
+        let exact_entry = matches!(
+            (signature, &function.base.symbol.signature),
+            (
+                crate::libraries::KlibDeclarationSignature::Public(selected),
+                KlibIrSignature::Public(serialized)
+            ) if selected == serialized
+        ) || matches!(
+            (signature, &function.base.symbol.signature),
+            (
+                crate::libraries::KlibDeclarationSignature::Accessor(selected),
+                KlibIrSignature::Accessor(serialized)
+            ) if selected == serialized
+        );
+        if !exact_entry
+            || !compiled.authenticates(arena, serialized.iter().map(|(_, parameter)| *parameter))
+        {
+            return Err(mismatch(
+                "the serialized parameters disagree with the provider's compiled entry".to_owned(),
+            ));
+        }
+        if !compiled.authenticates_result(arena, function) {
+            return Err(mismatch(
+                "the serialized result disagrees with the provider's compiled entry".to_owned(),
+            ));
+        }
+        compiled.declared_count()
+    } else {
+        serialized.len()
+    };
     // A support body which never reads its exact extension-receiver parameter can accept an inert
     // ABI value when the checked call's receiver is an exact singleton value. Ordinary receiver
     // expressions remain evaluated by the target. This covers both a serialized
@@ -961,6 +1049,7 @@ fn header(
     }
     varargs.authenticate(selected, function.companion_extension_class.is_some())?;
     let ret = semantic_type(arena, types, function.return_type)?;
+    identities.truncate(declared_count);
     let resolved = match selected {
         None => identities.into_iter().collect::<Option<Vec<_>>>().ok_or(
             KlibBodyDeclineReason::UnsupportedDeclaration(
@@ -971,16 +1060,23 @@ fn header(
             selected,
             function,
             companion_extension_classifier,
-            &params,
+            &params[..declared_count],
             ret,
             identities,
         )?,
     };
     let mut values = HashMap::default();
-    let identities = resolved
+    let mut identities = resolved
         .iter()
         .map(IrParameterIdentity::resolved)
         .collect::<Vec<_>>();
+    if let Some((_, compiled)) = compiled {
+        identities.extend(
+            compiled
+                .appended_identities()
+                .map(|identity| IrParameterIdentity::resolved(&identity)),
+        );
+    }
     let first_parameter = match value_receiver {
         Some(_) if !function.context_parameters.is_empty() => {
             return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
@@ -1001,12 +1097,16 @@ fn header(
         }
         None => 0,
     };
-    for (index, ((role, parameter), identity)) in serialized.iter().zip(&resolved).enumerate() {
-        let stable_read = parameter_role(*role, identity).ok_or_else(|| {
-            mismatch(format!(
-                "parameter {index} is a {role:?} parameter serialized and {identity:?} selected"
-            ))
-        })?;
+    for (index, (role, parameter)) in serialized.iter().enumerate() {
+        let stable_read = match resolved.get(index) {
+            Some(identity) => parameter_role(*role, identity).ok_or_else(|| {
+                mismatch(format!(
+                    "parameter {index} is a {role:?} parameter serialized and {identity:?} selected"
+                ))
+            })?,
+            // These trailing value slots have the provider's generated identity.
+            None => true,
+        };
         let index = u32::try_from(index + first_parameter).expect("a parameter list fits u32");
         if values
             .insert(
@@ -1158,7 +1258,11 @@ fn cross_check(
         }
         let selected_index = index - usize::from(receiver_index.is_some_and(|slot| index > slot));
         let chosen = &selected.params()[selected_index];
-        if ty != chosen {
+        if !selected
+            .compiled_parameters()
+            .is_some_and(|compiled| compiled.rewrites_parameter(index))
+            && ty != chosen
+        {
             return Err(mismatch(format!(
                 "parameter {index} is {ty:?} serialized and {chosen:?} selected"
             )));
@@ -1182,7 +1286,11 @@ fn cross_check(
         }
         checked.push(chosen.clone());
     }
-    if ret != selected.ret() {
+    if !selected
+        .compiled_parameters()
+        .is_some_and(crate::libraries::KlibCompiledFunctionParameters::rewrites_result)
+        && ret != selected.ret()
+    {
         return Err(mismatch(format!(
             "the result is {ret:?} serialized and {:?} selected",
             selected.ret()

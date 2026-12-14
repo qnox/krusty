@@ -204,6 +204,7 @@ impl IrParameterIdentity {
 
         match identity {
             Resolved::Source(name) => Self::source(name.as_ref()),
+            Resolved::ProducerValue(name) => Self::producer_value(name.as_ref()),
             Resolved::InterfaceDelegationValue { ordinal } => Self::generated(
                 IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: *ordinal },
                 None,
