@@ -51,6 +51,11 @@ pub(super) struct SerializationRuntime {
     /// `lazy(LazyThreadSafetyMode, () -> T)`, the cache a serializer's child serializers and
     /// companion `serializer()` read through.
     pub(super) lazy: BoundRuntimeFunction,
+    /// `createSimpleEnumSerializer(serialName, values)`.
+    pub(super) enum_simple: BoundRuntimeFunction,
+    /// `createAnnotatedEnumSerializer(serialName, values, names, entryAnnotations,
+    /// classAnnotations)`.
+    pub(super) enum_annotated: BoundRuntimeFunction,
     /// `Lazy<T>.value`'s getter.
     pub(super) lazy_value: BoundRuntimeFunction,
     /// The encoder and decoder members the generated `serialize` and `deserialize` call, by the
@@ -260,6 +265,38 @@ impl SerializationRuntime {
                 ret: Ty::obj_args(LAZY, &[strategy_type_variable()]),
                 appended: Vec::new(),
             })?,
+            enum_simple: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::Package(type_name(INTERNAL_PACKAGE)),
+                name: "createSimpleEnumSerializer",
+                params: vec![
+                    Ty::String,
+                    Ty::obj_args("kotlin/Array", &[enum_type_variable()]),
+                ],
+                ret: Ty::obj_args(KSERIALIZER, &[enum_type_variable()]),
+                appended: Vec::new(),
+            })?,
+            enum_annotated: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::Package(type_name(INTERNAL_PACKAGE)),
+                name: "createAnnotatedEnumSerializer",
+                params: vec![
+                    Ty::String,
+                    Ty::obj_args("kotlin/Array", &[enum_type_variable()]),
+                    Ty::obj_args("kotlin/Array", &[Ty::nullable(Ty::String)]),
+                    Ty::obj_args(
+                        "kotlin/Array",
+                        &[Ty::nullable(Ty::obj_args(
+                            "kotlin/Array",
+                            &[Ty::obj("kotlin/Annotation")],
+                        ))],
+                    ),
+                    Ty::nullable(Ty::obj_args(
+                        "kotlin/Array",
+                        &[Ty::obj("kotlin/Annotation")],
+                    )),
+                ],
+                ret: Ty::obj_args(KSERIALIZER, &[enum_type_variable()]),
+                appended: Vec::new(),
+            })?,
             lazy_value: runtime.function(&RuntimeFunction {
                 declaration: RuntimeDeclaration::MemberGetter(type_name(LAZY)),
                 name: "value",
@@ -376,6 +413,17 @@ impl SerializationRuntime {
     }
 }
 
+/// The `T : Enum<T>` of `createSimpleEnumSerializer` and `createAnnotatedEnumSerializer`.
+fn enum_type_variable() -> Ty {
+    Ty::ty_param(
+        "T",
+        Ty::obj_args(
+            "kotlin/Enum",
+            &[Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")))],
+        ),
+    )
+}
+
 /// The `T` of `SerializationStrategy<T>` and `DeserializationStrategy<T>`.
 fn strategy_type_variable() -> Ty {
     Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")))
@@ -481,6 +529,16 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             13,
         ),
         lazy_value: bound(strategy_type_variable(), Vec::new(), 14),
+        enum_simple: bound(
+            Ty::obj(KSERIALIZER),
+            vec![Ty::String, Ty::obj("kotlin/Array")],
+            15,
+        ),
+        enum_annotated: bound(
+            Ty::obj(KSERIALIZER),
+            vec![Ty::String, Ty::obj("kotlin/Array")],
+            16,
+        ),
         codec: codec_signatures()
             .into_iter()
             .enumerate()
@@ -519,6 +577,29 @@ mod lazy_requirement_tests {
             vec![
                 (RuntimeDeclaration::Package(type_name("kotlin")), "lazy"),
                 (RuntimeDeclaration::MemberGetter(type_name(LAZY)), "value"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_enum_serializer_is_built_by_the_runtimes_factory_declarations() {
+        let factories = requirements()
+            .iter()
+            .filter(|requirement| requirement.name.ends_with("EnumSerializer"))
+            .map(|requirement| {
+                (
+                    requirement.declaration,
+                    requirement.name,
+                    requirement.params.len(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let package = RuntimeDeclaration::Package(type_name(INTERNAL_PACKAGE));
+        assert_eq!(
+            factories,
+            vec![
+                (package, "createSimpleEnumSerializer", 2),
+                (package, "createAnnotatedEnumSerializer", 5),
             ]
         );
     }
