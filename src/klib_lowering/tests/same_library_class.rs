@@ -42,6 +42,8 @@ const MEMBER_THIS_SLOT: u32 = 49;
 const MAKE: Shape = ("make", &[T::Int], T::Any);
 const EMPTY_MAKE: Shape = ("make", &[], T::Any);
 
+const SEALED_SUBCLASS_SLOT: u32 = 90;
+
 fn file_local(kind: KlibIrSymbolKind, slot: u32) -> KlibIrSymbol {
     local_symbol(kind, slot)
 }
@@ -258,7 +260,17 @@ fn counted_class(value: i32) -> KlibIrDeclarationTree {
 /// class type.
 fn counted_class_with(
     value: i32,
+    symbols: (KlibIrSymbol, KlibIrSymbol),
+    members: impl FnOnce(&mut KlibIrArena, KlibIrTypeId) -> Vec<KlibIrMember>,
+) -> KlibIrDeclarationTree {
+    counted_class_modal(value, symbols, false, members)
+}
+
+/// [`counted_class_with`] declared `sealed` when `sealed`, with one permitted subclass.
+fn counted_class_modal(
+    value: i32,
     (symbol, constructor_symbol): (KlibIrSymbol, KlibIrSymbol),
+    sealed: bool,
     members: impl FnOnce(&mut KlibIrArena, KlibIrTypeId) -> Vec<KlibIrMember>,
 ) -> KlibIrDeclarationTree {
     let mut arena = KlibIrArena::default();
@@ -297,10 +309,16 @@ fn counted_class_with(
     });
     let extra = members(&mut arena, class_ty);
     let class = arena.push_class(KlibIrClass {
-        base: if matches!(symbol.signature, KlibIrSignature::FileLocal { .. }) {
-            private(base(symbol.clone()))
-        } else {
-            base(symbol.clone())
+        base: {
+            let mut declaration = if matches!(symbol.signature, KlibIrSignature::FileLocal { .. }) {
+                private(base(symbol.clone()))
+            } else {
+                base(symbol.clone())
+            };
+            if sealed {
+                declaration.flags |= 3 << 4;
+            }
+            declaration
         },
         name: "Hidden".to_owned(),
         this_receiver: Some(KlibIrParameter {
@@ -320,7 +338,11 @@ fn counted_class_with(
         .chain(extra)
         .collect(),
         value_class_representation: None,
-        sealed_subclasses: Vec::new(),
+        sealed_subclasses: if sealed {
+            vec![file_local(KlibIrSymbolKind::Class, SEALED_SUBCLASS_SLOT)]
+        } else {
+            Vec::new()
+        },
     });
     KlibIrDeclarationTree {
         arena,
@@ -506,6 +528,30 @@ fn a_body_constructs_a_non_public_class_of_its_own_library() {
         assert_eq!(target.ordinal, 0);
         assert_eq!(target.access, IrConstructorAccess::Private);
     }
+}
+
+#[test]
+fn a_body_constructs_a_non_public_sealed_class_of_its_own_library() {
+    let sealed = counted_class_modal(
+        7,
+        (
+            class_symbol(),
+            file_local(KlibIrSymbolKind::Constructor, CONSTRUCTOR_SLOT),
+        ),
+        true,
+        |_, _| Vec::new(),
+    );
+    let demo = demo_with(&[EMPTY_MAKE], vec![sealed], |_, body| {
+        let constructed = counted_construction(body);
+        Some(vec![body.ret(constructed)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "make", &[])
+        .unwrap_or_else(|decline| panic!("{decline}"));
+    validated(unit.ir());
+    let ir = unit.ir();
+    assert_eq!(ir.classes.len(), 1);
+    assert!(ir.classes[0].is_sealed);
 }
 
 #[test]
