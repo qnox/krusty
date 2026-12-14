@@ -2638,11 +2638,11 @@ impl<'a> Parser<'a> {
             secondary_ctors,
             type_aliases,
             span: Span::new(start.lo, end.hi),
-            primary_ctor_lines: PrimaryCtorLines {
-                open_line: ctor_open_offset,
-                decl_line: ctor_decl_offset,
-                close_line: ctor_close_lo,
-            },
+            primary_ctor_lines: PrimaryCtorLines::parsed(
+                ctor_open_offset,
+                ctor_decl_offset,
+                ctor_close_lo,
+            ),
             companion_block_members: companions.block_members,
             decl_line: 0,
             decl_start_line: 0,

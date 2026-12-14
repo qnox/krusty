@@ -1835,7 +1835,7 @@ fn expression_contains_enum_value_of(ir: &IrFile, expression: crate::ir::ExprId)
 }
 
 #[test]
-fn function_typed_enum_value_of_reference_stays_a_lambda() {
+fn function_typed_enum_value_of_reference_is_a_classifier_reference() {
     let ir = lower_single_source(
         "enum class E { ENTRY }\n\
          fun apply(f: (String) -> E, name: String): E = f(name)\n\
@@ -1843,14 +1843,18 @@ fn function_typed_enum_value_of_reference_stays_a_lambda() {
         "EnumValueOfFunction",
     );
 
-    assert!(
-        semantic_references(&ir).is_empty(),
-        "a function-typed enum valueOf reference is a lambda, not a reflective carrier"
-    );
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        IrExpr::Lambda { captures, .. } if captures.is_empty()
-    )));
+    let references = semantic_references(&ir);
+    let [reference] = references.as_slice() else {
+        panic!("one semantic classifier callable-reference value")
+    };
+    assert!(matches!(
+        reference.target,
+        crate::ir::IrCallableReferenceTarget::Classifier {
+            classifier,
+            operation: crate::ir::IrClassifierCallable::EnumValueOf,
+        } if classifier == crate::types::type_name("E")
+    ));
+    assert_common_ir_has_no_jvm_reference_carrier(&ir);
     let value_of_id = ir
         .exprs
         .iter()

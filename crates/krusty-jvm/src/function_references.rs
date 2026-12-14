@@ -1678,6 +1678,10 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             candidate.target,
             krusty::ir::IrCallableReferenceTarget::Module(_)
                 | krusty::ir::IrCallableReferenceTarget::External { .. }
+                | krusty::ir::IrCallableReferenceTarget::Classifier {
+                    operation: krusty::ir::IrClassifierCallable::EnumValueOf,
+                    ..
+                }
         );
         if target.function_adapter
             && !target

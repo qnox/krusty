@@ -163,6 +163,9 @@ pub(super) fn attach(file: &mut File, src: &str) {
                         *offset = line_at(*offset);
                     }
                 }
+                if let Some(base_span) = c.base_class_span {
+                    c.primary_ctor_lines.super_call_line = span_line_at(base_span, base_span.lo);
+                }
                 // A class's methods live INSIDE the class decl, not in `decl_arena` — walk them too,
                 // or every member method keeps line 0 and gets no `LineNumberTable`.
                 for m in &mut c.methods {

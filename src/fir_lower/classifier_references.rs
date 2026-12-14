@@ -534,11 +534,11 @@ impl BodyLowering<'_> {
             (callable.classifier, callable.parameters, callable.result);
         let failed = || FirLoweringFailure::UnsupportedClassifierCallableReference(classifier);
         // An adapted reflective enum `valueOf` needs a reflected signature distinct from its
-        // adapter, which this carrier does not represent. A plain function-typed enum `valueOf`
-        // stays a lambda. A fun-interface constructor is a reference for both uses: equality
-        // compares the interface `Class`, including when the expected type is a function type.
-        let reflective_enum_value_of =
-            reflective && matches!(callable.operation, FirClassifierCallable::EnumValueOf);
+        // adapter, which this carrier does not represent. Every non-adapted `Enum::valueOf`
+        // reference (reflective, function-typed, or SAM-adapted) and every fun-interface
+        // constructor lowers as a structural classifier reference, matching kotlinc's
+        // `FunctionReferenceImpl` / `FunctionAdapter`.
+        let enum_value_of = matches!(callable.operation, FirClassifierCallable::EnumValueOf);
         let sam_constructor = matches!(
             callable.operation,
             FirClassifierCallable::SamConstructor { .. }
@@ -547,7 +547,7 @@ impl BodyLowering<'_> {
             callable.operation,
             FirClassifierCallable::ArrayConstructor { .. }
         );
-        if reflective_enum_value_of && adaptation.is_some() {
+        if reflective && enum_value_of && adaptation.is_some() {
             return Err(failed());
         }
         if binding != FirCallableReferenceBinding::Static {
@@ -619,7 +619,7 @@ impl BodyLowering<'_> {
         });
         self.ir
             .set_method_visibility(function, crate::types::Visibility::Private);
-        if reflective_enum_value_of {
+        if enum_value_of && adaptation.is_none() {
             return Ok(self.structural_classifier_reference(
                 classifier,
                 crate::ir::IrClassifierCallable::EnumValueOf,

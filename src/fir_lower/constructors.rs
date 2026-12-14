@@ -621,6 +621,14 @@ pub(super) fn finalize_constructors(
         let mut parameters = declared_parameters;
         let outer_shift = u32::from(outer_receiver.is_some());
         if let Some((outer_receiver, outer_parameter)) = outer_receiver.zip(outer_parameter) {
+            if constructor.ordinal == 0 {
+                let super_call_line = ir.classes[constructor.class as usize]
+                    .primary_ctor_lines
+                    .super_call_line;
+                if super_call_line != 0 && ir.source_line(outer_receiver).is_none() {
+                    ir.set_source_line(outer_receiver, super_call_line);
+                }
+            }
             arguments.insert(0, outer_receiver);
             parameters.insert(0, outer_parameter);
         }
