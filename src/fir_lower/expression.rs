@@ -618,66 +618,7 @@ impl BodyLowering<'_> {
             }
             FirExprKind::Unary { operation, operand } => {
                 let operand = self.expression(*operand)?;
-                match operation {
-                    FirUnaryOperation::Negate => self.ir.add_expr(IrExpr::PrimitiveNeg {
-                        operand,
-                        ty: expression.ty.get(),
-                    }),
-                    FirUnaryOperation::Identity => operand,
-                    FirUnaryOperation::BooleanNot => self.ir.add_negation(operand),
-                    FirUnaryOperation::Increment | FirUnaryOperation::Decrement => {
-                        // kotlinc's `inc`/`dec` intrinsic adds a signed delta: `dec` is `+ -1`.
-                        let result = expression.ty.get();
-                        let delta: i8 = match operation {
-                            FirUnaryOperation::Increment => 1,
-                            _ => -1,
-                        };
-                        let delta = self.ir.add_expr(IrExpr::Const(match result.non_null() {
-                            crate::types::Ty::Long | crate::types::Ty::ULong => {
-                                IrConst::Long(delta.into())
-                            }
-                            crate::types::Ty::Float => IrConst::Float(delta.into()),
-                            crate::types::Ty::Double => IrConst::Double(delta.into()),
-                            _ => IrConst::Int(delta.into()),
-                        }));
-                        // The addition is the signed one Kotlin promotes the operand to, at the
-                        // carrier the delta above was built for; the coercion below narrows it
-                        // back to the operator's own result (`Char.inc(): Char`).
-                        let sum = match result.non_null() {
-                            Ty::Long | Ty::ULong => Ty::Long,
-                            sum @ (Ty::Float | Ty::Double) => sum,
-                            _ => Ty::Int,
-                        };
-                        let updated = self.ir.add_arithmetic(IrBinOp::Add, operand, delta, sum);
-                        self.ir.add_expr(IrExpr::type_op(
-                            IrTypeOp::ImplicitCoercion,
-                            updated,
-                            result,
-                        ))
-                    }
-                    FirUnaryOperation::BitwiseNot => {
-                        // `inv` xors with every bit set in the carrier. `ULong` is that `long`
-                        // carrier, the same width `Long.inv` already uses. The mask is code of
-                        // the member's body, not of the source: it has no position.
-                        let carrier = expression.ty.get().canonical_semantic().non_null();
-                        let all_bits = self.ir.add_expr(IrExpr::Const(
-                            if matches!(carrier, crate::types::Ty::Long | crate::types::Ty::ULong) {
-                                IrConst::Long(-1)
-                            } else {
-                                IrConst::Int(-1)
-                            },
-                        ));
-                        let mask = all_bits as usize;
-                        self.ir
-                            .settle_positions(mask..mask + 1, crate::ir::IrNodePosition::default());
-                        self.ir.add_arithmetic(
-                            IrBinOp::BitXor,
-                            operand,
-                            all_bits,
-                            expression.ty.get(),
-                        )
-                    }
-                }
+                self.lower_unary_op(*operation, operand, expression.ty.get())
             }
             FirExprKind::Equality {
                 operation,
@@ -1811,9 +1752,9 @@ impl BodyLowering<'_> {
         let converted = match conversion.kind {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
-            | FirConversionKind::NumericClassConversion { to } => self.ir.add_expr(
-                IrExpr::type_op(IrTypeOp::ImplicitCoercion, expression, to.get()),
-            ),
+            | FirConversionKind::NumericClassConversion { to } => {
+                self.lower_numeric_conversion(expression, to.get())
+            }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
                     && !matches!(
@@ -2630,6 +2571,69 @@ impl BodyLowering<'_> {
             });
         }
         Ok(receiver)
+    }
+
+    pub(super) fn lower_unary_op(
+        &mut self,
+        operation: FirUnaryOperation,
+        operand: ExprId,
+        result: Ty,
+    ) -> ExprId {
+        match operation {
+            FirUnaryOperation::Negate => self.ir.add_expr(IrExpr::PrimitiveNeg {
+                operand,
+                ty: result,
+            }),
+            FirUnaryOperation::Identity => operand,
+            FirUnaryOperation::BooleanNot => self.ir.add_negation(operand),
+            FirUnaryOperation::Increment | FirUnaryOperation::Decrement => {
+                // kotlinc's `inc`/`dec` intrinsic adds a signed delta: `dec` is `+ -1`.
+                let delta: i8 = match operation {
+                    FirUnaryOperation::Increment => 1,
+                    _ => -1,
+                };
+                let delta = self.ir.add_expr(IrExpr::Const(match result.non_null() {
+                    crate::types::Ty::Long | crate::types::Ty::ULong => IrConst::Long(delta.into()),
+                    crate::types::Ty::Float => IrConst::Float(delta.into()),
+                    crate::types::Ty::Double => IrConst::Double(delta.into()),
+                    _ => IrConst::Int(delta.into()),
+                }));
+                // The addition is the signed one Kotlin promotes the operand to, at the carrier
+                // the delta above was built for; the coercion below narrows it back to the
+                // operator's own result (`Char.inc(): Char`).
+                let sum = match result.non_null() {
+                    Ty::Long | Ty::ULong => Ty::Long,
+                    sum @ (Ty::Float | Ty::Double) => sum,
+                    _ => Ty::Int,
+                };
+                let updated = self.ir.add_arithmetic(IrBinOp::Add, operand, delta, sum);
+                self.ir
+                    .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, updated, result))
+            }
+            FirUnaryOperation::BitwiseNot => {
+                // `inv` xors with every bit set in the carrier. `ULong` is that `long` carrier, the
+                // same width `Long.inv` already uses. The mask is code of the member's body, not of
+                // the source: it has no position.
+                let carrier = result.canonical_semantic().non_null();
+                let all_bits = self.ir.add_expr(IrExpr::Const(
+                    if matches!(carrier, crate::types::Ty::Long | crate::types::Ty::ULong) {
+                        IrConst::Long(-1)
+                    } else {
+                        IrConst::Int(-1)
+                    },
+                ));
+                let mask = all_bits as usize;
+                self.ir
+                    .settle_positions(mask..mask + 1, crate::ir::IrNodePosition::default());
+                self.ir
+                    .add_arithmetic(IrBinOp::BitXor, operand, all_bits, result)
+            }
+        }
+    }
+
+    pub(super) fn lower_numeric_conversion(&mut self, operand: ExprId, to: Ty) -> ExprId {
+        self.ir
+            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, to))
     }
 }
 

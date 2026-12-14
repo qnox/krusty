@@ -4,15 +4,19 @@ use krusty_plugin_api::ir::{CallIr, CallableIdentity, CallableKind, ClassName};
 
 use crate::fir::{
     ExternalCallableId, ExternalPropertyId, FirPropertyDispatch, FirTypeParameterRef,
-    FirTypeSubstitution, ResolvedTy, StreamedModuleSymbols,
+    FirTypeSubstitution, FirUnaryOperation, ResolvedTy, StreamedModuleSymbols,
 };
 use crate::fir_lower::{
-    lower_plugin_external_call, lower_plugin_external_property_access, lower_plugin_scalar_call,
-    DispatchOperand, ExternalCallRequest, ExternalPropertyRequest, PluginScalarCall,
-    PluginScalarCallFailure,
+    lower_plugin_external_call, lower_plugin_external_property_access,
+    lower_plugin_numeric_conversion, lower_plugin_primitive_compare, lower_plugin_unary,
+    DispatchOperand, ExternalCallRequest, ExternalPropertyRequest,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::{ExprId, IrBinOp, IrCheckedArgument, IrExpr, SameModuleInlining};
+use crate::libraries::builtin_declaration::BuiltinMemberDeclaration;
+use crate::libraries::builtin_member_realization::{
+    is_boolean_not, is_numeric_conversion, is_primitive_compare, primitive_compare_operand,
+};
 use crate::libraries::{classifier_bindings, ExternalCallableRealization, SemanticPlatform};
 use crate::plugin_ir::{
     classifier_type_name, external_callable_identity, package_type_name, ty_from_identity, Layout,
@@ -43,6 +47,8 @@ impl BodyDecoder<'_, '_> {
             layout,
             receiver_class,
             property,
+            is_operator,
+            is_infix,
         } = resolve_external_callable(self.platform, identity)?;
 
         if realization.callable.suspend {
@@ -273,35 +279,88 @@ impl BodyDecoder<'_, '_> {
             &format!("typed call to `{}`", realization.callable.name),
         )?;
 
-        if let Some(intrinsic) = realization
-            .callable
-            .compiler_intrinsic
-            .or(realization.callable.member_realization.compiler_intrinsic())
+        if let Some(SemanticCallableOwner::Classifier(owner)) = realization
+            .declaration_owner
+            .or(realization.callable.declaration_owner)
         {
-            let callable_name = &realization.callable.name;
-            let lowered = lower_plugin_scalar_call(
-                self.index,
-                &mut self.templates,
-                self.ir,
-                self.owner,
-                PluginScalarCall {
-                    intrinsic,
-                    receiver,
-                    declaring_receiver: declaring_receiver_ty,
-                    value_operands: &value_operands,
-                    value_parameters: value_param_types,
-                    result: substituted_ret,
-                },
-            )
-            .map_err(|failure| match failure {
-                PluginScalarCallFailure::UnexpectedArguments => {
-                    format!("plugin IR passed unexpected arguments to `{callable_name}`")
-                }
-                PluginScalarCallFailure::UnsupportedCompareOperands => {
-                    format!("unsupported scalar `compareTo` operand types for `{callable_name}`")
-                }
-            })?;
-            if let Some(expr) = lowered {
+            let facts = BuiltinMemberDeclaration {
+                owner,
+                name: &realization.callable.name,
+                params: value_param_types,
+                ret: substituted_ret,
+                is_property: property.is_some(),
+                is_operator,
+                is_infix,
+                annotations: &[],
+            };
+            if is_boolean_not(&facts) {
+                let (Some((operand_id, operand_ty)), []) = (receiver, value_operands.as_slice())
+                else {
+                    return Err(format!(
+                        "plugin IR passed unexpected arguments to `{}`",
+                        realization.callable.name
+                    ));
+                };
+                let expr = lower_plugin_unary(
+                    self.index,
+                    &mut self.templates,
+                    self.ir,
+                    self.owner,
+                    FirUnaryOperation::BooleanNot,
+                    (operand_id, operand_ty),
+                    substituted_ret,
+                );
+                return Ok((expr, substituted_ret));
+            }
+            if is_numeric_conversion(&facts) {
+                let (Some((operand_id, operand_ty)), []) = (receiver, value_operands.as_slice())
+                else {
+                    return Err(format!(
+                        "plugin IR passed unexpected arguments to `{}`",
+                        realization.callable.name
+                    ));
+                };
+                let expr = lower_plugin_numeric_conversion(
+                    self.index,
+                    &mut self.templates,
+                    self.ir,
+                    self.owner,
+                    (operand_id, operand_ty),
+                    substituted_ret,
+                );
+                return Ok((expr, substituted_ret));
+            }
+            if is_primitive_compare(&facts) {
+                let (Some((lhs_id, lhs_ty)), [Some((rhs_id, rhs_ty))], [parameter]) =
+                    (receiver, value_operands.as_slice(), value_param_types)
+                else {
+                    return Err(format!(
+                        "plugin IR passed unexpected arguments to `{}`",
+                        realization.callable.name
+                    ));
+                };
+                let owner_ty = declaring_receiver_ty.unwrap_or(lhs_ty);
+                let operand = primitive_compare_operand(owner_ty, *parameter).ok_or_else(|| {
+                    format!(
+                        "unsupported scalar `compareTo` operand types for `{}`",
+                        realization.callable.name
+                    )
+                })?;
+                let expr = lower_plugin_primitive_compare(
+                    self.index,
+                    &mut self.templates,
+                    self.ir,
+                    self.owner,
+                    operand,
+                    (lhs_id, lhs_ty),
+                    (*rhs_id, *rhs_ty),
+                )
+                .ok_or_else(|| {
+                    format!(
+                        "unsupported scalar `compareTo` operand types for `{}`",
+                        realization.callable.name
+                    )
+                })?;
                 return Ok((expr, substituted_ret));
             }
         }
@@ -635,12 +694,16 @@ struct ResolvedExternalCallable {
     layout: Layout,
     receiver_class: Option<TypeName>,
     property: Option<ExternalPropertyId>,
+    is_operator: bool,
+    is_infix: bool,
 }
 
 struct CandidateExternal {
     id: ExternalCallableId,
     receiver_rank: u32,
     overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
+    is_operator: bool,
+    is_infix: bool,
 }
 
 fn resolve_external_callable(
@@ -715,6 +778,8 @@ fn resolve_external_callable(
                     layout,
                     receiver_class,
                     property,
+                    is_operator: candidate.is_operator,
+                    is_infix: candidate.is_infix,
                 },
             ));
         }
@@ -757,6 +822,8 @@ fn candidate_ids_for_kind(
                     id: func.callable.external_identity?,
                     receiver_rank: func.receiver_rank,
                     overridden_declarations: func.callable.overridden_declarations.clone(),
+                    is_operator: func.flags.operator,
+                    is_infix: func.flags.infix,
                 })
             }))
         }
@@ -766,6 +833,8 @@ fn candidate_ids_for_kind(
                     id: prop.getter.external_identity?,
                     receiver_rank: prop.receiver_rank,
                     overridden_declarations: prop.getter.overridden_declarations.clone(),
+                    is_operator: false,
+                    is_infix: false,
                 })
             }))
         }
@@ -776,6 +845,8 @@ fn candidate_ids_for_kind(
                     id: setter.external_identity?,
                     receiver_rank: prop.receiver_rank,
                     overridden_declarations: setter.overridden_declarations.clone(),
+                    is_operator: false,
+                    is_infix: false,
                 })
             }))
         }

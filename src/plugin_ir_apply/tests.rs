@@ -11,13 +11,13 @@ use krusty_plugin_api::ir::{
     Span as IrSpan, TypeIdentity,
 };
 
-struct NoopBackend;
+struct NoopBackend(CompilationTarget);
 
 impl Backend for NoopBackend {
     type State = ();
 
     fn compilation_target(&self) -> CompilationTarget {
-        CompilationTarget::Native
+        self.0
     }
 
     fn lower_ir_file(
@@ -146,7 +146,13 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
         })
         .unwrap();
         assert_eq!(
-            decoder.module_call(&empty_call(vec![None]), Ty::Int, member, Some(singleton), -1),
+            decoder.module_call(
+                &empty_call(vec![None]),
+                Ty::Int,
+                member,
+                Some(singleton),
+                -1
+            ),
             Err("plugin IR omitted dispatch receiver on module method `member`".into())
         );
         let wrong_recv = Some(ExpressionIr {
@@ -161,7 +167,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 Some(singleton),
                 -1,
             ),
-            Err("plugin IR passed receiver to module method `member`: `Int` is not assignable to `Singleton`".into())
+            Err("plugin IR passed receiver to module method `member`: `Int` is not assignable to `demo/Singleton`".into())
         );
         assert_eq!(
             decoder.module_call(
@@ -290,6 +296,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 },
                 Ty::Boolean,
                 &boolean_not,
+                -1,
             ),
             Err("plugin IR called unknown external callable `not` in `kotlin`".into())
         );
@@ -319,6 +326,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 },
                 Ty::Int,
                 &byte_to_int,
+                -1,
             ),
             Err("plugin IR called unknown external callable `toInt` in `kotlin`".into())
         );
@@ -430,7 +438,7 @@ class Other { fun nope(): Int = 5 }
     crate::compiler::emit_analyzed_transforming(
         analysis,
         &["Demo".to_string()],
-        &NoopBackend,
+        &NoopBackend(CompilationTarget::Native),
         Some(&mut transform),
         &mut diags,
         &mut |_, _| {},
@@ -570,7 +578,243 @@ fn string_concatenation_folds_adjacent_constants_and_records_utf16_line_numbers(
     crate::compiler::emit_analyzed_transforming(
         analysis,
         &["Demo".to_string()],
-        &NoopBackend,
+        &NoopBackend(CompilationTarget::Native),
+        Some(&mut transform),
+        &mut diags,
+        &mut |_, _| {},
+    );
+    assert!(!diags.has_errors(), "{:?}", diags.diags);
+}
+
+#[test]
+fn scalar_calls_lower_through_shared_path_and_record_builtin_provenance() {
+    use crate::fir::FirUnaryOperation;
+    use crate::ir::{Callee as IrCallee, IrBuiltinCall, IrBuiltinCallKind, IrIntrinsic, IrTypeOp};
+
+    let source_text = "package demo\nfun host(): Int = 0\n";
+    let mut diags = DiagSink::new();
+    let inputs = [SourceInput::kotlin(source_text).with_file_stem("Demo")];
+    let analysis = crate::frontend::analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(
+            crate::fir_lower::single_source_lowering::jvm_stdlib_platform(),
+        ),
+        &Session::new(LangFeatures::new(), "app"),
+        &mut diags,
+    );
+    assert!(!diags.has_errors(), "{:?}", diags.diags);
+
+    struct CheckScalarProvenance;
+
+    impl CheckedModuleTransform for CheckScalarProvenance {
+        fn transform(
+            &mut self,
+            files: &mut [ModuleFile<'_>],
+            context: &ModuleTransformContext<'_>,
+            _diags: &mut DiagSink,
+        ) {
+            let index = context.index;
+            let platform = context.symbols.semantic_platform();
+            let source = SourceFileId::from_raw(0);
+            let decl = *index.source_inventory(source).first().expect("host decl");
+            let file = &mut files[0];
+            let module_source = crate::ir::IrModuleSource {
+                source: file.source,
+                package: index.source_package(file.source).expect("demo package"),
+            };
+            let encoded = EncodedModule {
+                ir: ModuleIr { files: Vec::new() },
+                files: Vec::new(),
+            };
+            let mut decoder = BodyDecoder {
+                ir: file.ir,
+                callables: file.callables,
+                file_idx: 0,
+                source: module_source,
+                owner: decl,
+                enclosing_name: "host".into(),
+                parent_lambdas: 0,
+                return_type: Ty::Int,
+                platform,
+                index,
+                templates: DependencyTemplateCache::default(),
+                encoded: &encoded,
+                line_starts: utf16_line_starts("package demo\nfun host(): Int = 0\n"),
+                values: Vec::new(),
+                next_ir_slot: 0,
+            };
+
+            let scalar_ty = |name: &str| TypeIdentity {
+                classifier: Classifier::Class {
+                    class: ClassName {
+                        package: "kotlin".into(),
+                        classes: vec![name.into()],
+                    },
+                    arguments: Vec::new(),
+                },
+                nullable: false,
+                annotations: Vec::new(),
+            };
+
+            let boolean_not = CallableIdentity {
+                kind: CallableKind::Function { name: "not".into() },
+                package: "kotlin".into(),
+                classes: vec!["Boolean".into()],
+                type_parameters: 0,
+                context_parameters: Vec::new(),
+                extension_receiver: None,
+                value_parameters: Vec::new(),
+            };
+            let (not_expr, not_ty) = decoder
+                .external_call(
+                    &CallIr {
+                        callee: Callee::External(Box::new(boolean_not.clone())),
+                        origin: CallOrigin::None,
+                        ty: scalar_ty("Boolean"),
+                        type_arguments: Vec::new(),
+                        arguments: vec![Some(ExpressionIr {
+                            span: IrSpan::UNDEFINED,
+                            kind: ExpressionKind::Constant(Constant::Boolean(true)),
+                        })],
+                    },
+                    Ty::Boolean,
+                    &boolean_not,
+                    -1,
+                )
+                .expect("Boolean.not lowers");
+            assert_eq!(not_ty, Ty::Boolean);
+            assert_eq!(
+                decoder.ir.builtin_calls.get(&not_expr),
+                Some(&IrBuiltinCall {
+                    kind: IrBuiltinCallKind::Unary(FirUnaryOperation::BooleanNot),
+                    result: Ty::Boolean,
+                    operands: vec![Ty::Boolean],
+                })
+            );
+
+            let byte_to_int = CallableIdentity {
+                kind: CallableKind::Function {
+                    name: "toInt".into(),
+                },
+                package: "kotlin".into(),
+                classes: vec!["Byte".into()],
+                type_parameters: 0,
+                context_parameters: Vec::new(),
+                extension_receiver: None,
+                value_parameters: Vec::new(),
+            };
+            let (conv_expr, conv_ty) = decoder
+                .external_call(
+                    &CallIr {
+                        callee: Callee::External(Box::new(byte_to_int.clone())),
+                        origin: CallOrigin::None,
+                        ty: scalar_ty("Int"),
+                        type_arguments: Vec::new(),
+                        arguments: vec![Some(ExpressionIr {
+                            span: IrSpan::UNDEFINED,
+                            kind: ExpressionKind::Constant(Constant::Byte(5)),
+                        })],
+                    },
+                    Ty::Int,
+                    &byte_to_int,
+                    -1,
+                )
+                .expect("Byte.toInt lowers");
+            assert_eq!(conv_ty, Ty::Int);
+            assert!(matches!(
+                decoder.ir.expr(conv_expr),
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    type_operand: Ty::Int,
+                    ..
+                }
+            ));
+            assert_eq!(
+                decoder.ir.builtin_calls.get(&conv_expr),
+                Some(&IrBuiltinCall {
+                    kind: IrBuiltinCallKind::NumericConversion,
+                    result: Ty::Int,
+                    operands: vec![Ty::Byte],
+                })
+            );
+
+            let int_compare_long = CallableIdentity {
+                kind: CallableKind::Function {
+                    name: "compareTo".into(),
+                },
+                package: "kotlin".into(),
+                classes: vec!["Int".into()],
+                type_parameters: 0,
+                context_parameters: Vec::new(),
+                extension_receiver: None,
+                value_parameters: vec![scalar_ty("Long")],
+            };
+            let (cmp_expr, cmp_ty) = decoder
+                .external_call(
+                    &CallIr {
+                        callee: Callee::External(Box::new(int_compare_long.clone())),
+                        origin: CallOrigin::None,
+                        ty: scalar_ty("Int"),
+                        type_arguments: Vec::new(),
+                        arguments: vec![
+                            Some(ExpressionIr {
+                                span: IrSpan::UNDEFINED,
+                                kind: ExpressionKind::Constant(Constant::Int(1)),
+                            }),
+                            Some(ExpressionIr {
+                                span: IrSpan::UNDEFINED,
+                                kind: ExpressionKind::Constant(Constant::Long(2)),
+                            }),
+                        ],
+                    },
+                    Ty::Int,
+                    &int_compare_long,
+                    -1,
+                )
+                .expect("Int.compareTo(Long) lowers");
+            assert_eq!(cmp_ty, Ty::Int);
+            assert!(matches!(
+                decoder.ir.expr(cmp_expr),
+                IrExpr::Call {
+                    callee,
+                    dispatch_receiver: Some(lhs),
+                    args,
+                } if matches!(
+                    callee.as_ref(),
+                    IrCallee::Intrinsic {
+                        operation: IrIntrinsic::PrimitiveCompare {
+                            operand: Ty::Long,
+                            relational_operator: false,
+                        },
+                        ret: Ty::Int,
+                    }
+                ) && args.len() == 1
+                    && matches!(
+                        decoder.ir.expr(*lhs),
+                        IrExpr::TypeOp {
+                            op: IrTypeOp::ImplicitCoercion,
+                            type_operand: Ty::Long,
+                            ..
+                        }
+                    )
+            ));
+            assert_eq!(
+                decoder.ir.builtin_calls.get(&cmp_expr),
+                Some(&IrBuiltinCall {
+                    kind: IrBuiltinCallKind::Intrinsic,
+                    result: Ty::Int,
+                    operands: Vec::new(),
+                })
+            );
+            assert_eq!(decoder.ir.builtin_calls.len(), 3);
+        }
+    }
+
+    let mut transform = CheckScalarProvenance;
+    crate::compiler::emit_analyzed_transforming(
+        analysis,
+        &["Demo".to_string()],
+        &NoopBackend(CompilationTarget::Jvm),
         Some(&mut transform),
         &mut diags,
         &mut |_, _| {},
