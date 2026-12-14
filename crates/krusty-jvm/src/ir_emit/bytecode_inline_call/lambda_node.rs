@@ -1276,6 +1276,7 @@ impl Emitter<'_> {
             lines: scratch.line_marks(),
             locals: &locals,
             jump_labels_after_line: &[],
+            dead_lines: &[],
         };
         self.cw
             .read_emitted_code(ACC_STATIC, "invoke", descriptor, &code, scratch)

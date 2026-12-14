@@ -679,6 +679,11 @@ pub struct MethodCode {
     /// The offsets where a jump target was bound after that offset's line entry: kotlinc's method
     /// node stands the target label behind the line number there, and the reader keeps it so.
     pub jump_labels_after_line: Vec<u16>,
+    /// `(resume_pc, line)` of each line kotlinc's dead-code pass would remove, which stands in the
+    /// method node where reachable code resumed, kept out of [`Self::lines`] (the written table
+    /// puts such an entry at offset 0). A `resume_pc` at or past the end of the code stands behind
+    /// the last instruction.
+    pub dead_lines: Vec<(u16, u16)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -998,6 +1003,7 @@ impl ClassBodies {
             dependency_source_map: self.dependency_source_map.clone(),
             bootstrap_methods: self.bootstrap_methods.clone(),
             jump_labels_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         })
     }
 }

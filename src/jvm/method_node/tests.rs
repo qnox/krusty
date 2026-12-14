@@ -100,6 +100,7 @@ impl TestPool {
             dependency_source_map: None,
             bootstrap_methods: self.bootstrap_methods.clone(),
             jump_labels_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         }
     }
 }
@@ -724,6 +725,7 @@ fn a_jump_target_bound_after_the_line_stands_behind_it() {
         lines: &lines,
         locals: &[],
         jump_labels_after_line: &after,
+        dead_lines: &[],
     };
     let node = MethodNode::read_code(0x0008, "f", "()V", &attribute, &TestPool::new()).unwrap();
     let Node::Insn(Insn::Jump { target, .. }) = &node.nodes[0] else {

@@ -54,6 +54,7 @@ impl ClassWriter {
             Some(text) => Some(Arc::new(DependencyMap::parse(&text)?)),
             None => None,
         };
+        let (lines, dead_lines) = Self::split_dead_lines(method);
         let body = MethodCode {
             max_stack: method.max_stack,
             max_locals: method.max_locals,
@@ -71,7 +72,7 @@ impl ClassWriter {
                 })
                 .collect(),
             locals,
-            lines: method.lnt.clone(),
+            lines,
             source_file: self.source_file.clone(),
             defining_class: self.internal_name.clone(),
             dependency_source_map,
@@ -81,6 +82,7 @@ impl ClassWriter {
                 .as_ref()
                 .map(|source| source.builder.jump_labels_after_line())
                 .unwrap_or_default(),
+            dead_lines,
         };
         Some(EmittedMethod {
             name: self.cp.utf8_at(method.name)?.to_string(),
@@ -91,6 +93,24 @@ impl ClassWriter {
 }
 
 impl ClassWriter {
+    /// The method's `LineNumberTable` without the entries of removed dead code (written at offset
+    /// 0 behind a later offset), and those lines with the offset reachable code resumed at.
+    fn split_dead_lines(method: &super::MethodInfo) -> (Vec<(u16, u16)>, Vec<(u16, u16)>) {
+        let builder = method.rewrite_source.as_ref().map(|source| &source.builder);
+        let mut lines = Vec::with_capacity(method.lnt.len());
+        let mut dead = Vec::new();
+        for (index, &(pc, line)) in method.lnt.iter().enumerate() {
+            let resume = (pc == 0 && lines.last().is_some_and(|&(last, _)| last > 0))
+                .then(|| builder.and_then(|builder| builder.revived_dead_line_pc(index)))
+                .flatten();
+            match resume {
+                Some(resume) => dead.push((resume, line)),
+                None => lines.push((pc, line)),
+            }
+        }
+        (lines, dead)
+    }
+
     /// The pool as the class-file reader holds it, slot 0 included.
     fn reader_pool(&self) -> Vec<C> {
         std::iter::once(C::Other)
@@ -213,6 +233,7 @@ impl ClassWriter {
             dependency_source_map: origin.dependency_source_map.clone(),
             bootstrap_methods: self.bootstrap_methods.clone(),
             jump_labels_after_line,
+            dead_lines: Vec::new(),
         })
     }
 }

@@ -2193,6 +2193,7 @@ mod tests {
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
             jump_labels_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         }
     }
 

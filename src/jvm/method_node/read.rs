@@ -85,6 +85,8 @@ pub struct CodeAttribute<'a> {
     /// Offsets whose jump targets stand after the offset's line numbers (see
     /// [`MethodCode::jump_labels_after_line`]).
     pub jump_labels_after_line: &'a [u16],
+    /// The body's dead lines (see [`MethodCode::dead_lines`]).
+    pub dead_lines: &'a [(u16, u16)],
 }
 
 impl<'a> From<&'a MethodCode> for CodeAttribute<'a> {
@@ -97,6 +99,7 @@ impl<'a> From<&'a MethodCode> for CodeAttribute<'a> {
             lines: &body.lines,
             locals: &body.locals,
             jump_labels_after_line: &body.jump_labels_after_line,
+            dead_lines: &body.dead_lines,
         }
     }
 }
@@ -230,10 +233,22 @@ impl MethodNode {
                 .unwrap_or_else(|| label(offset))
         };
 
+        // A dead line stands ahead of the instruction where reachable code resumed, on a label no
+        // instruction stands at.
+        let first_dead = labels.len() + after_line.len();
+        let dead_node = |index: usize, line: u16| Node::Line {
+            line,
+            start: LabelId((first_dead + index) as u32),
+        };
         let mut pool = SourcePool { pool, at: 0 };
         let mut nodes = Vec::with_capacity(starts.len() + labels.len() + after_line.len());
         for &pc in &starts {
             pool.at = pc;
+            for (index, &(resume, line)) in body.dead_lines.iter().enumerate() {
+                if starts.iter().find(|&&start| start >= usize::from(resume)) == Some(&pc) {
+                    nodes.push(dead_node(index, line));
+                }
+            }
             if let Some(&id) = labels.get(&pc) {
                 nodes.push(Node::Label(id));
                 for &line in lines_at.get(&pc).into_iter().flatten() {
@@ -244,6 +259,11 @@ impl MethodNode {
                 }
             }
             nodes.push(Node::Insn(decode(code, pc, &pool, &jump_label)?));
+        }
+        for (index, &(resume, line)) in body.dead_lines.iter().enumerate() {
+            if starts.iter().all(|&start| start < usize::from(resume)) {
+                nodes.push(dead_node(index, line));
+            }
         }
         if let Some(&id) = labels.get(&end) {
             nodes.push(Node::Label(id));
@@ -288,7 +308,7 @@ impl MethodNode {
             marker_ends: Vec::new(),
             max_stack: body.max_stack,
             max_locals: body.max_locals,
-            label_count: (labels.len() + after_line.len()) as u32,
+            label_count: (labels.len() + after_line.len() + body.dead_lines.len()) as u32,
         })
     }
 }
