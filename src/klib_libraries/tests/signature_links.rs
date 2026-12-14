@@ -93,3 +93,102 @@ fn whole_program_links_unique_accessor_signatures_without_manifest_edges() {
         }
     }
 }
+
+#[test]
+fn a_serialized_fake_override_uses_the_linked_class_and_its_declared_supertype() {
+    use crate::klib_libraries::declaration_bodies::LocatedClass;
+    use crate::metadata::id_signature::KlibPublicIdSignature;
+    use crate::types::type_name;
+
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_whole_program_inheritance");
+    let caller = KlibLibraryInput::dependency(fixture.join("caller.klib"));
+    let related_caller = KlibLibraryInput::dependency(fixture.join("caller_with_manifest.klib"));
+    let owner = KlibLibraryInput::dependency(fixture.join("owner.klib"));
+    let alternate = KlibLibraryInput::dependency(fixture.join("alternate.klib"));
+
+    let module = "inherited_caller";
+    let class = KlibPublicIdSignature::classifier(type_name("owner/ChildCounter"));
+    let fixture_library = KlibLibraries::open(&[caller.clone()]).unwrap();
+    let bodies = fixture_library.declaration_bodies();
+    let (found_module, inherited) = bodies
+        .callable_references()
+        .into_iter()
+        .find(|(module, signature)| {
+            matches!(signature, KlibDeclarationSignature::Public(signature)
+            if module == "inherited_caller" && signature.matches_exact(
+                &["owner"], &["ChildCounter", "count"], 0x26856c5133d485b6, 0,
+            ))
+        })
+        .expect("the initializer lambda names the exact inherited member");
+    assert_eq!(found_module, module);
+
+    let cases = [
+        (KlibSignatureLink::DeclaringModule, false),
+        (KlibSignatureLink::LastLibrary, false),
+        (KlibSignatureLink::FirstLibraryExceptInline, false),
+        (KlibSignatureLink::FirstLibrary, true),
+        (KlibSignatureLink::FirstLibraryAfterInlineExpansion, true),
+    ];
+    for (policy, whole_program) in cases {
+        for (inputs, declared_owner, expected) in [
+            (vec![caller.clone()], false, None),
+            (
+                vec![caller.clone(), owner.clone()],
+                false,
+                whole_program.then_some(("inherited_owner", "Counter")),
+            ),
+            (
+                vec![caller.clone(), owner.clone(), alternate.clone()],
+                false,
+                whole_program.then_some(("inherited_owner", "Counter")),
+            ),
+            (
+                vec![caller.clone(), alternate.clone(), owner.clone()],
+                false,
+                whole_program.then_some(("inherited_alternate", "AlternateCounter")),
+            ),
+            (
+                vec![related_caller.clone(), alternate.clone(), owner.clone()],
+                true,
+                Some(if whole_program {
+                    ("inherited_alternate", "AlternateCounter")
+                } else {
+                    ("inherited_owner", "Counter")
+                }),
+            ),
+        ] {
+            let libraries = KlibLibraries::open_linked(&inputs, policy).unwrap();
+            let bodies = libraries.declaration_bodies();
+            let found_class = bodies.public_class(module, &class);
+            assert!(match found_class {
+                LocatedClass::One(_) => declared_owner,
+                LocatedClass::Missing => !declared_owner,
+                LocatedClass::Several => false,
+            });
+            match (bodies.linked_origin(module, &inherited), expected) {
+                (KlibCalleeOrigin::Exact(target), Some((owner, classifier))) => {
+                    assert_eq!(target.module, owner);
+                    let KlibDeclarationSignature::Public(target) = target.declaration else {
+                        panic!("the inherited member is a function");
+                    };
+                    assert!(target.matches_exact(
+                        &["owner"],
+                        &[classifier, "count"],
+                        0x26856c5133d485b6,
+                        0,
+                    ));
+                }
+                (KlibCalleeOrigin::Missing, None) => {}
+                _ => panic!("unexpected inherited origin under {policy:?} with {expected:?}"),
+            }
+            let wrong_id = KlibDeclarationSignature::Public(
+                class.member_function("count", "count(kotlin.String){}"),
+            );
+            assert!(matches!(
+                bodies.linked_origin(module, &wrong_id),
+                KlibCalleeOrigin::Missing
+            ));
+        }
+    }
+}
