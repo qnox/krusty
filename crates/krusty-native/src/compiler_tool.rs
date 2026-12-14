@@ -52,6 +52,9 @@ pub struct NativeCompileOptions {
     pub separate_fragment_libraries: Vec<PathBuf>,
     /// `-Xplugin`, `-P`: the compiler plugins, which krusty runs as its own implementations.
     pub plugins: PluginConfig,
+    /// `-Xbackend-threads`: the threads the compilation spends on independent work, such as a
+    /// module's files. `None` is one per core.
+    pub worker_threads: Option<std::num::NonZeroUsize>,
 }
 
 /// What a Kotlin/Native compilation writes (`-produce`).
@@ -98,6 +101,7 @@ impl NativeCompileOptions {
             produce: NativeProduct::Program,
             separate_fragment_libraries: Vec::new(),
             plugins: PluginConfig::default(),
+            worker_threads: None,
         }
     }
 
@@ -174,6 +178,10 @@ pub fn compile_native(
             .ok_or_else(|| failed(format!("`{}` names no program", output.display())))?,
     };
     let session = krusty::features::Session::new(options.features.clone(), &module_name);
+    let session = match options.worker_threads {
+        Some(threads) => session.with_worker_threads(threads),
+        None => session,
+    };
     let stdlib =
         krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::Native).ok_or_else(|| {
             failed(
