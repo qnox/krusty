@@ -167,8 +167,6 @@ casts/asForConstants.kt
 casts/castToDefinitelyNotNullType.kt
 casts/dontCreateInconsistentTypeDuringStarProjectionSubstitution.kt
 casts/functions/reifiedAsFunKSmall.kt
-casts/functions/reifiedSafeAsFunKBig.kt
-casts/functions/reifiedSafeAsFunKSmall.kt
 casts/genericLambdaBridgeCast.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
@@ -871,7 +869,6 @@ inline/privateProperty.kt
 inline/redundantCoercionsCleaner.kt
 inline/severalClosures.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
-inlineArgsInPlace/kotlinReflect.kt
 inlineArgsInPlace/noinlineParameter.kt
 inlineArgsInPlace/suspensionPointInsideArgument.kt
 inlineClass/defaultEquals.kt
@@ -1445,7 +1442,6 @@ reified/reifiedIntersectionTypeArgumentCrossModule.kt
 reified/reifiedTypeArgumentWithIntersectionTypeAsTypeArgument.kt
 reified/sameIndexRecursive.kt
 reified/spreads.kt
-reified/vararg.kt
 reified/varargs.kt
 safeCall/kt1572.kt
 safeCall/kt3430.kt
@@ -1463,7 +1459,6 @@ sealed/sealedInSameFile.kt
 secondaryConstructors/callFromLocalSubClass.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
-smartCasts/genericSet.kt
 smartCasts/implicitMemberReceiver.kt
 smartCasts/invokeRecieverSmartcastK2.kt
 smartCasts/kt44932.kt
