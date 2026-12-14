@@ -2171,3 +2171,65 @@ fn nullable_primitive_equality_negated_inequality_and_narrow_zero_match_kotlinc(
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn delegated_property_skips_private_property() {
+    let source = include_str!("box_regressions/delegatedPrivatePropertyIgnored.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("DelegatedPrivatePropertyIgnored.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "DelegatedPrivatePropertyIgnored");
+}
+
+#[test]
+fn delegated_property_skips_java_fields() {
+    let java = [(
+        "PublicFieldList.java".to_owned(),
+        r#"
+public class PublicFieldList extends java.util.ArrayList<String> {
+    public int size = 99;
+}
+"#
+        .to_owned(),
+    )];
+    let source = r#"
+class DelegatedCollection : Collection<String> by ArrayList<String>()
+class DelegatedList : List<String> by ArrayList<String>()
+class DelegatedMap : Map<String, String> by HashMap<String, String>()
+class PublicFieldCollection : Collection<String> by PublicFieldList()
+class PublicFieldDelegatedList : List<String> by PublicFieldList()
+
+fun box(): String {
+    val c = DelegatedCollection()
+    val l = DelegatedList()
+    val m = DelegatedMap()
+    val pc = PublicFieldCollection()
+    val pl = PublicFieldDelegatedList()
+    if (c.size != 0) return "fail c.size=${c.size}"
+    if (l.size != 0) return "fail l.size=${l.size}"
+    if (m.size != 0) return "fail m.size=${m.size}"
+    if (pc.size != 0) return "fail pc.size=${pc.size}"
+    if (pl.size != 0) return "fail pl.size=${pl.size}"
+    return "OK"
+}
+"#;
+    let (library, _) =
+        common::javac_compile(&java, &[]).expect("javac compiles the public-field list fixture");
+    let classes = common::classes_against_kotlinc_module_cp(
+        &[("DelegatedJavaFields.kt", source)],
+        std::slice::from_ref(&library),
+    );
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    let jdk = common::jdk_modules();
+    assert_eq!(
+        common::expect_box_run(
+            source,
+            "DelegatedJavaFields",
+            &[library, common::stdlib_jar(), jdk.clone()],
+            Some(jdk.as_path()),
+        ),
+        "OK"
+    );
+}

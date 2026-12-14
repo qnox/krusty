@@ -144,6 +144,19 @@ fn effective_function<'a>(
         .then_some(selected)
 }
 
+/// Whether `property` can realize a delegated interface property.
+///
+/// A physical field (Java field or Kotlin `@JvmField`) never overrides an interface accessor,
+/// and a `private` or Java package-private declaration cannot override a public or internal
+/// interface property.
+pub(super) fn can_override_delegated_property(property: &PropertyInfo) -> bool {
+    property.producer != crate::libraries::PropertyProducer::Field
+        && !matches!(
+            property.visibility,
+            crate::types::Visibility::Private | crate::types::Visibility::PackagePrivate
+        )
+}
+
 fn effective_property<'a>(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
@@ -191,7 +204,14 @@ fn effective_property<'a>(
     }
     let mut setters = nearest
         .into_iter()
-        .filter(|(candidate, ty)| candidate.setter.is_some() && equivalent(*ty, getter_ty))
+        .filter(|(candidate, ty)| {
+            candidate.setter.is_some()
+                && !matches!(
+                    candidate.setter_visibility,
+                    crate::types::Visibility::Private | crate::types::Visibility::PackagePrivate
+                )
+                && equivalent(*ty, getter_ty)
+        })
         .map(|(candidate, _)| candidate);
     let setter = setters
         .clone()
@@ -1181,6 +1201,7 @@ fn delegation_members(
                 .iter()
                 .filter(|property| property.receiver_rank != 0)
                 .filter(|property| property_slot(property) == Some(slot))
+                .filter(|property| can_override_delegated_property(property))
                 .filter(|property| {
                     source
                         .classifier(property.owner)
