@@ -821,6 +821,7 @@ pub(super) fn linked_member(
         type_parameter_bounds: Some(formals.iter().map(|(_, bounds)| bounds.clone()).collect()),
         class_type_parameters: class.class_type_parameters.clone(),
         parameter_defaults: defaults,
+        vararg: None,
         edge: super::CallEdge::default(),
     }
 }

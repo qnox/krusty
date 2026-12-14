@@ -1024,6 +1024,28 @@ pub(super) fn demo_suspend_inlining(
     Demo { facts, bodies }
 }
 
+/// [`demo`], declaring the last parameter of each function `vararg` names a `vararg` of `Int`.
+pub(super) fn demo_varargs(
+    shapes: &[Shape],
+    vararg: &[&str],
+    build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
+) -> Demo {
+    let (facts, trees) = demo_module(
+        "demo",
+        shapes,
+        Vec::new(),
+        |_| true,
+        Modifiers {
+            vararg,
+            ..Modifiers::default()
+        },
+        build,
+    );
+    let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
+        .expect("one library");
+    Demo { facts, bodies }
+}
+
 /// [`demo`], with an exact provider/archive module identity chosen by the test.
 pub(super) fn demo_in_module(
     module: &str,
@@ -1094,6 +1116,8 @@ struct Modifiers<'a> {
     inline: &'a [&'a str],
     suspend: &'a [&'a str],
     file_private: &'a [&'a str],
+    /// The functions whose last parameter is a `vararg` of `Int`, packed as an `IntArray`.
+    vararg: &'a [&'a str],
 }
 
 fn demo_module(
@@ -1111,6 +1135,7 @@ fn demo_module(
         inline,
         suspend,
         file_private,
+        vararg,
     } = modifiers;
     let libraries = KlibLibraries::from_named_packages(
         module,
@@ -1122,6 +1147,9 @@ fn demo_module(
                     .map(|&shape| KotlinFunction {
                         is_inline: inline.contains(&shape.0),
                         is_suspend: suspend.contains(&shape.0),
+                        vararg: vararg
+                            .contains(&shape.0)
+                            .then(|| shape.1.len().saturating_sub(1)),
                         ..declaration(shape)
                     })
                     .collect(),
@@ -1213,7 +1241,9 @@ fn demo_module(
                     base: base(symbol.clone()),
                     name: name.to_owned(),
                     ty: body.ty(*ty),
-                    vararg_element_type: None,
+                    vararg_element_type: (vararg.contains(&name)
+                        && index + 1 == params_shape.len())
+                    .then(|| body.ty(T::Int)),
                     default_value: body.defaults.get(&index).copied(),
                 })
                 .collect();

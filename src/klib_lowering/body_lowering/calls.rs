@@ -803,7 +803,10 @@ impl BodyLowering<'_> {
                         "a `super` call of an accessor this unit does not implement",
                     );
                 };
-                (KlibDeclarationSignature::Accessor(accessor.clone()), linked)
+                (
+                    KlibDeclarationSignature::Accessor(accessor.clone()),
+                    *linked,
+                )
             }
             KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
                 return unsupported("a `super` call of a member without a public signature")
@@ -993,7 +996,7 @@ impl BodyLowering<'_> {
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 parameter_defaults: &linked.parameter_defaults,
-                vararg: None,
+                vararg: linked.vararg,
                 declaration: Some((&declared_parameters, &declared_formals)),
             },
         )?;
@@ -1471,7 +1474,7 @@ impl BodyLowering<'_> {
             LinkedAccessorCall::Property(linked) => linked,
             // An accessor the unit emits is called as any function of the unit is, binding its
             // own type parameters at the access's type arguments.
-            LinkedAccessorCall::Function(linked) => return self.linked_call(linked, access, ty),
+            LinkedAccessorCall::Function(linked) => return self.linked_call(*linked, access, ty),
             LinkedAccessorCall::Program {
                 property,
                 write,

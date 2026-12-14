@@ -1653,21 +1653,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
             return Ok(linked);
         }
         if let Some(linked) = self.js_external(ir, &identity) {
-            return Ok(LinkedAccessorCall::Function(linked));
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
         // An accessor the unit emits is called as any function of the unit is: a member of a class
         // it materializes, as the class's other members are, or a top-level accessor.
         if let Some(linked) = self.installed_member(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
         if let Some(linked) = self.materialized_member_accessor(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
         if let Some(linked) = self.private_class_member(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
         if let Some(linked) = self.top_level_accessor(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
         // A complete retained export or positive target plan owns this edge. Other accessors
         // retain the explicit unsupported boundary instead of acquiring a header-only body path.
@@ -1915,6 +1915,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     .map(|signature| signature.formal_bounds.clone()),
                 class_type_parameters,
                 parameter_defaults: parameter_defaults(declaration),
+                vararg: parameter_vararg(declaration),
                 edge: if emitted.is_target_member() {
                     self.external_member_edge(&identity)
                         .map_err(callee_declined)?
@@ -2019,6 +2020,7 @@ impl<'s> Linker<'_, 's> {
         let selected = selected_callable_for_header(selected, None, arena, declaration)?;
         let function = self.top_level_callee(ir, identity, selected, arena, declaration)?;
         let parameter_defaults = parameter_defaults(declaration);
+        let vararg = parameter_vararg(declaration);
         let declaration = &ir.functions[function as usize];
         Ok(LinkedCallee {
             callee: Callee::Local(function),
@@ -2035,6 +2037,7 @@ impl<'s> Linker<'_, 's> {
                 .map(|signature| signature.formal_bounds.clone()),
             class_type_parameters: Vec::new(),
             parameter_defaults,
+            vararg,
             edge: super::CallEdge::default(),
         })
     }
@@ -2201,6 +2204,7 @@ impl<'s> Linker<'_, 's> {
                 .map(|signature| signature.formal_bounds.clone()),
             class_type_parameters,
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: self.external_member_edge(identity)?,
         })
     }
@@ -2357,6 +2361,7 @@ impl<'s> Linker<'_, 's> {
                 .map(|signature| signature.formal_bounds.clone()),
             class_type_parameters: self.class_type_parameters(Some(selected))?,
             parameter_defaults: parameter_defaults(declaration),
+            vararg: parameter_vararg(declaration),
             edge: super::CallEdge::default(),
         })
     }
@@ -2466,6 +2471,7 @@ impl<'s> Linker<'_, 's> {
             type_parameter_bounds: Some(Vec::new()),
             class_type_parameters: self.class_type_parameters(selected)?,
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: super::CallEdge::default(),
         })
     }
@@ -2778,6 +2784,17 @@ fn selected_callable_for_header_purpose<'callable>(
             )
         })
     })
+}
+
+/// The position of `declaration`'s vararg parameter among the parameters its lowered function
+/// declares, in the order [`parameter_defaults`] lists them.
+fn parameter_vararg(declaration: &KlibIrFunction) -> Option<usize> {
+    declaration
+        .context_parameters
+        .iter()
+        .chain(&declaration.extension_receiver)
+        .chain(&declaration.regular_parameters)
+        .position(|parameter| parameter.vararg_element_type.is_some())
 }
 
 /// Whether each value parameter of `declaration`, in the order its lowered function declares

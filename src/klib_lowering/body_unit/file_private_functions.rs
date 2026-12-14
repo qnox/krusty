@@ -87,6 +87,7 @@ impl Linker<'_, '_> {
             type_parameter_bounds: Some(type_parameter_bounds),
             class_type_parameters: Vec::new(),
             parameter_defaults,
+            vararg: super::parameter_vararg(declaration),
             edge: super::super::CallEdge::default(),
         })
     }

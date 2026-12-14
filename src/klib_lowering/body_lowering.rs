@@ -91,6 +91,9 @@ pub(super) struct LinkedCallee {
     /// Whether each of [`Self::params`] declares a default a call may leave it to, for a function
     /// this unit lowers; empty for every other callee, which no call may omit an argument of.
     pub(super) parameter_defaults: Vec<bool>,
+    /// The vararg parameter of a function this unit lowers: a call that leaves it out without a
+    /// default passes an empty pack.
+    pub(super) vararg: Option<usize>,
     /// The facts a target dispatches the call by, as for a source call of the same declaration.
     pub(super) edge: super::CallEdge,
 }
@@ -697,7 +700,7 @@ pub(super) enum LinkedAccessorCall {
     Property(LinkedAccessor),
     /// The accessor function this unit emits, called as any function of the unit is: a member of
     /// a class the unit materializes, or a top-level accessor, generic ones among them.
-    Function(LinkedCallee),
+    Function(Box<LinkedCallee>),
     /// The property `property` of `owner`, a class the module being compiled redeclares, which
     /// the program links the library's accessor to: read or written, as `write` says, as another
     /// file of the module accesses it. `ty` is the property's type.

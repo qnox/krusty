@@ -296,3 +296,39 @@ fn malformed_serialized_varargs_decline_without_publishing_partial_ir() {
         super::demo_package::assert_unit_is_empty(&unit);
     }
 }
+
+/// kotlinc's `fun b(a: Int, vararg c: Int): Int = a` beside `fun a(a: Int): Int = b(a)`: a call
+/// that leaves the vararg out passes the empty pack, as checked FIR lowering lowers the source.
+#[test]
+fn a_call_that_leaves_a_declared_vararg_out_passes_an_empty_pack() {
+    let fixture = super::demo_package::demo_varargs(
+        &[
+            ("b", &[T::Int, T::IntArray], T::Int),
+            ("a", &[T::Int], T::Int),
+        ],
+        &["b"],
+        |name, body| {
+            let value = if name == "a" {
+                let argument = body.param(0);
+                body.call_omitting("b", vec![Some(argument), None], T::Int)
+            } else {
+                body.param(0)
+            };
+            Some(vec![body.ret(value)])
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let caller = fixture
+        .lower(&mut unit, "a", &["a", "b"])
+        .unwrap_or_else(|decline| panic!("{decline}"));
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, caller),
+        source_body_with_stdlib(
+            "fun b(a: Int, vararg c: Int): Int {\n return a\n}\n\
+             fun a(a: Int): Int {\n return b(a)\n}\n",
+            "a",
+            1
+        )
+    );
+}
