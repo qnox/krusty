@@ -30,6 +30,9 @@ use super::{
     applied_owner_type, applied_property_signature, effective_function, effective_property,
     function_call, property_call, PropertyCallShape,
 };
+use crate::resolve::override_realizers::{
+    can_realize_interface_member, can_realize_interface_property,
+};
 
 /// Select, for every forwarder of `delegation`, the call it makes on a delegate of type
 /// `delegate`.
@@ -163,10 +166,7 @@ fn delegate_function_call(
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
     let candidates = available.functions().iter().filter(|function| {
         function.kind == FnKind::Member
-            && !matches!(
-                function.visibility,
-                crate::types::Visibility::Private | crate::types::Visibility::PackagePrivate
-            )
+            && can_realize_interface_member(function.visibility)
             && crate::symbol_resolver::function_override_input_slots_match(
                 source,
                 &declaration,
@@ -197,13 +197,10 @@ fn delegate_property_calls(
     }
     let available =
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
-    let candidates = available
-        .properties()
-        .iter()
-        .filter(|property| property.kind == crate::libraries::PropKind::Member)
-        // A field overrides no interface property: `HashMap.size` never displaces the getter the
-        // forwarder forwards.
-        .filter(|property| property.producer != crate::libraries::PropertyProducer::Field);
+    let candidates = available.properties().iter().filter(|property| {
+        property.kind == crate::libraries::PropKind::Member
+            && can_realize_interface_property(property)
+    });
     let (getter, setter) = effective_property(source, index, delegate, candidates)?;
     let (_, property_type) = applied_property_signature(source, index, delegate, getter)?;
     let context_parameters = forwarded
