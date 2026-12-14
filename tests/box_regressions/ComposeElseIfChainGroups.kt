@@ -1,11 +1,10 @@
 // WITH_STDLIB
 // WITH_COMPOSE
-// TARGET_BACKEND: JVM
-// PLATFORM-SPECIFIC: krusty's own Compose pass does not run on KLIB targets yet; #5528, #5591, #5480
-// and #5494 carry it, and this directive widens to `JVM, NATIVE, WASM_JS` when they land (the
-// Compose runtime publishes no wasm-wasi KLIB). Until then kotlinc-native and kotlinc-wasm-js run
-// this same file in `the_kotlinc_native_program_runs_the_compose_else_if_chain_regression` and
-// `the_kotlinc_wasm_js_program_runs_the_compose_else_if_chain_regression`.
+// TARGET_BACKEND: JVM, NATIVE
+// PLATFORM-SPECIFIC: the wasm-js lane needs top-level external JS functions (kotlinx-coroutines'
+// `setTimeout`) in KLIB bodies, which a follow-up adds together with `WASM_JS` here; the Compose
+// runtime publishes no wasm-wasi KLIB. `the_kotlinc_wasm_js_program_runs_the_compose_else_if_chain_regression`
+// already pins kotlinc's result for this file.
 // An `else if` chain is one `when`: each branch gets its own replace group, so recomposing into
 // another branch disposes the previous branch's composable and runs the new one's.
 import androidx.compose.runtime.AbstractApplier
