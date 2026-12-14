@@ -650,6 +650,40 @@ fn expect_native_klib_box(source: &str, stem: &str) {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.processUnhandledException` exists only on Native, so there is
+/// no JVM oracle. It is `external`, bound to the runtime by `@GCUnsafeCall`; it reports the
+/// exception, causes included, and the program carries on (it is `terminateWithUnhandledException`
+/// that ends it), which is how kotlinx.coroutines' last-resort handler uses it.
+#[test]
+fn native_processing_an_unhandled_exception_reports_it_and_carries_on() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.processUnhandledException
+
+fun box(): String {
+    processUnhandledException(IllegalStateException("outer", RuntimeException("inner")))
+    var after = 0
+    for (i in 1..3) after += i
+    return if (after == 6) "OK" else "after=" + after
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeProcessUnhandledException",
+        &[(
+            "nativeProcessUnhandledException.kt".to_string(),
+            SOURCE.to_string(),
+        )],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeProcessUnhandledException");
+}
+
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
 /// `GC.collect` is `external`, bound to the runtime by `@GCUnsafeCall`; every object reachable
 /// from the program must survive the collection it requests.
