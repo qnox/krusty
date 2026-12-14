@@ -8,11 +8,13 @@
 use super::preprocessor::{IncludeDir, PreprocessError, Preprocessor};
 use crate::{Arch, NativeTarget, Os};
 
-/// The freestanding headers. `stddef.h`, `stdarg.h`, `limits.h`, `stdint.h`, `inttypes.h`, `stdatomic.h`
-/// and the `__stddef_*`/`__stdarg_*` pieces are LLVM 21's clang resource headers, byte for byte
-/// (Apache-2.0 with LLVM exception, notices kept in each file): a header Kotlin/Native's cinterop
-/// records by content hash must hash the same here. The rest are krusty's own, written against the
-/// predefined macros rather than any one target.
+/// The freestanding headers. `stddef.h`, `stdarg.h`, `limits.h`, `stdint.h`, `inttypes.h`,
+/// `stdatomic.h` and the `__stddef_*`/`__stdarg_*` pieces are the clang resource headers of the
+/// LLVM bundled with Kotlin/Native, byte for byte (Apache-2.0 with LLVM exception, notices kept in
+/// each file). A header Kotlin/Native's cinterop records by content hash must hash the same here.
+/// They match upstream LLVM 21 except `stddef.h`, which has a musl branch upstream lacks, so
+/// refresh them from the Kotlin/Native distribution, not from upstream. The rest are krusty's own,
+/// written against the predefined macros rather than any one target.
 const HEADERS: &[(&str, &str)] = &[
     (
         "__stdarg___gnuc_va_list.h",
