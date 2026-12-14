@@ -129,3 +129,118 @@ fn a_non_null_assertion_replaces_an_assignment_read_fact() {
     const SRC: &str = include_str!("box_regressions/nonNullAssertionAfterAssignment.kt");
     common::expect_box_same_as_kotlinc(SRC, "AssertionAfterAssignment");
 }
+
+#[test]
+fn when_condition_subject_writes_reject_unsound_smartcasts_like_kotlinc() {
+    const SRC: &str = "fun invokeIt(f: () -> String): String = f()\n\
+        fun directWrite(flag: Boolean): Int {\n\
+        \x20 var v: String? = \"a\"\n\
+        \x20 return when (v) {\n\
+        \x20   if (flag) { v = null; \"a\" } else \"b\" -> v.length\n\
+        \x20   else -> 0\n\
+        \x20 }\n\
+        }\n\
+        fun inlineLambdaWrite(): Int {\n\
+        \x20 var v: String? = \"a\"\n\
+        \x20 return when (v) {\n\
+        \x20   run { v = null; \"a\" } -> v.length\n\
+        \x20   else -> 0\n\
+        \x20 }\n\
+        }\n\
+        fun closureInConditionWrite(): Int {\n\
+        \x20 var v: String? = \"a\"\n\
+        \x20 return when (v) {\n\
+        \x20   invokeIt { v = null; \"a\" } -> v.length\n\
+        \x20   else -> 0\n\
+        \x20 }\n\
+        }\n\
+        fun fallthroughWrite(): Int {\n\
+        \x20 var v: String? = \"a\"\n\
+        \x20 return when (v) {\n\
+        \x20   null -> 0\n\
+        \x20   run { v = null; \"a\" } -> 1\n\
+        \x20   else -> v.length\n\
+        \x20 }\n\
+        }\n\
+        fun writeInEarlierArmCond(): Int {\n\
+        \x20 var v: String? = \"a\"\n\
+        \x20 return when (v) {\n\
+        \x20   run { v = null; \"x\" } -> 0\n\
+        \x20   \"a\" -> v.length\n\
+        \x20   else -> 0\n\
+        \x20 }\n\
+        }\n\
+        fun commaWrite(): Int {\n\
+        \x20 var v: String? = \"a\"\n\
+        \x20 return when (v) {\n\
+        \x20   \"a\", run { v = null; \"b\" } -> v.length\n\
+        \x20   else -> 0\n\
+        \x20 }\n\
+        }\n\
+        fun writeNonSubjectVar(flag: Boolean): Int {\n\
+        \x20 var v: String? = \"a\"\n\
+        \x20 var other = 0\n\
+        \x20 return when (v) {\n\
+        \x20   if (flag) { other = 1; \"a\" } else \"b\" -> v.length + other\n\
+        \x20   else -> other\n\
+        \x20 }\n\
+        }\n\
+        fun stableVar(value: String?): Int {\n\
+        \x20 var v: String? = value\n\
+        \x20 return when (v) {\n\
+        \x20   \"a\" -> v.length\n\
+        \x20   else -> 0\n\
+        \x20 }\n\
+        }\n";
+    let result = common::compiler_diagnostics(
+        &[("Main.kt", SRC)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 6);
+    common::expect_identical_rejection(&result, "when condition subject writes");
+}
+
+#[test]
+fn when_condition_writes_forget_enclosing_flow_and_incdec_like_kotlinc() {
+    const SRC: &str = "sealed class S { class A : S(); class B : S() }\n\
+        fun sealedExhaustiveAfterWrite(flag: Boolean, x: S?): Int {\n\
+        \x20 var v: S? = x\n\
+        \x20 if (v != null) {\n\
+        \x20   return when (v) {\n\
+        \x20     if (flag) { v = null; S.A() } else S.B() -> 1\n\
+        \x20     else -> when (v) {\n\
+        \x20       is S.A -> 2\n\
+        \x20       is S.B -> 3\n\
+        \x20     }\n\
+        \x20   }\n\
+        \x20 }\n\
+        \x20 return 0\n\
+        }\n\
+        interface IA { fun a(): Int }\n\
+        interface IB { val length: Int }\n\
+        fun intersectionAfterWrite(flag: Boolean, value: Any, probe: Any): Int {\n\
+        \x20 var v: Any = value\n\
+        \x20 if (v is IA && v is IB) {\n\
+        \x20   return when (v) {\n\
+        \x20     if (flag) { v = 123; probe } else probe -> 1\n\
+        \x20     else -> v.length\n\
+        \x20   }\n\
+        \x20 }\n\
+        \x20 return 0\n\
+        }\n\
+        class BoxC(val n: Int)\n\
+        operator fun BoxC?.inc(): BoxC? = null\n\
+        fun exprIncDecInCondition(x: BoxC?): Int {\n\
+        \x20 var c: BoxC? = x\n\
+        \x20 return when (c) {\n\
+        \x20   run { (c++); BoxC(1) } -> c.n\n\
+        \x20   else -> 0\n\
+        \x20 }\n\
+        }\n";
+    let result = common::compiler_diagnostics(
+        &[("Main.kt", SRC)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 3);
+    common::expect_identical_rejection(&result, "when condition writes forget flow and incdec");
+}

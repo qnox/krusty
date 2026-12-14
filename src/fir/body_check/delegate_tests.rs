@@ -1029,3 +1029,49 @@ fn observable_nullable_property_accepts_a_wider_callable_reference() {
         }"#,
     );
 }
+
+#[test]
+fn plain_when_subject_val_shadows_outer_local_delegate() {
+    let source = r#"
+sealed interface State {
+    class Ready(val tag: String) : State
+    object Idle : State
+}
+
+fun outer(build: () -> State): String {
+    val implementationState by lazy(build)
+    fun check(): String =
+        when (val implementationState = implementationState) {
+            is State.Ready -> implementationState.tag
+            State.Idle -> "idle"
+        }
+    return check()
+}
+"#;
+    let body = super::test_support::checked_function_body_with_platform(
+        source,
+        "outer",
+        super::test_support::jvm_stdlib_semantics(),
+    )
+    .0;
+    let nested = (0..body.statement_count())
+        .filter_map(|raw| body.statement(FirStatementId::from_raw(raw as u32)))
+        .find_map(|statement| match &statement.kind {
+            FirStatementKind::LocalFunction { body, .. } => Some(body),
+            _ => None,
+        })
+        .expect("checked nested local function check");
+    let local_when = (0..nested.expression_count())
+        .filter_map(|raw| nested.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expr| match &expr.kind {
+            FirExprKind::When {
+                subject: Some(subject),
+                subject_variable: Some(variable),
+                ..
+            } => Some((*subject, *variable)),
+            _ => None,
+        })
+        .expect("checked when inside nested local function check");
+    let subject_expr = nested.expr(local_when.0).expect("when subject expression");
+    assert_eq!(subject_expr.kind, FirExprKind::ValueRead(local_when.1));
+}

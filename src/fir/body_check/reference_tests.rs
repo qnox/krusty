@@ -1427,6 +1427,7 @@ fn adapted_vararg_reference_keeps_collected_value_ordinals() {
             values: vec![0, 1].into_boxed_slice(),
             whole_array: false,
             mapped_whole: false,
+            default_at_or_before: false,
             array_type: string_vararg(),
         }]
     );
@@ -1467,6 +1468,7 @@ fn imported_object_reference_keeps_selected_singleton_classifier_and_vararg_plan
             values: vec![0].into_boxed_slice(),
             whole_array: false,
             mapped_whole: false,
+            default_at_or_before: false,
             array_type: string_vararg(),
         }]
     );
@@ -1582,6 +1584,7 @@ fn adapted_unbound_member_reference_keeps_receiver_outside_the_target_argument_p
                 values: Box::new([]),
                 whole_array: false,
                 mapped_whole: false,
+                default_at_or_before: false,
                 array_type: string_vararg(),
             },
         ]
@@ -1973,4 +1976,16 @@ fn root_package_library_reference_retains_its_selected_external_identity() {
 /// The checked type of a `vararg xs: String` parameter.
 fn string_vararg() -> ResolvedTy {
     ResolvedTy::new(Ty::array(Ty::String)).expect("a publishable array type")
+}
+
+#[test]
+fn contravariant_callable_reference_input_does_not_widen_lower_bound_to_supertype() {
+    let (body, _) = checked_function_body_with_platform(
+        "fun <T> id(value: T, f: (T) -> Boolean): T = value\n\
+         fun box(): String = id(\"b\", CharSequence::isNotEmpty)\n",
+        "box",
+        jvm_stdlib_semantics(),
+    );
+    let root = root_expression(&body);
+    assert_eq!(body.expr(root).expect("id call").ty.get(), Ty::String);
 }

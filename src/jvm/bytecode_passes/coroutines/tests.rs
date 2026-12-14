@@ -1265,3 +1265,33 @@ fn a_lambda_body_must_be_an_instance_invoke_suspend() {
         ))
     );
 }
+
+#[test]
+fn pop2_of_a_category_2_value_above_an_uninitialized_object_is_accepted() {
+    let mut body = Body::new(0x0009, "f", "(Z)V", 1);
+    let end = body.method.new_label();
+    body.insn(Insn::Type {
+        op: NEW,
+        class: "C".to_string(),
+    })
+    .op(DUP)
+    .op(LCONST_0)
+    .var(ILOAD, 0)
+    .insn(Insn::Jump {
+        op: IFEQ,
+        target: end,
+    })
+    .op(POP2)
+    .op(POP)
+    .op(POP)
+    .op(RETURN);
+    body.method.nodes.push(Node::Label(end));
+    body.op(POP2)
+        .call(INVOKESPECIAL, "C", "<init>", "()V")
+        .op(POP)
+        .op(RETURN);
+
+    let mut editable = super::super::insn_list::EditableMethod::new(body.method);
+    super::uninitialized_stores::process_uninitialized_stores(&mut editable)
+        .expect("pop2 of a Long above an uninitialized reference only pops the Long");
+}

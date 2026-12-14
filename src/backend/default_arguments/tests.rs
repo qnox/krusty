@@ -995,6 +995,7 @@ fn member_record(
         visibility: crate::types::Visibility::Public,
         flags: Default::default(),
         parameters: parameters.into_boxed_slice(),
+        vararg_parameter: None,
         default_parameters: defaults.into_boxed_slice(),
         type_parameters: Box::default(),
         owner_type_parameters: Box::default(),
@@ -1128,6 +1129,7 @@ fn cross_file_member_defaults_use_the_provider_frame_before_coercing_the_result(
         bounds: vec![(any, false)].into_boxed_slice(),
         variance: crate::types::TypeVariance::Invariant,
         reified: false,
+        captured_from_enclosing: false,
     }]
     .into_boxed_slice();
     ir.referenced_module_callables.insert(provider, record);
@@ -1352,6 +1354,7 @@ impl crate::symbol_source::SymbolSource for SingletonMember {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
         })
     }

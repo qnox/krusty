@@ -155,10 +155,29 @@ impl BodyFirChecker<'_> {
                     })
                 })
                 .transpose()?;
+            let published = self
+                .session
+                .class_bodies
+                .get(&classifier.declaration)
+                .and_then(|published| {
+                    published
+                        .values
+                        .values()
+                        .chain(published.capture_values.iter().map(|(_, binding)| binding))
+                        .find(|binding| binding.capture_identity == Some(identity))
+                });
+            let (ty, declared_ty) = match published {
+                Some(published) => (published.ty, published.declared_ty),
+                None => (
+                    self.resolved_type(span, capture.storage_ty.unwrap_or(capture.ty))?,
+                    self.resolved_type(span, capture.ty)?,
+                ),
+            };
             let binding = ClassCaptureBinding {
                 owner: classifier.declaration,
                 field,
-                ty: self.resolved_type(span, capture.storage_ty.unwrap_or(capture.ty))?,
+                ty,
+                declared_ty,
                 shared_cell: capture.storage_ty.is_none() && capture.shared_cell,
                 enclosing_depth: 0,
                 semantic_receiver_depth: receiver_depth,

@@ -2,6 +2,7 @@
 
 use crate::fx_hash::{HashMap, HashSet};
 use crate::metadata::id_signature::KlibAccessorIdSignature;
+use std::sync::Arc;
 
 mod dependency_identities;
 mod signed_packages;
@@ -69,6 +70,9 @@ pub(super) struct ArchivePackageInput {
     pub(super) module: Option<String>,
     pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
     pub(super) native_interop_library: bool,
+    /// The serialized IR functions of the fragment's library, which pair a function with its
+    /// compiled entry.
+    pub(super) compiled: super::compiled_entries::CompiledEntries,
 }
 
 impl<T> CompanionExtension<T> {
@@ -91,13 +95,13 @@ type PackageInput = (Vec<String>, KotlinPackage, bool, bool, Option<String>);
 /// Signed declarations by namespace, plus every package namespace a qualifier walk may pass
 /// through.
 pub(super) struct PackageInventory {
-    functions: HashMap<TypeName, Vec<SignedFunction>>,
-    properties: HashMap<TypeName, Vec<SignedProperty>>,
-    classifiers: HashMap<TypeName, SignedClassifier>,
+    functions: HashMap<TypeName, Vec<Arc<SignedFunction>>>,
+    properties: HashMap<TypeName, Vec<Arc<SignedProperty>>>,
+    classifiers: HashMap<TypeName, Arc<SignedClassifier>>,
     type_aliases: HashMap<TypeName, AliasExpansion>,
     /// Companion extensions by the classifier they are named through.
-    companion_functions: HashMap<TypeName, Vec<CompanionExtension<SignedFunction>>>,
-    companion_properties: HashMap<TypeName, Vec<CompanionExtension<SignedProperty>>>,
+    companion_functions: HashMap<TypeName, Vec<CompanionExtension<Arc<SignedFunction>>>>,
+    companion_properties: HashMap<TypeName, Vec<CompanionExtension<Arc<SignedProperty>>>>,
     /// Each declared package and all of its enclosing packages. The root package is not listed:
     /// it is not a child of any namespace.
     namespaces: HashSet<TypeName>,
@@ -105,7 +109,7 @@ pub(super) struct PackageInventory {
     /// Private top-level externals by declaring package. Kotlin/Native serializes an external
     /// under a public identity even when it is file-private, because the runtime implements it by
     /// name; a body of its own file calls it by that identity. It names nothing in its package.
-    private_externals: Vec<(TypeName, SignedFunction)>,
+    private_externals: Vec<(TypeName, Arc<SignedFunction>)>,
     /// The packages the selected target stdlib makes default imports of every source file.
     /// Kotlin/Wasm imports `kotlin.js.*` on both of its targets, as kotlinc's
     /// `WasmPlatformAnalyzerServices` does.
@@ -177,6 +181,7 @@ impl PackageInventory {
                         module,
                         intrinsic_platform: None,
                         native_interop_library: false,
+                        compiled: Default::default(),
                     },
                 )
                 .collect(),
@@ -247,7 +252,7 @@ impl PackageInventory {
                 inventory.insert_selected_function(
                     &mut published_functions,
                     identity,
-                    function.clone(),
+                    Arc::clone(function),
                 );
             }
             for property in &package.properties {
@@ -286,7 +291,7 @@ impl PackageInventory {
                     {
                         // Nested aliases are one facet of their owning classifier. Replacing an
                         // inaccessible same-FQN classifier must replace, not merge, those facets.
-                        for alias in previous.type_aliases {
+                        for alias in &previous.type_aliases {
                             inventory.type_aliases.remove(&alias.identity);
                         }
                     }
@@ -328,8 +333,11 @@ impl PackageInventory {
                 continue;
             };
             for (_, signed) in &mut self.private_externals {
-                if signed.module.as_deref() == Some(module) && &signed.signature == signature {
-                    signed.file_local = Some((*file, *slot));
+                if signed.module.as_deref() == Some(module)
+                    && &signed.signature == signature
+                    && signed.file_local != Some((*file, *slot))
+                {
+                    Arc::make_mut(signed).file_local = Some((*file, *slot));
                 }
             }
         }
@@ -341,7 +349,7 @@ impl PackageInventory {
         &mut self,
         published: &mut PublishedFunctions,
         package: TypeName,
-        function: SignedFunction,
+        function: Arc<SignedFunction>,
     ) {
         if function.declaration.is_static {
             // A static top-level declaration is a companion extension; one without a classifier
@@ -373,7 +381,7 @@ impl PackageInventory {
         &mut self,
         published: &mut PublishedFunctions,
         package: TypeName,
-        function: SignedFunction,
+        function: Arc<SignedFunction>,
     ) {
         let signature = &function.signature;
         if !function.compiler_builtin_owner {
@@ -451,7 +459,10 @@ impl PackageInventory {
                 selected.insert(function.module.as_deref(), &function.signature);
             }
         };
-        self.functions.values().flatten().for_each(&mut select);
+        self.functions
+            .values()
+            .flatten()
+            .for_each(|function| select(function));
         self.companion_functions
             .values()
             .flatten()
@@ -463,18 +474,26 @@ impl PackageInventory {
         selected
     }
 
-    /// Give every function the constant defaults its library's IR declares for it.
+    /// Give every function the constant defaults its library's IR declares for it. A declaration
+    /// whose defaults are already what the IR declares stays shared with the other input sets that
+    /// include its archive; only one that changes is copied.
     pub(super) fn attach_defaults(&mut self, defaults: &ParameterDefaults) {
-        let mut attach = |function: &mut SignedFunction| {
-            let signature = KlibIrSignature::Public(function.signature.clone());
-            function.defaults = defaults.of(function.module.as_deref(), &signature);
+        let attach = |function: &mut Arc<SignedFunction>| {
+            let declared = function_defaults(defaults, function);
+            if function.defaults != declared {
+                Arc::make_mut(function).defaults = declared;
+            }
         };
-        self.functions.values_mut().flatten().for_each(&mut attach);
+        self.functions.values_mut().flatten().for_each(attach);
         self.companion_functions
             .values_mut()
             .flatten()
             .for_each(|extension| attach(&mut extension.signed));
         for classifier in self.classifiers.values_mut() {
+            if !classifier_defaults_differ(classifier, defaults) {
+                continue;
+            }
+            let classifier = Arc::make_mut(classifier);
             for constructor in classifier
                 .constructors
                 .iter_mut()
@@ -483,11 +502,13 @@ impl PackageInventory {
                 let signature = KlibIrSignature::Public(constructor.signature.clone());
                 constructor.defaults = defaults.of(classifier.module.as_deref(), &signature);
             }
-            classifier.functions.iter_mut().for_each(&mut attach);
-            classifier
-                .associated_functions
+            for function in classifier
+                .functions
                 .iter_mut()
-                .for_each(&mut attach);
+                .chain(&mut classifier.associated_functions)
+            {
+                function.defaults = function_defaults(defaults, function);
+            }
         }
     }
 
@@ -513,6 +534,7 @@ impl PackageInventory {
             .get(&package)
             .into_iter()
             .flatten()
+            .map(Arc::as_ref)
             .filter(move |function| function.declaration.name == name)
     }
 
@@ -632,6 +654,7 @@ impl PackageInventory {
             is_value: class.is_value,
             is_inner: class.shape.outer_instance.is_some(),
             is_expect: class.expect,
+            is_external: class.is_external,
             primary_constructor: class.primary_constructor.clone(),
         })
     }
@@ -764,6 +787,7 @@ impl PackageInventory {
             .get(&package)
             .into_iter()
             .flatten()
+            .map(Arc::as_ref)
             .filter(move |property| property.declaration.name == name)
     }
 
@@ -772,29 +796,29 @@ impl PackageInventory {
     pub(super) fn all_functions(&self) -> impl Iterator<Item = (TypeName, &SignedFunction)> {
         self.functions
             .iter()
-            .flat_map(|(package, functions)| functions.iter().map(move |f| (*package, f)))
+            .flat_map(|(package, functions)| functions.iter().map(move |f| (*package, f.as_ref())))
     }
 
     /// Every published top-level property with its package, in no particular order.
     #[cfg(test)]
     pub(super) fn all_properties(&self) -> impl Iterator<Item = (TypeName, &SignedProperty)> {
-        self.properties
-            .iter()
-            .flat_map(|(package, properties)| properties.iter().map(move |p| (*package, p)))
+        self.properties.iter().flat_map(|(package, properties)| {
+            properties.iter().map(move |p| (*package, p.as_ref()))
+        })
     }
 
     /// Every published class with its identity, in no particular order.
     pub(super) fn all_classifiers(&self) -> impl Iterator<Item = (TypeName, &SignedClassifier)> {
         self.classifiers
             .iter()
-            .map(|(identity, classifier)| (*identity, classifier))
+            .map(|(identity, classifier)| (*identity, classifier.as_ref()))
     }
 
     /// Every companion extension function with the classifier it is named through.
     #[cfg(test)]
     pub(super) fn all_companion_functions(
         &self,
-    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<SignedFunction>)> {
+    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<SignedFunction>>)> {
         self.companion_functions
             .iter()
             .flat_map(|(classifier, extensions)| extensions.iter().map(move |e| (*classifier, e)))
@@ -804,7 +828,7 @@ impl PackageInventory {
     #[cfg(test)]
     pub(super) fn all_companion_properties(
         &self,
-    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<SignedProperty>)> {
+    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<SignedProperty>>)> {
         self.companion_properties
             .iter()
             .flat_map(|(classifier, extensions)| extensions.iter().map(move |e| (*classifier, e)))
@@ -812,7 +836,7 @@ impl PackageInventory {
 
     /// The published class with exactly this identity.
     pub(super) fn classifier(&self, identity: TypeName) -> Option<&SignedClassifier> {
-        self.classifiers.get(&identity)
+        self.classifiers.get(&identity).map(Arc::as_ref)
     }
 
     /// Whether `identity` is declared by a friend KLIB selected for this compilation.
@@ -833,7 +857,7 @@ impl PackageInventory {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<SignedFunction>)> {
+    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<SignedFunction>>)> {
         declared_companion_extensions(&self.companion_functions, package, name)
     }
 
@@ -843,7 +867,7 @@ impl PackageInventory {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<SignedProperty>)> {
+    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<SignedProperty>>)> {
         declared_companion_extensions(&self.companion_properties, package, name)
     }
 }
@@ -871,6 +895,12 @@ trait CompanionDeclaration {
     fn declared_name(&self) -> &str;
 }
 
+impl<T: CompanionDeclaration> CompanionDeclaration for Arc<T> {
+    fn declared_name(&self) -> &str {
+        (**self).declared_name()
+    }
+}
+
 impl CompanionDeclaration for SignedFunction {
     fn declared_name(&self) -> &str {
         &self.declaration.name
@@ -892,4 +922,31 @@ fn companion_receiver(
         .as_ref()
         .and_then(|receiver| receiver.internal())
         .map(type_name)
+}
+
+/// The constant defaults `defaults` holds for `function`.
+fn function_defaults(
+    defaults: &ParameterDefaults,
+    function: &SignedFunction,
+) -> Vec<Option<crate::libraries::DefaultValue>> {
+    let signature = KlibIrSignature::Public(function.signature.clone());
+    defaults.of(function.module.as_deref(), &signature)
+}
+
+/// Whether any constructor or member of `classifier` holds other defaults than `defaults` declares.
+fn classifier_defaults_differ(classifier: &SignedClassifier, defaults: &ParameterDefaults) -> bool {
+    let constructors = classifier
+        .constructors
+        .iter()
+        .chain(&classifier.private_constructors)
+        .any(|constructor| {
+            let signature = KlibIrSignature::Public(constructor.signature.clone());
+            constructor.defaults != defaults.of(classifier.module.as_deref(), &signature)
+        });
+    constructors
+        || classifier
+            .functions
+            .iter()
+            .chain(&classifier.associated_functions)
+            .any(|function| function.defaults != function_defaults(defaults, function))
 }

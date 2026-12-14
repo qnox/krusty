@@ -286,3 +286,61 @@ fn successive_walks_extend_one_graph() {
         both.builtin_implementations().len()
     );
 }
+
+/// A class whose initialization the walk reads inherits the interface defaults it does not
+/// override, and a walked body calling the declaration one implements runs it. The checked graph
+/// holds those defaults as emission does, so `CoroutineContext.plus` calling `fold` freezes the
+/// `Element.fold` body an `AbstractCoroutineContextElement` inherits.
+#[test]
+fn a_constructed_class_releases_the_interface_default_a_walked_call_implements() {
+    let target = crate::compilation_target::CompilationTarget::WasmWasi;
+    let Some(stdlib) = crate::toolchain::kotlin_stdlib_klib(target) else {
+        return;
+    };
+    let libraries =
+        KlibLibraries::open(&[crate::klib_libraries::KlibLibraryInput::platform_stdlib(
+            stdlib,
+            crate::klib_libraries::KlibStdlibSemantics::Wasm,
+        )])
+        .expect("open the Wasm WASI stdlib");
+    let member = |class: &str, name: &str| {
+        let class = libraries.classifier(type_name(class)).expect("class");
+        libraries
+            .external_callable(
+                class.declared_callables[name].functions()[0]
+                    .callable
+                    .external_identity
+                    .expect("provider identity"),
+            )
+            .expect("realization")
+    };
+    let element = libraries
+        .classifier(type_name(
+            "kotlin/coroutines/AbstractCoroutineContextElement",
+        ))
+        .expect("AbstractCoroutineContextElement");
+    let constructor = libraries
+        .external_callable(
+            element.constructors[0]
+                .external_identity
+                .expect("constructor identity"),
+        )
+        .expect("constructor realization");
+    let plus = member("kotlin/coroutines/CoroutineContext", "plus");
+    let fold = member("kotlin/coroutines/CoroutineContext.Element", "fold");
+    let fold = fold
+        .klib_body_callable()
+        .expect("Element.fold body")
+        .identity();
+    let facts = crate::resolve::for_checked_klib_bodies(
+        &libraries,
+        libraries.declaration_bodies(),
+        [
+            constructor.klib_body_callable().expect("constructor body"),
+            plus.klib_body_callable().expect("plus body"),
+        ],
+        &[],
+    )
+    .expect("the constructor and plus are checked");
+    assert!(facts.member_edges().contains_key(fold));
+}

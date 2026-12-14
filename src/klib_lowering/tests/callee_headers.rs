@@ -755,6 +755,7 @@ fn metadata_parameter(name: &str, id: u64) -> KotlinType {
         name: name.to_owned(),
         id: KotlinTypeParameterId(id),
         nullable: false,
+        type_annotations: Box::default(),
     }
 }
 
@@ -1170,6 +1171,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
         is_value: false,
         is_inner: false,
         is_expect: false,
+        is_external: false,
         primary_constructor: None,
     });
 }
@@ -1204,6 +1206,7 @@ fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
         is_value: false,
         is_inner: false,
         is_expect: false,
+        is_external: false,
         primary_constructor: None,
     }
 }
