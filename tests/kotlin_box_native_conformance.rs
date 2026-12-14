@@ -689,7 +689,10 @@ fun box(): String {
         "Caused by: ",
         "inner",
     ] {
-        assert!(reason.contains(expected), "missing {expected:?} in {reason}");
+        assert!(
+            reason.contains(expected),
+            "missing {expected:?} in {reason}"
+        );
     }
     assert!(!reason.contains("returned"), "{reason}");
 }
