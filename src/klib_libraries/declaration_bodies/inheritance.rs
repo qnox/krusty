@@ -44,7 +44,9 @@ impl ClassSite<'_> {
     ) -> Option<&'a KlibPublicIdSignature> {
         match signature {
             KlibIrSignature::Public(public) => Some(public),
-            local @ KlibIrSignature::FileLocal { .. } if self.trees.local_class(local).is_some() => {
+            local @ KlibIrSignature::FileLocal { .. }
+                if self.trees.local_class(local).is_some() =>
+            {
                 match self.trees.file_private_identity(local)? {
                     KlibDeclarationSignature::Public(public) => Some(public),
                     _ => None,
@@ -564,16 +566,18 @@ impl KlibDeclarationBodies {
         let Some(owner) = owner.owner_path().filter(|_| owner.member_id().is_some()) else {
             return Ok(None);
         };
-        Ok(library.file_private_class_at(*file, &owner).map(|(arena, class)| {
-            (
-                ClassSite {
-                    trees: library,
-                    arena,
-                    class,
-                },
-                member.clone(),
-            )
-        }))
+        Ok(library
+            .file_private_class_at(*file, &owner)
+            .map(|(arena, class)| {
+                (
+                    ClassSite {
+                        trees: library,
+                        arena,
+                        class,
+                    },
+                    member.clone(),
+                )
+            }))
     }
 
     /// Whether a class private to its file in `body_module` itself declares a function whose
@@ -637,11 +641,17 @@ impl KlibDeclarationBodies {
                 return Err(());
             }
             if let Some(first) = selected {
-                if !whole_program || first.class.base.symbol.signature != class.base.symbol.signature {
+                if !whole_program
+                    || first.class.base.symbol.signature != class.base.symbol.signature
+                {
                     return Err(());
                 }
             } else {
-                selected = Some(ClassSite { trees, arena, class });
+                selected = Some(ClassSite {
+                    trees,
+                    arena,
+                    class,
+                });
             }
         }
         Ok(selected)

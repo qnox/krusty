@@ -142,18 +142,30 @@ pub(super) fn lower_pending_body<'a>(
         use super::super::same_library_class::LocalBody;
         let constructor = match local {
             LocalBody::Initialize(plan) => Some((plan.class, None)),
-            LocalBody::Secondary(secondary) => Some((secondary.fields.class, Some(secondary.index))),
+            LocalBody::Secondary(secondary) => {
+                Some((secondary.fields.class, Some(secondary.index)))
+            }
             LocalBody::Member(_) => None,
         };
         match local {
             LocalBody::Initialize(plan) => lowering.initialize_local(plan),
-            LocalBody::Member(member) => lowering.reading_local_fields(member).body(body.statements),
-            LocalBody::Secondary(secondary) => lowering.delegate_within_local_class(secondary, body.statements),
+            LocalBody::Member(member) => {
+                lowering.reading_local_fields(member).body(body.statements)
+            }
+            LocalBody::Secondary(secondary) => {
+                lowering.delegate_within_local_class(secondary, body.statements)
+            }
         }
         .and_then(|lowered| {
             match constructor {
                 Some(constructor) => publish_constructor_defaults(
-                    body.arena, function, &body.header, builtins, ir, linker, constructor,
+                    body.arena,
+                    function,
+                    &body.header,
+                    builtins,
+                    ir,
+                    linker,
+                    constructor,
                 ),
                 None => publish_parameter_defaults(
                     body.arena,

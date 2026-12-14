@@ -148,21 +148,13 @@ impl CompiledEntries {
             .iter()
             .map(|entries| !entries.is_empty())
             .collect::<Vec<_>>();
-        let mut entries: Vec<Option<CompiledEntry>> = declarations.iter().map(|_| None).collect();
-        // A candidate only one declaration can be is that declaration's; the others give it up.
-        while let Some(index) =
-            (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
-        {
-            let entry = candidates[index].remove(0);
-            for (other, others) in candidates.iter_mut().enumerate() {
-                if other != index {
-                    others.retain(|candidate| candidate.signature != entry.signature);
-                }
-            }
-            settled[index] = true;
-            taken.insert(entry.signature.clone());
-            entries[index] = Some(entry);
-        }
+        let mut entries = eliminate(&mut settled, &mut candidates, |entry| &entry.signature);
+        taken.extend(
+            entries
+                .iter()
+                .flatten()
+                .map(|entry| entry.signature.clone()),
+        );
         for (index, declaration) in declarations.iter().enumerate() {
             if settled[index] {
                 continue;
@@ -256,21 +248,7 @@ impl CompiledEntries {
                 }
             })
             .collect();
-        let mut entries: Vec<Option<CompiledConstructorEntry>> =
-            constructors.iter().map(|_| None).collect();
-        // A candidate only one constructor can be is that constructor's; the others give it up.
-        while let Some(index) =
-            (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
-        {
-            let entry = candidates[index].remove(0);
-            for (other, others) in candidates.iter_mut().enumerate() {
-                if other != index {
-                    others.retain(|candidate| candidate.signature != entry.signature);
-                }
-            }
-            settled[index] = true;
-            entries[index] = Some(entry);
-        }
+        let entries = eliminate(&mut settled, &mut candidates, |entry| &entry.signature);
         match (0..settled.len()).find(|&index| !settled[index] && candidates[index].len() > 1) {
             None => Ok(entries),
             Some(index) => Err(PairingError::new(
@@ -282,6 +260,30 @@ impl CompiledEntries {
             )),
         }
     }
+}
+
+/// Gives each declaration the one candidate that is its own. A candidate only one declaration can
+/// be is that declaration's; the others give it up, and the declaration is settled. What remains
+/// unsettled has no candidate, or several equally good ones, and is the caller's to judge.
+fn eliminate<T>(
+    settled: &mut [bool],
+    candidates: &mut [Vec<T>],
+    signature: impl Fn(&T) -> &KlibPublicIdSignature,
+) -> Vec<Option<T>> {
+    let mut entries: Vec<Option<T>> = candidates.iter().map(|_| None).collect();
+    while let Some(index) =
+        (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
+    {
+        let entry = candidates[index].remove(0);
+        for (other, others) in candidates.iter_mut().enumerate() {
+            if other != index {
+                others.retain(|candidate| signature(candidate) != signature(&entry));
+            }
+        }
+        settled[index] = true;
+        entries[index] = Some(entry);
+    }
+    entries
 }
 
 impl Library {
