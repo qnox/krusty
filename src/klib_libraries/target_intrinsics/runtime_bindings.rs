@@ -61,3 +61,15 @@ pub(crate) fn runtime_export_symbol<'a>(
         &["ExportForCppRuntime", "<init>"],
     )
 }
+
+/// The `@ExportForCppRuntime` symbols the C runtime calls back through while it runs the entry
+/// `entry`. The library function exported under each is a root wherever the entry is: nothing in
+/// Kotlin calls it, and the entry cannot run without it. Each row is the Kotlin/Native runtime's
+/// own contract for that entry (`Kotlin_processUnhandledException` runs the program's unhandled
+/// exception hook, which the library keeps in Kotlin).
+pub(crate) fn runtime_entry_callbacks(entry: &str) -> &'static [&'static str] {
+    match entry {
+        "Kotlin_processUnhandledException" => &["Kotlin_runUnhandledExceptionHook"],
+        _ => &[],
+    }
+}

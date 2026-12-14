@@ -935,6 +935,9 @@ pub enum DependencyFactError {
     InvalidSingletonDispatch(crate::ir::ExprId),
     /// Two plugin selections of one runtime declaration append different parameters to it.
     PluginRuntimeAbi(ExternalCallableId),
+    /// A library exports a function to the runtime entry a file calls, and the provider cannot
+    /// realize that function.
+    UnrealizedRuntimeCallback,
 }
 
 /// One checked singleton receiver of a declaration, with the class that singleton is.
@@ -1331,6 +1334,7 @@ impl CheckedBackendCallables {
         }
         let mut callable = |identity| provider.external_callable(identity);
         facts.freeze_callables(referenced.callables, &mut callable)?;
+        facts.freeze_runtime_callbacks(provider, &mut callable)?;
         for identity in referenced.sam_declarations {
             if !facts.callables.contains_key(&identity) {
                 Self::freeze_callable_in(&mut facts.sam_declarations, identity, &mut callable)?;
@@ -1368,6 +1372,31 @@ impl CheckedBackendCallables {
             }
         }
         Ok(facts)
+    }
+
+    /// Freeze the declarations the target runtime calls back into while it runs a frozen runtime
+    /// entry: nothing in Kotlin calls them, so the entry's reach is the only edge to them.
+    fn freeze_runtime_callbacks(
+        &mut self,
+        provider: &dyn SymbolSource,
+        callable: &mut impl FnMut(
+            ExternalCallableId,
+        ) -> Option<crate::libraries::ExternalCallableRealization>,
+    ) -> Result<(), DependencyFactError> {
+        let entries = self
+            .callables
+            .values()
+            .filter_map(|fact| fact.dependency_callable.clone())
+            .collect::<Vec<_>>();
+        for entry in entries {
+            for callback in provider.runtime_callbacks(&entry) {
+                let (identity, _) = provider
+                    .external_callable_by_dependency(&callback)
+                    .ok_or(DependencyFactError::UnrealizedRuntimeCallback)?;
+                self.freeze_callable(identity, &mut *callable)?;
+            }
+        }
+        Ok(())
     }
 
     /// Freeze the unsigned orderings the file's range memberships compare with once counted-loop

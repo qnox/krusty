@@ -2617,6 +2617,13 @@ impl<'s> Linker<'_, 's> {
             }
         }
         let declared = declare_function(ir, &header);
+        // The runtime calls a function the library exports to it back through that symbol.
+        if let Some(symbol) = crate::klib_libraries::runtime_export_symbol(arena, function) {
+            ir.runtime_bindings.insert(
+                declared,
+                crate::ir::RuntimeBinding::Export(symbol.to_owned()),
+            );
+        }
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
         callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
         self.functions.insert(identity.clone(), declared);
