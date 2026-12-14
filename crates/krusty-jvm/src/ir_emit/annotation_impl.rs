@@ -259,24 +259,19 @@ pub(super) fn emit_annotation_impl_class(
         let converts_kclass_array = members
             .iter()
             .any(|(_, ty)| crate::annotation_kclass::is_annotation_kclass_array(*ty));
-        let index_slot = 1 + params_words;
-        let size_slot = index_slot + 1;
-        let result_slot = size_slot + 1;
+        let kclass_loop =
+            crate::annotation_kclass::KClassArrayLoopLocals::from_base(1 + params_words);
         let mut slot = 1u16;
         for ((name, param_ty), field_ty) in members.iter().zip(&stored) {
+            ctor.aload(0);
             if crate::annotation_kclass::is_annotation_kclass_array(*param_ty) {
                 crate::annotation_kclass::emit_kclass_array_to_class_array(
                     &mut cw,
                     &mut ctor,
                     slot,
-                    index_slot,
-                    size_slot,
-                    result_slot,
+                    kclass_loop,
                 );
-                ctor.aload(0);
-                ctor.aload(result_slot);
             } else {
-                ctor.aload(0);
                 load(*param_ty, slot, &mut ctor);
                 if crate::annotation_kclass::is_annotation_kclass(*param_ty) {
                     crate::annotation_kclass::emit_kclass_to_class(&mut cw, &mut ctor);
@@ -288,10 +283,19 @@ pub(super) fn emit_annotation_impl_class(
         }
         ctor.ret_void();
         let ctor_locals = if converts_kclass_array {
-            result_slot + 1
+            kclass_loop.end()
         } else {
             1 + params_words
         };
+        let mut locals = vec![("this".to_string(), format!("L{fq};"), 0)];
+        let mut debug_slot = 1u16;
+        for (name, jt) in &members {
+            locals.push((name.clone(), type_descriptor(*jt), debug_slot));
+            debug_slot += slot_words(*jt);
+        }
+        // Before the method, so the local names precede the class constants the frame computation
+        // interns — kotlinc's writer visits the locals first.
+        cw.reserve_method_lvt(&locals);
         // A member typed as a value class hides the constructor like any other constructor taking
         // one: private here, with the `DefaultConstructorMarker` overload emitted after the members.
         if hides_constructor {
@@ -312,12 +316,6 @@ pub(super) fn emit_annotation_impl_class(
                 ctor_locals,
                 signature.as_deref(),
             );
-        }
-        let mut locals = vec![("this".to_string(), format!("L{fq};"), 0)];
-        let mut debug_slot = 1u16;
-        for (name, jt) in &members {
-            locals.push((name.clone(), type_descriptor(*jt), debug_slot));
-            debug_slot += slot_words(*jt);
         }
         cw.set_method_debug("<init>", &desc, None, &locals);
         // A default on any annotation member (`annotation class C(val i: Int = 1)`) → the same synthetic

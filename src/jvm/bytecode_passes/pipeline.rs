@@ -190,21 +190,22 @@ impl Run {
             Pass::RedundantNops => redundant_nops::remove(method),
             Pass::NegatedJumps => negated_jumps::negate(method, &self.pinned, &self.arrival_labels),
             Pass::RedundantCheckcastsBeforeAastore => checkcasts_before_aastore::remove(method),
-            Pass::FinalDeadCode => match dead_code::eliminate_for_emitting(method) {
-                Some(dead) => {
-                    self.removed_locals = dead.removed_locals;
-                    true
-                }
-                None => false,
-            },
+            Pass::FinalDeadCode => dead_code::eliminate(method),
             Pass::UnusedLocalSlots => {
                 // Lay out each splice after the transformations have removed its temporary
-                // accesses. A different scope can still use those same slots, so the global
-                // compactor cannot close a gap in just this splice.
+                // accesses, compact unused slots while dead named local entries still hold theirs,
+                // then drop empty local variable entries (`prepareForEmitting`).
                 let sorted = super::spliced_locals::sort_scoped_locals(method);
                 let parameters: BTreeSet<u16> = (0..context.parameter_slots).collect();
                 let compacted = local_slots::compact(method, &parameters);
-                sorted || compacted
+                let emptied = match dead_code::remove_empty_locals(method) {
+                    Some(dead) => {
+                        self.removed_locals = dead.removed_locals;
+                        true
+                    }
+                    None => false,
+                };
+                sorted || compacted || emptied
             }
         };
         self.changed |= changed;
@@ -687,5 +688,52 @@ mod tests {
             ]
         );
         assert_eq!(method.local_variables, [local("x", "Z", start, end, 0)]);
+    }
+
+    #[test]
+    fn empty_long_local_reserves_its_slots_through_compaction_before_removal() {
+        let mut method = MethodNode::new(0x0009, "deadLong", "(I)I");
+        method.max_locals = 7;
+        let (empty_start, empty_end, end) =
+            (method.new_label(), method.new_label(), method.new_label());
+        method.nodes = vec![
+            Node::Label(empty_start),
+            Node::Label(empty_end),
+            Node::Insn(Insn::Var { op: 0x15, slot: 0 }),
+            Node::Insn(Insn::Var { op: 0x36, slot: 6 }),
+            Node::Insn(Insn::Iinc { slot: 6, delta: 1 }),
+            Node::Insn(Insn::Var { op: 0x15, slot: 6 }),
+            Node::Insn(Insn::Op(0xac)),
+            Node::Label(end),
+        ];
+        method.local_variables = vec![LocalVariable {
+            name: "i".into(),
+            desc: "J".into(),
+            start: empty_start,
+            end: empty_end,
+            slot: 4,
+        }];
+        let value_classes = ValueClassDescriptors::default();
+        let mut pass_context = context(&value_classes);
+        pass_context.parameter_slots = 1;
+        pass_context.kept_for_inlining = true;
+        assert_eq!(
+            optimize(&mut method, &pass_context),
+            Outcome::Changed {
+                removed_locals: vec![true]
+            }
+        );
+        // Slots 1..=3 are compacted out, while empty `i` (4..=5) reserves 2 slots so slot 6 -> 3.
+        assert_eq!(
+            method.instructions().cloned().collect::<Vec<_>>(),
+            [
+                Insn::Var { op: 0x15, slot: 0 },
+                Insn::Var { op: 0x36, slot: 3 },
+                Insn::Iinc { slot: 3, delta: 1 },
+                Insn::Var { op: 0x15, slot: 3 },
+                Insn::Op(0xac),
+            ]
+        );
+        assert!(method.local_variables.is_empty());
     }
 }
