@@ -270,6 +270,60 @@ impl BodyLowering<'_> {
         Some((declaration, cloned))
     }
 
+    /// Store each value `lambda` captures in a local of its own, and make the lambda capture those
+    /// locals. Answers the declarations.
+    fn store_default_lambda_captures(
+        &mut self,
+        lambda: ExprId,
+        default: ExprId,
+        function: crate::ir::FunId,
+        frame: &inline_callee::InlineFrame,
+    ) -> Option<Vec<ExprId>> {
+        let IrExpr::Lambda {
+            impl_fn, captures, ..
+        } = self.ir.expr(lambda).clone()
+        else {
+            return None;
+        };
+        let types = self.ir.functions.get(impl_fn as usize)?.params.clone();
+        let mut stored = Vec::new();
+        let mut captured = Vec::with_capacity(captures.len());
+        for (capture, ty) in captures.into_iter().zip(types) {
+            if !matches!(self.ir.expr(capture), IrExpr::GetValue(_)) {
+                captured.push(capture);
+                continue;
+            }
+            let slot = self.allocate_temporary();
+            let declaration = self.ir.add_expr(IrExpr::Variable {
+                index: slot,
+                ty,
+                init: Some(capture),
+                named: false,
+            });
+            // The stub's code, written where the default is: its line maps through the callee.
+            if let Some(line) = self.ir.source_line(default).filter(|line| *line != 0) {
+                self.ir.set_source_line(declaration, line);
+                self.ir.set_statement_line(declaration, line);
+            }
+            frame.record_copy(self.ir, declaration, function);
+            self.ir.set_debug_local_provenance(
+                declaration,
+                IrDebugLocalProvenance::inline_value(IrInlineLocalRole::DefaultedValue, 1),
+            );
+            frame.record_copy(self.ir, capture, function);
+            if let Some(line) = self.ir.source_line(default).filter(|line| *line != 0) {
+                self.ir.set_source_line(capture, line);
+            }
+            stored.push(declaration);
+            captured.push(self.ir.add_expr(IrExpr::GetValue(slot)));
+        }
+        let IrExpr::Lambda { captures, .. } = &mut self.ir.exprs[lambda as usize] else {
+            return None;
+        };
+        *captures = captured;
+        Some(stored)
+    }
+
     /// Copy an omitted parameter's default lambda for splicing. Its captures read the expansion's
     /// preceding parameter locals; its body keeps its own numbering.
     fn inline_default_lambda(
@@ -690,6 +744,7 @@ impl BodyLowering<'_> {
         // The declaration's own lambda each spliced default copies.
         let mut default_lambda_origin = HashMap::default();
         let mut default_copies = Vec::new();
+        let mut default_lambda_captures: HashMap<usize, Vec<ExprId>> = HashMap::default();
         for &index in &default_lambdas {
             let IrExpr::Lambda {
                 impl_fn: declared, ..
@@ -707,6 +762,11 @@ impl BodyLowering<'_> {
             };
             default_lambda_implementations.push(impl_fn);
             default_lambda_origin.insert(impl_fn, declared);
+            // The stub builds the lambda from locals of its own: each value it captures is stored
+            // in one before the callee's frame opens, and the spliced body reads that copy.
+            let stored =
+                self.store_default_lambda_captures(lambda, defaults[index]?, function, &frame)?;
+            default_lambda_captures.insert(index, stored);
             // The lambda's body is the callee's code of the lambda's own class.
             if let IrExpr::Lambda {
                 inline_body: Some(body),
@@ -729,6 +789,8 @@ impl BodyLowering<'_> {
                 // kotlinc's `$default` stub still holds the branch that stores a default lambda,
                 // which its inliner expands in place.
                 if default_lambdas.contains(&index) {
+                    operand_declarations
+                        .extend(default_lambda_captures.remove(&index).unwrap_or_default());
                     let branch = self.default_lambda_branch(defaults[index]?, function, &frame);
                     operand_declarations.push(branch);
                     continue;
@@ -1642,19 +1704,6 @@ impl BodyLowering<'_> {
                         .flatten()
                 };
                 match (self.ir.expr(value), &source_name, binding) {
-                    // A default lambda's capture is a local of the stub that builds the lambda.
-                    (IrExpr::GetValue(_), None, _) if default_lambda_frame => {
-                        let slot = self.allocate_temporary();
-                        let declaration = self.ir.add_expr(IrExpr::Variable {
-                            index: slot,
-                            ty,
-                            init: Some(value),
-                            named: false,
-                        });
-                        self.ir.call_operand_bindings.insert(declaration);
-                        declarations.push(declaration);
-                        slot
-                    }
                     // A default lambda's parameter is an unnamed local until its frame opens.
                     (_, Some(_), _) if default_lambda_frame && !indexed_parameters => {
                         let slot = self.allocate_temporary();

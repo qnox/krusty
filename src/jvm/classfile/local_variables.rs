@@ -232,9 +232,10 @@ impl CodeBuilder {
         !gap_is_only_local_loads(&self.bytes[start..end])
     }
 
-    /// Record a catch row before its containing inline frame's marker. Handler emission may close
-    /// after that marker's lexical scope; placement must not depend on that timing.
-    pub fn add_inline_frame_catch(
+    /// Record a row that kotlinc lists before its inline frame's marker: a catch row, whose handler
+    /// emission may close after that marker's lexical scope, or a default lambda's parameter.
+    /// Placement must not depend on that timing.
+    pub fn add_inline_frame_row_before_marker(
         &mut self,
         frame: u64,
         entry: (u16, Option<u16>, u16, String, String),
@@ -390,7 +391,7 @@ mod tests {
     fn a_function_marker_precedes_a_local_that_ends_with_it() {
         let mut code = CodeBuilder::new(0);
         // use: the catch ends at 84; `closed`, `$i$f$`, and the receiver all end at 108.
-        code.add_inline_frame_catch(FRAME, local(58, 26, "e$iv"));
+        code.add_inline_frame_row_before_marker(FRAME, local(58, 26, "e$iv"));
         code.add_inline_frame_local(FRAME, local(19, 89, "closed$iv"));
         code.insert_inline_frame_marker(FRAME, false, local(16, 92, "$i$f$consumeAndClose"));
         code.add_inline_frame_local(FRAME, local(14, 94, "$this$consumeAndClose$iv"));

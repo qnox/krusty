@@ -2790,6 +2790,9 @@ pub(super) struct OpenLocal {
     /// the marker stays after `$i$f$`, and operands still open are recorded after it.
     pub(super) precedes_recorded_locals: bool,
     pub(super) destructured_parameter_component: bool,
+    /// A row kotlinc lists ahead of the marker that opens its frame: a default lambda's parameter,
+    /// stored again inside the frame the marker names.
+    pub(super) precedes_marker: bool,
     pub(super) destructured_lambda: bool,
     /// Where the range ends when that is before its block does: a `do…while` body's local that the
     /// condition does not read ends where the condition starts.
@@ -2807,7 +2810,9 @@ impl OpenLocal {
                 .expect("an inline frame marker has a frame identity");
             code.insert_inline_frame_marker(frame, self.precedes_recorded_locals, entry);
         } else if let Some(frame) = self.inline_frame {
-            if self.destructured_parameter_component {
+            if self.precedes_marker {
+                code.add_inline_frame_row_before_marker(frame, entry);
+            } else if self.destructured_parameter_component {
                 code.add_inline_frame_parameter_component(frame, entry);
             } else if self.inline_operand {
                 code.add_inline_frame_operand(frame, entry);

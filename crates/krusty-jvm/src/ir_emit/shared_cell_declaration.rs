@@ -290,6 +290,7 @@ impl Emitter<'_> {
             inline_frame,
             opens_inline_frame: marker,
             precedes_recorded_locals,
+            precedes_marker: default_lambda_parameter,
             destructured_parameter_component: matches!(
                 provenance,
                 Some(krusty::ir::IrDebugLocalProvenance::DestructuredParameterComponent { .. })
