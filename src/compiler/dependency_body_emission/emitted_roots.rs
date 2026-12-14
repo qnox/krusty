@@ -1449,8 +1449,8 @@ fn ordinary_class_constructors(
 ) -> Result<Vec<KlibDependencyCallable>, String> {
     callees
         .class_materializations()
-        .get_or_derive(class.classifier, || {
-            derive_ordinary_class_constructors(platform, bodies, callees, class)
+        .get_or_derive(class.classifier, callees, |frozen| {
+            derive_ordinary_class_constructors(platform, bodies, frozen, class)
         })
 }
 

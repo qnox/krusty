@@ -37,9 +37,11 @@ impl Clone for SuperclassAdmissions {
 
 /// The constructors which materialize an ordinary class, by classifier, derived once per class.
 ///
-/// Whether a class is materialized is a fact about the class, read by each of its members. It
-/// reads the complete frozen facts, so it is filled only once emission has begun and is shared by
-/// every copy that layers declarations over them.
+/// Whether a class is materialized is a fact about the class, read by each of its members, so the
+/// derivation reads only the frozen facts: [`KlibCalleeFacts::frozen`], without the declarations a
+/// caller layered for one member. Which member asks first then never decides the answer, and every
+/// copy that layers declarations over the frozen facts shares the memo. It is filled only once
+/// emission has begun, when the frozen facts are complete.
 #[derive(Clone, Default)]
 pub(crate) struct ClassMaterializations(
     Rc<
@@ -50,15 +52,16 @@ pub(crate) struct ClassMaterializations(
 );
 
 impl ClassMaterializations {
-    pub(crate) fn get_or_derive(
+    pub(crate) fn get_or_derive<'a>(
         &self,
         classifier: crate::types::TypeName,
-        derive: impl FnOnce() -> Result<Vec<KlibDependencyCallable>, String>,
+        facts: &KlibCalleeFacts<'a>,
+        derive: impl FnOnce(&KlibCalleeFacts<'a>) -> Result<Vec<KlibDependencyCallable>, String>,
     ) -> Result<Vec<KlibDependencyCallable>, String> {
         if let Some(derived) = self.0.borrow().get(&classifier) {
             return derived.clone();
         }
-        let derived = derive();
+        let derived = derive(&facts.frozen());
         self.0.borrow_mut().insert(classifier, derived.clone());
         derived
     }
@@ -783,6 +786,14 @@ impl<'a> KlibCalleeFacts<'a> {
         Ok(true)
     }
 
+    /// These facts without the declarations layered over the frozen table.
+    pub(crate) fn frozen(&self) -> Self {
+        Self {
+            layer: HashMap::default(),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn class_materializations(&self) -> &ClassMaterializations {
         &self.class_materializations
     }
@@ -1180,6 +1191,47 @@ mod tests {
         assert_eq!(
             facts.with_declaration(declaration).identities(),
             vec![&first]
+        );
+    }
+
+    #[test]
+    fn a_class_memo_derives_from_the_frozen_facts_whichever_copy_asks_first() {
+        let (first, second, third) = (identity(1), identity(2), identity(3));
+        let facts = KlibCalleeFacts::new([callable("first", &first)]);
+        let with_first_member = facts.with_declaration(callable("second", &second));
+        let with_other_member = facts.with_declaration(callable("third", &third));
+        let classifier = crate::types::type_name("p/C");
+        let sees_second = |view: &KlibCalleeFacts<'_>| {
+            Ok(vec![view.get(&second).is_some().to_string()]
+                .into_iter()
+                .map(|_| first.clone())
+                .collect::<Vec<_>>())
+        };
+        let early = with_first_member.class_materializations().get_or_derive(
+            classifier,
+            &with_first_member,
+            sees_second,
+        );
+        let late = with_other_member.class_materializations().get_or_derive(
+            classifier,
+            &with_other_member,
+            |_| Err("rederived".to_owned()),
+        );
+        assert_eq!(early, late, "the memo is shared and derived once");
+        let probe = std::cell::Cell::new(None);
+        let other = crate::types::type_name("p/D");
+        let _ = with_first_member.class_materializations().get_or_derive(
+            other,
+            &with_first_member,
+            |view| {
+                probe.set(Some(view.get(&second).is_some()));
+                Ok(Vec::new())
+            },
+        );
+        assert_eq!(
+            probe.get(),
+            Some(false),
+            "a layered declaration is not read"
         );
     }
 
