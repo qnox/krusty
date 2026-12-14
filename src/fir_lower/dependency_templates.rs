@@ -45,12 +45,12 @@ pub trait DependencyInlineTemplates {
     /// plugin replaces is the compiler's too, as kotlinc runs that plugin before its inliner.
     fn compiler_implemented(&self, target: ExternalCallableId) -> bool;
 
-    /// The getter of the dependency property `property` when it is declared `inline`: a read of
-    /// the property is then a call of that getter, expanded from its template.
+    /// The getter of the dependency property `property`, and how it is declared inline, when it
+    /// is: a read of the property is then a call of that getter, expanded from its template.
     fn inline_property_getter(
         &self,
         _property: crate::fir::ExternalPropertyId,
-    ) -> Option<ExternalCallableId> {
+    ) -> Option<(ExternalCallableId, crate::libraries::InlineKind)> {
         None
     }
 
@@ -95,7 +95,7 @@ impl DependencyTemplateCache {
     pub(crate) fn inline_property_getter(
         &self,
         property: crate::fir::ExternalPropertyId,
-    ) -> Option<ExternalCallableId> {
+    ) -> Option<(ExternalCallableId, crate::libraries::InlineKind)> {
         self.source
             .as_ref()
             .and_then(|source| source.inline_property_getter(property))

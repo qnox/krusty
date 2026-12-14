@@ -344,25 +344,35 @@ impl BodyLowering<'_> {
             .map(|parameter| parameter.get())
             .collect::<Vec<_>>();
         // A read of an `inline` dependency property is a call of its getter, expanded from the
-        // getter's template as a call of an inline function is.
+        // getter's template as a call of an inline function is. A getter without a template is
+        // an ordinary read unless it must be inlined.
         if !write && self.ir.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr {
-            if let Some(getter) = self.dependency_templates.inline_property_getter(target) {
+            if let Some((getter, inline)) = self.dependency_templates.inline_property_getter(target)
+            {
                 if !self.dependency_templates.compiler_implemented(getter) {
-                    let template = self
-                        .dependency_templates
-                        .template(self.ir, getter)
-                        .cloned()?;
-                    return self.dependency_inline_call(dependency_inline::DependencyInlineCall {
-                        target: getter,
-                        template,
-                        parameter_types: &parameter_types,
-                        dispatch_receiver,
-                        dispatch_type: receiver_ty.map(|receiver| receiver.get()),
-                        extension_receiver,
-                        extension_receiver_parameter,
-                        arguments,
-                        substitutions,
-                    });
+                    match self.dependency_templates.template(self.ir, getter).cloned() {
+                        Some(template) => {
+                            return self.dependency_inline_call(
+                                dependency_inline::DependencyInlineCall {
+                                    target: getter,
+                                    template,
+                                    parameter_types: &parameter_types,
+                                    dispatch_receiver,
+                                    dispatch_type: receiver_ty.map(|receiver| receiver.get()),
+                                    extension_receiver,
+                                    extension_receiver_parameter,
+                                    arguments,
+                                    substitutions,
+                                },
+                            );
+                        }
+                        None if inline.must_inline()
+                            && self.dependency_templates.provides_templates() =>
+                        {
+                            return None;
+                        }
+                        None => {}
+                    }
                 }
             }
         }
