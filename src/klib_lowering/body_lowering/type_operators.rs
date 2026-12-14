@@ -182,6 +182,7 @@ impl BodyLowering<'_> {
         if let Some(proven) = self.null_proven_receiver(argument, target)? {
             return Ok(proven);
         }
+
         let arg = self.expression(argument)?;
         self.implicit_cast_of(arg, target, ty)
     }
@@ -197,6 +198,14 @@ impl BodyLowering<'_> {
         }
         if let Some(upcast) = self.upcast(arg, actual, target) {
             return Ok(upcast);
+        }
+        // kotlinc coerces a primitive to the other primitive its implicit cast names: the numeric
+        // conversion a coercion performs.
+        if actual.is_numeric() && target.is_numeric() {
+            let conversion =
+                self.ir
+                    .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, arg, target));
+            return Ok(self.typed(conversion, ty));
         }
         let to_non_null = actual.is_nullable()
             && !target.is_nullable()
