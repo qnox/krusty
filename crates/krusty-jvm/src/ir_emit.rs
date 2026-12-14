@@ -45,6 +45,7 @@ mod call_operands;
 pub(crate) mod capture_order;
 mod captured_storage;
 mod checked_facts;
+mod copied_frame_results;
 pub(crate) use checked_facts::emit_all_with_checked_classifiers;
 mod class_lambda_reflection;
 mod class_literals;
