@@ -125,17 +125,19 @@ probe:   0.5 a::one"
     || fail "timed run printed:"$'\n'"$(cat "$fixture/timed.err")"
 
 # The resident-memory figure comes from the process running the named executable, and is empty for
-# an executable nothing runs.
-cp "$(command -v sleep)" "$fixture/resident-probe"
-"$fixture/resident-probe" 30 &
-probe_pid=$!
-sleep 1
-resident=$(test_binary_resident_mib "$fixture/resident-probe")
-kill "$probe_pid" 2>/dev/null || true
-[[ $resident =~ ^[0-9]+$ ]] \
-    || fail "a running executable reported no resident memory"
+# an executable nothing runs. A host without procfs has no executables to read, so it reports none.
 [ -z "$(test_binary_resident_mib "$fixture/never-run")" ] \
     || fail "an executable nothing runs reported resident memory"
+if [ -d /proc/self ]; then
+    cp "$(command -v sleep)" "$fixture/resident-probe"
+    "$fixture/resident-probe" 30 &
+    probe_pid=$!
+    sleep 1
+    resident=$(test_binary_resident_mib "$fixture/resident-probe")
+    kill "$probe_pid" 2>/dev/null || true
+    [[ $resident =~ ^[0-9]+$ ]] \
+        || fail "a running executable reported no resident memory"
+fi
 
 if [ "$failures" -ne 0 ]; then
     echo "quiet-test-binary: $failures failure(s)" >&2
