@@ -33,6 +33,7 @@ const SHARED_ARGUMENTS: &[&str] = &[
     "-Xfragment-friend-dependency",
     "-Xexpect-actual-classes",
     "-Xallow-kotlin-package",
+    "-Xbackend-threads",
     "-opt-in",
     "-Xopt-in",
 ];
@@ -246,6 +247,31 @@ mod tests {
         expected.output = Some(PathBuf::from("out/app"));
         expected.module_name = Some("app".to_string());
         assert_eq!(*options, expected);
+    }
+
+    #[test]
+    fn backend_threads_is_read_as_kotlinc_native_reads_it() {
+        for line in [
+            "-Xbackend-threads=4 a.kt",
+            "-Xbackend-threads 0 a.kt",
+            "a.kt -Xbackend-threads=2",
+        ] {
+            assert!(
+                matches!(parse(&arguments(line)), Ok(Invocation::Compile(_))),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            parse(&arguments("-Xbackend-threads=-1 a.kt")),
+            Err("-Xbackend-threads value cannot be negative".to_string())
+        );
+        assert_eq!(
+            parse(&arguments("-Xbackend-threads=many a.kt")),
+            Err(
+                "cannot parse -Xbackend-threads value: \"many\". Please use an integer number"
+                    .to_string()
+            )
+        );
     }
 
     #[test]
