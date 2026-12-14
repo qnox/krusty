@@ -75,6 +75,14 @@ impl Checker<'_> {
         current_owner: Option<TypeName>,
         abstract_members_later: bool,
     ) {
+        if !self.discover_anonymous_captures
+            && !self.signature_defaults_only
+            && !self.fragment.is_type_use_annotations()
+        {
+            self.check_local_annotation_class(declaration, class, abstract_members_later);
+            self.check_supertype_projections(class);
+            self.check_uninitialized_and_singleton_supertypes(declaration, class, current_owner);
+        }
         let Some((_, superclass, separate_emission)) =
             self.selected_superclass(class, current_owner)
         else {
@@ -89,16 +97,17 @@ impl Checker<'_> {
             class.name,
             superclass.render(),
         );
-        let cyclic_header = self.diags.diags.iter().any(|diagnostic| {
-            diagnostic.file == self.file_index
-                && class.span.lo <= diagnostic.span.lo
-                && diagnostic.span.hi <= class.span.hi
-                && diagnostic
-                    .msg
-                    .contains("cycle in supertypes and/or containing declarations")
-        });
+        let cyclic_header = self.has_cyclic_supertype_diagnostic(class);
         let diagnostic = match &shape {
             _ if cyclic_header || class.is_enum() => None,
+            Some(shape) if shape.kind == crate::libraries::TypeKind::Object => {
+                self.diags.error_named(
+                    class.base_class_span.unwrap_or(class.span),
+                    crate::diag::names::SINGLETON_IN_SUPERTYPE,
+                    "Cannot extend an object.",
+                );
+                None
+            }
             Some(shape) if !shape.inheritance.is_extensible => {
                 Some(if shape.kind == crate::libraries::TypeKind::Class {
                     (
@@ -120,8 +129,243 @@ impl Checker<'_> {
         if let Some((span, message)) = diagnostic {
             self.diags.error(span, message);
         }
+        if let Some(span) = class.base_class_span.filter(|span| {
+            !cyclic_header
+                && !self.file.base_class_callee_spans.contains_key(&span.lo)
+                && self.requires_superclass_initialization(declaration, class, current_owner)
+        }) {
+            if let Some(shape) = &shape {
+                if shape.kind == crate::libraries::TypeKind::Class && !shape.is_annotation() {
+                    self.diags.error_named(
+                        span,
+                        crate::diag::names::SUPERTYPE_NOT_INITIALIZED,
+                        "This type has a constructor, so it must be initialized here.",
+                    );
+                }
+            }
+        }
         if !abstract_members_later {
             self.check_class_abstract_members(declaration, class, current_owner);
+        }
+    }
+
+    fn has_cyclic_supertype_diagnostic(&self, class: &ClassDecl) -> bool {
+        self.diags.diags.iter().any(|diagnostic| {
+            diagnostic.file == self.file_index
+                && class.span.lo <= diagnostic.span.lo
+                && diagnostic.span.hi <= class.span.hi
+                && diagnostic
+                    .msg
+                    .contains("cycle in supertypes and/or containing declarations")
+        })
+    }
+
+    fn enclosing_classifier(&self, id: DeclId) -> Option<DeclId> {
+        self.file.hoisted_classifier_owner(id).or_else(|| {
+            self.file
+                .local_class_nested
+                .iter()
+                .find(|(_, nested)| nested.contains(&id))
+                .and_then(|(statement, _)| self.file.local_class_decls.get(statement))
+                .copied()
+        })
+    }
+
+    fn is_in_local_classifier_context(&self, declaration: DeclId) -> bool {
+        let mut current = Some(declaration);
+        while let Some(id) = current {
+            if self.file.is_local_declaration(id) || self.file.is_anonymous_object_class(id) {
+                return true;
+            }
+            current = self.enclosing_classifier(id);
+        }
+        false
+    }
+
+    fn is_expect_or_external_classifier_context(
+        &self,
+        declaration: DeclId,
+        current_owner: Option<TypeName>,
+    ) -> bool {
+        if let Some(owner) = current_owner {
+            if let Some(shape) = self.resolver().classifier(owner) {
+                if let Some(stable) = shape.stable_declaration {
+                    if let Some(header) = self
+                        .resolved_index
+                        .and_then(|index| index.declaration_header(stable))
+                    {
+                        if header.flags.has(crate::fir::DeclarationFlags::EXPECT)
+                            || header.flags.has(crate::fir::DeclarationFlags::EXTERNAL)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        let mut current = Some(declaration);
+        while let Some(id) = current {
+            if let Decl::Class(classifier) = self.file.decl(id) {
+                if self
+                    .file
+                    .declaration_prefixes
+                    .at(classifier.name_span.lo)
+                    .is_some_and(|prefix| {
+                        prefix
+                            .modifiers
+                            .contains(crate::ast::ModifierKeyword::Expect)
+                            || prefix
+                                .modifiers
+                                .contains(crate::ast::ModifierKeyword::External)
+                    })
+                {
+                    return true;
+                }
+            }
+            current = self.enclosing_classifier(id);
+        }
+        false
+    }
+
+    fn requires_superclass_initialization(
+        &self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) -> bool {
+        !class.is_interface()
+            && !class.is_enum()
+            && !class.is_annotation()
+            && !self.is_expect_or_external_classifier_context(declaration, current_owner)
+            && (class.is_singleton()
+                || self.file.is_anonymous_object_class(declaration)
+                || class.primary_ctor_annotations.is_some()
+                || class.secondary_ctors.is_empty())
+    }
+
+    fn check_local_annotation_class(
+        &mut self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        body_local_class: bool,
+    ) {
+        if !class.is_annotation() {
+            return;
+        }
+        if body_local_class || self.is_in_local_classifier_context(declaration) {
+            self.diags.error_named(
+                self.classifier_signature_span(class),
+                crate::diag::names::LOCAL_ANNOTATION_CLASS_ERROR,
+                "Annotation class cannot be local.",
+            );
+        }
+    }
+
+    fn check_supertype_projections(&mut self, class: &ClassDecl) {
+        let mut entries = class
+            .supertypes
+            .iter()
+            .map(|reference| (reference.span, reference.targs.as_slice()))
+            .collect::<Vec<_>>();
+        if let Some(span) = class.base_class_span.filter(|_| class.base_class.is_some()) {
+            entries.push((span, class.base_type_args.as_slice()));
+        }
+        for (span, arguments) in entries {
+            for argument in arguments {
+                if argument.is_star_projection()
+                    || argument.in_projection()
+                    || argument.out_projection()
+                {
+                    let projection_span = if argument.is_star_projection() {
+                        argument.span
+                    } else {
+                        self.file
+                            .type_projection_spans
+                            .get(&argument.span)
+                            .copied()
+                            .unwrap_or(argument.span)
+                    };
+                    self.diags.error_named(
+                        projection_span,
+                        crate::diag::names::PROJECTION_IN_IMMEDIATE_ARGUMENT_TO_SUPERTYPE,
+                        "Projections for immediate arguments of a supertype are prohibited.",
+                    );
+                }
+            }
+            let alias_expansion = self
+                .selected_type_alias_applications
+                .get(&(span.lo, span.hi))
+                .map(|application| application.expansion)
+                .or_else(|| {
+                    self.resolved_declaration_spellings
+                        .get(&(span.lo, span.hi))
+                        .and_then(|spelling| spelling.alias)
+                        .and_then(|identity| self.source_alias_binding(identity))
+                        .map(|binding| binding.expansion)
+                });
+            if let Some(expansion) = alias_expansion {
+                if expansion.non_null().type_args().iter().any(|argument| {
+                    matches!(
+                        argument.kind(),
+                        crate::types::TyKind::StarProjection(_)
+                            | crate::types::TyKind::InProjection(_)
+                            | crate::types::TyKind::OutProjection(_)
+                    )
+                }) {
+                    self.diags.error_named(
+                        span,
+                        crate::diag::names::CONSTRUCTOR_OR_SUPERTYPE_ON_TYPEALIAS_WITH_TYPE_PROJECTION_ERROR,
+                        "Type alias with type projection ('in', 'out' or '*') in expanded type in constructor call or supertype position. See https://youtrack.jetbrains.com/issue/KT-60305.",
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_uninitialized_and_singleton_supertypes(
+        &mut self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) {
+        if self.has_cyclic_supertype_diagnostic(class) || class.is_enum() {
+            return;
+        }
+        let requires_init =
+            self.requires_superclass_initialization(declaration, class, current_owner);
+        for reference in &class.supertypes {
+            let Some(ty) = self
+                .resolved_type_tys
+                .get(&(reference.span.lo, reference.span.hi))
+                .copied()
+            else {
+                continue;
+            };
+            if ty.mentions_error() {
+                continue;
+            }
+            let Some(owner) = ty.non_null().kotlin_class_internal() else {
+                continue;
+            };
+            let Some(shape) = self.resolver().classifier(owner) else {
+                continue;
+            };
+            if shape.kind == crate::libraries::TypeKind::Object {
+                self.diags.error_named(
+                    reference.span,
+                    crate::diag::names::SINGLETON_IN_SUPERTYPE,
+                    "Cannot extend an object.",
+                );
+            } else if requires_init
+                && shape.kind == crate::libraries::TypeKind::Class
+                && !shape.is_annotation()
+            {
+                self.diags.error_named(
+                    reference.span,
+                    crate::diag::names::SUPERTYPE_NOT_INITIALIZED,
+                    "This type has a constructor, so it must be initialized here.",
+                );
+            }
         }
     }
 
