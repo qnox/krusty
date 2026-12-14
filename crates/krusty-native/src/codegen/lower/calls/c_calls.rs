@@ -143,6 +143,22 @@ fn is_values_ref(ty: Ty) -> bool {
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// The checked type of `id` when it is a `CPointer` the program declares, which a C call
+    /// passes as its address.
+    fn declared_pointer_type(&self, id: u32) -> Option<Ty> {
+        self.checked_type(id).filter(|ty| {
+            ty.non_null().nominal_classifier().is_some_and(|name| {
+                name == c_pointer()
+                    && krusty::backend::address_carriers::is_declared_address_class(
+                        self.file.classifiers,
+                        name,
+                    )
+            })
+        })
+    }
+}
+
+impl BodyLowering<'_, '_, '_> {
     /// The address an argument of a `CValuesRef<T>?` parameter passes: the address a `CPointer`
     /// holds, or `0` for `null`. Kotlin/Native passes `arg?.getPointer(memScope)`, and a
     /// `CPointer` answers itself. Any other `CValuesRef` needs a memory scope's allocation, which
@@ -154,7 +170,10 @@ impl BodyLowering<'_, '_, '_> {
         argument: u32,
     ) -> Result<Option<Value>, Unsupported> {
         // The checker upcasts the argument to the parameter's type. The upcast keeps the object,
-        // so the pointer is what the operand of the coercion is.
+        // so the pointer is what the operand of the coercion is. The peeling stops at the first
+        // node checked as a `CPointer`: a call of a generic function keeps its declaration's own
+        // result type and the coercion above it carries the substituted `CPointer<T>`, so reading
+        // past that coercion would leave a node with no pointer type at all.
         let mut argument = argument;
         while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -162,20 +181,15 @@ impl BodyLowering<'_, '_, '_> {
             ..
         } = self.file.ir.expr(argument)
         {
+            if self.declared_pointer_type(argument).is_some() {
+                break;
+            }
             argument = *arg;
         }
         if matches!(self.file.ir.expr(argument), IrExpr::Const(IrConst::Null)) {
             return Ok(Some(self.builder.ins().iconst(types::I64, 0)));
         }
-        let Some(pointer) = self.checked_type(argument).filter(|ty| {
-            ty.non_null().nominal_classifier().is_some_and(|name| {
-                name == c_pointer()
-                    && krusty::backend::address_carriers::is_declared_address_class(
-                        self.file.classifiers,
-                        name,
-                    )
-            })
-        }) else {
+        let Some(pointer) = self.declared_pointer_type(argument) else {
             return Err(declined!(
                 "a call of the C function `{symbol}` passing a `{}` that is not a `CPointer` or `null` for `{}`, which needs a memory scope to allocate its pointer",
                 self.checked_type(argument).map_or_else(|| "value of an unknown type".to_owned(), spelling),

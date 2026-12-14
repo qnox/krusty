@@ -15,7 +15,9 @@ use krusty::source::SourceInput;
 use krusty_native::{Arch, CraneliftBackend, Entry, NativeTarget};
 
 use super::common;
-use super::interop::{c_compiler, c_object, fixture, Scratch, SUM_IMPLEMENTATION};
+use super::interop::{
+    c_compiler, c_object, fixture, Scratch, POINTER_IMPLEMENTATION, SUM_IMPLEMENTATION,
+};
 use krusty::features::Session;
 
 const SUM_PRODUCER: &str = "\
@@ -415,5 +417,65 @@ fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "the library body reads and writes the C record in place"
+    );
+}
+
+const POINTER_ARGUMENT_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.directc.krusty_fixture_pointer
+import kotlinx.cinterop.CPointed
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.rawValue
+
+@Suppress(\"UNCHECKED_CAST\")
+fun viaPointed(): Long {
+    val base = krusty_fixture_pointer(null)!! as CPointer<CPointed>
+    return krusty_fixture_pointer(base.pointed.ptr)!!.rawValue.toLong()
+}
+";
+
+const POINTER_ARGUMENT_CONSUMER: &str = "\
+import lib.viaPointed
+
+fun box(): String = if (viaPointed() == 4097L) \"OK\" else \"wrong: ${viaPointed()}\"
+";
+
+#[test]
+fn an_official_library_body_passes_the_ptr_of_a_pointed_to_a_values_ref_parameter() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let Some(library) = official_library(
+        &scratch.0,
+        POINTER_ARGUMENT_PRODUCER,
+        &["-l".to_owned(), fixture().display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(fixture()),
+            KlibLibraryInput::dependency(library),
+        ],
+        POINTER_ARGUMENT_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        POINTER_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "the generic `ptr` getter's CPointer crosses the CValuesRef parameter as its address"
     );
 }
