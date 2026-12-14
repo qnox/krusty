@@ -347,7 +347,8 @@ impl BodyLowering<'_> {
         // getter's template as a call of an inline function is. A getter without a template is
         // an ordinary read unless it must be inlined.
         if !write && self.ir.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr {
-            if let Some((getter, inline)) = self.dependency_templates.inline_property_getter(target)
+            if let Some((getter, must_inline)) =
+                self.dependency_templates.inline_property_getter(target)
             {
                 if !self.dependency_templates.compiler_implemented(getter) {
                     match self.dependency_templates.template(self.ir, getter).cloned() {
@@ -366,9 +367,7 @@ impl BodyLowering<'_> {
                                 },
                             );
                         }
-                        None if inline.must_inline()
-                            && self.dependency_templates.provides_templates() =>
-                        {
+                        None if must_inline && self.dependency_templates.provides_templates() => {
                             return None;
                         }
                         None => {}

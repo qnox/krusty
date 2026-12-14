@@ -105,10 +105,10 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
     fn inline_property_getter(
         &self,
         property: crate::fir::ExternalPropertyId,
-    ) -> Option<(ExternalCallableId, crate::libraries::InlineKind)> {
+    ) -> Option<(ExternalCallableId, bool)> {
         let getter = self.platform.external_property(property)?.getter;
         let inline = self.platform.external_callable(getter)?.callable.inline;
-        (inline != crate::libraries::InlineKind::None).then_some((getter, inline))
+        (inline != crate::libraries::InlineKind::None).then_some((getter, inline.must_inline()))
     }
 
     fn expands_every_call(&self) -> bool {
