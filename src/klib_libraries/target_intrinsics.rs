@@ -32,7 +32,7 @@ mod unchecked_array_elements;
 mod wasm_imports;
 mod wasm_operations;
 
-pub(crate) use ir_annotation_arguments::ir_string_annotation;
+pub(crate) use ir_annotation_arguments::{ir_string_annotation, names_annotation};
 pub(crate) use wasm_imports::wasm_import;
 use wasm_operations::authenticate_ir;
 pub(super) use wasm_operations::is_wasm_operation;
@@ -393,6 +393,26 @@ fn ir_unit(arena: &KlibIrArena, id: crate::metadata::klib_ir::tree::KlibIrTypeId
         && signature.member_id().is_none()
         && signature.package().segments() == ["kotlin"]
         && signature.declaration().segments() == ["Unit"]
+}
+
+/// Whether `constructor` is an annotation constructor that an intrinsic authentication
+/// ([`authenticate_atomic_field`], [`atomic_array_elements::authenticate`], [`authenticate_ir`])
+/// reads: each of them recognizes its declarations by one of these annotations, so a function
+/// carrying none is no intrinsic and needs no look at its IR. A new authentication that reads
+/// another annotation lists it here.
+pub(crate) fn is_intrinsic_annotation(constructor: &KlibIrSignature) -> bool {
+    [
+        (
+            &["kotlin", "wasm", "internal"][..],
+            &["WasmOp", "<init>"][..],
+        ),
+        (
+            &["kotlin", "native", "internal"],
+            &["TypedIntrinsic", "<init>"],
+        ),
+    ]
+    .into_iter()
+    .any(|(package, declaration)| names_annotation(constructor, package, declaration))
 }
 
 /// The packages whose `WasmOp` declarations the Wasm stdlib realizes as one instruction: the

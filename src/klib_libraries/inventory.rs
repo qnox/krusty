@@ -314,7 +314,9 @@ impl PackageInventory {
         platform: Option<TargetIntrinsicPlatform>,
         trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
     ) {
-        for (arena, function) in trees.all_functions() {
+        for (arena, function) in
+            trees.functions_annotated(super::target_intrinsics::is_intrinsic_annotation)
+        {
             self.intrinsics
                 .insert_ir(module, platform, trees, arena, function);
         }

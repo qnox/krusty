@@ -516,7 +516,7 @@ impl KlibDeclarationBodies {
         };
         // A member function names its class through its own identity; an accessor through its
         // property's.
-        let owner = match member {
+        let owner = match &member {
             KlibDeclarationSignature::Public(function) => function,
             KlibDeclarationSignature::Accessor(accessor) => accessor.property(),
             KlibDeclarationSignature::FileLocal { .. } => return Ok(None),
@@ -526,7 +526,7 @@ impl KlibDeclarationBodies {
         };
         Ok(library
             .file_private_class_at(*file, &owner)
-            .map(|(arena, class)| (arena, class, member.clone())))
+            .map(|(arena, class)| (arena, class, member)))
     }
 
     /// The public identity the class private to its file `signature` of `body_module` has.

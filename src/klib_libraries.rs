@@ -312,7 +312,19 @@ impl KlibLibraries {
             api_version: LanguageVersion::default(),
             memos: Default::default(),
         };
-        libraries.references = std::sync::Arc::new(KlibReferenceBindings::freeze(&libraries));
+        let opened = std::sync::Arc::new(Self {
+            inventory: std::sync::Arc::clone(&libraries.inventory),
+            bodies: std::sync::Arc::clone(&libraries.bodies),
+            inline_bodies: std::sync::Arc::clone(&libraries.inline_bodies),
+            references: std::sync::Arc::default(),
+            body_snapshot: None,
+            identities: external_identities::ExternalIdentities::default(),
+            lookups: lookup::SymbolLookups::default(),
+            api_version: LanguageVersion::default(),
+            memos: Default::default(),
+        });
+        libraries.references =
+            std::sync::Arc::new(KlibReferenceBindings::freeze(&libraries, opened));
         libraries
     }
 

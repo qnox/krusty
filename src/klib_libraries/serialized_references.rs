@@ -1,5 +1,6 @@
 //! Exact serialized member references normalized before dependency template lowering.
 
+use super::declaration_bodies::ir_signature;
 use super::{KlibCalleeOrigin, KlibLibraries};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
@@ -7,6 +8,7 @@ use crate::metadata::id_signature::{package_function_signature, MetadataClass, M
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
+use std::sync::Mutex;
 
 /// The dispatch classifier named by a reference and its applied declaring superclass/interface.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,34 +31,72 @@ pub enum KlibReferenceOrigin {
     Ambiguous,
 }
 
-/// Immutable identity bindings shared by compilations over the same archive generation.
+/// Identity bindings shared by compilations over the same archive generation.
+///
+/// The references of the prepared-inline copies are bound when the libraries open. The references
+/// of the ordinary bodies a call expands from are bound the first time one is asked for: such a
+/// reference is named by a tree a body is being lowered from, which is decoded by then, so no
+/// tree is decoded to bind it.
 #[derive(Default)]
 pub struct KlibReferenceBindings {
     references: HashMap<(String, KlibDeclarationSignature), KlibReferenceOrigin>,
+    expanded: Option<ExpandedBindings>,
+}
+
+/// The ordinary bodies' references, bound on demand against the libraries as they opened.
+struct ExpandedBindings {
+    libraries: std::sync::Arc<KlibLibraries>,
+    bound: Mutex<HashMap<(String, KlibDeclarationSignature), KlibReferenceOrigin>>,
 }
 
 impl KlibReferenceBindings {
-    pub(super) fn freeze(libraries: &KlibLibraries) -> Self {
+    /// Bind the references of the prepared-inline copies of `libraries` now, and those of the
+    /// ordinary bodies it holds when asked for. `opened` is `libraries` as it opened, which is
+    /// the state the bindings are made against.
+    pub(super) fn freeze(libraries: &KlibLibraries, opened: std::sync::Arc<KlibLibraries>) -> Self {
         Self {
             references: libraries
                 .inline_bodies
                 .callable_references()
                 .into_iter()
-                .chain(libraries.bodies.expanded_declaration_references())
                 .map(|(module, reference)| {
                     let binding = normalize_reference(libraries, &module, &reference);
                     ((module, reference), binding)
                 })
                 .collect(),
+            expanded: Some(ExpandedBindings {
+                libraries: opened,
+                bound: Mutex::default(),
+            }),
         }
     }
 
     /// Lookup only: hierarchy selection and signature projection finished before publication.
     pub fn get(&self, module: &str, reference: &KlibDeclarationSignature) -> KlibReferenceOrigin {
-        self.references
-            .get(&(module.to_owned(), reference.clone()))
-            .cloned()
-            .unwrap_or(KlibReferenceOrigin::Missing)
+        let key = (module.to_owned(), reference.clone());
+        if let Some(origin) = self.references.get(&key) {
+            return origin.clone();
+        }
+        let Some(expanded) = &self.expanded else {
+            return KlibReferenceOrigin::Missing;
+        };
+        let mut bound = expanded
+            .bound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(origin) = bound.get(&key) {
+            return origin.clone();
+        }
+        if !expanded
+            .libraries
+            .bodies
+            .expansion_names(module, &ir_signature(reference))
+        {
+            return KlibReferenceOrigin::Missing;
+        }
+        let origin = normalize_reference(&expanded.libraries, module, reference);
+        bound.insert(key, origin.clone());
+        origin
     }
 }
 

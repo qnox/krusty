@@ -1,26 +1,29 @@
-//! The classes of one decoded KLIB, indexed by the identities serialized bodies look them up by.
+//! The classes of one KLIB module, indexed by the identities serialized bodies look them up by.
 //!
 //! A body's dependency closure asks, for one signature at a time, which class has it, declares a
 //! function or enum entry under it, or owns a member named by it. Each question has an exact
 //! answer over every class in the module; the index records those answers once, when the module
-//! is decoded, so a question costs a map access rather than a walk over every serialized class.
+//! is opened, so a question costs a map access rather than a walk over every serialized class.
 //!
 //! The classes are the ones a walk from each tree's top-level declaration reaches through class
 //! members and enum-entry classes. The lookup of a member's owner sees only the classes reached
 //! through class members, not an enum-entry class or anything nested in one.
+//!
+//! The index records where each class is (its tree and the member path to it), not the class: a
+//! tree is decoded when something resolves one of its classes.
 
 use crate::fx_hash::HashMap;
 use crate::metadata::id_signature::{KlibDeclarationPath, KlibPublicIdSignature};
 
-use super::symbols::{KlibIrSignature, KlibIrSymbolKind};
-use super::tree::{KlibIrClassId, KlibIrFunctionId, KlibIrMember};
-use super::KlibIrDeclarationTree;
+use super::declaration_facts::TreeFacts;
+use super::symbols::KlibIrSignature;
 
-/// One class: the tree whose arena owns it, and its id in that arena.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// One class: the tree that holds it, and the member index taken at each class on the way from
+/// that tree's declaration to it.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ClassAt {
-    pub(super) tree: usize,
-    pub(super) class: KlibIrClassId,
+    pub(super) tree: u32,
+    pub(super) path: Box<[u32]>,
 }
 
 #[derive(Debug, Default)]
@@ -28,8 +31,8 @@ pub(super) struct KlibIrClassIndex {
     /// Every class by its own serialized signature.
     by_signature: HashMap<KlibIrSignature, Vec<ClassAt>>,
     /// Every class by each function it declares directly: a member function or constructor, or
-    /// a property accessor. A class appears once per signature, with the first such function.
-    by_function: HashMap<KlibIrSignature, Vec<(ClassAt, KlibIrFunctionId)>>,
+    /// a property accessor. A class appears once per signature.
+    by_function: HashMap<KlibIrSignature, Vec<ClassAt>>,
     /// Every class by each enum entry it declares directly.
     by_enum_entry: HashMap<KlibIrSignature, Vec<ClassAt>>,
     /// Every public class outside an enum entry by its paths, the key its members' owner paths
@@ -38,65 +41,45 @@ pub(super) struct KlibIrClassIndex {
 }
 
 impl KlibIrClassIndex {
-    pub(super) fn of(trees: &[KlibIrDeclarationTree]) -> Self {
+    pub(super) fn of<'a>(trees: impl IntoIterator<Item = (u32, &'a TreeFacts)>) -> Self {
         let mut index = Self::default();
-        for (tree_index, tree) in trees.iter().enumerate() {
-            let mut pending = vec![(&tree.declaration, false)];
-            while let Some((member, in_enum_entry)) = pending.pop() {
-                let (class, in_enum_entry) = match member {
-                    KlibIrMember::Class(id) => (*id, in_enum_entry),
-                    KlibIrMember::EnumEntry(entry) => match entry.class {
-                        Some(id) => (id, true),
-                        None => continue,
-                    },
-                    _ => continue,
-                };
+        for (tree, facts) in trees {
+            let Some(root) = facts.classes.first() else {
+                continue;
+            };
+            debug_assert!(root.path.is_empty());
+            let mut pending = vec![0usize];
+            while let Some(class) = pending.pop() {
+                let class = &facts.classes[class];
                 let at = ClassAt {
-                    tree: tree_index,
-                    class,
+                    tree,
+                    path: class.path.clone(),
                 };
-                let class = tree.arena.class(class);
-                pending.extend(class.members.iter().map(|member| (member, in_enum_entry)));
+                pending.extend(class.children.iter().map(|child| *child as usize));
                 index
                     .by_signature
-                    .entry(class.base.symbol.signature.clone())
+                    .entry(class.symbol.signature.clone())
                     .or_default()
-                    .push(at);
+                    .push(at.clone());
                 if let (false, KlibIrSignature::Public(signature)) =
-                    (in_enum_entry, &class.base.symbol.signature)
+                    (class.in_enum_entry, &class.symbol.signature)
                 {
                     index
                         .by_owner_path
                         .entry(signature.declaration_path())
                         .or_default()
-                        .push(at);
+                        .push(at.clone());
                 }
-                for member in &class.members {
-                    let functions = match member {
-                        KlibIrMember::Function(id) => [Some(*id), None],
-                        KlibIrMember::Property(property) => [property.getter, property.setter],
-                        KlibIrMember::EnumEntry(entry) => {
-                            if entry.base.symbol.kind == KlibIrSymbolKind::EnumEntry {
-                                let classes = index
-                                    .by_enum_entry
-                                    .entry(entry.base.symbol.signature.clone())
-                                    .or_default();
-                                if classes.last() != Some(&at) {
-                                    classes.push(at);
-                                }
-                            }
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    for function in functions.into_iter().flatten() {
-                        let classes = index
-                            .by_function
-                            .entry(tree.arena.function(function).base.symbol.signature.clone())
-                            .or_default();
-                        if classes.last().is_none_or(|(declaring, _)| *declaring != at) {
-                            classes.push((at, function));
-                        }
+                for signature in &class.enum_entries {
+                    let classes = index.by_enum_entry.entry(signature.clone()).or_default();
+                    if classes.last() != Some(&at) {
+                        classes.push(at.clone());
+                    }
+                }
+                for signature in &class.functions {
+                    let classes = index.by_function.entry(signature.clone()).or_default();
+                    if classes.last() != Some(&at) {
+                        classes.push(at.clone());
                     }
                 }
             }
@@ -108,10 +91,7 @@ impl KlibIrClassIndex {
         self.by_signature.get(signature).map_or(&[], Vec::as_slice)
     }
 
-    pub(super) fn declaring_function(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> &[(ClassAt, KlibIrFunctionId)] {
+    pub(super) fn declaring_function(&self, signature: &KlibIrSignature) -> &[ClassAt] {
         self.by_function.get(signature).map_or(&[], Vec::as_slice)
     }
 
@@ -140,11 +120,13 @@ mod tests {
         callable_signature, class_signature, CallableShape, ClassScope, DeclarationContainer,
         Placement,
     };
+    use crate::metadata::klib_ir::declaration_facts::of_tree;
+    use crate::metadata::klib_ir::symbols::{KlibIrSymbol, KlibIrSymbolKind};
     use crate::metadata::klib_ir::tree::{
-        KlibIrArena, KlibIrClass, KlibIrDeclarationBase, KlibIrEnumEntry, KlibIrFunction,
-        KlibIrProperty, KlibIrType,
+        KlibIrArena, KlibIrClass, KlibIrClassId, KlibIrDeclarationBase, KlibIrEnumEntry,
+        KlibIrFunction, KlibIrFunctionId, KlibIrMember, KlibIrProperty, KlibIrType,
     };
-    use crate::metadata::klib_ir::KlibIrSymbol;
+    use crate::metadata::klib_ir::KlibIrDeclarationTree;
     use crate::metadata::semantic::KotlinType;
 
     fn scope(name: &str) -> ClassScope<'_, KotlinType> {
@@ -298,25 +280,29 @@ mod tests {
         (tree, f, g)
     }
 
-    fn at(class: KlibIrClassId) -> ClassAt {
-        ClassAt { tree: 0, class }
-    }
-
-    fn class_id(tree: &KlibIrDeclarationTree, signature: KlibPublicIdSignature) -> KlibIrClassId {
+    /// Where the class with `signature` is in the fixture's single tree.
+    fn at(facts: &TreeFacts, signature: KlibPublicIdSignature) -> ClassAt {
         let signature = KlibIrSignature::Public(signature);
-        let index = tree
-            .arena
+        let class = facts
             .classes
             .iter()
-            .position(|class| class.base.symbol.signature == signature)
+            .find(|class| class.symbol.signature == signature)
             .expect("the fixture declares the class");
-        KlibIrClassId(u32::try_from(index).expect("arena fits u32"))
+        ClassAt {
+            tree: 0,
+            path: class.path.clone(),
+        }
+    }
+
+    fn index_of(facts: &TreeFacts) -> KlibIrClassIndex {
+        KlibIrClassIndex::of([(0, facts)])
     }
 
     #[test]
     fn every_reachable_class_is_found_by_its_own_signature() {
         let (tree, _, _) = tree();
-        let index = KlibIrClassIndex::of(std::slice::from_ref(&tree));
+        let facts = of_tree(&tree);
+        let index = index_of(&facts);
         for path in [
             &["Color"][..],
             &["Color", "Nested"],
@@ -326,7 +312,7 @@ mod tests {
             let signature = KlibIrSignature::Public(class_path(path));
             assert_eq!(
                 index.with_signature(&signature),
-                [at(class_id(&tree, class_path(path)))],
+                [at(&facts, class_path(path))],
                 "{path:?}"
             );
         }
@@ -334,42 +320,31 @@ mod tests {
 
     #[test]
     fn a_class_is_found_once_by_each_function_and_accessor_it_declares() {
-        let (tree, f, g) = tree();
-        let index = KlibIrClassIndex::of(std::slice::from_ref(&tree));
-        let nested = at(class_id(&tree, class_path(&["Color", "Nested"])));
-        let inner = at(class_id(&tree, class_path(&["Color", "RED", "Inner"])));
-        let getter = tree
-            .arena
-            .functions
-            .iter()
-            .position(|function| {
-                function.base.symbol.signature
-                    == KlibIrSignature::Public(member(&["Color", "Nested"], "p"))
-            })
-            .map(|index| KlibIrFunctionId(u32::try_from(index).expect("arena fits u32")))
-            .expect("the fixture declares the getter");
+        let (tree, _, _) = tree();
+        let facts = of_tree(&tree);
+        let index = index_of(&facts);
+        let nested = at(&facts, class_path(&["Color", "Nested"]));
+        let inner = at(&facts, class_path(&["Color", "RED", "Inner"]));
         let declaring = |signature: KlibPublicIdSignature| {
             index
                 .declaring_function(&KlibIrSignature::Public(signature))
                 .to_vec()
         };
-        assert_eq!(declaring(member(&["Color", "Nested"], "f")), [(nested, f)]);
         assert_eq!(
-            declaring(member(&["Color", "Nested"], "p")),
-            [(nested, getter)]
+            declaring(member(&["Color", "Nested"], "f")),
+            std::slice::from_ref(&nested)
         );
-        assert_eq!(
-            declaring(member(&["Color", "RED", "Inner"], "g")),
-            [(inner, g)]
-        );
+        assert_eq!(declaring(member(&["Color", "Nested"], "p")), [nested]);
+        assert_eq!(declaring(member(&["Color", "RED", "Inner"], "g")), [inner]);
         assert_eq!(declaring(member(&["Color"], "f")), []);
     }
 
     #[test]
     fn an_enum_entry_is_found_in_the_class_that_declares_it() {
         let (tree, _, _) = tree();
-        let index = KlibIrClassIndex::of(std::slice::from_ref(&tree));
-        let color = at(class_id(&tree, class_path(&["Color"])));
+        let facts = of_tree(&tree);
+        let index = index_of(&facts);
+        let color = at(&facts, class_path(&["Color"]));
         assert_eq!(
             index.declaring_enum_entry(&KlibIrSignature::Public(class_path(&["Color", "RED"]))),
             [color]
@@ -379,9 +354,10 @@ mod tests {
     #[test]
     fn a_member_owner_is_a_class_outside_every_enum_entry() {
         let (tree, _, _) = tree();
-        let index = KlibIrClassIndex::of(std::slice::from_ref(&tree));
-        let nested = at(class_id(&tree, class_path(&["Color", "Nested"])));
-        let color = at(class_id(&tree, class_path(&["Color"])));
+        let facts = of_tree(&tree);
+        let index = index_of(&facts);
+        let nested = at(&facts, class_path(&["Color", "Nested"]));
+        let color = at(&facts, class_path(&["Color"]));
         assert_eq!(
             index.owning_member(&member(&["Color", "Nested"], "f")),
             [nested]
@@ -397,11 +373,12 @@ mod tests {
     #[test]
     fn a_class_path_names_the_classes_outside_every_enum_entry() {
         let (tree, _, _) = tree();
-        let index = KlibIrClassIndex::of(std::slice::from_ref(&tree));
+        let facts = of_tree(&tree);
+        let index = index_of(&facts);
         for path in [&["Color"][..], &["Color", "Nested"]] {
             assert_eq!(
                 index.at_path(&class_path(path)),
-                [at(class_id(&tree, class_path(path)))],
+                [at(&facts, class_path(path))],
                 "{path:?}"
             );
         }

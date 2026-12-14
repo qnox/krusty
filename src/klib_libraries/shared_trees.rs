@@ -16,7 +16,7 @@ use crate::klib::{KlibArchive, KlibError};
 use crate::lru::LruCache;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::{
-    read_declaration_trees, read_inlinable_declaration_trees_where, KlibIrDecodeError,
+    open_declaration_trees, read_inlinable_declaration_trees_where, KlibIrDecodeError,
     KlibIrModuleTrees, KlibIrSignature,
 };
 use crate::weighted_lru::WeightedLru;
@@ -68,8 +68,9 @@ impl SharedTrees {
         PROCESS.get_or_init(|| Self::new(cache_budget()))
     }
 
-    /// The ordinary IR trees of `archive`, decoded once per content generation. A failed decode
-    /// is not kept, so the next open reports it again.
+    /// The ordinary IR trees of `archive`: opened once per content generation, each decoded the
+    /// first time something asks for it. A failed open is not kept, so the next open reports it
+    /// again.
     pub(super) fn main_declaration_trees(
         &self,
         archive: &KlibArchive,
@@ -92,7 +93,7 @@ impl SharedTrees {
                 }
             }
         };
-        decode_once(&slot, || read_declaration_trees(archive))
+        decode_once(&slot, || open_declaration_trees(archive))
     }
 
     /// The prepared-inline trees of `archive` for exactly the `selected` public signatures,
@@ -202,13 +203,13 @@ mod tests {
             .expect("decode again");
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(
-            first.trees().len(),
+            first.trees().count(),
             crate::metadata::klib_ir::read_declaration_trees(
                 &KlibArchive::open(&path).expect("open for a direct decode")
             )
             .expect("direct decode")
             .trees()
-            .len()
+            .count()
         );
     }
 
@@ -276,7 +277,7 @@ mod tests {
             .main_declaration_trees(&KlibArchive::open(&directory).expect("reopen"))
             .expect("decode the rewritten generation");
         assert!(!Arc::ptr_eq(&before, &after));
-        assert_eq!(before.trees().len(), after.trees().len());
+        assert_eq!(before.trees().count(), after.trees().count());
         std::fs::remove_dir_all(directory).expect("remove the unpacked fixture");
     }
 }

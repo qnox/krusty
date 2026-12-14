@@ -664,9 +664,8 @@ impl DeclaredClassModel<'_> {
 
     fn local_header(&self, name: TypeName) -> Option<(&KlibIrArena, &KlibIrClass)> {
         self.bodies
-            .module_local_classes(self.module)
-            .find(|(_, class)| {
-                classifier_name(self.module, &class.base.symbol.signature) == Some(name)
+            .module_local_class_where(self.module, |signature| {
+                classifier_name(self.module, signature) == Some(name)
             })
     }
 

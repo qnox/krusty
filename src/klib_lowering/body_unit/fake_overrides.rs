@@ -122,14 +122,14 @@ impl LocalHierarchy<'_> {
         let Some(KlibFileLocalOrigin {
             container: class_signature,
             id: property_id,
-        }) = bodies.module_file_local_origin(module, property)
+        }) = bodies.module_file_local_origin(module, &property)
         else {
             return Ok(None);
         };
-        let Some((arena, class)) = bodies.module_local_class(module, class_signature) else {
+        let Some((arena, class)) = bodies.module_local_class(module, &class_signature) else {
             return Ok(None);
         };
-        let enclosing = self.enclosing_function_mangle(class_signature)?;
+        let enclosing = self.enclosing_function_mangle(&class_signature)?;
         let mut matching: Vec<Candidate> = Vec::new();
         let mut pending = supertype_signatures(arena, class);
         let mut seen = crate::fx_hash::HashSet::default();
@@ -164,7 +164,7 @@ impl LocalHierarchy<'_> {
                     ));
                 }
                 let ids = enclosed_ids(&enclosing, &declared.name);
-                if ids == (*property_id as u64, *getter_id as u64) {
+                if ids == (property_id as u64, getter_id as u64) {
                     matching.push(Candidate {
                         getter: getter.base.symbol.signature.clone(),
                         overridden: getter
@@ -191,9 +191,9 @@ impl LocalHierarchy<'_> {
         // The type-parameter containers kotlinc meets before the function: the property or getter
         // itself, then each local class outward.
         let mut containers = 1;
-        let mut class = class;
+        let mut class = class.clone();
         loop {
-            let Some((_, declared)) = self.class_of(class) else {
+            let Some((_, declared)) = self.class_of(&class) else {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
                     "a local class the module does not serialize",
                 ));
@@ -204,16 +204,16 @@ impl LocalHierarchy<'_> {
                 ));
             }
             containers += 1;
-            let Some(origin) = bodies.module_file_local_origin(module, class) else {
+            let Some(origin) = bodies.module_file_local_origin(module, &class) else {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
                     "a local class whose enclosing declaration the signature table does not record",
                 ));
             };
-            let container = &origin.container;
-            if let Some((arena, function)) = bodies.module_public_function(module, container) {
-                return enclosing_function_mangle(arena, function, container, containers);
+            let container = origin.container;
+            if let Some((arena, function)) = bodies.module_public_function(module, &container) {
+                return enclosing_function_mangle(arena, function, &container, containers);
             }
-            if bodies.module_local_class(module, container).is_none() {
+            if bodies.module_local_class(module, &container).is_none() {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
                     "a local class declared in a declaration that is no top-level function or local class",
                 ));

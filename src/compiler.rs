@@ -157,6 +157,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
 ) {
     let analysis = analysis.into();
     let module_name = analysis.session().module_name().to_owned();
+    let platform = analysis.symbols.shared_semantic_platform();
     let mut state = B::State::default();
     let mut dependency_support = dependency_body_emission::DependencySupportState::default();
     let mut target = TargetEmission {
@@ -184,6 +185,8 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             artifacts: &mut *sink,
         },
     );
+    let mut failures = DependencyDecodeFailures::default();
+    failures.report(&*platform, diags);
     if let Some((mut module, index)) = checked.filter(|_| !diags.has_errors()) {
         match mode {
             ModuleTransformMode::None => {}
@@ -216,6 +219,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             target_emission::emit_program(vec![module], &mut target, diags, sink);
         }
     }
+    failures.report(&*platform, diags);
     if !diags.has_errors() {
         backend.check_module(&state, diags);
     }
@@ -224,6 +228,26 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             .finalize(state, &module_name)
             .into_iter()
             .for_each(|artifact| sink(ArtifactOrigin::Module, artifact));
+    }
+}
+
+/// A dependency decodes a declaration the first time a compilation asks for it, so a declaration
+/// that does not decode is found while the module is lowered or emitted. It is reported once, as
+/// soon as it is known to a check, whichever of the checks that is.
+#[derive(Default)]
+struct DependencyDecodeFailures {
+    reported: bool,
+}
+
+impl DependencyDecodeFailures {
+    fn report(&mut self, platform: &dyn crate::frontend::FrontendPlatform, diags: &mut DiagSink) {
+        if self.reported {
+            return;
+        }
+        if let Some(failure) = platform.dependency_decode_failure() {
+            self.reported = true;
+            diags.error(Span::new(0, 0), failure);
+        }
     }
 }
 

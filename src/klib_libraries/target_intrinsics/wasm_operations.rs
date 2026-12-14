@@ -32,7 +32,7 @@ impl KlibIntrinsicFacts {
         else {
             return;
         };
-        let Some(shape) = authenticate_declared_ir(platform, public, arena, function) else {
+        let Some(shape) = authenticate_declared_ir(platform, &public, arena, function) else {
             return;
         };
         let identity = KlibDependencyCallable {

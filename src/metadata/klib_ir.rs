@@ -22,18 +22,23 @@ mod arena_construction;
 #[cfg(test)]
 mod arena_fixtures;
 mod class_index;
+mod declaration_facts;
 mod field_storage;
+mod module_trees;
 mod reference_upgrade;
 mod symbols;
 pub mod tree;
 mod tree_decoding;
+mod tree_source;
 mod wire;
 
-pub use symbols::{KlibFileLocalOrigin, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
-pub use tree_decoding::{
-    read_declaration_trees, read_declaration_trees_where, read_inlinable_declaration_trees,
-    read_inlinable_declaration_trees_where, KlibIrDeclarationTree, KlibIrModuleTrees,
+pub use declaration_facts::PropertyFact;
+pub use module_trees::{
+    open_declaration_trees, read_declaration_trees, read_declaration_trees_where,
+    read_inlinable_declaration_trees, read_inlinable_declaration_trees_where, KlibIrModuleTrees,
 };
+pub use symbols::{KlibFileLocalOrigin, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
+pub use tree_decoding::KlibIrDeclarationTree;
 
 use wire::{
     declaration_index, entries, message, packed_field, read_per_file_table, required_bytes_field,

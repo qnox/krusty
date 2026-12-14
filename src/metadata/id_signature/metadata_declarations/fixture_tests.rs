@@ -307,7 +307,6 @@ fn a_filtered_decode_keeps_only_the_accepted_top_level_declarations() {
     let all = read_declaration_trees(&archive).expect("the fixture's IR decodes");
     let identities: Vec<KlibIrSignature> = all
         .trees()
-        .iter()
         .map(|tree| top_level_identity(&tree.arena, &tree.declaration))
         .collect();
     let kept = identities
@@ -326,7 +325,6 @@ fn a_filtered_decode_keeps_only_the_accepted_top_level_declarations() {
     assert_eq!(offered, identities);
     let trees: Vec<KlibIrSignature> = filtered
         .trees()
-        .iter()
         .map(|tree| top_level_identity(&tree.arena, &tree.declaration))
         .collect();
     assert_eq!(trees, vec![kept]);
