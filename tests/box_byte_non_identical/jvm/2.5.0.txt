@@ -868,7 +868,6 @@ inline/iteratorOnInlineFunctionResult.kt
 inline/kt67024.kt
 inline/kt67866.kt
 inline/kt85104.kt
-inline/lambdaInDefaultValue.kt
 inline/lateinitProperty.kt
 inline/localObjectReturnedFromWhen.kt
 inline/multipleInheritanceClash.kt
