@@ -43,7 +43,6 @@ callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/enumValueOfMethod.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
-callableReference/generticReferences.kt
 casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
@@ -76,7 +75,6 @@ coroutines/controlFlow_finally7.kt
 coroutines/controlFlow_tryCatch5.kt
 coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
-coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/safeCallOnTwoReceivers.kt
 coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt

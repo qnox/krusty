@@ -496,6 +496,11 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// parameter is `in`, and a `Nothing?` result leaves the continuation raw. Any other result's
     /// nullability is not written (`String?` signs as `-Ljava/lang/String;`).
     pub(super) fn continuation(&self, result: Ty, wildcards: Wildcards) -> Option<String> {
+        // A starred result is read as its bound, as the function type's own result is.
+        let result = match result.kind() {
+            TyKind::StarProjection(bound) => bound,
+            _ => result,
+        };
         if let Some(continuation) = Self::nothing_continuation(result) {
             return Some(continuation.to_string());
         }

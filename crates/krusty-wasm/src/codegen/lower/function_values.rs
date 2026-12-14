@@ -548,7 +548,7 @@ impl Body<'_> {
                 Some(krusty::ir::IrSamMethod::External(_)) => {}
                 _ => continue,
             }
-            let (member, library) = self.sam_dispatch_member(frame)?;
+            let (member, library) = self.sam_dispatch_member(frame, target.suspend)?;
             if implemented.contains(&member)
                 || self.runtime.objects.interfaces.implements(record, member)
             {
@@ -773,10 +773,17 @@ impl Body<'_> {
     fn sam_dispatch_member(
         &mut self,
         frame: &krusty::ir::IrSamMethodFrame,
+        suspend: bool,
     ) -> Result<(crate::interface_dispatch::MemberRef, bool), Unsupported> {
         use super::library_members::{library_member_signature, MemberRole};
-        let declared =
-            super::super::interface_members::member_signature(&frame.parameters, frame.result)?;
+        // A suspend member's carriers end with its continuation, which the checked frame's own
+        // parameters leave out.
+        let (parameters, result) = krusty::backend::class_tables::module_slots::carried(
+            &frame.parameters,
+            frame.result,
+            suspend,
+        );
+        let declared = super::super::interface_members::member_signature(&parameters, result)?;
         match frame.method {
             Some(krusty::ir::IrSamMethod::Module(method)) => {
                 let (member, params, result) = self.sam_member(method)?;

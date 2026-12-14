@@ -1277,6 +1277,11 @@ fn encode_type_with_parameter(
             }
             message.field_varint(6, classifier as u64);
             let annotations = type_annotations(strings, spelled);
+            if signature.has_receiver {
+                // kotlinc interns `@ExtensionFunctionType` before the node's abbreviation, though
+                // the annotation message is written after it.
+                strings.class_id(crate::types::type_name("kotlin/ExtensionFunctionType"));
+            }
             if expansion == Expansion::Expanded {
                 encode_abbreviation(&mut message, strings, spelled, nullable, type_parameters)?;
             }
