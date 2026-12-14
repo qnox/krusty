@@ -116,7 +116,7 @@ mod tests {
             max_locals: code.max_locals,
             locals: &[],
             handlers: &[],
-            jump_labels_after_line: &[],
+            jumps_after_line: &[],
             dead_lines: &[],
         };
         let node = writer
@@ -164,7 +164,7 @@ mod tests {
             max_locals: code.max_locals,
             locals: &[],
             handlers: &[],
-            jump_labels_after_line: &[],
+            jumps_after_line: &[],
             dead_lines: &[],
         };
         let node = writer

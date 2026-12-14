@@ -1275,7 +1275,7 @@ impl Emitter<'_> {
             handlers: &handlers,
             lines: scratch.line_marks(),
             locals: &locals,
-            jump_labels_after_line: &[],
+            jumps_after_line: &[],
             dead_lines: &[],
         };
         self.cw

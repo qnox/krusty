@@ -304,18 +304,24 @@ impl CodeBuilder {
             .is_some_and(|&binds| self.bind_sequence(index) > binds)
     }
 
-    /// The offsets where a jump the builder linked targets a label bound after that offset's line
-    /// entry, in ascending order.
-    pub(crate) fn jump_labels_after_line(&self) -> Vec<u16> {
-        let mut offsets: Vec<u16> = self
-            .fixups
-            .iter()
+    /// Each jump or switch case the builder linked to a label bound after its offset's line
+    /// entry, as `(an offset inside the jump instruction, the target offset)`, in ascending order.
+    pub(crate) fn jumps_after_line(&self) -> Vec<(u16, u16)> {
+        let linked = self.fixups.iter().map(|&(pos, label)| (pos, label)).chain(
+            self.switch_fixups
+                .iter()
+                .map(|&(pos, _, label)| (pos, label)),
+        );
+        let mut jumps: Vec<(u16, u16)> = linked
             .filter(|(_, label)| label.builder == self.id)
-            .filter_map(|&(_, label)| self.bound_after_its_line(label.index as usize))
+            .filter_map(|(pos, label)| {
+                let target = self.bound_after_its_line(label.index as usize)?;
+                Some((u16::try_from(pos).ok()?, target))
+            })
             .collect();
-        offsets.sort_unstable();
-        offsets.dedup();
-        offsets
+        jumps.sort_unstable();
+        jumps.dedup();
+        jumps
     }
 
     /// The method's line mapper, for the node-kind line rule the JVM backend states.
