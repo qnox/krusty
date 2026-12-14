@@ -74,6 +74,8 @@ impl ClassWriter {
             handlers: &handlers,
             lines: &lines,
             locals: &locals,
+            jump_labels_after_line: &[],
+            dead_lines: &[],
         };
         let mut node =
             MethodNode::read_code(source.access, &source.name, &source.desc, &code, pool).ok()?;
@@ -369,8 +371,7 @@ fn builder_labels(
     let mut standing: BTreeMap<usize, Vec<(Node, bool)>> = BTreeMap::new();
     for label in fresh {
         let offset = builder.labels[label as usize];
-        let after_line =
-            u16::try_from(offset).is_ok_and(|pc| builder.bound_after_line(label as usize, pc));
+        let after_line = builder.bound_after_its_line(label as usize).is_some();
         standing
             .entry(offset)
             .or_default()

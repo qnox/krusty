@@ -99,6 +99,8 @@ impl TestPool {
             defining_class: "Test".to_string(),
             dependency_source_map: None,
             bootstrap_methods: self.bootstrap_methods.clone(),
+            jump_labels_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         }
     }
 }
@@ -706,4 +708,48 @@ fn a_codegen_marker_reads_as_the_inline_marker_call_it_stands_for() {
             })
         );
     }
+}
+
+#[test]
+fn a_jump_target_bound_after_the_line_stands_behind_it() {
+    // 0 goto 3; 3 (line 7) return. The target is bound after the line entry, so the node stands
+    // it after the line number, apart from the line's own label.
+    let code = [0xa7, 0x00, 0x03, 0xb1];
+    let lines = [(3u16, 7u16)];
+    let after = [3u16];
+    let attribute = CodeAttribute {
+        max_stack: 0,
+        max_locals: 0,
+        code: &code,
+        handlers: &[],
+        lines: &lines,
+        locals: &[],
+        jump_labels_after_line: &after,
+        dead_lines: &[],
+    };
+    let node = MethodNode::read_code(0x0008, "f", "()V", &attribute, &TestPool::new()).unwrap();
+    let Node::Insn(Insn::Jump { target, .. }) = &node.nodes[0] else {
+        panic!("the body starts with the jump");
+    };
+    let Node::Label(line_label) = &node.nodes[1] else {
+        panic!("the line's label follows");
+    };
+    assert_eq!(
+        node.nodes[2],
+        Node::Line {
+            line: 7,
+            start: *line_label
+        }
+    );
+    assert_eq!(node.nodes[3], Node::Label(*target));
+    assert_ne!(target, line_label);
+    assert_eq!(
+        node.jump_targets_after_line()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![*target]
+    );
+    // Assembled again, the target stands at the same offset behind the line.
+    let assembled = node.assemble(&mut TestPool::new()).unwrap();
+    assert_eq!(assembled.offset_of(*target), Some(3));
 }

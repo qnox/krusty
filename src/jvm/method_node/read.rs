@@ -82,6 +82,11 @@ pub struct CodeAttribute<'a> {
     /// `(start_pc, line)` in table order.
     pub lines: &'a [(u16, u16)],
     pub locals: &'a [MethodLocal],
+    /// Offsets whose jump targets stand after the offset's line numbers (see
+    /// [`MethodCode::jump_labels_after_line`]).
+    pub jump_labels_after_line: &'a [u16],
+    /// The body's dead lines (see [`MethodCode::dead_lines`]).
+    pub dead_lines: &'a [(u16, u16)],
 }
 
 impl<'a> From<&'a MethodCode> for CodeAttribute<'a> {
@@ -93,6 +98,8 @@ impl<'a> From<&'a MethodCode> for CodeAttribute<'a> {
             handlers: &body.handlers,
             lines: &body.lines,
             locals: &body.locals,
+            jump_labels_after_line: &body.jump_labels_after_line,
+            dead_lines: &body.dead_lines,
         }
     }
 }
@@ -207,17 +214,56 @@ impl MethodNode {
             lines_at.entry(start as usize).or_default().push(line);
         }
 
+        // Where the offset's jump targets stand behind its line numbers, each such offset gets a
+        // label of its own after them, and the jumps name that one.
+        let after_line: BTreeMap<usize, LabelId> = body
+            .jump_labels_after_line
+            .iter()
+            .map(|&pc| usize::from(pc))
+            .filter(|pc| labels.contains_key(pc) && lines_at.contains_key(pc))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(extra, pc)| (pc, LabelId((labels.len() + extra) as u32)))
+            .collect();
+        let jump_label = |offset: isize| {
+            after_line
+                .get(&(offset as usize))
+                .copied()
+                .unwrap_or_else(|| label(offset))
+        };
+
+        // A dead line stands ahead of the instruction where reachable code resumed, on a label no
+        // instruction stands at.
+        let first_dead = labels.len() + after_line.len();
+        let dead_node = |index: usize, line: u16| Node::Line {
+            line,
+            start: LabelId((first_dead + index) as u32),
+        };
         let mut pool = SourcePool { pool, at: 0 };
-        let mut nodes = Vec::with_capacity(starts.len() + labels.len());
+        let mut nodes = Vec::with_capacity(starts.len() + labels.len() + after_line.len());
         for &pc in &starts {
             pool.at = pc;
+            for (index, &(resume, line)) in body.dead_lines.iter().enumerate() {
+                if starts.iter().find(|&&start| start >= usize::from(resume)) == Some(&pc) {
+                    nodes.push(dead_node(index, line));
+                }
+            }
             if let Some(&id) = labels.get(&pc) {
                 nodes.push(Node::Label(id));
                 for &line in lines_at.get(&pc).into_iter().flatten() {
                     nodes.push(Node::Line { line, start: id });
                 }
+                if let Some(&behind) = after_line.get(&pc) {
+                    nodes.push(Node::Label(behind));
+                }
             }
-            nodes.push(Node::Insn(decode(code, pc, &pool, &label)?));
+            nodes.push(Node::Insn(decode(code, pc, &pool, &jump_label)?));
+        }
+        for (index, &(resume, line)) in body.dead_lines.iter().enumerate() {
+            if starts.iter().all(|&start| start < usize::from(resume)) {
+                nodes.push(dead_node(index, line));
+            }
         }
         if let Some(&id) = labels.get(&end) {
             nodes.push(Node::Label(id));
@@ -263,7 +309,7 @@ impl MethodNode {
             dead_arrival_labels: Vec::new(),
             max_stack: body.max_stack,
             max_locals: body.max_locals,
-            label_count: labels.len() as u32,
+            label_count: (labels.len() + after_line.len() + body.dead_lines.len()) as u32,
         })
     }
 }
