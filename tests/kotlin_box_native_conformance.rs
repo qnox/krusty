@@ -1267,6 +1267,18 @@ fn native_official_dependency_smart_casts_to_an_unrelated_interface() {
     );
 }
 
+/// A class below an abstract chain of a library, over a stdlib class and `ContinuationInterceptor`,
+/// is called through the stdlib interfaces from another module.
+#[test]
+fn native_official_dependency_class_inherits_stdlib_interface_default_through_an_abstract_chain() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyClassInheritsStdlibInterfaceDefaultThroughAbstractChain.kt"
+        ),
+        "DependencyClassInheritsStdlibInterfaceDefaultThroughAbstractChain",
+    );
+}
+
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
 fn run_native_against_official_producer(source: &str, stem: &str) {
