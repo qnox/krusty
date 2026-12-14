@@ -18,7 +18,7 @@
 //! `Any?`, as the operand of a `CHECK_NOT_NULL` whose type argument is the atomic's declared type.
 //!
 //! The programs are the shared `multimodule/atomicfuDependencyFields.kt`,
-//! `multimodule/atomicfuDependencyLoop.kt` and `multimodule/atomicfuDependencyNotNull.kt` regressions, which every lane runs from krusty's own
+//! `multimodule/atomicfuDependencyLoop.kt` and `multimodule/atomicfuDependencyNotNull.kt` and `multimodule/atomicfuDependencyGenericReceiver.kt` regressions, which every lane runs from krusty's own
 //! library. This leaf builds each library with kotlinc-native instead, under each producer
 //! configuration, and runs the consumer against the bodies it serialized; the JVM oracle runs the
 //! program against the atomicfu runtime first.
@@ -32,6 +32,8 @@ const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyL
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
 const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
+const GENERIC_RECEIVER: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyGenericReceiver.kt");
 
 /// The program's library and consumer sources, by file stem.
 fn modules(program: &str) -> [(String, String); 2] {
@@ -116,6 +118,18 @@ fn a_dependency_asserts_its_reference_atomic_read_non_null() {
 #[test]
 fn a_dependency_asserts_its_reference_atomic_read_non_null_in_a_lambda_it_passes() {
     atomicfu_consumer_runs(NOT_NULL, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A member of a generic class is called on a reference atomic's read, which the field intrinsic
+/// returns as `Any?` with no cast to the class.
+#[test]
+fn a_dependency_calls_a_generic_member_on_its_reference_atomic_read() {
+    atomicfu_consumer_runs(GENERIC_RECEIVER, &[]);
+}
+
+#[test]
+fn a_dependency_calls_a_generic_member_on_its_reference_atomic_read_in_an_uninlined_producer() {
+    atomicfu_consumer_runs(GENERIC_RECEIVER, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// Produce `program`'s atomicfu library with `producer_arguments`, then compile and run its
