@@ -833,6 +833,63 @@ fn emit_analyzed_into<B: Backend>(
                 }
             },
         );
+    } else if backend.emits_dependency_support()
+        && !retains_module
+        && before_target.is_none()
+        && checked_bodies.is_none()
+    {
+        // A target that emits the whole program at once still checks and lowers each file on its
+        // own: the pool runs the files, and the module keeps them in source order for emission.
+        let jobs = kotlin_sources
+            .map(|(raw_source, default_arguments)| {
+                (
+                    raw_source,
+                    default_arguments,
+                    source_report(diags, raw_source),
+                )
+            })
+            .collect::<Vec<_>>();
+        let threads = reparse_sources.session().worker_threads();
+        crate::worker_pool::run_in_order(
+            crate::worker_pool::PoolSize::new(threads),
+            jobs,
+            || (),
+            |_, (raw_source, default_arguments, mut report)| {
+                let mut kept = None;
+                let origins = lower_source(SourceJob {
+                    raw_source,
+                    default_arguments,
+                    report: &mut report,
+                    before_target: None,
+                    checked_bodies: None,
+                    take: &mut |file, _| {
+                        kept = Some(target_emission::RetainedSourceFile::detach(
+                            raw_source, file,
+                        ));
+                    },
+                });
+                (raw_source, report, kept, origins)
+            },
+            |_, (raw_source, mut report, kept, origins)| {
+                diags.set_file(raw_source as u32);
+                // A file that starts after the module has failed is checked and never kept.
+                // This one started without knowing, so it is dropped here.
+                let module_failed = diags.has_errors();
+                absorb_checked_source(diags, &mut report);
+                if module_failed {
+                    return;
+                }
+                if let Some(mut emitted) = report.emitted {
+                    diags.absorb(&mut emitted);
+                }
+                if let Some(file) = kept {
+                    retained.retain_detached(file);
+                }
+                if let Some(origins) = origins {
+                    retained.keep_origins(raw_source, origins);
+                }
+            },
+        );
     } else {
         for (raw_source, default_arguments) in kotlin_sources {
             diags.set_file(raw_source as u32);
