@@ -4,9 +4,25 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 
 #[test]
 fn serialized_external_property_and_method_run_against_the_javascript_host() {
+    run_fixture(
+        "klib_wasm_js_external",
+        include_str!("../../../../../tests/fixtures/klib_wasm_js_external/Main.kt"),
+    );
+}
+
+#[test]
+fn serialized_external_functions_run_against_the_javascript_host() {
+    run_fixture(
+        "klib_wasm_js_external_function",
+        include_str!("../../../../../tests/fixtures/klib_wasm_js_external_function/Main.kt"),
+    );
+}
+
+fn run_fixture(directory: &str, main: &str) {
     let target = WasmTarget::Js;
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/klib_wasm_js_external");
+        .join("../../tests/fixtures")
+        .join(directory);
     let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(
         WasmBackend::new(target).compilation_target(),
     )
@@ -16,17 +32,11 @@ fn serialized_external_property_and_method_run_against_the_javascript_host() {
         KlibLibraryInput::dependency(fixture.join("host.klib")),
     ])
     .expect("the Kotlin/Wasm dependency libraries");
-    let (outputs, diagnostics) = compile_program_with_provider(
-        target,
-        Entry::Main,
-        &[include_str!(
-            "../../../../../tests/fixtures/klib_wasm_js_external/Main.kt"
-        )],
-        Box::new(provider),
-    );
+    let (outputs, diagnostics) =
+        compile_program_with_provider(target, Entry::Main, &[main], Box::new(provider));
     assert_eq!(diagnostics, Vec::<String>::new());
     let output_dir = std::env::temp_dir().join(format!(
-        "krusty-dependency-js-externals-{}",
+        "krusty-dependency-js-externals-{directory}-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&output_dir).unwrap();

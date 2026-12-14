@@ -159,3 +159,84 @@ fn an_external_class_supplies_only_its_bodyless_methods_external_status() {
         Some(mismatch),
     );
 }
+
+#[test]
+fn a_serialized_caller_authenticates_each_global_function_it_calls() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
+    let bodies = libraries.declaration_bodies();
+    let mut operations = Vec::new();
+    for caller in [
+        "sum", "greeting", "flipped", "recorded", "narrow", "counted",
+    ] {
+        let symbols =
+            libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), caller);
+        let [symbol] = symbols.callables.functions() else {
+            panic!("one checked caller `{caller}`");
+        };
+        let realization = libraries
+            .external_callable(symbol.callable.external_identity.unwrap())
+            .unwrap();
+        let emitted = crate::klib_lowering::emitted_body(
+            bodies,
+            realization.klib_body_callable().unwrap().identity(),
+        );
+        for identity in &emitted.callables {
+            let (_, realization) = libraries.external_callable_by_dependency(identity).unwrap();
+            if let Some(declaration) = authenticate(
+                &libraries,
+                bodies,
+                realization.klib_body_callable().unwrap(),
+            )
+            .unwrap()
+            {
+                operations.push((declaration.operation, declaration.name));
+            }
+        }
+    }
+    let function = |name: &str, parameters: Vec<IrJsExternalType>, result: IrJsExternalType| {
+        (
+            IrJsExternal {
+                operation: IrJsExternalOperation::GlobalCall { name: name.into() },
+                parameters,
+                result,
+            },
+            name.to_string(),
+        )
+    };
+    let int = IrJsExternalType::Kotlin(Ty::Int);
+    let string = IrJsExternalType::Kotlin(Ty::String);
+    let reference = IrJsExternalType::Reference { nullable: false };
+    let mut expected = vec![
+        function("hostSum", vec![int, int], int),
+        function("hostGreet", vec![string], string),
+        function(
+            "hostRenamedFlip",
+            vec![IrJsExternalType::Kotlin(Ty::Boolean)],
+            IrJsExternalType::Kotlin(Ty::Boolean),
+        ),
+        function(
+            "hostRecord",
+            vec![string],
+            IrJsExternalType::Kotlin(Ty::Unit),
+        ),
+        function("hostNarrow", vec![], IrJsExternalType::Kotlin(Ty::Byte)),
+        (
+            IrJsExternal {
+                operation: IrJsExternalOperation::Method {
+                    name: "total".into(),
+                },
+                parameters: vec![reference],
+                result: int,
+            },
+            "total".to_string(),
+        ),
+        function("hostCounter", vec![int], reference),
+    ];
+    // `recorded` calls `hostRecord` twice.
+    operations.dedup();
+    // The renamed declaration keeps its Kotlin name.
+    expected[2].1 = "renamedFlip".to_string();
+    assert_eq!(operations, expected);
+}

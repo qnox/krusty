@@ -133,6 +133,12 @@ fn source(
             }
             Ok(JsSource::GlobalBinding(name.clone()))
         }
+        IrJsExternalOperation::GlobalCall { name } => {
+            if !global_binding(name) {
+                return Err(format!("the global JavaScript binding `{name}`"));
+            }
+            Ok(JsSource::GlobalCall(name.clone()))
+        }
         IrJsExternalOperation::Method { name }
             if matches!(
                 parameters.first(),

@@ -13,6 +13,7 @@ pub enum IrJsExternalType {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IrJsExternalOperation {
     GlobalGet { name: String },
+    GlobalCall { name: String },
     Method { name: String },
 }
 

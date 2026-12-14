@@ -39,7 +39,20 @@ pub(super) enum JsResult {
 
 pub(super) enum JsSource {
     Inline(String),
+    /// A read of the global the host binds under the name.
     GlobalBinding(String),
+    /// A call of the global function the host binds under the name.
+    GlobalCall(String),
+}
+
+impl JsSource {
+    /// The global identifier the loader resolves at module scope.
+    fn global(&self) -> Option<&str> {
+        match self {
+            JsSource::GlobalBinding(name) | JsSource::GlobalCall(name) => Some(name),
+            JsSource::Inline(_) => None,
+        }
+    }
 }
 
 /// One imported JavaScript function: its source and how each parameter reaches it.
@@ -117,9 +130,11 @@ impl JsFunctions {
     /// An alias for a loader binding at module scope which shadows no requested global.
     pub(super) fn module_binding(&self, base: &str) -> String {
         let mut name = base.to_owned();
-        while self.functions.iter().any(|function| {
-            matches!(&function.source, JsSource::GlobalBinding(binding) if *binding == name)
-        }) {
+        while self
+            .functions
+            .iter()
+            .any(|function| function.source.global() == Some(name.as_str()))
+        {
             name.push('$');
         }
         name
@@ -130,8 +145,15 @@ impl JsFunctions {
     pub(super) fn loader_globals(&self, table: &str) -> String {
         let mut declarations = String::new();
         for (index, function) in self.functions.iter().enumerate() {
-            if let JsSource::GlobalBinding(binding) = &function.source {
-                declarations.push_str(&format!("  '{index}': () => {binding},\n"));
+            match &function.source {
+                JsSource::GlobalBinding(binding) => {
+                    declarations.push_str(&format!("  '{index}': () => {binding},\n"));
+                }
+                JsSource::GlobalCall(binding) => {
+                    declarations
+                        .push_str(&format!("  '{index}': (...args) => {binding}(...args),\n"));
+                }
+                JsSource::Inline(_) => {}
             }
         }
         if declarations.is_empty() {
@@ -210,6 +232,7 @@ impl JsFunctions {
             let call = match &function.source {
                 JsSource::Inline(code) => format!("({code})({})", arguments.join(", ")),
                 JsSource::GlobalBinding(_) => format!("{table}['{name}']()"),
+                JsSource::GlobalCall(_) => format!("{table}['{name}']({})", arguments.join(", ")),
             };
             let result = match function.result {
                 JsResult::Direct => call,
@@ -343,6 +366,25 @@ mod tests {
             Some(
                 "  '0': (p0, p1) => kotlinStringFromJs(((receiver, flag) => receiver[\"method\"](flag))(p0, Boolean(p1)), true),"
             )
+        );
+    }
+
+    #[test]
+    fn a_global_function_is_called_through_a_loader_binding_with_its_arguments() {
+        let mut functions = JsFunctions::default();
+        functions.functions.push(JsFunction {
+            source: JsSource::GlobalCall("setTimeout".to_string()),
+            crossings: vec![Crossing::Number, Crossing::Boolean],
+            result: JsResult::Direct,
+        });
+        let table = functions.module_binding("globals");
+        assert_eq!(
+            functions.loader_globals(&table),
+            "const globals = {\n  '0': (...args) => setTimeout(...args),\n};\n"
+        );
+        assert_eq!(
+            functions.loader_imports("exports", &table),
+            "const js_code = {\n  '0': (p0, p1) => globals['0'](p0, Boolean(p1)),\n};\n"
         );
     }
 
