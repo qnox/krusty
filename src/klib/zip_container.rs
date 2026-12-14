@@ -87,6 +87,74 @@ fn read_zip_entry_with(
     archive: &Mutex<zip::ZipArchive<impl Read + Seek>>,
     entry: &str,
 ) -> Result<Vec<u8>, KlibError> {
+    let stored = stored_entry(root, archive, entry)?;
+    let inflated = match stored.method {
+        zip::CompressionMethod::Deflated => Some(
+            host.inflate(&stored.bytes, stored.size)
+                .map_err(|source| read_error(root, entry, source))?,
+        ),
+        _ => None,
+    };
+    verified(root, entry, stored, inflated)
+}
+
+/// Every entry of `entries` in one request to the host: the deflated ones inflate together, so a
+/// host whose inflater is asynchronous suspends once for the archive rather than once per entry.
+/// The first entry in `entries` order that fails is the error.
+pub(super) fn read_zip_entries(
+    host: &dyn ArchiveHost,
+    root: &Path,
+    archive: &Mutex<zip::ZipArchive<impl Read + Seek>>,
+    entries: &[&str],
+) -> Result<Vec<Vec<u8>>, KlibError> {
+    let stored = entries
+        .iter()
+        .map(|entry| stored_entry(root, archive, entry))
+        .collect::<Result<Vec<_>, _>>()?;
+    let deflated = stored
+        .iter()
+        .filter(|entry| entry.method == zip::CompressionMethod::Deflated)
+        .map(|entry| (entry.bytes.as_slice(), entry.size))
+        .collect::<Vec<_>>();
+    let mut inflated = host.inflate_many(&deflated).into_iter();
+    entries
+        .iter()
+        .zip(stored)
+        .map(|(entry, stored)| {
+            let inflated = if stored.method == zip::CompressionMethod::Deflated {
+                let result = inflated
+                    .next()
+                    .expect("the host answers every inflate request");
+                Some(result.map_err(|source| read_error(root, entry, source))?)
+            } else {
+                None
+            };
+            verified(root, entry, stored, inflated)
+        })
+        .collect()
+}
+
+/// One entry as the zip stores it, with what its directory record promises about the bytes.
+struct StoredEntry {
+    method: zip::CompressionMethod,
+    size: usize,
+    crc: u32,
+    bytes: Vec<u8>,
+}
+
+fn read_error(root: &Path, entry: &str, source: std::io::Error) -> KlibError {
+    KlibError::Io {
+        operation: "read",
+        path: root.join(entry),
+        source,
+    }
+}
+
+fn stored_entry(
+    root: &Path,
+    archive: &Mutex<zip::ZipArchive<impl Read + Seek>>,
+    entry: &str,
+) -> Result<StoredEntry, KlibError> {
     let mut archive = archive.lock().map_err(|_| KlibError::PoisonedArchive {
         path: root.to_path_buf(),
     })?;
@@ -101,37 +169,47 @@ fn read_zip_entry_with(
         return Err(invalid_zip(root, format!("entry {entry:?} is encrypted")));
     }
     let method = file.compression();
-    let size = file.size() as usize;
-    let expected_crc = file.crc32();
-    let read_error = |source| KlibError::Io {
-        operation: "read",
-        path: root.join(entry),
-        source,
-    };
-    let mut stored = Vec::with_capacity(file.compressed_size() as usize);
-    file.read_to_end(&mut stored).map_err(read_error)?;
-    let bytes = match method {
-        zip::CompressionMethod::Stored => stored,
-        zip::CompressionMethod::Deflated => host.inflate(&stored, size).map_err(read_error)?,
-        other => {
-            return Err(invalid_zip(
-                root,
-                format!("entry {entry:?} uses unsupported compression {other}"),
-            ))
-        }
-    };
+    if !matches!(
+        method,
+        zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated
+    ) {
+        return Err(invalid_zip(
+            root,
+            format!("entry {entry:?} uses unsupported compression {method}"),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(file.compressed_size() as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|source| read_error(root, entry, source))?;
+    Ok(StoredEntry {
+        method,
+        size: file.size() as usize,
+        crc: file.crc32(),
+        bytes,
+    })
+}
+
+/// The entry's bytes, checked against the size and CRC-32 of its directory record.
+fn verified(
+    root: &Path,
+    entry: &str,
+    stored: StoredEntry,
+    inflated: Option<Vec<u8>>,
+) -> Result<Vec<u8>, KlibError> {
+    let bytes = inflated.unwrap_or(stored.bytes);
     let invalid = |detail: &str| {
-        read_error(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            detail.to_string(),
-        ))
+        read_error(
+            root,
+            entry,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, detail.to_string()),
+        )
     };
-    if bytes.len() != size {
+    if bytes.len() != stored.size {
         return Err(invalid("Invalid size"));
     }
     let mut crc = flate2::Crc::new();
     crc.update(&bytes);
-    if crc.sum() != expected_crc {
+    if crc.sum() != stored.crc {
         return Err(invalid("Invalid checksum"));
     }
     Ok(bytes)
@@ -363,7 +441,7 @@ mod tests {
 
     /// The native implementation, counting what the container reader asks of it.
     #[derive(Default)]
-    struct CountingHost(AtomicUsize);
+    struct CountingHost(AtomicUsize, AtomicUsize);
 
     impl ArchiveHost for CountingHost {
         fn inflate(&self, deflated: &[u8], size: usize) -> std::io::Result<Vec<u8>> {
@@ -373,6 +451,14 @@ mod tests {
 
         fn sha256(&self, bytes: &[u8]) -> [u8; 32] {
             NativeArchiveHost.sha256(bytes)
+        }
+
+        fn inflate_many(&self, streams: &[(&[u8], usize)]) -> Vec<std::io::Result<Vec<u8>>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            streams
+                .iter()
+                .map(|(deflated, size)| NativeArchiveHost.inflate(deflated, *size))
+                .collect()
         }
     }
 
@@ -406,5 +492,32 @@ mod tests {
         let bytes = read_zip_entry_with(&host, root, &stored, "default/manifest").expect("read");
         assert_eq!(bytes, expected);
         assert_eq!(host.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn several_entries_inflate_in_one_request_to_the_host() {
+        let root = Path::new("fixture.klib");
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, contents) in [
+            ("default/a", "a".repeat(200)),
+            ("default/b", "b".repeat(300)),
+        ] {
+            writer
+                .start_file(
+                    name,
+                    zip::write::SimpleFileOptions::default()
+                        .compression_method(zip::CompressionMethod::Deflated),
+                )
+                .expect("start entry");
+            writer.write_all(contents.as_bytes()).expect("write entry");
+        }
+        let archive =
+            Mutex::new(zip::ZipArchive::new(writer.finish().expect("finish")).expect("reopen"));
+        let host = CountingHost::default();
+        let bytes = read_zip_entries(&host, root, &archive, &["default/a", "default/b"])
+            .expect("read both");
+        assert_eq!(bytes, [b"a".repeat(200), b"b".repeat(300)]);
+        assert_eq!(host.1.load(Ordering::SeqCst), 1, "one request for both");
+        assert_eq!(host.0.load(Ordering::SeqCst), 0, "none one by one");
     }
 }
