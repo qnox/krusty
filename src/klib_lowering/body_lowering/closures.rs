@@ -309,6 +309,7 @@ impl<'a> BodyLowering<'a> {
         statements: &[KlibIrStatement],
         enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
     ) -> Lowered<ExprId> {
+        let proofs = self.nested_body_proofs();
         let mut lowering = BodyLowering::new(
             self.arena,
             function,
@@ -322,6 +323,7 @@ impl<'a> BodyLowering<'a> {
             .as_ref()
             .and_then(super::instance_storage::InstanceStorageFrame::nested);
         lowering.enclosing_returns = enclosing_returns;
+        lowering.null_proven = proofs;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();

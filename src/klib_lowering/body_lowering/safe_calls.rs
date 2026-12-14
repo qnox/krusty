@@ -77,6 +77,7 @@ impl BodyLowering<'_> {
             ));
         }
         let symbol = variable.base.symbol.clone();
+        let variable_initializer = variable.initializer;
         let input = self.semantic(variable.ty)?;
         if !input.is_nullable() || !ty.is_nullable() {
             return Err(mismatch("a safe call is not over and of nullable types"));
@@ -134,10 +135,18 @@ impl BodyLowering<'_> {
             self.ir
                 .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_read, null));
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
+        // The temporary snapshots a stable value. A closure the selector passes on reads that value
+        // itself, which the null test proves for it.
+        let snapshot = variable_initializer
+            .and_then(|initializer| self.tested_value_proof(initializer, false))
+            .filter(|proof| self.captured_snapshots.insert(proof.clone()));
         let proof = NullProvenRead::Value(symbol.clone());
-        self.null_proven.insert(proof.clone());
+        let entered = self.enter_null_proofs(vec![proof]);
         let selector = self.expression(present.result);
-        self.null_proven.remove(&proof);
+        self.leave_null_proofs(entered);
+        if let Some(snapshot) = &snapshot {
+            self.captured_snapshots.remove(snapshot);
+        }
         let selector = self.coercion(selector?, ty);
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],

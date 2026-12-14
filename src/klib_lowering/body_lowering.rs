@@ -735,6 +735,9 @@ pub(super) struct BodyLowering<'a> {
     /// Reads proven non-null where they are lowered: safe-call receiver temporaries inside the
     /// selector their `null` test guards, and fields a compiler-generated `when` tests.
     null_proven: HashSet<NullProvenRead>,
+    /// The stable values whose safe-call temporary is being guarded, which a nested body reads as
+    /// proven non-null.
+    captured_snapshots: HashSet<NullProvenRead>,
     /// All enclosing return-target declarations, including tail-only blocks without a frame.
     returnable_targets: Vec<KlibIrSymbol>,
     /// Enclosing serialized returnable blocks, whose exact symbols own their local exits.
@@ -795,6 +798,7 @@ impl<'a> BodyLowering<'a> {
             locals: LocalValues::after(header.parameter_count()),
             compiler_aliases: HashMap::default(),
             null_proven: HashSet::default(),
+            captured_snapshots: HashSet::default(),
             returnable_targets: Vec::new(),
             returnable_frames: Vec::new(),
             loops: Vec::new(),

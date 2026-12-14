@@ -8,6 +8,7 @@
 
 use super::safe_calls::NullProvenRead;
 use super::BodyLowering;
+use crate::fx_hash::HashSet;
 use crate::metadata::klib_ir::tree::{KlibIrExprId, KlibIrExprKind, KlibIrStatement};
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbolKind};
 
@@ -124,7 +125,11 @@ impl BodyLowering<'_> {
     /// The proof a test of `read` gives, when `read` is a read of a stable value: a parameter or
     /// an immutable local, whose narrowing no assignment can end. With `mutable`, a `var` no
     /// nested declaration captures qualifies as well.
-    fn tested_value_proof(&self, read: KlibIrExprId, mutable: bool) -> Option<NullProvenRead> {
+    pub(super) fn tested_value_proof(
+        &self,
+        read: KlibIrExprId,
+        mutable: bool,
+    ) -> Option<NullProvenRead> {
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
         };
@@ -132,14 +137,35 @@ impl BodyLowering<'_> {
             return None;
         }
         let local = self.locals.get(symbol);
-        let stable = self.header.value(symbol).is_some()
-            || local
-                .is_some_and(|local| local.stability() == crate::ir::IrBindingStability::Stable);
         let unwritten_var = mutable
             && self.frame_values_recorded
             && local.is_some_and(|local| local.mutable && local.ty.is_nullable() && !local.shared)
             && !self.nested_reads.contains(symbol);
-        (stable || unwritten_var).then(|| NullProvenRead::Value(symbol.clone()))
+        (self.is_stable_value(symbol) || unwritten_var)
+            .then(|| NullProvenRead::Value(symbol.clone()))
+    }
+
+    /// Whether `symbol` names a parameter or an immutable local, whose narrowing no assignment can
+    /// end.
+    fn is_stable_value(&self, symbol: &crate::metadata::klib_ir::KlibIrSymbol) -> bool {
+        self.header.value(symbol).is_some()
+            || self
+                .locals
+                .get(symbol)
+                .is_some_and(|local| local.stability() == crate::ir::IrBindingStability::Stable)
+    }
+
+    /// The proofs a closure or local function nested in this body inherits: those of stable values,
+    /// whose smart cast holds wherever they are read, however late the nested body runs.
+    pub(super) fn nested_body_proofs(&self) -> HashSet<NullProvenRead> {
+        self.null_proven
+            .iter()
+            .filter(|proof| {
+                matches!(proof, NullProvenRead::Value(symbol) if self.is_stable_value(symbol))
+            })
+            .chain(&self.captured_snapshots)
+            .cloned()
+            .collect()
     }
 
     /// Whether lowering `statements` can store to the value `symbol`.
