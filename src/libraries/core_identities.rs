@@ -95,6 +95,7 @@ impl CoreRegistry {
             declares_parameter_defaults,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
         });
         self.callable_ids.insert(key, identity);

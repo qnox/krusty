@@ -860,6 +860,28 @@ fn private_member_class(
         return None;
     };
     let declaring = crate::klib_lowering::object_classifier(signature)?;
+    // An internal member, or a member of an internal class, is called by any body of its library,
+    // not only inside its declaring class.
+    let private = bodies.function(identity).is_some_and(|(_, function)| {
+        crate::metadata::semantic::declaration_visibility(function.base.flags)
+            == crate::types::Visibility::Private
+    });
+    if !private {
+        // A class a compiler plugin added to the library's IR has no provider record.
+        return platform
+            .klib_body_class_contract(declaring)
+            .or_else(|| {
+                crate::klib_lowering::serialized_class_contract(
+                    bodies,
+                    &identity.module,
+                    signature,
+                    declaring,
+                )
+            })
+            .filter(|class| {
+                crate::klib_lowering::is_private_class_member(bodies, identity, class)
+            });
+    }
     let scope = if crate::metadata::semantic::class_is_companion(class.base.flags) {
         declaring.nested_owner()?
     } else {
