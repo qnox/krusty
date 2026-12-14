@@ -1485,8 +1485,8 @@ pub(super) fn secondary_initializer(
     ir.functions[function as usize].is_static = false;
     ir.functions[function as usize].dispatch_receiver = Some(classifier);
     ir.set_method_visibility(function, crate::types::Visibility::Private);
-    let method = u32::try_from(ir.classes[class as usize].methods.len())
-        .expect("a method index fits u32");
+    let method =
+        u32::try_from(ir.classes[class as usize].methods.len()).expect("a method index fits u32");
     ir.classes[class as usize].methods.push(function);
     ir.note_class_method(class, function);
     let receiver = ir.add_expr(IrExpr::GetValue(0));

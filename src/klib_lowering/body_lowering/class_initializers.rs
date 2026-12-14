@@ -165,7 +165,13 @@ impl<'a> BodyLowering<'a> {
             false,
         ));
         self = self.reading_outer_instance(class, member.outer);
-        self.lower_own_delegation(class, secondary, member.outer.is_some(), arguments, statements)
+        self.lower_own_delegation(
+            class,
+            secondary,
+            member.outer.is_some(),
+            arguments,
+            statements,
+        )
     }
 
     pub(in super::super) fn delegate_within_local_class(
