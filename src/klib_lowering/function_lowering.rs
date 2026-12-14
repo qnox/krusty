@@ -57,6 +57,8 @@ pub(super) struct FunctionHeader {
     extension_receiver: bool,
     suspend: bool,
     dispatch_receiver: Option<Ty>,
+    /// The serialized symbol of that receiver, which a default value reads as `this`.
+    dispatch_receiver_symbol: Option<KlibIrSymbol>,
     /// A member template's dispatch receiver, which the body reads in the value slot ahead of the
     /// parameters, as a same-module member body reads `this`.
     receiver_slot: Option<TypeName>,
@@ -91,6 +93,17 @@ impl FunctionHeader {
         let receiver = self.dispatch_receiver.take()?;
         for value in self.values.values_mut() {
             value.index += 1;
+        }
+        // A default value reads the receiver as `this`, which is now the first parameter.
+        if let Some(symbol) = self.dispatch_receiver_symbol.take() {
+            self.values.insert(
+                symbol,
+                ParameterValue {
+                    index: 0,
+                    stable_read: true,
+                    erased: None,
+                },
+            );
         }
         self.params.insert(0, receiver);
         self.identities.insert(
@@ -550,6 +563,7 @@ pub(super) fn prepared_inline_header(
         suspend: function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0,
         extension_receiver,
         dispatch_receiver: None,
+        dispatch_receiver_symbol: None,
         receiver_slot,
         value_receiver: None,
         singleton_extension_unread_receiver: None,
@@ -1059,6 +1073,14 @@ fn header(
         suspend: function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0,
         extension_receiver: function.extension_receiver.is_some(),
         dispatch_receiver,
+        dispatch_receiver_symbol: matches!(purpose, HeaderPurpose::External)
+            .then(|| {
+                function
+                    .dispatch_receiver
+                    .as_ref()
+                    .map(|receiver| receiver.base.symbol.clone())
+            })
+            .flatten(),
         receiver_slot: None,
         value_receiver: value_receiver.map(|(_, receiver)| receiver),
         singleton_extension_unread_receiver,
@@ -1336,6 +1358,7 @@ pub(super) fn initialization_header(name: &str) -> FunctionHeader {
         extension_receiver: false,
         suspend: false,
         dispatch_receiver: None,
+        dispatch_receiver_symbol: None,
         receiver_slot: None,
         value_receiver: None,
         singleton_extension_unread_receiver: None,

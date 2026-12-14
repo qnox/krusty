@@ -24,6 +24,21 @@ class Store<T> : Cell<T> {
     override fun put(value: T, times: Int, note: String): String = "$value*$times/$note"
 }
 
+interface Counter {
+    fun seed(): Int
+    fun send(value: Int, extra: Int = seed()): Int
+}
+
+class Seven : Counter {
+    override fun seed(): Int = 7
+    override fun send(value: Int, extra: Int): Int = value * 100 + extra
+}
+
+class Sender(private val counter: Counter) {
+    fun defaulted(): Int = counter.send(1)
+    fun supplied(): Int = counter.send(2, 3)
+}
+
 class Holder<T>(private val cell: Cell<T>) {
     fun once(value: T): String = cell.put(value)
     fun thrice(value: T): String = cell.put(value, 3)
@@ -47,5 +62,8 @@ fun box(): String {
     if (holder.once("a") != "a*2/n2") return "FAIL once ${holder.once("a")}"
     if (holder.thrice("b") != "b*3/n3") return "FAIL thrice ${holder.thrice("b")}"
     if (holder.named("c") != "c*2/x") return "FAIL named ${holder.named("c")}"
+    val sender = Sender(Seven())
+    if (sender.defaulted() != 107) return "FAIL this default ${sender.defaulted()}"
+    if (sender.supplied() != 203) return "FAIL supplied ${sender.supplied()}"
     return "OK"
 }
