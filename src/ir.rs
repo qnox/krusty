@@ -2471,9 +2471,11 @@ pub struct IrFile {
     /// The JVM reified-operation markers recorded per catch and per array creation.
     pub reified_markers: reified_markers::ReifiedMarkers,
     lambda_exits: lambda_exits::LambdaExits,
-    /// Call `ExprId` → every checked type argument of a classpath inline declaration, under the
-    /// dependency metadata's formal name. JVM anonymous-object regeneration specializes generic
-    /// class signatures with this full map; runtime reified operations use the narrower map above.
+    /// Call `ExprId` → every checked type argument of a generic callee, under the declaration's
+    /// formal name: a classpath inline declaration, a compiled-body inline callee, or any generic
+    /// function of this module. JVM anonymous-object regeneration specializes generic class
+    /// signatures with this full map, a KLIB body writes a local generic call's arguments from it;
+    /// runtime reified operations use the narrower map above.
     pub inline_call_type_arguments: crate::fx_hash::HashMap<u32, Vec<(String, Ty)>>,
     /// Exact methods the serialization plugin generated for a class's caches: the child cache's
     /// factories and accessor, and an abstract class's cached-serializer initializer and accessor.

@@ -1578,21 +1578,17 @@ impl Translation<'_> {
                         ir.functions.get(*function as usize)?.params.clone(),
                     );
                 }
-                // A call of a generic function passes its type arguments, which common IR does not
-                // record on a local call yet.
-                if ir
-                    .signatures
-                    .get(function)
-                    .is_some_and(|generic| !generic.type_params.is_empty())
-                {
-                    return None;
-                }
+                let (arguments, bindings) = self.local_type_arguments(expression, *function)?;
+                type_arguments = arguments;
                 let (signature, receiver) = self.scope.declarations.get(*function)?;
                 // A member takes its dispatch receiver, and a top-level function takes none.
                 if receiver.is_some() != dispatch_receiver.is_some() {
                     return None;
                 }
-                (signature.clone(), ir.functions.get(*function as usize)?.ret)
+                (
+                    signature.clone(),
+                    crate::types::ty_subst(ir.functions.get(*function as usize)?.ret, &bindings),
+                )
             }
             Callee::External {
                 target,
@@ -1782,6 +1778,44 @@ impl Translation<'_> {
                 origin: None,
             },
         )
+    }
+
+    /// The type arguments the call `call` of the generic function `function` of this module
+    /// passes, in the order of the function's own type parameters, with the substitution of those
+    /// parameters by them. `None` unless the checked call binds each of them to a type this writer
+    /// can name; empty for a function that is not generic.
+    fn local_type_arguments(
+        &self,
+        call: ExprId,
+        function: crate::ir::FunId,
+    ) -> Option<(Vec<Ty>, crate::fx_hash::HashMap<String, Ty>)> {
+        let ir = self.scope.ir;
+        let none = || Some((Vec::new(), crate::fx_hash::HashMap::default()));
+        let Some(generic) = ir.signatures.get(&function) else {
+            return none();
+        };
+        let own = generic
+            .type_params
+            .iter()
+            .filter(|parameter| !parameter.captured_from_enclosing)
+            .collect::<Vec<_>>();
+        if own.is_empty() {
+            return none();
+        }
+        let bound = ir.inline_call_type_arguments.get(&call)?;
+        let arguments = own
+            .iter()
+            .map(|parameter| {
+                let (_, ty) = bound.iter().find(|(name, _)| *name == parameter.name)?;
+                self.supported(*ty).then_some(*ty)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let bindings = own
+            .iter()
+            .zip(&arguments)
+            .map(|(parameter, ty)| (parameter.semantic_name.clone(), *ty))
+            .collect();
+        Some((arguments, bindings))
     }
 
     /// The type arguments a call of the library function `callable` passes, in the order of the
