@@ -116,7 +116,9 @@ fn fixture_with_members(
         is_value: false,
         is_inner: false,
         is_expect: false,
+        is_external: false,
         primary_constructor: Some(signature.clone()),
+        compiled_constructors: Default::default(),
     });
     let mut arena = KlibIrArena::default();
     let int = arena.push_type(T::Int.klib());

@@ -443,7 +443,6 @@ compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSy
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax3.kt
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax4.kt
 compiler/testData/diagnostics/tests/callableReference/callableReferenceInWhenExpression.kt
-compiler/testData/diagnostics/tests/callableReference/callableReferencesToCompanionMembers.kt
 compiler/testData/diagnostics/tests/callableReference/classVsPackage.kt
 compiler/testData/diagnostics/tests/callableReference/companionBlockInInnerClass.kt
 compiler/testData/diagnostics/tests/callableReference/compatibilityResolveWithVarargAndOperatorCall.kt
@@ -2655,7 +2654,6 @@ compiler/testData/diagnostics/tests/inference/nothingType/implicitInferenceTToFl
 compiler/testData/diagnostics/tests/inference/nothingType/kt34335.kt
 compiler/testData/diagnostics/tests/inference/nothingType/notEnoughInformationAndNothing.kt
 compiler/testData/diagnostics/tests/inference/nothingType/notEnoughInformationFromNullabilityConstraint.kt
-compiler/testData/diagnostics/tests/inference/nothingType/platformNothingAsUsefulConstraint.kt
 compiler/testData/diagnostics/tests/inference/nothingType/reportImplicitNothingOnlyForOwnTypeParameters.kt
 compiler/testData/diagnostics/tests/inference/nothingType/returnAsLastStatementInLambda.kt
 compiler/testData/diagnostics/tests/inference/nullableArgumentForDnn.kt
@@ -3979,7 +3977,6 @@ compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/noSenselessNullOnNu
 compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/nullableReceiverWithOverloadedMethod.kt
 compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/senslessComparisonWithNullOnTypeParameters.kt
 compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/unnecessaryNotNullAssertion.kt
-compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/unstableSmartcastWithOverloadedExtensions.kt
 compiler/testData/diagnostics/tests/nullableTypes/baseWithNullableUpperBound.kt
 compiler/testData/diagnostics/tests/nullableTypes/definitelyNotNullWithNullableBound.kt
 compiler/testData/diagnostics/tests/nullableTypes/nullAssertOnTypeWithNullableUpperBound.kt
@@ -4208,8 +4205,6 @@ compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/throw.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/uselessElvisInCall.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/uselessElvisRightIsNull.kt
 compiler/testData/diagnostics/tests/platformTypes/override.kt
-compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexible.kt
-compiler/testData/diagnostics/tests/platformTypes/preciseSimplificationToFlexibleLowerConstraintDisabled.kt
 compiler/testData/diagnostics/tests/platformTypes/rawOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawSamOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/errorType.kt
@@ -4878,7 +4873,6 @@ compiler/testData/diagnostics/tests/smartCasts/incDecToNull.kt
 compiler/testData/diagnostics/tests/smartCasts/inference/intersectionTypes.kt
 compiler/testData/diagnostics/tests/smartCasts/inference/kt1355.kt
 compiler/testData/diagnostics/tests/smartCasts/inference/kt2851.kt
-compiler/testData/diagnostics/tests/smartCasts/inference/kt39010.kt
 compiler/testData/diagnostics/tests/smartCasts/inference/syntheticPropertyOnUnstableSmartcast.kt
 compiler/testData/diagnostics/tests/smartCasts/inference/unstableSmartCastUnneededForGenericPropertyA.kt
 compiler/testData/diagnostics/tests/smartCasts/inference/unstableSmartCastUnneededForGenericPropertyB.kt
@@ -4966,16 +4960,11 @@ compiler/testData/diagnostics/tests/smartCasts/objectLiterals/exclexcl.kt
 compiler/testData/diagnostics/tests/smartCasts/objectLiterals/exclexclArgument.kt
 compiler/testData/diagnostics/tests/smartCasts/objectLiterals/exclexclTwoArgument.kt
 compiler/testData/diagnostics/tests/smartCasts/objectLiterals/kt7110.kt
-compiler/testData/diagnostics/tests/smartCasts/openInSealed.kt
 compiler/testData/diagnostics/tests/smartCasts/propertyAsCondition.kt
-compiler/testData/diagnostics/tests/smartCasts/propertyToNotNull.kt
 compiler/testData/diagnostics/tests/smartCasts/publicVals/accessThrowOtherModule.kt
-compiler/testData/diagnostics/tests/smartCasts/publicVals/customGetter.kt
-compiler/testData/diagnostics/tests/smartCasts/publicVals/open.kt
 compiler/testData/diagnostics/tests/smartCasts/publicVals/otherModule.kt
 compiler/testData/diagnostics/tests/smartCasts/publicVals/otherModuleInheritance.kt
 compiler/testData/diagnostics/tests/smartCasts/publicVals/otherModuleOpenVal.kt
-compiler/testData/diagnostics/tests/smartCasts/publicVals/var.kt
 compiler/testData/diagnostics/tests/smartCasts/qualifiedObjectAfterSmartCast.kt
 compiler/testData/diagnostics/tests/smartCasts/receivers/implicitReceiverAsWhenSubject.kt
 compiler/testData/diagnostics/tests/smartCasts/receivers/implicitReceivers.kt
@@ -5008,7 +4997,6 @@ compiler/testData/diagnostics/tests/smartCasts/toInvisible.kt
 compiler/testData/diagnostics/tests/smartCasts/typeInComparison.kt
 compiler/testData/diagnostics/tests/smartCasts/typeParameterWithBounds.kt
 compiler/testData/diagnostics/tests/smartCasts/unstableSmartCastOnInvokeReceiver.kt
-compiler/testData/diagnostics/tests/smartCasts/unstableToStable.kt
 compiler/testData/diagnostics/tests/smartCasts/varOnFinalReceiver.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/aliasing.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/capturedByAtLeastOnce.kt
@@ -5831,7 +5819,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/operatorsTest
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/operatorsTests/isInstanceOperator.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/operatorsTests/orOperator.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/operatorsTests/orOperatorWithConstant.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/receiver.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/throwsEffect.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/valueOfContractedFunctionIngored.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/when/kt36818.kt

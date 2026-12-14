@@ -67,7 +67,9 @@ mod when_merges;
 use crate::operation_relocation::clone_below_representation_wrapper;
 pub(super) use adapter_realization::box_callee;
 use body_scopes::{append_inline_body_scopes, collect_reachable, collect_reachable_scoped};
-use boxing_rewrites::{box_wrap, box_wrap_nullable, to_string_wrap};
+use boxing_rewrites::{
+    box_wrap, box_wrap_nullable, to_string_wrap, to_string_wrap_nullable, BoxOp,
+};
 use call_results::CallTypes;
 pub(crate) use class_annotations::class_file_annotations;
 pub(crate) use declaration_inventory::record_referenced as record_referenced_value_classes;
@@ -1112,7 +1114,7 @@ pub(crate) fn lower_value_classes(
         }
         module_static_calls::realize(ir, module_value_classes, &callable_under, &under);
     }
-    function_references::realize(ir, &callable_under, &renamed_functions);
+    function_references::realize(ir, &under, &callable_under, &renamed_functions);
     synth_members::record_renamed_functions(ir, &realized_members, &renamed_functions);
     let interface_entries = interface_entries::materialize(
         ir,
@@ -3296,6 +3298,7 @@ pub(crate) fn lower_value_classes(
                 BoxOp::UnboxNull(_) => "UnboxNull",
                 BoxOp::Narrow(_) => "Narrow",
                 BoxOp::StringOf(_) => "StringOf",
+                BoxOp::StringOfNull(_) => "StringOfNull",
             }
         );
         // Box/unbox a value class at a boundary uniformly — a classpath value class (`kotlin/Result`) has
@@ -3325,6 +3328,10 @@ pub(crate) fn lower_value_classes(
             }
             BoxOp::Narrow(x) => narrow_wrap(ir, id, x),
             BoxOp::StringOf(x) => to_string_wrap(ir, id, x, &under),
+            BoxOp::StringOfNull(x) => {
+                to_string_wrap_nullable(ir, id, x, &under, fresh);
+                fresh += 1;
+            }
         }
     }
 
@@ -3587,28 +3594,6 @@ pub(crate) fn lower_value_classes(
     type_operation_roles::record_primitive_array_type_operations(ir, &under);
     adapter_realization::realize(ir, &callable_under);
     realized
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum BoxOp {
-    Box(TypeName),
-    BoxNull(TypeName),
-    Unbox(TypeName),
-    UnboxNull(TypeName),
-    Narrow(TypeName),
-    /// Render a non-null unboxed value as text through its class's static `toString-impl`.
-    StringOf(TypeName),
-}
-
-impl BoxOp {
-    /// Unbox a `value_class` box, null-safely where the value may be null.
-    fn unbox(value_class: TypeName, nullable: bool) -> Self {
-        if nullable {
-            Self::UnboxNull(value_class)
-        } else {
-            Self::Unbox(value_class)
-        }
-    }
 }
 
 /// The representation a value-class value currently has.

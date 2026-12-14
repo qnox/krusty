@@ -183,7 +183,8 @@ pub struct FileInput<'a> {
     /// object-local and never enter the source module's C ABI.
     pub unit_kind: krusty::backend::CheckedIrUnitKind,
     /// Stable dependency symbols this file must export, keyed by its common-IR callable identity.
-    pub dependency_exports: &'a HashMap<FunId, super::DependencyExportDefinition>,
+    pub dependency_exports:
+        &'a std::collections::BTreeMap<FunId, super::DependencyExportDefinition>,
     /// The KLIB identities this file publishes, among them those of its interface members.
     pub dependency_signatures: &'a krusty::backend::DependencyExportSignatures,
     /// Stable dependency exports already published by preceding source modules, keyed by the exact
@@ -360,6 +361,7 @@ pub fn lower_file(
         reference_identities: HashMap::default(),
         holders: HashMap::default(),
         references: HashMap::default(),
+        reference_ordinals: 0,
         dependency_properties,
         dependency_property_skips: HashMap::default(),
         implemented_collections: implemented_collections(ir, classifiers),
@@ -400,6 +402,7 @@ pub fn lower_file(
     // defined: a class initializer may itself contain `C::property`.
     lowering.declare_property_references()?;
     lowering.declare_local_property_references()?;
+    lowering.declare_emitted_property_references()?;
     lowering.define_local_delegate_helpers()?;
     lowering.define_classes()?;
     let statics_init = lowering.define_statics_init()?;
@@ -621,6 +624,8 @@ struct FileLowering<'a> {
     holders: HashMap<String, DataId>,
     /// The emitted pieces of each property reference, by the expression that creates it.
     references: HashMap<u32, references::ReferenceSite>,
+    /// How many `kt_prop_<n>` reference types have been named, so each name is drawn once.
+    reference_ordinals: usize,
     /// One marker per (referenced declaration, bound-ness) this file mentions.
     reference_identities: HashMap<functions::ReferenceIdentity, DataId>,
     /// The runtime-known types this file puts a class of its OWN behind, by resolved identity.
@@ -929,6 +934,7 @@ impl<'a> FileLowering<'a> {
                     values: HashMap::default(),
                     declared_value_types: HashMap::default(),
                     erased_value_types: HashMap::default(),
+                    guarded_inline_primitive_boxes: HashMap::default(),
                     lowering_depth: 0,
                     result: carried,
                     result_type: result,
@@ -1112,6 +1118,8 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The slots an inlined declaration stores at a type parameter's erasure, known before the
     /// declaration is lowered: an operand's physical type is asked before the operand is.
     erased_value_types: HashMap<u32, Ty>,
+    /// Inline call-operand slots rewritten to keep a guarded primitive box under Native's quirk.
+    guarded_inline_primitive_boxes: HashMap<u32, Ty>,
     /// Nesting of the statement/expression walkers. A root inventories all of its declarations;
     /// recursive walks are already covered and do not rescan their subtrees.
     lowering_depth: usize,
@@ -1353,6 +1361,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .extend(self.file.ir.declared_value_slot_types(id));
             self.erased_value_types
                 .extend(self.file.ir.erased_inline_value_slot_types(id));
+            self.record_guarded_inline_primitive_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.statement_effect(id);
@@ -1478,6 +1487,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         .file
                         .ir
                         .erased_inline_declaration_type(id)
+                        .or_else(|| self.guarded_inline_primitive_boxes.get(&index).copied())
                         .unwrap_or(ty),
                 };
                 if self.carrier(ty) == Carrier::Void {
@@ -1676,7 +1686,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.expression(cond)?;
+        let condition = self.coerce(cond, Ty::Boolean)?;
         if self.terminated {
             return Ok(());
         }
@@ -1788,7 +1798,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.expression(*condition)?;
+                    let condition = self.coerce(*condition, Ty::Boolean)?;
                     if self.terminated {
                         break;
                     }
@@ -1903,6 +1913,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .extend(self.file.ir.declared_value_slot_types(id));
             self.erased_value_types
                 .extend(self.file.ir.erased_inline_value_slot_types(id));
+            self.record_guarded_inline_primitive_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.expression_value(id);

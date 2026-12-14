@@ -11,6 +11,7 @@ use crate::libraries::{
     ExternalCallableKind, KlibBodyCallable, KlibBodyClassParameters, KlibDependencyCallable,
     ParamFlags,
 };
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrExprId, KlibIrFunction, KlibIrMemberAccess, KlibIrNullability,
     KlibIrType,
@@ -99,15 +100,29 @@ pub(super) fn authenticate(
         ));
     }
     let defaults = declaration.defaults;
+    let compiled_parameters = header
+        .contract
+        .compiled_constructor_parameters(selected.signature());
+    if compiled_parameters.is_some_and(|parameters| parameters.len() != selected.params().len()) {
+        return Err(mismatch(
+            "the provider's compiled constructor parameter count disagrees with its declaration",
+        ));
+    }
     let mut symbols = HashSet::default();
     let mut varargs = VarargParameters::default();
     for (index, parameter) in function.regular_parameters.iter().enumerate() {
         let ty = semantic_type(header.arena, &header.types, parameter.ty)?;
+        let expected_type = match compiled_parameters {
+            Some(parameters) => {
+                parameters[index] == KlibIrSignatureType::read(header.arena, parameter.ty)
+            }
+            None => ty == selected.params()[index],
+        };
         if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
             || !symbols.insert(&parameter.base.symbol)
             || selected.parameter_identities()[index]
                 != ResolvedParameterIdentity::Source(parameter.name.as_str().into())
-            || ty != selected.params()[index]
+            || !expected_type
             || parameter.default_value.is_some() != defaults[index]
         {
             return Err(mismatch(
@@ -358,6 +373,30 @@ impl ConstructorDeclaration {
         &self.params
     }
 
+    /// The authenticated `kotlin.Array<T>` constructor taking a size and an element initializer.
+    /// Constructor authentication already checks the selected name and serialized declaration.
+    pub(super) fn is_reference_array_initializer(&self) -> bool {
+        if self.classifier != crate::types::wk::array()
+            || self.enclosing_instance
+            || self.class_parameters.own_count != 1
+            || self.defaults.as_slice() != [false, false]
+        {
+            return false;
+        }
+        let ([element], [Ty::Int, initializer]) = (
+            self.class_parameters.formals.as_ref(),
+            self.params.as_slice(),
+        ) else {
+            return false;
+        };
+        matches!(initializer.kind(), TyKind::Fun(function)
+            if function.params == [Ty::Int]
+                && function.ret == *element
+                && function.context_count == 0
+                && !function.has_receiver
+                && !function.suspend)
+    }
+
     /// A constructor this library materializes for a file-local class, with no provider record.
     pub(super) fn local(
         classifier: TypeName,
@@ -581,6 +620,29 @@ mod tests {
             semantic_role: None,
             class_emits_members: true,
             enclosing_instance: false,
+        }
+    }
+
+    #[test]
+    fn array_initialization_requires_the_declared_array_element_and_index_types() {
+        let bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        let element = Ty::ty_param("kotlin.Array.T", bound);
+        let mut array = declaration(vec![element], vec![vec![bound]]);
+        array.classifier = crate::types::wk::array();
+        array.params = vec![Ty::Int, Ty::fun(vec![Ty::Int], element)];
+        array.defaults = ParamFlags::repeat(false, 2);
+        assert!(array.is_reference_array_initializer());
+
+        let mut other_owner = array.clone();
+        other_owner.classifier = type_name("fixture/Array");
+        let mut other_index = array.clone();
+        other_index.params[1] = Ty::fun(vec![Ty::Long], element);
+        let mut other_result = array.clone();
+        other_result.params[1] = Ty::fun(vec![Ty::Int], Ty::ty_param("fixture.Other.T", bound));
+        let mut defaulted = array;
+        defaulted.defaults = ParamFlags::repeat(true, 2);
+        for constructor in [other_owner, other_index, other_result, defaulted] {
+            assert!(!constructor.is_reference_array_initializer());
         }
     }
 

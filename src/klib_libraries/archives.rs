@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::klib::{KlibArchive, KlibError, KlibManifest};
 use crate::metadata::semantic::{parse_package_fragment_checked, PackageFragmentDecodeError};
 
+use super::compiled_entries::CompiledEntries;
 use super::inventory::{ArchivePackageInput, PackageInventory};
 use super::parameter_defaults::ParameterDefaults;
 use super::{
@@ -375,8 +376,17 @@ impl<'a> OpenedKlibLibraries<'a> {
     /// build. Only the identities and lookups a compilation interns are its own.
     pub fn into_libraries(self) -> Result<KlibLibraries, KlibLibrariesOpenError> {
         let key = self.shared_key()?;
-        let parts = super::shared_libraries::SharedLibraries::process()
-            .get_or_build(key, || self.build_shared_parts())?;
+        let weight = super::resident_budget::retained_bytes(
+            self.records
+                .iter()
+                .map(|record| record.archive.frozen_bytes())
+                .sum(),
+        );
+        let parts = super::shared_libraries::SharedLibraries::process().get_or_build(
+            key,
+            weight,
+            || self.build_shared_parts(),
+        )?;
         // Before publishing those facts, prove that the selected paths still name the generation
         // they were built from. A later module makes the same check independently and the
         // session snapshot joins the two fingerprints.
@@ -423,10 +433,11 @@ impl<'a> OpenedKlibLibraries<'a> {
         for record in records {
             let signed = match published_by_module.get_mut(record.module.as_str()) {
                 Some(published) => std::sync::Arc::new(sign_archive(record, published.clone())?),
-                None => super::shared_signed::SharedSignedArchives::process()
-                    .get_or_sign(record_key(record)?, || {
-                        sign_archive(record, Default::default())
-                    })?,
+                None => super::shared_signed::SharedSignedArchives::process().get_or_sign(
+                    record_key(record)?,
+                    super::resident_budget::retained_bytes(record.archive.frozen_bytes()),
+                    || sign_archive(record, Default::default()),
+                )?,
             };
             published_by_module
                 .entry(record.module.as_str())
@@ -769,6 +780,16 @@ fn package_fragments(
     intrinsic_platform: Option<super::target_intrinsics::TargetIntrinsicPlatform>,
     native_interop_library: bool,
 ) -> Result<Vec<ArchivePackageInput>, KlibLibrariesOpenError> {
+    // The serialized IR says which signature a call to each function links to, which a compiler
+    // plugin's appended parameters change from the one its metadata mangles to.
+    let compiled = if archive.has_main_ir() {
+        let trees = super::shared_trees::SharedTrees::process()
+            .main_declaration_trees(archive)
+            .map_err(|error| shared_trees_error(library, error))?;
+        CompiledEntries::of(trees)
+    } else {
+        CompiledEntries::default()
+    };
     archive
         .package_fragments()
         .into_iter()
@@ -800,6 +821,7 @@ fn package_fragments(
                 module: Some(module.to_owned()),
                 intrinsic_platform,
                 native_interop_library,
+                compiled: compiled.clone(),
             })
         })
         .collect()

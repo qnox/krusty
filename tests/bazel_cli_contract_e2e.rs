@@ -349,7 +349,8 @@ fn the_persistent_worker_serves_intellijs_argument_surface() {
         lines,
         [
             r#"{"exitCode":0,"output":"","requestId":1}"#,
-            r#"{"exitCode":0,"output":"","requestId":2}"#,
+            // What the forwarded option makes the compilation print reaches the response.
+            r#"{"exitCode":0,"output":"warning: the argument '-Xjvm-default' is deprecated since Kotlin 2.2.0. It will be removed in one of the future releases. Use `-jvm-default` instead.\n","requestId":2}"#,
             r#"{"exitCode":1,"output":"krusty: malformed work request: --java-count 4, but --srcs lists 0 Java source(s)","requestId":3}"#,
             r#"{"exitCode":0,"output":"","requestId":4}"#,
             r#"{"exitCode":0,"output":"","requestId":5}"#,
@@ -406,6 +407,69 @@ fn the_persistent_worker_serves_intellijs_argument_surface() {
         !forwarded_code.contains("checkNotNullParameter"),
         "forwarded -Xno-param-assertions must not be overwritten:\n{forwarded_code}"
     );
+}
+
+/// What a compilation prints belongs to its request. The worker answers with it in the response,
+/// which bazel shows with the action, and writes nothing to its own standard error: that is one
+/// stream for every request the worker is serving, kept in a log nobody is shown.
+#[test]
+fn the_persistent_worker_answers_with_what_a_compilation_prints() {
+    use std::io::Write;
+
+    let dir = workspace("worker-prints");
+    let source = dir.join("F.kt");
+    std::fs::write(&source, "fun f() = 1\n").expect("write source");
+    // Diagnostics name a file under the working directory by its path from there.
+    let here = std::env::current_dir().expect("working directory");
+    let location = source.strip_prefix(&here).unwrap_or(&source).display();
+    let printed = format!(
+        "{location}:1:1: warning: visibility must be specified in explicit API mode.\n\
+         fun f() = 1\n\
+         ^^^^^\n\
+         {location}:1:5: warning: return type must be specified in explicit API mode.\n\
+         fun f() = 1\n    ^\n"
+    );
+
+    // The same compilation as a command line prints the warnings to standard error.
+    let command_line = std::process::Command::new(common::krusty_binary())
+        .arg("-Xexplicit-api=warning")
+        .arg("-d")
+        .arg(dir.join("command-line.jar"))
+        .arg(&source)
+        .output()
+        .expect("run krusty");
+    assert!(command_line.status.success());
+    assert_eq!(String::from_utf8_lossy(&command_line.stderr), printed);
+
+    let mut worker = std::process::Command::new(common::krusty_binary())
+        .arg("--persistent_worker")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start worker");
+    let json = |text: &str| {
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    };
+    writeln!(
+        worker.stdin.take().expect("worker stdin"),
+        r#"{{"arguments":["--kotlinc-arg","-Xexplicit-api=warning","--srcs","{}","--out","{}"],"requestId":1}}"#,
+        json(&source.to_string_lossy()),
+        json(&dir.join("worker.jar").to_string_lossy()),
+    )
+    .expect("send the request");
+    let answered = worker.wait_with_output().expect("worker exit");
+    assert!(answered.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&answered.stdout),
+        format!(
+            "{{\"exitCode\":0,\"output\":\"{}\",\"requestId\":1}}\n",
+            json(&printed)
+        )
+    );
+    assert_eq!(String::from_utf8_lossy(&answered.stderr), "");
 }
 
 /// A mixed target, as intellij-community's builder compiles it: the Kotlin reads the Java as
@@ -710,4 +774,116 @@ fn the_persistent_worker_filters_java_classes_in_the_abi_jar() {
     )
     .expect("downstream javac compiles against filtered ABI jar without unexported ext deps");
     let _ = std::fs::remove_dir_all(consumer_dir.parent().unwrap());
+}
+
+#[test]
+fn the_persistent_worker_handles_concurrent_mixed_requests() {
+    use std::io::Write;
+    let dir = workspace("worker-concurrent-mixed");
+    let first_dir = dir.join("first");
+    let second_dir = dir.join("second");
+    std::fs::create_dir_all(&first_dir).expect("create first dir");
+    std::fs::create_dir_all(&second_dir).expect("create second dir");
+
+    let kt1 = first_dir.join("One.kt");
+    std::fs::write(&kt1, "package one\nfun greet(): String = JavaOne.hello()\n")
+        .expect("write One.kt");
+    let j1 = first_dir.join("JavaOne.java");
+    std::fs::write(
+        &j1,
+        "package one;\npublic class JavaOne { public static String hello() { return \"one\"; } }\n",
+    )
+    .expect("write JavaOne.java");
+    let jar1 = first_dir.join("one.jar");
+    let abi1 = first_dir.join("one.abi.jar");
+
+    let kt2 = second_dir.join("Two.kt");
+    std::fs::write(&kt2, "package two\nfun greet(): String = JavaTwo.hello()\n")
+        .expect("write Two.kt");
+    let j2 = second_dir.join("JavaTwo.java");
+    std::fs::write(
+        &j2,
+        "package two;\npublic class JavaTwo { public static String hello() { return \"two\"; } }\n",
+    )
+    .expect("write JavaTwo.java");
+    let jar2 = second_dir.join("two.jar");
+    let abi2 = second_dir.join("two.abi.jar");
+
+    let stdlib = common::stdlib_jar();
+    let requests = format!(
+        concat!(
+            r#"{{"arguments":["--kotlin_module_name","mod.one","--jvm_target","17","--srcs","{kt1}","{j1}","--cp","{stdlib}","--out","{jar1}","--abi-out","{abi1}","--java-count","1"],"requestId":11}}"#,
+            "\n",
+            r#"{{"arguments":["--kotlin_module_name","mod.two","--jvm_target","17","--srcs","{kt2}","{j2}","--cp","{stdlib}","--out","{jar2}","--abi-out","{abi2}","--java-count","1"],"requestId":22}}"#,
+            "\n",
+        ),
+        kt1 = kt1.display(),
+        j1 = j1.display(),
+        jar1 = jar1.display(),
+        abi1 = abi1.display(),
+        kt2 = kt2.display(),
+        j2 = j2.display(),
+        jar2 = jar2.display(),
+        abi2 = abi2.display(),
+        stdlib = stdlib.display(),
+    );
+
+    let mut worker = std::process::Command::new(common::krusty_binary());
+    worker
+        .arg("--persistent_worker")
+        .env("JAVA_HOME", common::java_home())
+        .env_remove("JAVA_TOOL_OPTIONS")
+        .env_remove("_JAVA_OPTIONS")
+        .env_remove("JDK_JAVA_OPTIONS")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut child = worker.spawn().expect("start worker");
+    {
+        let mut stdin = child.stdin.take().expect("worker stdin");
+        stdin
+            .write_all(requests.as_bytes())
+            .expect("send both requests simultaneously");
+    }
+    let output = child.wait_with_output().expect("worker exit");
+    assert!(
+        output.status.success(),
+        "worker exited {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            r#"{"exitCode":0,"output":"","requestId":11}"#,
+            r#"{"exitCode":0,"output":"","requestId":22}"#,
+        ],
+        "expected both concurrent requests to succeed: {text}"
+    );
+    assert!(jar1.is_file() && abi1.is_file());
+    assert!(jar2.is_file() && abi2.is_file());
+    let mut entries1 = jar_entries(&jar1);
+    entries1.sort();
+    assert_eq!(
+        entries1,
+        [
+            "META-INF/MANIFEST.MF",
+            "META-INF/mod.one.kotlin_module",
+            "one/JavaOne.class",
+            "one/OneKt.class",
+        ]
+    );
+    let mut entries2 = jar_entries(&jar2);
+    entries2.sort();
+    assert_eq!(
+        entries2,
+        [
+            "META-INF/MANIFEST.MF",
+            "META-INF/mod.two.kotlin_module",
+            "two/JavaTwo.class",
+            "two/TwoKt.class",
+        ]
+    );
 }

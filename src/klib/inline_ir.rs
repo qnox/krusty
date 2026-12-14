@@ -286,12 +286,6 @@ pub(super) fn prepared_function(
 ) -> Option<PreparedFunction> {
     let (signature, dispatch_receiver) = declarations.get(function)?;
     let declaration = ir.functions.get(function as usize)?;
-    // Prepared copies need the declaration's complete IR flag word. Common IR does not yet retain
-    // the suspend bit that Kotlin's serializer writes, so a suspend-inline body is outside this
-    // deliberately narrow writer instead of being published with false declaration semantics.
-    if ir.suspend_funs.contains(&function) {
-        return None;
-    }
     if ir
         .declared_inline_modifiers(function)
         .iter()
@@ -471,8 +465,11 @@ pub(super) fn prepared_function(
             None => Vec::new(),
         }
     };
+    let suspend = u64::from(ir.suspend_funs.contains(&function))
+        << crate::metadata::function_flags::IS_SUSPEND.trailing_zeros();
     let flags = crate::metadata::declaration_flags::function_flags(ir, function, declaration)
-        | u64::from(inline_only);
+        | u64::from(inline_only)
+        | suspend;
     Some(PreparedFunction {
         signature: signature.clone(),
         name: ir.facts(function).source_name.as_ref()?.clone(),
@@ -726,6 +723,7 @@ pub(super) fn artifacts(
                     &file.package,
                     (&file.file_name, Component::Main),
                     module,
+                    release,
                 )
             })
             .collect();
@@ -750,6 +748,7 @@ pub(super) fn artifacts(
                         &file.package,
                         (&file.file_name, Component::Prepared),
                         module,
+                        release,
                     )
                 })
             })
@@ -771,6 +770,7 @@ pub(super) fn artifacts(
                 &[],
                 (PREPARED_ROOT_FILE, Component::LegacyPrepared),
                 module,
+                release,
             );
             artifacts.extend(component_entries(vec![tables], Component::LegacyPrepared));
         }
@@ -809,9 +809,13 @@ fn file_tables(
     package: &[String],
     (file_name, component): (&str, Component),
     module: &std::rc::Rc<ModuleFunctions>,
+    release: KotlinVersion,
 ) -> FileTables {
     let mut writer = FileWriter::default();
     writer.tables.module = std::rc::Rc::clone(module);
+    writer.tables.marks_reference_adapter_parameters =
+        crate::kotlin_version::ReferenceProfile::of_release(release)
+            .has(crate::kotlin_version::Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin);
     if matches!(component, Component::Prepared) {
         writer.tables.prepared_package = Some(writer.tables.package_signature(package));
     }
