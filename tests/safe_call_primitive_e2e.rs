@@ -498,31 +498,8 @@ fn erased_safe_call_arguments_preserve_kotlinc_object_identity() {
 
 #[test]
 fn erased_safe_call_result_preserves_jvm_and_native_object_identity() {
-    // PLATFORM-SPECIFIC: kotlinc-jvm and kotlinc-native preserve the boxed `Int` identity across
-    // `value?.also {}` (`returned === original` is `true`), while kotlinc-wasm re-boxes on `also`.
-    const SOURCE: &str = r#"
-import kotlin.coroutines.*
-
-fun plain(value: Int?): Boolean {
-    val original: Any? = value
-    val returned: Any? = value?.also {}
-    return returned === original
-}
-
-suspend fun suspended(value: Int?): Boolean {
-    val original: Any? = value
-    val returned: Any? = value?.also {}
-    return returned === original
-}
-
-fun box(): String {
-    val result = mutableListOf(plain(1000), plain(null))
-    suspend { listOf(suspended(1000), suspended(null)) }.startCoroutine(
-        Continuation(EmptyCoroutineContext) { result.addAll(it.getOrThrow()) }
-    )
-    val expected = listOf(true, true, true, true)
-    return if (result == expected) "OK" else result.toString()
-}
-"#;
-    common::expect_box_same_as_kotlinc(SOURCE, "ErasedSafeCallAlsoIdentity");
+    common::expect_box_same_as_kotlinc(
+        include_str!("kotlinc_defects/wasmSafeCallAlsoReboxesPrimitive.kt"),
+        "ErasedSafeCallAlsoIdentity",
+    );
 }

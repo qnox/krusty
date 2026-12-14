@@ -1510,6 +1510,11 @@ impl super::IrFile {
                 classifier.applied = ty(classifier.applied, names);
             }
         }
+        for chain in self.superclass_chains.values_mut() {
+            for superclass in chain {
+                name(superclass, names);
+            }
+        }
         for overrides in self.property_overrides.values_mut() {
             overrides
                 .iter_mut()
@@ -1801,6 +1806,7 @@ impl super::IrFile {
 
         remap_keyed(&mut self.referenced_module_classifiers, names);
         remap_keyed(&mut self.classifier_hierarchies, names);
+        remap_keyed(&mut self.superclass_chains, names);
         remap_keyed(&mut self.property_overrides, names);
         remap_keyed(&mut self.function_overrides, names);
         remap_keyed(&mut self.inherited_defaults, names);

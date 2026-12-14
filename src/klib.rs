@@ -39,12 +39,14 @@ mod ir_tables;
 mod prepared_inline;
 mod property_ir;
 pub mod write;
+mod zip_container;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{Read as _, Seek as _};
+
+use std::io::{Cursor, Seek};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A klib's root directory tree, below which every entry path in this module is relative.
 const ARCHIVE_COMPONENT: &str = "default";
@@ -123,6 +125,7 @@ enum Source {
     /// `zip::ZipArchive` reads through `&mut self`, so a shared archive needs the lock; the
     /// alternative is reopening the file per entry, which costs a central-directory parse each time.
     Zip(Mutex<crate::archive::FileArchive>),
+    MemoryZip(Mutex<crate::archive::MemoryArchive>),
     Directory {
         canonical_root: PathBuf,
     },
@@ -309,6 +312,28 @@ impl KlibArchive {
         Self::open_snapshot(path, false)
     }
 
+    pub(crate) fn open_bytes(
+        path: &Path,
+        bytes: Arc<[u8]>,
+        native_imports_frozen: bool,
+    ) -> Result<Self, KlibError> {
+        let mut reader = Cursor::new(bytes.clone());
+        let directory = zip_container::census(path, &mut reader, bytes.len() as u64)?;
+        let mut archive = crate::archive::open_shared_bytes(bytes)
+            .map_err(|error| zip_container::invalid_zip(path, error.to_string()))?;
+        let entries = zip_container::zip_entries(path, &mut archive, directory)?;
+        let mut archive = Self {
+            root: path.to_path_buf(),
+            source: Source::MemoryZip(Mutex::new(archive)),
+            entries,
+            semantic_entries: BTreeMap::new(),
+            fingerprint: OnceLock::new(),
+            native_imports_frozen,
+        };
+        archive.select_semantic_entries();
+        Ok(archive)
+    }
+
     /// Open a Native compiler input, freezing its import facts beside semantic/body channels.
     pub(crate) fn open_with_native_imports(path: &Path) -> Result<Self, KlibError> {
         Self::open_snapshot(path, true)
@@ -364,66 +389,26 @@ impl KlibArchive {
             path: path.to_path_buf(),
             source,
         })?;
-        let directory = zip_directory_layout(path, &mut file)?;
-        // The raw EOCD range/count is authoritative. Census it before handing the file to `zip`,
-        // whose parser may otherwise reject the same malformed count with version-specific wording
-        // before this boundary can report the exact offending record.
-        reject_duplicate_zip_entries(path, directory)?;
-        file.seek(std::io::SeekFrom::Start(0))
+        let length = file
+            .metadata()
             .map_err(|source| KlibError::Io {
-                operation: "seek",
+                operation: "inspect",
                 path: path.to_path_buf(),
                 source,
-            })?;
+            })?
+            .len();
+        let directory = zip_container::census(path, &mut file, length)?;
+        file.rewind().map_err(|source| KlibError::Io {
+            operation: "seek",
+            path: path.to_path_buf(),
+            source,
+        })?;
         let mut archive =
             crate::archive::open_file(file).map_err(|error| KlibError::InvalidZip {
                 path: path.to_path_buf(),
                 detail: error.to_string(),
             })?;
-        if archive.central_directory_start() != directory.start
-            || archive.len() != usize::from(directory.entry_count)
-        {
-            return Err(KlibError::InvalidZip {
-                path: path.to_path_buf(),
-                detail: "central-directory layout disagrees with EOCD".to_string(),
-            });
-        }
-        let mut entries = Vec::new();
-        for index in 0..archive.len() {
-            let file = archive
-                .by_index(index)
-                .map_err(|error| KlibError::InvalidZip {
-                    path: path.to_path_buf(),
-                    detail: error.to_string(),
-                })?;
-            let name =
-                std::str::from_utf8(file.name_raw()).map_err(|_| KlibError::NonUtf8Entry {
-                    archive: path.to_path_buf(),
-                    path: PathBuf::from(format!("zip entry #{index}")),
-                })?;
-            let entry_path = name.strip_suffix('/').unwrap_or(name);
-            validate_entry_path(path, entry_path)?;
-            if file
-                .unix_mode()
-                .is_some_and(|mode| mode & 0o170000 == 0o120000)
-            {
-                return Err(KlibError::SymlinkEntry {
-                    archive: path.to_path_buf(),
-                    path: PathBuf::from(name),
-                });
-            }
-            if name.ends_with('/') {
-                continue;
-            }
-            entries.push(name.to_string());
-        }
-        entries.sort();
-        reject_duplicate_entries(path, &entries)?;
-        if !entries.iter().any(|entry| entry.starts_with("default/")) {
-            return Err(KlibError::MissingDefaultTree {
-                path: path.to_path_buf(),
-            });
-        }
+        let entries = zip_container::zip_entries(path, &mut archive, directory)?;
         let mut archive = Self {
             root: path.to_path_buf(),
             source: Source::Zip(Mutex::new(archive)),
@@ -530,25 +515,8 @@ impl KlibArchive {
 
     fn read_source(&self, entry: &str) -> Result<Vec<u8>, KlibError> {
         match &self.source {
-            Source::Zip(archive) => {
-                let mut archive = archive.lock().map_err(|_| KlibError::PoisonedArchive {
-                    path: self.root.clone(),
-                })?;
-                let mut file = archive
-                    .by_name(entry)
-                    .map_err(|error| KlibError::InvalidZip {
-                        path: self.root.clone(),
-                        detail: error.to_string(),
-                    })?;
-                let mut bytes = Vec::with_capacity(file.size() as usize);
-                file.read_to_end(&mut bytes)
-                    .map_err(|source| KlibError::Io {
-                        operation: "read",
-                        path: self.root.join(entry),
-                        source,
-                    })?;
-                Ok(bytes)
-            }
+            Source::Zip(archive) => zip_container::read_zip_entry(&self.root, archive, entry),
+            Source::MemoryZip(archive) => zip_container::read_zip_entry(&self.root, archive, entry),
             Source::Directory { canonical_root } => {
                 let path = self.root.join(entry);
                 reject_symlink_components(&self.root, &path)?;
@@ -699,238 +667,6 @@ fn reject_duplicate_entries(archive: &Path, entries: &[String]) -> Result<(), Kl
                 entry: pair[0].clone(),
             });
         }
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-struct ZipDirectoryLayout {
-    start: u64,
-    end: u64,
-    entry_count: u16,
-}
-
-fn invalid_zip(path: &Path, detail: impl Into<String>) -> KlibError {
-    KlibError::InvalidZip {
-        path: path.to_path_buf(),
-        detail: detail.into(),
-    }
-}
-
-/// Read the non-ZIP64 end record and turn its relative directory offset into an absolute file
-/// range. The range and count are the authority for the later census; neither an early signature
-/// nor EOF may silently shorten it.
-fn zip_directory_layout(
-    path: &Path,
-    file: &mut std::fs::File,
-) -> Result<ZipDirectoryLayout, KlibError> {
-    const EOCD_SIGNATURE: [u8; 4] = 0x0605_4b50u32.to_le_bytes();
-    const ZIP64_LOCATOR_SIGNATURE: [u8; 4] = 0x0706_4b50u32.to_le_bytes();
-    const EOCD_FIXED: usize = 22;
-    const MAX_COMMENT: usize = u16::MAX as usize;
-
-    let length = file
-        .metadata()
-        .map_err(|source| KlibError::Io {
-            operation: "inspect",
-            path: path.to_path_buf(),
-            source,
-        })?
-        .len();
-    let tail_length = length.min((EOCD_FIXED + MAX_COMMENT) as u64) as usize;
-    file.seek(std::io::SeekFrom::Start(length - tail_length as u64))
-        .map_err(|source| KlibError::Io {
-            operation: "seek",
-            path: path.to_path_buf(),
-            source,
-        })?;
-    let mut tail = vec![0; tail_length];
-    file.read_exact(&mut tail).map_err(|source| KlibError::Io {
-        operation: "read ZIP end record",
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let Some(relative_eocd) = (0..=tail.len().saturating_sub(EOCD_FIXED))
-        .rev()
-        .find(|&offset| {
-            tail.get(offset..offset + 4) == Some(&EOCD_SIGNATURE)
-                && tail
-                    .get(offset + 20..offset + 22)
-                    .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]) as usize)
-                    .is_some_and(|comment| offset + EOCD_FIXED + comment == tail.len())
-        })
-    else {
-        return Err(invalid_zip(
-            path,
-            "invalid Zip archive: Could not find EOCD",
-        ));
-    };
-    let eocd = &tail[relative_eocd..relative_eocd + EOCD_FIXED];
-    let absolute_eocd = length - tail_length as u64 + relative_eocd as u64;
-    let has_zip64_locator = if relative_eocd >= 20 {
-        tail.get(relative_eocd - 20..relative_eocd - 16) == Some(&ZIP64_LOCATOR_SIGNATURE)
-    } else if absolute_eocd >= 20 {
-        file.seek(std::io::SeekFrom::Start(absolute_eocd - 20))
-            .map_err(|source| KlibError::Io {
-                operation: "seek",
-                path: path.to_path_buf(),
-                source,
-            })?;
-        let mut signature = [0; 4];
-        file.read_exact(&mut signature)
-            .map_err(|source| KlibError::Io {
-                operation: "read ZIP64 locator",
-                path: path.to_path_buf(),
-                source,
-            })?;
-        signature == ZIP64_LOCATOR_SIGNATURE
-    } else {
-        false
-    };
-    if has_zip64_locator {
-        return Err(invalid_zip(path, "ZIP64 KLIB archives are unsupported"));
-    }
-    let disk = u16::from_le_bytes([eocd[4], eocd[5]]);
-    let directory_disk = u16::from_le_bytes([eocd[6], eocd[7]]);
-    let disk_entries = u16::from_le_bytes([eocd[8], eocd[9]]);
-    let entry_count = u16::from_le_bytes([eocd[10], eocd[11]]);
-    let directory_size = u32::from_le_bytes([eocd[12], eocd[13], eocd[14], eocd[15]]);
-    let directory_offset = u32::from_le_bytes([eocd[16], eocd[17], eocd[18], eocd[19]]);
-    if disk == u16::MAX
-        || directory_disk == u16::MAX
-        || disk_entries == u16::MAX
-        || entry_count == u16::MAX
-        || directory_size == u32::MAX
-        || directory_offset == u32::MAX
-    {
-        return Err(invalid_zip(path, "ZIP64 KLIB archives are unsupported"));
-    }
-    if disk != 0 || directory_disk != 0 || disk_entries != entry_count {
-        return Err(invalid_zip(
-            path,
-            "multi-disk KLIB ZIP archives are unsupported",
-        ));
-    }
-    let relative_end = u64::from(directory_offset)
-        .checked_add(u64::from(directory_size))
-        .ok_or_else(|| invalid_zip(path, "central-directory range overflows"))?;
-    let archive_prefix = absolute_eocd
-        .checked_sub(relative_end)
-        .ok_or_else(|| invalid_zip(path, "central-directory range exceeds the archive"))?;
-    let start = archive_prefix + u64::from(directory_offset);
-    let end = start + u64::from(directory_size);
-    if end != absolute_eocd {
-        return Err(invalid_zip(
-            path,
-            "central-directory range does not end at EOCD",
-        ));
-    }
-    Ok(ZipDirectoryLayout {
-        start,
-        end,
-        entry_count,
-    })
-}
-
-/// `zip` indexes central-directory records by raw name, so a later duplicate replaces the earlier
-/// record before `ZipArchive::len`/`by_index` can expose it. Census the exact EOCD-owned range first.
-fn reject_duplicate_zip_entries(
-    archive: &Path,
-    directory: ZipDirectoryLayout,
-) -> Result<(), KlibError> {
-    const CENTRAL_DIRECTORY_HEADER: u32 = 0x0201_4b50;
-    const FIXED_AFTER_SIGNATURE: usize = 42;
-
-    let mut file = std::fs::File::open(archive).map_err(|source| KlibError::Io {
-        operation: "open",
-        path: archive.to_path_buf(),
-        source,
-    })?;
-    file.seek(std::io::SeekFrom::Start(directory.start))
-        .map_err(|source| KlibError::Io {
-            operation: "seek",
-            path: archive.to_path_buf(),
-            source,
-        })?;
-    let mut names = crate::fx_hash::HashSet::<Vec<u8>>::default();
-    for index in 0..directory.entry_count {
-        let mut signature = [0u8; 4];
-        file.read_exact(&mut signature).map_err(|_| {
-            invalid_zip(
-                archive,
-                format!("truncated central-directory entry {index}"),
-            )
-        })?;
-        if u32::from_le_bytes(signature) != CENTRAL_DIRECTORY_HEADER {
-            return Err(invalid_zip(
-                archive,
-                format!("invalid central-directory entry {index} signature"),
-            ));
-        }
-        let mut fixed = [0u8; FIXED_AFTER_SIGNATURE];
-        file.read_exact(&mut fixed).map_err(|_| {
-            invalid_zip(
-                archive,
-                format!("truncated central-directory entry {index}"),
-            )
-        })?;
-        let name_length = u16::from_le_bytes([fixed[24], fixed[25]]) as usize;
-        let extra_length = u16::from_le_bytes([fixed[26], fixed[27]]) as usize;
-        let comment_length = u16::from_le_bytes([fixed[28], fixed[29]]) as usize;
-        let variable_length = name_length + extra_length + comment_length;
-        let variable_start = file.stream_position().map_err(|source| KlibError::Io {
-            operation: "inspect central directory",
-            path: archive.to_path_buf(),
-            source,
-        })?;
-        if variable_start
-            .checked_add(variable_length as u64)
-            .is_none_or(|end| end > directory.end)
-        {
-            return Err(invalid_zip(
-                archive,
-                format!("central-directory entry {index} exceeds EOCD bounds"),
-            ));
-        }
-        let mut name = vec![0u8; name_length];
-        file.read_exact(&mut name).map_err(|_| {
-            invalid_zip(
-                archive,
-                format!("truncated central-directory entry {index} name"),
-            )
-        })?;
-        if !names.insert(name.clone()) {
-            let entry = String::from_utf8(name).map_err(|_| KlibError::NonUtf8Entry {
-                archive: archive.to_path_buf(),
-                path: PathBuf::from("duplicate zip entry"),
-            })?;
-            return Err(KlibError::DuplicateEntry {
-                archive: archive.to_path_buf(),
-                entry,
-            });
-        }
-        let trailing = i64::from(extra_length as u32 + comment_length as u32);
-        file.seek(std::io::SeekFrom::Current(trailing))
-            .map_err(|_| {
-                invalid_zip(
-                    archive,
-                    format!("truncated central-directory entry {index} trailer"),
-                )
-            })?;
-    }
-    let position = file.stream_position().map_err(|source| KlibError::Io {
-        operation: "inspect central directory",
-        path: archive.to_path_buf(),
-        source,
-    })?;
-    if position != directory.end {
-        return Err(invalid_zip(
-            archive,
-            format!(
-                "central-directory count ends at byte {position}, expected {}",
-                directory.end
-            ),
-        ));
     }
     Ok(())
 }
@@ -1559,6 +1295,39 @@ mod tests {
         );
         assert_eq!(archive.package_fragments().len(), 1);
         assert_eq!(archive.package_fragments()[0].package_fqname, "");
+    }
+
+    #[test]
+    fn memory_klib_validates_and_freezes_the_same_zip_entries_as_a_file() {
+        let root = temp_dir("klib-memory");
+        let path = write_raw_zip(&root, "fixture.klib", VALID_ZIP);
+        let file = KlibArchive::open(&path).expect("open fixture");
+        let memory =
+            KlibArchive::open_bytes(Path::new("memory.klib"), raw_zip(VALID_ZIP).into(), false)
+                .expect("open memory KLIB");
+        assert_eq!(memory.entries(), file.entries());
+        assert_eq!(
+            memory.content_fingerprint().expect("memory fingerprint"),
+            file.content_fingerprint().expect("file fingerprint")
+        );
+        assert_eq!(
+            memory.module_header().expect("memory header"),
+            file.module_header().expect("file header")
+        );
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn a_memory_klib_rejects_duplicate_zip_entries() {
+        let path = Path::new("memory.klib");
+        match KlibArchive::open_bytes(path, raw_zip(DUPLICATE_ENTRY_ZIP).into(), false) {
+            Err(KlibError::DuplicateEntry { archive, entry }) => {
+                assert_eq!(archive, path);
+                assert_eq!(entry, "default/manifest");
+            }
+            Err(error) => panic!("unexpected duplicate-entry error: {error}"),
+            Ok(_) => panic!("duplicate-entry memory ZIP opened"),
+        }
     }
 
     #[test]

@@ -1997,3 +1997,52 @@ fn annotation_impl_tostring_chunks_stringbuilder_at_23_parts() {
         "expected LargeAnn (23 parts) to chunk appends with astore_1/aload_1/pop:\n{large_ts}"
     );
 }
+
+#[test]
+fn inherited_default_forwarder_coerces_specialized_reference_argument() {
+    let cases: [(&str, &str, &[&str]); 2] = [
+        (
+            "InCustomObjectRange",
+            include_str!("box_regressions/inCustomObjectRangeDefaultForwarder.kt"),
+            &[
+                "A",
+                "InCustomObjectRangeKt",
+                "InCustomObjectRangeKt$rangeTo$1",
+            ],
+        ),
+        (
+            "ArrayDefaultForwarder",
+            include_str!("box_regressions/arrayDefaultForwarder.kt"),
+            &["ArrI", "ArrC", "ArrayDefaultForwarderKt"],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn nullable_unboxed_value_class_string_template() {
+    let src = include_str!("box_regressions/nullableUnboxedValueClassStringTemplate.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let stem = "NullableUnboxedValueClassStringTemplate";
+    for class in [
+        "X",
+        "S",
+        "Y",
+        "P",
+        "NullableUnboxedValueClassStringTemplateKt",
+    ] {
+        match common::byte_diff_against_kotlinc(stem, &src, class) {
+            None => panic!("{stem}/{class}: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+        }
+    }
+}
