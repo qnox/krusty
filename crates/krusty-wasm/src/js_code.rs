@@ -13,12 +13,13 @@
 
 use super::encode::{Code, Function, FunctionImport, Module, ValType};
 use super::host::{NEW_STRING, SET_STRING_UNIT};
+use krusty::types::Ty;
 
 /// The import module the loader's JavaScript functions are supplied under.
 const IMPORT_MODULE: &str = "js_code";
 
 /// How a parameter of a JavaScript function crosses from the module into JavaScript.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Crossing {
     /// A number, which the JavaScript API converts itself.
     Number,
@@ -28,6 +29,71 @@ pub(super) enum Crossing {
     String,
     /// The Wasm adapter has unwrapped the opaque host value.
     Reference,
+    /// A Kotlin function value, which the loader wraps as a JavaScript function calling it
+    /// through the module's export.
+    Closure(Closure),
+}
+
+/// How a value crosses between a Kotlin function value and the JavaScript function that wraps it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CallbackValue {
+    Number,
+    Boolean,
+    String { nullable: bool },
+    Unit,
+}
+
+/// The module's export that calls a Kotlin function value, and how the wrapper converts the
+/// JavaScript arguments it receives and the value the export answers.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Closure {
+    pub(super) export: String,
+    pub(super) nullable: bool,
+    pub(super) parameters: Vec<CallbackValue>,
+    pub(super) result: CallbackValue,
+}
+
+impl Closure {
+    fn wrapper(&self, exports: &str, value: &str) -> String {
+        let to_kotlin = self
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                let argument = format!("args[{index}]");
+                match parameter {
+                    CallbackValue::Number | CallbackValue::Unit => argument,
+                    CallbackValue::Boolean => format!("({argument} ? 1 : 0)"),
+                    CallbackValue::String { nullable } => {
+                        format!("kotlinStringFromJs({argument}, {nullable})")
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+        let call = format!(
+            "{exports}.{}({})",
+            self.export,
+            std::iter::once(value.to_owned())
+                .chain(to_kotlin)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let wrapper = match self.result {
+            CallbackValue::Number => format!("(...args) => {call}"),
+            CallbackValue::Boolean => format!("(...args) => Boolean({call})"),
+            CallbackValue::String { .. } => format!("(...args) => kotlinString({call})"),
+            CallbackValue::Unit => format!("(...args) => {{ {call}; }}"),
+        };
+        if self.nullable {
+            format!("({value} === null ? null : {wrapper})")
+        } else {
+            wrapper
+        }
+    }
+
+    fn values(&self) -> impl Iterator<Item = CallbackValue> + '_ {
+        self.parameters.iter().copied().chain([self.result])
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -62,6 +128,28 @@ pub(super) struct JsFunction {
     pub(super) result: JsResult,
 }
 
+impl JsFunction {
+    /// Whether the loader reads a Kotlin string out of the module for this function.
+    fn reads_strings(&self) -> bool {
+        self.crossings.iter().any(|crossing| match crossing {
+            Crossing::String => true,
+            Crossing::Closure(closure) => closure
+                .values()
+                .any(|value| matches!(value, CallbackValue::String { .. })),
+            _ => false,
+        })
+    }
+
+    /// Whether the loader writes a JavaScript string into the module for this function.
+    fn writes_strings(&self) -> bool {
+        matches!(self.result, JsResult::String { .. })
+            || self.crossings.iter().any(|crossing| {
+                matches!(crossing, Crossing::Closure(closure)
+                    if closure.values().any(|value| matches!(value, CallbackValue::String { .. })))
+            })
+    }
+}
+
 /// The module's JavaScript functions, and the exports that read a string out of the module.
 #[derive(Default)]
 pub(super) struct JsFunctions {
@@ -69,6 +157,8 @@ pub(super) struct JsFunctions {
     /// The exported `(string) -> length` and `(string, index) -> code unit`, once a function
     /// takes a string.
     string_reader: bool,
+    /// The exports that call Kotlin function values, by the parameter and result types they take.
+    closure_exports: Vec<(Vec<Ty>, Ty, String)>,
 }
 
 /// The JavaScript source of a function whose body is `js(code)`, as kotlinc writes it.
@@ -81,6 +171,22 @@ pub(super) fn arrow_function(parameters: &[String], code: &str, returns_the_call
 }
 
 impl JsFunctions {
+    /// The export that calls function values taking `params` and answering `ret`; `Err` carries the
+    /// name of one that the caller must now define.
+    pub(super) fn closure_export(&mut self, params: &[Ty], ret: Ty) -> Result<String, String> {
+        if let Some((_, _, name)) = self
+            .closure_exports
+            .iter()
+            .find(|(existing, answer, _)| existing == params && *answer == ret)
+        {
+            return Ok(name.clone());
+        }
+        let name = format!("krusty_call_function_{}", self.closure_exports.len());
+        self.closure_exports
+            .push((params.to_vec(), ret, name.clone()));
+        Err(name)
+    }
+
     /// Supply the reserved function `index`, of function type `ty`, from the JavaScript `code`.
     pub(super) fn import(
         &mut self,
@@ -112,7 +218,7 @@ impl JsFunctions {
         ty: u32,
         function: JsFunction,
     ) {
-        if function.crossings.contains(&Crossing::String) && !self.string_reader {
+        if function.reads_strings() && !self.string_reader {
             self.string_reader = true;
             define_string_reader(module, strings);
         }
@@ -178,11 +284,7 @@ impl JsFunctions {
                  return text;\n}};\n"
             ));
         }
-        if self
-            .functions
-            .iter()
-            .any(|f| matches!(f.result, JsResult::String { .. }))
-        {
+        if self.functions.iter().any(JsFunction::writes_strings) {
             source.push_str(&format!(
                 "const kotlinStringFromJs = (text, nullable) => {{\n  \
                  if ((text === null || text === undefined) && nullable) return null;\n  \
@@ -225,6 +327,7 @@ impl JsFunctions {
                 .zip(&parameters)
                 .map(|(crossing, parameter)| match crossing {
                     Crossing::Number | Crossing::Reference => parameter.clone(),
+                    Crossing::Closure(closure) => closure.wrapper(exports, parameter),
                     Crossing::Boolean => format!("Boolean({parameter})"),
                     Crossing::String => format!("kotlinString({parameter})"),
                 })
@@ -385,6 +488,20 @@ mod tests {
         assert_eq!(
             functions.loader_imports("exports", &table),
             "const js_code = {\n  '0': (p0, p1) => globals['0'](p0, Boolean(p1)),\n};\n"
+        );
+    }
+
+    #[test]
+    fn a_closure_wraps_the_function_value_in_a_javascript_function() {
+        let closure = Closure {
+            export: "krusty_call_function_0".to_string(),
+            nullable: true,
+            parameters: vec![CallbackValue::Boolean, CallbackValue::Number],
+            result: CallbackValue::Unit,
+        };
+        assert_eq!(
+            closure.wrapper("exports", "p0"),
+            "(p0 === null ? null : (...args) => { exports.krusty_call_function_0(p0, (args[0] ? 1 : 0), args[1]); })"
         );
     }
 

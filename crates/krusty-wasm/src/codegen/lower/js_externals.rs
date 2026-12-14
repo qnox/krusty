@@ -1,10 +1,10 @@
 //! Emit the host adapters for checked JavaScript external declarations.
 
 use krusty::ir::{IrFunction, IrJsExternal, IrJsExternalOperation, IrJsExternalType};
-use krusty::types::Ty;
+use krusty::types::{Ty, TyKind};
 
 use super::{carrier, Code, Function, Module, Runtime, Unsupported, ValType, REFERENCE};
-use crate::js_code::{Crossing, JsFunction, JsResult, JsSource};
+use crate::js_code::{CallbackValue, Closure, Crossing, JsFunction, JsResult, JsSource};
 use crate::js_external_reference::EXTERN_REF;
 use crate::target::WasmTarget;
 
@@ -39,6 +39,11 @@ pub(super) fn define(
                 runtime
                     .js_external_reference
                     .unwrap(module, &mut code, index as u32, nullable);
+            }
+            IrJsExternalType::Function { nullable } => {
+                params.push(REFERENCE);
+                crossings.push(Crossing::Closure(closure(module, runtime, ty, nullable)?));
+                code.local_get(index as u32);
             }
             IrJsExternalType::Kotlin(ty) => {
                 params.push(carried.ok_or("a Unit parameter of a JavaScript external")?);
@@ -94,11 +99,124 @@ pub(super) fn define(
     Ok(())
 }
 
+/// The export that calls a Kotlin function value of the function type `ty`, and how the loader's
+/// wrapper converts what crosses it. The export takes the function value and its arguments as
+/// their own carriers, boxes the arguments as the function value's entry takes them, and unboxes
+/// what the entry answers.
+fn closure(
+    module: &mut Module,
+    runtime: &mut Runtime,
+    ty: Ty,
+    nullable: bool,
+) -> Result<Closure, Unsupported> {
+    let TyKind::Fun(signature) = ty.non_null().kind() else {
+        return Err("a JavaScript external function operand that is not a function type".into());
+    };
+    let parameters = signature
+        .params
+        .iter()
+        .map(|&parameter| callback_value(parameter))
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = callback_value(signature.ret)?;
+    let export = runtime
+        .js_functions
+        .closure_export(&signature.params, signature.ret);
+    let export = match export {
+        Ok(existing) => existing,
+        Err(name) => {
+            define_closure_export(module, runtime, &name, &signature.params, signature.ret)?;
+            name
+        }
+    };
+    Ok(Closure {
+        export,
+        nullable,
+        parameters,
+        result,
+    })
+}
+
+fn callback_value(ty: Ty) -> Result<CallbackValue, Unsupported> {
+    Ok(match ty {
+        Ty::Unit => CallbackValue::Unit,
+        Ty::Boolean => CallbackValue::Boolean,
+        Ty::Byte | Ty::Short | Ty::Int | Ty::Float | Ty::Double => CallbackValue::Number,
+        _ if ty.non_null() == Ty::String => CallbackValue::String {
+            nullable: ty.is_nullable(),
+        },
+        _ => return Err(format!("the type `{ty:?}` in a JavaScript callback")),
+    })
+}
+
+fn define_closure_export(
+    module: &mut Module,
+    runtime: &mut Runtime,
+    name: &str,
+    params: &[Ty],
+    ret: Ty,
+) -> Result<(), Unsupported> {
+    let shape = runtime.function_shape(module, params.len());
+    let mut types = vec![REFERENCE];
+    for &parameter in params {
+        types.push(carrier(parameter)?.ok_or("a Unit parameter of a JavaScript callback")?);
+    }
+    let mut locals = Vec::new();
+    let mut code = Code::default();
+    code.local_get(0);
+    for (index, (&parameter, &carried)) in params.iter().zip(&types[1..]).enumerate() {
+        code.local_get(index as u32 + 1);
+        if carried != REFERENCE && !matches!(carried, ValType::Ref { .. }) {
+            let form = runtime
+                .box_form(module, parameter, carried)?
+                .ok_or("a callback parameter that has no box")?;
+            let scratch = form.needs_scratch().then(|| {
+                locals.push(carried);
+                (types.len() + locals.len() - 1) as u32
+            });
+            form.emit_box(&mut code, scratch);
+        }
+    }
+    let stub = runtime.objects.interfaces.stub(module, shape.protocol);
+    code.call(stub);
+    let result = carrier(ret)?;
+    match result {
+        None => {
+            code.drop_();
+        }
+        Some(value) if matches!(value, ValType::Ref { .. }) => {
+            if value != REFERENCE {
+                let ValType::Ref { heap, .. } = value else {
+                    unreachable!()
+                };
+                code.ref_cast(true, heap);
+            }
+        }
+        Some(value) => {
+            runtime
+                .box_form(module, ret, value)?
+                .ok_or("a callback result that has no box")?
+                .emit_unbox(&mut code);
+        }
+    }
+    let index = module.declare();
+    let ty = module.func_type(types, result.into_iter().collect());
+    module.define(index, Function { ty, locals, code });
+    module.export_function(name, index);
+    Ok(())
+}
+
 fn crossing_type(ty: Ty, crossing: IrJsExternalType) -> Result<Option<ValType>, Unsupported> {
     let carried = carrier(ty)?;
     match crossing {
         IrJsExternalType::Reference { nullable }
             if carried == Some(REFERENCE) && nullable == ty.is_nullable() =>
+        {
+            Ok(carried)
+        }
+        IrJsExternalType::Function { nullable }
+            if carried == Some(REFERENCE)
+                && nullable == ty.is_nullable()
+                && matches!(ty.non_null().kind(), TyKind::Fun(_)) =>
         {
             Ok(carried)
         }

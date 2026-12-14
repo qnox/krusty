@@ -31,3 +31,30 @@ fun recorded() {
 fun narrow(): Int = hostNarrow().toInt()
 
 fun counted(): Int = hostCounter(40).total()
+
+external fun hostRun(task: () -> Unit)
+
+external fun hostMap(value: Int, transform: (Int) -> Int): Int
+
+external fun hostDescribe(flag: Boolean, name: String, render: (Boolean, String) -> String): String
+
+external fun hostMaybe(task: (() -> Unit)?)
+
+fun ran(): Int {
+    var total = 0
+    hostRun { total += 5 }
+    hostRun { total += 6 }
+    return total
+}
+
+fun mapped(): Int {
+    val offset = 100
+    return hostMap(4) { it * 2 + offset }
+}
+
+fun described(): String = hostDescribe(true, "kotlin") { flag, name -> "$name:$flag" }
+
+fun absent(): Boolean {
+    hostMaybe(null)
+    return true
+}

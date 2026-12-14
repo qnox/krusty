@@ -9,3 +9,13 @@ globalThis.hostRecord = (message) => {
 };
 globalThis.hostNarrow = () => 255;
 globalThis.hostCounter = (start) => ({ total: () => start + 2 });
+
+globalThis.hostRun = (task) => {
+    if (typeof task !== "function") throw new Error("expected a function");
+    task();
+};
+globalThis.hostMap = (value, transform) => transform(value) + 1;
+globalThis.hostDescribe = (flag, name, render) => render(flag, name.toUpperCase());
+globalThis.hostMaybe = (task) => {
+    if (task !== null) throw new Error("expected null");
+};

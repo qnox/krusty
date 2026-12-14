@@ -3,7 +3,9 @@
 use crate::ir::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
 use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::{ExternalCallableKind, KlibAccessorRole, KlibBodyCallable};
-use crate::metadata::klib_ir::tree::{KlibIrAnnotation, KlibIrArena, KlibIrType, KlibIrTypeId};
+use crate::metadata::klib_ir::tree::{
+    KlibIrAnnotation, KlibIrArena, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
+};
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
@@ -220,6 +222,9 @@ fn crossing(
     {
         return Ok(IrJsExternalType::Kotlin(ty));
     }
+    if let TyKind::Fun(signature) = value.kind() {
+        return function_crossing(source, bodies, arena, raw, ty, value, &signature);
+    }
     let class = match value.kind() {
         TyKind::Obj(owner, arguments) if arguments.is_empty() => {
             source.klib_body_class_contract(owner)
@@ -245,6 +250,69 @@ fn crossing(
         })?;
     super::class_headers::authenticate_external_classifier(&class, serialized)?;
     Ok(IrJsExternalType::Reference {
+        nullable: value != ty,
+    })
+}
+
+/// A plain function type crosses as a JavaScript function that calls the Kotlin function value.
+/// Its components cross by value, as an external declaration's own operands of Kotlin types do.
+fn function_crossing(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    arena: &KlibIrArena,
+    raw: KlibIrTypeId,
+    ty: Ty,
+    value: Ty,
+    signature: &crate::types::FnSig,
+) -> Result<IrJsExternalType, KlibBodyDeclineReason> {
+    if signature.suspend || signature.has_receiver || signature.context_count != 0 {
+        return Err(unsupported(
+            "a JavaScript external declaration with a suspend, receiver or context function type",
+        ));
+    }
+    let KlibIrType::Simple {
+        classifier,
+        nullability,
+        arguments,
+        ..
+    } = arena.ty(raw)
+    else {
+        return Err(mismatch(
+            "a JavaScript external function type has a different serialized form",
+        ));
+    };
+    let arity = signature.params.len();
+    let function = format!("Function{arity}");
+    if classifier.kind != KlibIrSymbolKind::Class
+        || !matches!(&classifier.signature, KlibIrSignature::Public(class)
+            if class.package().segments() == ["kotlin"]
+                && class.declaration().segments() == [function.as_str()])
+        || arguments.len() != arity + 1
+        || (*nullability == KlibIrNullability::MarkedNullable) != (value != ty)
+    {
+        return Err(mismatch(
+            "a JavaScript external function type has a different serialized classifier identity",
+        ));
+    }
+    for (argument, &component) in arguments
+        .iter()
+        .zip(signature.params.iter().chain([&signature.ret]))
+    {
+        let KlibIrTypeArgument::Type { ty: raw, .. } = argument else {
+            return Err(mismatch(
+                "a JavaScript external function type has a star argument",
+            ));
+        };
+        if !matches!(
+            crossing(source, bodies, arena, *raw, component)?,
+            IrJsExternalType::Kotlin(_)
+        ) {
+            return Err(unsupported(
+                "a JavaScript external function type with a non-value component",
+            ));
+        }
+    }
+    Ok(IrJsExternalType::Function {
         nullable: value != ty,
     })
 }

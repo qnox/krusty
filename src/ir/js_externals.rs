@@ -6,7 +6,15 @@ use crate::types::Ty;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IrJsExternalType {
     Kotlin(Ty),
-    Reference { nullable: bool },
+    Reference {
+        nullable: bool,
+    },
+    /// A Kotlin function value the host calls as a JavaScript function. The declared Kotlin
+    /// function type of the operand names its parameter and result types, each of which crosses
+    /// as `Kotlin`.
+    Function {
+        nullable: bool,
+    },
 }
 
 /// The operation the JavaScript host implements for an external Kotlin declaration.

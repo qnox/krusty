@@ -168,7 +168,16 @@ fn a_serialized_caller_authenticates_each_global_function_it_calls() {
     let bodies = libraries.declaration_bodies();
     let mut operations = Vec::new();
     for caller in [
-        "sum", "greeting", "flipped", "recorded", "narrow", "counted",
+        "sum",
+        "greeting",
+        "flipped",
+        "recorded",
+        "narrow",
+        "counted",
+        "ran",
+        "mapped",
+        "described",
+        "absent",
     ] {
         let symbols =
             libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), caller);
@@ -233,6 +242,30 @@ fn a_serialized_caller_authenticates_each_global_function_it_calls() {
             "total".to_string(),
         ),
         function("hostCounter", vec![int], reference),
+        function(
+            "hostRun",
+            vec![IrJsExternalType::Function { nullable: false }],
+            IrJsExternalType::Kotlin(Ty::Unit),
+        ),
+        function(
+            "hostMap",
+            vec![int, IrJsExternalType::Function { nullable: false }],
+            int,
+        ),
+        function(
+            "hostDescribe",
+            vec![
+                IrJsExternalType::Kotlin(Ty::Boolean),
+                string,
+                IrJsExternalType::Function { nullable: false },
+            ],
+            string,
+        ),
+        function(
+            "hostMaybe",
+            vec![IrJsExternalType::Function { nullable: true }],
+            IrJsExternalType::Kotlin(Ty::Unit),
+        ),
     ];
     // `recorded` calls `hostRecord` twice.
     operations.dedup();
