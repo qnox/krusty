@@ -341,3 +341,29 @@ void *Kotlin_Worker_getNameInternal(int32_t id) {
     }
     return Kotlin_native_internal_ref_createRetainedExternalRCRef(NULL);
 }
+
+/* `Worker.requestTermination(processScheduledJobs)`: the worker takes no more jobs and its handle
+   stops naming a worker, as Kotlin/Native's termination job leaves it. With `process_scheduled`
+   the jobs already queued run first, as the termination job queues behind them; without it they
+   are dropped. The answer is the id of the future the termination completes, which no worker here
+   consumes: only the thread's own worker exists. */
+static int32_t kt_next_termination_future = 1;
+
+int32_t Kotlin_Worker_requestTerminationWorkerInternal(int32_t id, bool process_scheduled) {
+    KWorker *worker = kt_worker_by_id(id);
+    if (worker == NULL) {
+        KT_WORKER_FAIL("Worker is already terminated");
+        return 0;
+    }
+    if (process_scheduled) {
+        kt_worker_promote_due(worker);
+        while (kt_worker_process_one(worker)) {
+        }
+    }
+    worker->terminated = true;
+    worker->thread = NULL;
+    kt_worker_drop_jobs(worker->queue_head);
+    kt_worker_drop_jobs(worker->delayed);
+    worker->queue_head = worker->queue_tail = worker->delayed = NULL;
+    return kt_next_termination_future++;
+}
