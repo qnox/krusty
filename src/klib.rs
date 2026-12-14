@@ -459,19 +459,55 @@ impl KlibArchive {
     }
 
     /// SHA-256 over one record per entry: the name and the length-delimited digest of its bytes.
-    /// Each entry is inflated once, and the host that digests it shares those bytes with every
-    /// later read. The record stream is small, so the host digests it as one buffer.
+    /// Every entry not yet read is inflated in one request to the host and kept as shared bytes,
+    /// so each entry inflates once; the entries digest in one request, and the small record
+    /// stream digests last.
     fn digest_semantic_entries(&self) -> Result<[u8; 32], KlibError> {
         let host = archive_host::archive_host();
+        self.freeze_pending_entries(host)?;
+        let entries = self
+            .semantic_entries
+            .keys()
+            .map(|entry| self.read_shared(entry))
+            .collect::<Result<Vec<_>, _>>()?;
+        let slices = entries.iter().map(|bytes| &bytes[..]).collect::<Vec<_>>();
+        let digests = host.sha256_many(&slices);
         let mut records = Vec::new();
-        for entry in self.semantic_entries.keys() {
-            let bytes = self.read_shared(entry)?;
+        for ((entry, bytes), digest) in self.semantic_entries.keys().zip(&entries).zip(digests) {
             records.extend((entry.len() as u64).to_le_bytes());
             records.extend(entry.as_bytes());
             records.extend((bytes.len() as u64).to_le_bytes());
-            records.extend(host.sha256(&bytes));
+            records.extend(digest);
         }
         Ok(host.sha256(&records))
+    }
+
+    /// Read the selected entries nothing has read yet. A zip's go to the host together; a failure
+    /// is the first failing entry in name order, as one-by-one reads would report it.
+    fn freeze_pending_entries(
+        &self,
+        host: &dyn archive_host::ArchiveHost,
+    ) -> Result<(), KlibError> {
+        let pending = self
+            .semantic_entries
+            .iter()
+            .filter(|(_, frozen)| frozen.get().is_none())
+            .map(|(entry, frozen)| (entry.as_str(), frozen))
+            .collect::<Vec<_>>();
+        let names = pending.iter().map(|(entry, _)| *entry).collect::<Vec<_>>();
+        let read = match &self.source {
+            Source::Zip(archive) => {
+                zip_container::read_zip_entries(host, &self.root, archive, &names)
+            }
+            Source::MemoryZip(archive) => {
+                zip_container::read_zip_entries(host, &self.root, archive, &names)
+            }
+            Source::Directory { .. } => return Ok(()),
+        }?;
+        for ((_, frozen), bytes) in pending.into_iter().zip(read) {
+            let _ = frozen.set(bytes.into());
+        }
+        Ok(())
     }
 
     /// Reopen `path` with the same selected channels as this archive snapshot.
