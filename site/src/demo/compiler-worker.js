@@ -10,11 +10,14 @@ async function loadAsset(name) {
 
 async function prepareCompiler() {
     const bindings = new URL("compiler.js", assets);
-    const [module, binary, manifest] = await Promise.all([
+    const [module, archive, manifest] = await Promise.all([
         import(/* @vite-ignore */ bindings.href),
-        loadAsset("compiler_bg.wasm"),
+        loadAsset("compiler_bg.wasm.gz"),
         loadAsset("libraries.json").then((response) => response.json()),
     ]);
+    const binary = new Response(archive.body.pipeThrough(new DecompressionStream("gzip")), {
+        headers: { "Content-Type": "application/wasm" },
+    });
     const [, { stdlib, dependencies }] = await Promise.all([
         module.default({ module_or_path: binary }),
         readLibraries(manifest, async (name) => {
