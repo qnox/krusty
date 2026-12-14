@@ -47,6 +47,7 @@ pub(super) fn realize(
     let pre_values = super::value_namespace::function_value_types(ir, function, body);
     let mut type_parameters = machine_type_parameters(ir, function);
     adopt_value_type_parameters(
+        ir,
         &mut type_parameters,
         &source_parameters,
         function_result,
@@ -62,6 +63,7 @@ pub(super) fn realize(
     );
     let source_values = super::value_namespace::function_value_types(ir, function, body);
     adopt_value_type_parameters(
+        ir,
         &mut type_parameters,
         &source_parameters,
         function_result,
@@ -474,6 +476,7 @@ pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeP
 }
 
 fn adopt_value_type_parameters(
+    ir: &IrFile,
     type_parameters: &mut Vec<IrTypeParameter>,
     source_parameters: &[Ty],
     function_result: Ty,
@@ -485,6 +488,7 @@ fn adopt_value_type_parameters(
         .collect();
     slots.sort_by_key(|&(slot, _)| slot);
     adopt_captured_type_parameters(
+        ir,
         type_parameters,
         source_parameters
             .iter()
@@ -494,11 +498,22 @@ fn adopt_value_type_parameters(
     );
 }
 
+/// Whether `bound` names an interface declaration inside `ir`.
+fn is_interface_bound(ir: &IrFile, bound: Ty) -> bool {
+    bound
+        .non_null()
+        .obj_internal()
+        .and_then(|classifier| ir.class_id_by_name(classifier))
+        .is_some_and(|class| ir.classes[class as usize].is_interface)
+}
+
 /// A lambda implementation names the type parameters of the callable around it in its frame values
 /// (`var listener: Listener<E>?` in a lambda of a generic inline function) without declaring them.
 /// The machine is a generic class of its own, so each such parameter becomes one of its parameters,
-/// keeping its identity and bound. A bound that names yet another parameter brings that one in too.
+/// keeping its identity and bounds. A bound that names yet another parameter brings that one in
+/// too.
 fn adopt_captured_type_parameters(
+    ir: &IrFile,
     type_parameters: &mut Vec<IrTypeParameter>,
     values: impl Iterator<Item = Ty>,
 ) {
@@ -513,16 +528,34 @@ fn adopt_captured_type_parameters(
     let mut cursor = 0;
     while let Some(&parameter) = captured.get(cursor) {
         cursor += 1;
-        let (Some(name), Some(bound)) = (parameter.ty_param_name(), parameter.ty_param_bound())
-        else {
+        let Some(name) = parameter.ty_param_name() else {
             continue;
         };
         if crate::types::declares_formal(&declared, name) {
             continue;
         }
         declared.push(name.to_string());
-        crate::types::undeclared_type_parameters(bound, &declared, &mut captured);
-        let bounds = vec![(bound, false)];
+        if let Some(mut authoritative) = ir.declared_type_parameter(name).cloned() {
+            authoritative.captured_from_enclosing = false;
+            for &(bound, _) in &authoritative.bounds {
+                crate::types::undeclared_type_parameters(bound, &declared, &mut captured);
+            }
+            type_parameters.push(authoritative);
+            continue;
+        }
+        let Some(bound) = parameter.ty_param_bound() else {
+            continue;
+        };
+        let bounds = match bound.kind() {
+            crate::types::TyKind::Intersection(members) => members
+                .iter()
+                .map(|&member| (member, is_interface_bound(ir, member)))
+                .collect(),
+            _ => vec![(bound, is_interface_bound(ir, bound))],
+        };
+        for &(member, _) in &bounds {
+            crate::types::undeclared_type_parameters(member, &declared, &mut captured);
+        }
         type_parameters.push(IrTypeParameter {
             name: crate::types::type_parameter_source_name(name).to_string(),
             semantic_name: name.to_string(),

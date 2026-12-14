@@ -59,6 +59,18 @@ mod type_operations;
 #[cfg(test)]
 use tests::lower_alone;
 
+#[cfg(test)]
+pub(super) fn mark_sam_placements_unnamed(ir: &mut krusty::ir::IrFile) {
+    for expression in &mut ir.exprs {
+        if let krusty::ir::IrExpr::Lambda {
+            sam: Some(target), ..
+        } = expression
+        {
+            target.placement = krusty::ir::IrSamPlacement::UnnamedDependencyClass;
+        }
+    }
+}
+
 pub(super) use array_storage::realizes_storage_getter;
 pub(super) use exceptions::runtime_lays_out;
 pub(super) use scalar_instructions::is_scalar_operation;

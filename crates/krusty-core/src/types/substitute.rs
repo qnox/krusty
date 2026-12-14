@@ -560,7 +560,10 @@ pub fn ty_replace_formals_along(
 
 /// The type parameters `ty` names outside the supplied declaration scope, each as the type that
 /// names it (its bound included), in first-occurrence order and without repeating the same name.
+/// When a shallower reference carries only the default `kotlin/Any?` bound and a later occurrence
+/// carries an explicit bound, the existing entry is upgraded in place.
 pub fn undeclared_type_parameters<F: TyParamKey>(ty: Ty, names: &[F], out: &mut Vec<Ty>) {
+    let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
     let found = std::cell::RefCell::new(Vec::new());
     ty.mentions_marker(&|occurrence| {
         if let TyKind::TyParam(name, _) = occurrence.kind() {
@@ -572,7 +575,16 @@ pub fn undeclared_type_parameters<F: TyParamKey>(ty: Ty, names: &[F], out: &mut 
     });
     for parameter in found.into_inner() {
         let name = parameter.ty_param_name();
-        if !out.iter().any(|existing| existing.ty_param_name() == name) {
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|existing| existing.ty_param_name() == name)
+        {
+            if existing.ty_param_bound() == Some(default_bound)
+                && parameter.ty_param_bound() != Some(default_bound)
+            {
+                *existing = parameter;
+            }
+        } else {
             out.push(parameter);
         }
     }
@@ -852,5 +864,21 @@ mod tests {
             ty_subst_applied_arguments(template, &bindings),
             Ty::obj_args("sample/Box", &[nullable])
         );
+    }
+
+    #[test]
+    fn undeclared_type_parameters_upgrades_default_bound_in_first_occurrence_order() {
+        let implicit = Ty::nullable(Ty::obj("kotlin/Any"));
+        let shallow_t = Ty::ty_param("T", implicit);
+        let bounded_t = Ty::ty_param("T", Ty::obj("kotlin/CharSequence"));
+        let other_u = Ty::ty_param("U", implicit);
+        let carrier = Ty::obj_args("sample/Pair", &[shallow_t, other_u]);
+        let bounded_carrier = Ty::obj_args("sample/Box", &[bounded_t]);
+
+        let mut found = Vec::new();
+        let none: &[String] = &[];
+        undeclared_type_parameters(carrier, none, &mut found);
+        undeclared_type_parameters(bounded_carrier, none, &mut found);
+        assert_eq!(found, vec![bounded_t, other_u]);
     }
 }

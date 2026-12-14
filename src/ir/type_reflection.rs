@@ -341,6 +341,84 @@ impl IrFile {
             .iter()
             .map(|(classifier, signature)| (*classifier, signature))
     }
+
+    /// Look up an authoritative declared type parameter by its exact `semantic_name` in
+    /// deterministic order across the file's callable, classifier, and lambda declarations.
+    pub fn declared_type_parameter(&self, semantic_name: &str) -> Option<&IrTypeParameter> {
+        let mut fun_ids: Vec<u32> = self.signatures.keys().copied().collect();
+        fun_ids.sort_unstable();
+        for id in fun_ids {
+            if let Some(parameter) = self.signatures[&id]
+                .type_params
+                .iter()
+                .find(|parameter| parameter.semantic_name == semantic_name)
+            {
+                return Some(parameter);
+            }
+        }
+
+        let mut class_names: Vec<TypeName> = self.class_signatures.keys().copied().collect();
+        class_names.sort_unstable_by_key(|name| name.name_id().index());
+        for name in class_names {
+            if let Some(parameter) = self.class_signatures[&name]
+                .type_params
+                .iter()
+                .find(|parameter| parameter.semantic_name == semantic_name)
+            {
+                return Some(parameter);
+            }
+        }
+
+        let mut lambda_ids: Vec<u32> = self
+            .type_reflection
+            .lambda_type_parameters
+            .keys()
+            .copied()
+            .collect();
+        lambda_ids.sort_unstable();
+        for id in lambda_ids {
+            if let Some(parameter) = self.type_reflection.lambda_type_parameters[&id]
+                .iter()
+                .find(|parameter| parameter.semantic_name == semantic_name)
+            {
+                return Some(parameter);
+            }
+        }
+
+        let mut closure_ids: Vec<u32> = self
+            .type_reflection
+            .lambda_closure_type_parameters
+            .keys()
+            .copied()
+            .collect();
+        closure_ids.sort_unstable();
+        for id in closure_ids {
+            if let Some(parameter) = self.type_reflection.lambda_closure_type_parameters[&id]
+                .iter()
+                .find(|parameter| parameter.semantic_name == semantic_name)
+            {
+                return Some(parameter);
+            }
+        }
+
+        let mut foreign_names: Vec<TypeName> = self
+            .type_reflection
+            .foreign_template_classifiers
+            .keys()
+            .copied()
+            .collect();
+        foreign_names.sort_unstable_by_key(|name| name.name_id().index());
+        for name in foreign_names {
+            if let Some(parameter) = self.type_reflection.foreign_template_classifiers[&name]
+                .iter()
+                .find(|parameter| parameter.semantic_name == semantic_name)
+            {
+                return Some(parameter);
+            }
+        }
+
+        None
+    }
 }
 
 /// `parameters` with each bound read through `bindings`, for the copy of a lambda an inline

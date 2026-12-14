@@ -701,6 +701,88 @@ fun converted(): String = show(Producer { 1 })
     }
 }
 
+/// SAM conversions inside local classes, anonymous objects, and inlined anonymous objects print
+/// their enclosing container plus `sam$<interface>$0` on Wasm (measured against kotlinc-wasm 2.4.21
+/// and 2.5.0).
+#[test]
+fn wasm_local_and_anonymous_sam_conversions_print_their_class_names() {
+    expect_wasm_box(
+        r##"package p.q
+
+fun interface F { fun go(x: Int): Int }
+interface Host { fun make(): Any }
+
+fun topAnon(): Any = (object : Host { override fun make(): Any = F { it } }).make()
+fun topLocal(): Any {
+    class Local { fun make(): Any = F { it } }
+    return Local().make()
+}
+fun topLocalAnon(): Any {
+    class Local {
+        fun make(): Any = (object : Host { override fun make(): Any = F { it } }).make()
+    }
+    return Local().make()
+}
+class C {
+    class N {
+        fun nestedAnon(): Any = (object : Host { override fun make(): Any = F { it } }).make()
+        fun nestedLocal(): Any {
+            class Local { fun make(): Any = F { it } }
+            return Local().make()
+        }
+    }
+    fun memberAnon(): Any = (object : Host { override fun make(): Any = F { it } }).make()
+}
+inline fun inlAnon(x: Int, crossinline b: (Int) -> Int): Host = object : Host {
+    override fun make(): Any {
+        val v = b(x)
+        return F { it + v }
+    }
+}
+class Caller {
+    fun callInl(): Any = inlAnon(3) { it + 1 }.make()
+}
+
+fun name(value: Any): String {
+    val text = "$value"
+    var prefix = ""
+    var digits = -1
+    for (c in text) {
+        if (digits >= 0) {
+            if (c !in '0'..'9') return "bad hash: $text"
+            digits++
+        } else if (c == '@') {
+            digits = 0
+        } else {
+            prefix += c
+        }
+    }
+    return if (digits > 0) prefix else "no hash: $text"
+}
+
+fun box(): String {
+    val names = arrayOf(
+        name(topAnon()),
+        name(topLocal()),
+        name(topLocalAnon()),
+        name(C().memberAnon()),
+        name(C.N().nestedAnon()),
+        name(C.N().nestedLocal()),
+        name(inlAnon(3) { it + 1 }.make()),
+        name(Caller().callInl()),
+    )
+    var got = ""
+    for (n in names) got += if (got.isEmpty()) n else " $n"
+    val expected = "p.q.<no name provided>.sam\$p_q_F$0 p.q.Local.sam\$p_q_F$0 " +
+        "p.q.Local.sam\$p_q_F$0 p.q.C.sam\$p_q_F$0 p.q.C.N.sam\$p_q_F$0 " +
+        "p.q.C.N.sam\$p_q_F$0 p.q.<no name provided>.sam\$p_q_F$0 p.q.Caller.sam\$p_q_F$0"
+    return if (got == expected) "OK" else got
+}
+"##,
+        "wasmLocalAndAnonymousSamConversionNames",
+    );
+}
+
 /// How kotlinc-wasm codes a captured value class, a nullable value and a shared `var` in a function
 /// value's class name: a value class over a primitive or an unsigned number by `V` and its qualified
 /// name, and a value class over a reference or over another value class, a nullable value and a

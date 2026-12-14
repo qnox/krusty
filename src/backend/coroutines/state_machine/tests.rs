@@ -69,6 +69,115 @@ fn a_generated_resume_types_its_conditional_and_try_statements() {
 }
 
 #[test]
+fn adopt_captured_type_parameters_preserves_authoritative_multi_bounds_and_transitive_bounds() {
+    let mut ir = IrFile::default();
+    let iface = ir.add_class({
+        let mut class = IrClass::synthetic(type_name("sample/Mark"));
+        class.is_interface = true;
+        class
+    });
+    let _ = iface;
+    let base = ir.add_class(IrClass::synthetic(type_name("sample/Base")));
+    let _ = base;
+
+    let mark_ty = Ty::obj_name(type_name("sample/Mark"));
+    let base_ty = Ty::obj_name(type_name("sample/Base"));
+    let list_u = Ty::obj_args_name(
+        type_name("kotlin/collections/List"),
+        &[Ty::ty_param(
+            "fn:U",
+            Ty::obj_name(type_name("kotlin/Number")),
+        )],
+    );
+    let param_t = IrTypeParameter {
+        name: "T".to_string(),
+        semantic_name: "fn:T".to_string(),
+        bounds: vec![(mark_ty, true), (base_ty, false), (list_u, true)],
+        erased_upper_bound: Some(base_ty),
+        variance: crate::types::TypeVariance::Invariant,
+        reified: false,
+        captured_from_enclosing: true,
+    };
+    let param_u = IrTypeParameter {
+        name: "U".to_string(),
+        semantic_name: "fn:U".to_string(),
+        bounds: vec![(Ty::obj_name(type_name("kotlin/Number")), false)],
+        erased_upper_bound: Some(Ty::obj_name(type_name("kotlin/Number"))),
+        variance: crate::types::TypeVariance::Invariant,
+        reified: false,
+        captured_from_enclosing: true,
+    };
+    ir.signatures.insert(
+        99,
+        IrGenericSig {
+            type_params: vec![param_t, param_u],
+            params: Vec::new(),
+            ret: None,
+            supers: Vec::new(),
+        },
+    );
+
+    let mut adopted = Vec::new();
+    let shallow_t = Ty::ty_param("fn:T", Ty::nullable(Ty::obj_name(wk::any())));
+    adopt_captured_type_parameters(&ir, &mut adopted, std::iter::once(shallow_t));
+
+    assert_eq!(adopted.len(), 2);
+    assert_eq!(adopted[0].semantic_name, "fn:T");
+    assert!(!adopted[0].captured_from_enclosing);
+    assert_eq!(
+        adopted[0].bounds,
+        vec![(mark_ty, true), (base_ty, false), (list_u, true)]
+    );
+    assert_eq!(adopted[0].erased_upper_bound, Some(base_ty));
+
+    assert_eq!(adopted[1].semantic_name, "fn:U");
+    assert!(!adopted[1].captured_from_enclosing);
+    assert_eq!(
+        adopted[1].bounds,
+        vec![(Ty::obj_name(type_name("kotlin/Number")), false)]
+    );
+}
+
+#[test]
+fn adopt_captured_type_parameters_splits_intersection_fallback_and_keeps_later_bound() {
+    let mut ir = IrFile::default();
+    let iface = ir.add_class({
+        let mut class = IrClass::synthetic(type_name("ext/Tag"));
+        class.is_interface = true;
+        class
+    });
+    let _ = iface;
+    let base = ir.add_class(IrClass::synthetic(type_name("ext/Owner")));
+    let _ = base;
+
+    let tag_ty = Ty::obj_name(type_name("ext/Tag"));
+    let owner_ty = Ty::obj_name(type_name("ext/Owner"));
+    let nested_v = Ty::ty_param("ext:V", Ty::obj_name(type_name("kotlin/Comparable")));
+    let box_v = Ty::obj_args_name(type_name("ext/Box"), &[nested_v]);
+    let intersection = Ty::intersection(&[tag_ty, owner_ty, box_v]);
+
+    let shallow_w = Ty::ty_param("ext:W", Ty::nullable(Ty::obj_name(wk::any())));
+    let bounded_w = Ty::ty_param("ext:W", intersection);
+
+    let mut adopted = Vec::new();
+    adopt_captured_type_parameters(&ir, &mut adopted, [shallow_w, bounded_w].into_iter());
+
+    assert_eq!(adopted.len(), 2);
+    assert_eq!(adopted[0].semantic_name, "ext:W");
+    assert_eq!(
+        adopted[0].bounds,
+        vec![(tag_ty, true), (owner_ty, false), (box_v, false)]
+    );
+    assert_eq!(adopted[0].erased_upper_bound, Some(owner_ty));
+
+    assert_eq!(adopted[1].semantic_name, "ext:V");
+    assert_eq!(
+        adopted[1].bounds,
+        vec![(Ty::obj_name(type_name("kotlin/Comparable")), false)]
+    );
+}
+
+#[test]
 fn adopted_captured_type_parameters_deduplicate_by_identity_and_keep_source_names() {
     let any = Ty::nullable(Ty::obj_name(wk::any()));
     let bound_key = crate::types::declaration_type_parameter(99, 0, 10, 1, "B");
@@ -81,8 +190,10 @@ fn adopted_captured_type_parameters_deduplicate_by_identity_and_keep_source_name
     );
     let definitely_non_null = Ty::from(crate::types::TyKind::DefinitelyNotNull(shallow_param));
 
+    let ir = IrFile::default();
     let mut type_parameters = Vec::new();
     adopt_captured_type_parameters(
+        &ir,
         &mut type_parameters,
         [bounded_param, definitely_non_null, shallow_param].into_iter(),
     );
