@@ -677,10 +677,8 @@ impl<'a> KlibCalleeFacts<'a> {
         };
         let reachable = bodies.body_provider_modules(module);
         let mut known = self
-            .callables
-            .keys()
-            .chain(self.layer.keys())
-            .copied()
+            .identities()
+            .into_iter()
             .filter(|identity| {
                 identity.declaration == declaration
                     && reachable.contains(&identity.module)
@@ -1043,6 +1041,16 @@ impl<'a> KlibCalleeFacts<'a> {
         facts.freeze()
     }
 
+    /// Every identity the table holds, a layered one once.
+    fn identities(&self) -> Vec<&'a KlibDependencyCallable> {
+        self.callables
+            .keys()
+            .filter(|identity| !self.layer.contains_key(**identity))
+            .chain(self.layer.keys())
+            .copied()
+            .collect()
+    }
+
     pub(super) fn is_selected(&self, identity: &KlibDependencyCallable) -> bool {
         self.selected.contains(identity)
     }
@@ -1086,5 +1094,101 @@ impl<'a> KlibCalleeFacts<'a> {
             }
             IndexedKlibCallee::Ambiguous => Some(KlibCalleeFact::Ambiguous),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::libraries::{
+        ExternalCallableKind, KlibBodyCallable, KlibBodyCallableShape, KlibDeclarationSignature,
+    };
+    use crate::types::{Ty, Visibility};
+
+    fn identity(slot: u32) -> KlibDependencyCallable {
+        KlibDependencyCallable {
+            module: "m".to_string(),
+            declaration: KlibDeclarationSignature::FileLocal { file: 0, slot },
+        }
+    }
+
+    fn callable<'a>(name: &'a str, identity: &'a KlibDependencyCallable) -> KlibBodyCallable<'a> {
+        KlibBodyCallable::new(
+            KlibBodyCallableShape {
+                name,
+                kind: ExternalCallableKind::TopLevel,
+                visibility: Visibility::Public,
+                semantic_role: None,
+                params: &[],
+                ret: Ty::Int,
+                parameter_identities: &[],
+                context_count: 0,
+                vararg_index: None,
+                parameter_defaults: None,
+                generic_signature: None,
+                type_parameters: &[],
+                reified_type_parameter_ordinals: &[],
+                inline_modifiers: &[],
+                compiler_intrinsic: None,
+                range_construction: None,
+                declaration_modifiers: None,
+                class_contract: None,
+                accessor: None,
+            },
+            None,
+            None,
+            None,
+            Some(identity),
+        )
+        .expect("a callable with an identity")
+    }
+
+    fn is_selected(facts: &KlibCalleeFacts<'_>, identity: &KlibDependencyCallable) -> bool {
+        matches!(facts.get(identity), Some(KlibCalleeFact::Selected(_)))
+    }
+
+    #[test]
+    fn a_copy_layers_a_declaration_without_copying_the_frozen_table() {
+        let (first, second) = (identity(1), identity(2));
+        let facts = KlibCalleeFacts::new([callable("first", &first)]);
+        let copy = facts.with_declaration(callable("second", &second));
+
+        assert!(Rc::ptr_eq(&facts.callables, &copy.callables));
+        assert!(is_selected(&copy, &first));
+        assert!(is_selected(&copy, &second));
+        assert!(facts.get(&second).is_none(), "the original is unchanged");
+        assert!(is_selected(&facts, &first));
+        assert!(facts.is_selected(&first) && !copy.is_selected(&second));
+    }
+
+    #[test]
+    fn a_layered_declaration_conflicting_with_a_frozen_one_is_ambiguous_only_in_the_copy() {
+        let first = identity(1);
+        let facts = KlibCalleeFacts::new([callable("first", &first)]);
+        let copy = facts.with_declaration(callable("other", &first));
+
+        assert!(matches!(copy.get(&first), Some(KlibCalleeFact::Ambiguous)));
+        assert!(is_selected(&facts, &first));
+    }
+
+    #[test]
+    fn a_re_added_declaration_is_one_identity_of_the_table() {
+        let first = identity(1);
+        let declaration = callable("first", &first);
+        let facts = KlibCalleeFacts::new([declaration]);
+        assert_eq!(facts.identities(), vec![&first]);
+        assert_eq!(
+            facts.with_declaration(declaration).identities(),
+            vec![&first]
+        );
+    }
+
+    #[test]
+    fn re_adding_the_same_declaration_keeps_it_selected() {
+        let first = identity(1);
+        let declaration = callable("first", &first);
+        let copy = KlibCalleeFacts::new([declaration]).with_declaration(declaration);
+
+        assert!(is_selected(&copy, &first));
     }
 }
