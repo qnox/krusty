@@ -22,6 +22,7 @@ mod inventory;
 mod lookup;
 pub(crate) mod parameter_defaults;
 mod platform;
+mod resident_budget;
 mod runtime_exception_layouts;
 mod serialized_references;
 mod shared_libraries;

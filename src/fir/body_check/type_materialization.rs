@@ -416,6 +416,26 @@ impl BodyFirChecker<'_> {
         kind: FirExprKind,
         lateinit_name: Option<&str>,
     ) -> Result<FirExprId, BodyCheckFailure> {
+        self.checked_storage_read_with_declared_type(
+            source,
+            storage_ty,
+            storage_ty,
+            kind,
+            lateinit_name,
+        )
+    }
+
+    /// Check a read of `kind` whose backing slot has type `storage_ty` and whose source
+    /// declaration has type `declared_ty` (`componentN()` return type vs. explicit annotation on an
+    /// immutable positional destructuring binding).
+    pub(super) fn checked_storage_read_with_declared_type(
+        &mut self,
+        source: ExprId,
+        storage_ty: ResolvedTy,
+        declared_ty: ResolvedTy,
+        kind: FirExprKind,
+        lateinit_name: Option<&str>,
+    ) -> Result<FirExprId, BodyCheckFailure> {
         let origin = self.expression_origin(source)?;
         let mut value = self.body.add_expr(FirExpr {
             origin,
@@ -443,7 +463,9 @@ impl BodyFirChecker<'_> {
             .get(&source)
             .copied()
             .unwrap_or_else(|| self.info.semantic_ty(source));
-        let result_ty = if semantic.mentions_error() {
+        let result_ty = if semantic.mentions_error()
+            || semantic.without_enhanced_spelling() == declared_ty.get().without_enhanced_spelling()
+        {
             storage_ty
         } else {
             self.resolved_type(
@@ -474,6 +496,9 @@ impl BodyFirChecker<'_> {
         // A read view only ever narrows its storage. Between two nullable references that is a
         // smart cast (`a is String?` on a `CharSequence?`), not the nullability widening an
         // argument boundary would read the same pair as.
+        // Similarly, a primitive/inline storage binding narrowed via a smart cast on its wider
+        // declared type (for example `val (a: Any, _) = pair; if (a is String) a.length`) needs an
+        // explicit cast after boxing, never a bare boxing widening.
         // An enhanced Java type and the platform type it spells are one view, not a cast: the
         // read stays a plain read of the storage.
         let distinct_view = storage_ty.get().without_enhanced_spelling()
@@ -483,13 +508,18 @@ impl BodyFirChecker<'_> {
             && result_ty.get().is_nullable()
             && storage_ty.get().is_reference()
             && result_ty.get().is_reference();
-        let conversion = (!stored_unit_view && !nullable_narrowing)
+        let boxed_smart_cast = distinct_view
+            && !storage_ty.get().is_reference()
+            && result_ty.get().is_reference()
+            && result_ty.get().non_null() != storage_ty.get().non_null()
+            && result_ty.get().non_null().kotlin_class_internal() != Some(crate::types::wk::any());
+        let conversion = (!stored_unit_view && !nullable_narrowing && !boxed_smart_cast)
             .then(|| self.selected_type_conversion(storage_ty, result_ty, origin))
             .flatten()
             .or_else(|| {
                 (!stored_unit_view
                     && distinct_view
-                    && storage_ty.get().is_reference()
+                    && (storage_ty.get().is_reference() || boxed_smart_cast)
                     && result_ty.get().is_reference())
                 .then_some(FirConversion {
                     origin,

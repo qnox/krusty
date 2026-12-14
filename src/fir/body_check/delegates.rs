@@ -110,6 +110,7 @@ impl BodyFirChecker<'_> {
         let storage = LocalBinding {
             value: self.allocate_local(),
             ty: storage_ty,
+            declared_ty: storage_ty,
             mutable: false,
             lateinit: false,
         };
