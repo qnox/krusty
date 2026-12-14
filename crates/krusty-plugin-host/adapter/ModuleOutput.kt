@@ -38,6 +38,7 @@ import org.jetbrains.kotlin.ir.types.isMarkedNullable
 import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.util.render
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.types.Variance
 import java.io.DataOutputStream
 
@@ -53,7 +54,9 @@ import java.io.DataOutputStream
 internal class ModuleWriter(
     /** Each file krusty sent, in its order, with its text. */
     private val sent: Map<IrFile, String>,
+    private val remappedClasses: Map<ClassId, ClassId> = emptyMap(),
 ) {
+    private fun outputClassId(raw: ClassId): ClassId = remappedClasses[raw] ?: raw
     /** Each function of the module as it is now, by its file and its position in it. */
     private val functions = HashMap<IrSimpleFunction, Pair<Int, Int>>()
 
@@ -424,7 +427,8 @@ internal class ModuleWriter(
     private fun owner(parent: IrDeclarationParent, at: IrElement): Pair<String, List<String>> = when (parent) {
         is IrPackageFragment -> parent.packageFqName.asString() to emptyList()
         is IrClass -> {
-            val classId = parent.classId ?: throw uncovered(at, "a call to a member of a local class")
+            val rawClassId = parent.classId ?: throw uncovered(at, "a call to a member of a local class")
+            val classId = outputClassId(rawClassId)
             classId.packageFqName.asString() to classId.relativeClassName.pathSegments().map { it.asString() }
         }
         else -> throw uncovered(at, "a call to a local function")
@@ -435,8 +439,9 @@ internal class ModuleWriter(
         if (type !is IrSimpleType) throw Refused("krusty's plugin IR does not cover the type ${type.render()} yet")
         when (val classifier = type.classifier) {
             is IrClassSymbol -> {
-                val classId = classifier.owner.classId
+                val rawClassId = classifier.owner.classId
                     ?: throw Refused("krusty's plugin IR does not cover the local class type ${type.render()} yet")
+                val classId = outputClassId(rawClassId)
                 writeByte(0)
                 writeString(classId.packageFqName.asString())
                 val names = classId.relativeClassName.pathSegments()
@@ -451,8 +456,9 @@ internal class ModuleWriter(
                 when (val parent = parameter.parent) {
                     function -> writeByte(0)
                     is IrClass -> {
-                        val classId = parent.classId
+                        val rawClassId = parent.classId
                             ?: throw Refused("krusty's plugin IR does not cover a local class's type parameter yet")
+                        val classId = outputClassId(rawClassId)
                         writeByte(1)
                         writeString(classId.packageFqName.asString())
                         val names = classId.relativeClassName.pathSegments()
@@ -472,8 +478,9 @@ internal class ModuleWriter(
             if (annotation.typeArguments.isNotEmpty() || annotation.arguments.any { it != null }) {
                 throw Refused("krusty's plugin IR does not cover the type annotation ${annotation.render()} yet")
             }
-            annotation.symbol.owner.parentClassOrNull?.classId
+            val rawClassId = annotation.symbol.owner.parentClassOrNull?.classId
                 ?: throw Refused("krusty's plugin IR does not cover the type annotation ${annotation.render()} yet")
+            outputClassId(rawClassId)
         }
         writeInt(annotations.size)
         for (annotation in annotations) {

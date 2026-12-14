@@ -57,6 +57,59 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
         }
     }
 
+    fn preflight_module<M: DependencyMetadata>(
+        &mut self,
+        metadata: &M,
+        diags: &mut DiagSink,
+    ) -> bool {
+        let target = self.backend.compilation_target();
+        if metadata.compilation_target() != target {
+            diags.error(
+                Span::new(0, 0),
+                format!(
+                    "internal error: dependency metadata for {:?} cannot describe a {target:?} target module",
+                    metadata.compilation_target()
+                ),
+            );
+            self.failed = true;
+            return false;
+        }
+        if self.failed {
+            diags.error(
+                Span::new(0, 0),
+                "internal error: cannot emit another module after this target emission session failed",
+            );
+            return false;
+        }
+        true
+    }
+
+    fn finish_module<M: DependencyMetadata>(
+        &mut self,
+        module_name: String,
+        metadata: &M,
+        metadata_state: M::State,
+        outputs: Vec<Artifact>,
+        checked: Option<super::target_emission::CheckedModule>,
+        diags: &mut DiagSink,
+    ) -> Option<EmittedDependencyModule> {
+        if diags.has_errors() {
+            self.failed = true;
+            return None;
+        }
+        metadata.check_module(&metadata_state, diags);
+        if diags.has_errors() {
+            self.failed = true;
+            return None;
+        }
+        self.target_artifacts.extend(outputs);
+        self.checked.extend(checked);
+        Some(EmittedDependencyModule {
+            artifacts: metadata.finalize(metadata_state, &module_name),
+            name: module_name,
+        })
+    }
+
     /// Lower one source module into the retained target state, or keep its checked files for
     /// `finish` when the target emits dependency support, and emit its dependency metadata from
     /// the same checked files. The metadata state is intentionally fresh for this call.
@@ -69,23 +122,7 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
     ) -> Option<EmittedDependencyModule> {
         let analysis = analysis.into();
         let module_name = analysis.session().module_name().to_owned();
-        let target = self.backend.compilation_target();
-        if metadata.compilation_target() != target {
-            diags.error(
-                Span::new(0, 0),
-                format!(
-                    "internal error: dependency metadata for {:?} cannot describe a {target:?} target module",
-                    metadata.compilation_target()
-                ),
-            );
-            self.failed = true;
-            return None;
-        }
-        if self.failed {
-            diags.error(
-                Span::new(0, 0),
-                "internal error: cannot emit another module after this target emission session failed",
-            );
+        if !self.preflight_module(metadata, diags) {
             return None;
         }
 
@@ -116,21 +153,88 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
             },
         )
         .map(|(module, _)| module);
-        if diags.has_errors() {
-            self.failed = true;
+        self.finish_module(
+            module_name,
+            metadata,
+            metadata_state,
+            outputs,
+            checked,
+            diags,
+        )
+    }
+
+    /// [`Self::emit_module`], running `observer` over Pass 2's checked bodies and applying the
+    /// built [`super::CheckedModuleTransform`] before recording dependency metadata or retaining
+    /// the module for `finish`.
+    pub(crate) fn emit_module_with_observer<M, O, T, F>(
+        &mut self,
+        analysis: impl Into<StreamingSourceSetAnalysis>,
+        stems: &[String],
+        metadata: &M,
+        mut observer: O,
+        into_transform: F,
+        diags: &mut DiagSink,
+    ) -> Option<EmittedDependencyModule>
+    where
+        M: DependencyMetadata,
+        O: super::CheckedBodyObserver,
+        T: super::CheckedModuleTransform,
+        F: FnOnce(O) -> T,
+    {
+        let analysis = analysis.into();
+        let module_name = analysis.session().module_name().to_owned();
+        if !self.preflight_module(metadata, diags) {
             return None;
         }
-        metadata.check_module(&metadata_state, diags);
-        if diags.has_errors() {
-            self.failed = true;
-            return None;
-        }
-        self.target_artifacts.extend(outputs);
-        self.checked.extend(checked);
-        Some(EmittedDependencyModule {
-            artifacts: metadata.finalize(metadata_state, &module_name),
-            name: module_name,
-        })
+
+        let mut metadata_state = M::State::default();
+        let state = self
+            .state
+            .as_mut()
+            .expect("an unfinished emission session retains its backend state");
+        let mut outputs = Vec::new();
+        let retained = emit_analyzed_into(
+            analysis,
+            stems,
+            &mut super::TargetEmission {
+                backend: self.backend,
+                state,
+                dependency_support: &mut self.dependency_support,
+            },
+            diags,
+            super::PassTwoHooks {
+                retains_module: true,
+                writes_dependency_klib_ir: metadata.writes_klib_ir(),
+                before_target: None,
+                checked_bodies: Some(&mut observer),
+                artifacts: &mut |_, artifact| outputs.push(artifact),
+            },
+        );
+        let checked = if let Some((mut module, index)) = retained.filter(|_| !diags.has_errors()) {
+            let mut transform = into_transform(observer);
+            module.transform(
+                &mut transform,
+                &index,
+                &self.backend.dispatched_dependency_classes(),
+                self.backend.same_module_inlining(),
+                self.backend.expands_dependency_inline_calls(),
+                diags,
+            );
+            if !diags.has_errors() {
+                module.observe_metadata(metadata, &mut metadata_state, diags);
+            }
+            Some(module)
+        } else {
+            None
+        };
+        self.finish_module(
+            module_name,
+            metadata,
+            metadata_state,
+            outputs,
+            checked,
+            diags,
+        )
     }
 
     /// Validate and finalize the one target program after every source module has been supplied.

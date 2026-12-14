@@ -11,7 +11,9 @@ use krusty::frontend::{
 };
 use krusty::jvm::jvm_libraries::JvmLibraries;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
-use krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin;
+use krusty::plugin_ir_apply::{
+    emit_analyzed_with_module_ir_plugin, emit_module_with_module_ir_plugin,
+};
 use krusty::source::SourceInput;
 use krusty_jvm::JvmBackend;
 use krusty_plugin_api::ir::{
@@ -1834,6 +1836,102 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
 }
 
 #[test]
+fn emit_module_with_module_ir_plugin_transforms_before_klib_metadata_and_wasm_emission() {
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let metadata = krusty::klib::backend::KlibBackend::new(
+        krusty::klib::write::KlibPlatform::WasmJs,
+        krusty::klib::write::KlibStamp::new(
+            krusty::kotlin_version::environment_release(),
+            LangFeatures::from_source_in_environment("").language_version(),
+        ),
+    );
+
+    let sources = [("Main", "package test\nfun box(): String = \"initial\"\n")];
+    let paths = vec!["Main.kt".to_string()];
+    let stems = vec!["Main".to_string()];
+    let mut plugin = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::Constant(Constant::String(
+                "OK".into(),
+            ))))),
+        ))];
+        Ok(out)
+    });
+
+    let inputs: Vec<SourceInput<'_>> = sources
+        .iter()
+        .map(|(stem, text)| SourceInput::kotlin(text).with_file_stem(stem))
+        .collect();
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+
+    let mut session = krusty::compiler::EmissionSession::new(&backend);
+    let emitted = emit_module_with_module_ir_plugin(
+        &mut session,
+        analysis,
+        &stems,
+        &paths,
+        &metadata,
+        &mut plugin,
+        &mut diags,
+    )
+    .expect("KLIB dependency module emitted");
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    assert!(emitted
+        .artifacts()
+        .iter()
+        .any(|(name, bytes)| name == "default/ir/irDeclarations.knd" && !bytes.is_empty()));
+
+    let artifacts = session.finish("box", &mut diags);
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("emit-module-plugin-wasm");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, "OK");
+}
+
+#[test]
 fn power_assert_ir_constructs_refuse_invalid_shapes_explicitly() {
     let sources = [("Main", "package test\nfun box(): String = \"ok\"\n")];
     let paths = vec!["Main.kt".to_string()];
@@ -2185,6 +2283,111 @@ fun box(): String {
     let dir = scratch_dir()
         .expect("wasm scratch dir")
         .join("plugin-non-tail-return");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, expected);
+}
+
+#[test]
+fn plugin_string_concatenation_folds_adjacent_constants_on_jvm_and_wasm() {
+    let sources = [(
+        "Main",
+        "package test\nfun formatValue(x: Int): String = \"\"\nfun box(): String = formatValue(7)\n",
+    )];
+    let paths = vec!["Main.kt".to_string()];
+    let build_rewritten = |input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::StringConcatenation(vec![
+                expr(ExpressionKind::Constant(Constant::String("alpha".into()))),
+                expr(ExpressionKind::StringConcatenation(vec![
+                    expr(ExpressionKind::Constant(Constant::String("|".into()))),
+                    expr(ExpressionKind::Constant(Constant::String("beta:".into()))),
+                ])),
+                expr(ExpressionKind::GetValue(ValueId(0))),
+            ])))),
+        ))];
+        out
+    };
+
+    let expected = "alpha|beta:7";
+    let mut jvm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    let jvm_report = compile_with_plugin(&sources, &paths, &mut jvm_plugin);
+    assert!(
+        jvm_report.diagnostics.is_empty(),
+        "{:#?}",
+        jvm_report.diagnostics
+    );
+    let needle = b"alpha|beta:";
+    assert!(
+        jvm_report
+            .classes
+            .iter()
+            .any(|(_, bytes)| bytes.windows(needle.len()).any(|window| window == needle)),
+        "expected folded string constant `alpha|beta:` in JVM class constant pool"
+    );
+    assert_eq!(
+        run_box(&jvm_report.classes, "test.MainKt", &[stdlib_jar()]).as_deref(),
+        Some(expected)
+    );
+
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let stems = vec!["Main".to_string()];
+    let inputs = vec![SourceInput::kotlin(sources[0].1).with_file_stem("Main")];
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    let mut artifacts = Vec::new();
+    let mut wasm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut wasm_plugin,
+        &mut diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("plugin-concat-folding");
     std::fs::create_dir_all(&dir).expect("create wasm run dir");
     let mut loader = None;
     for (name, bytes) in &artifacts {

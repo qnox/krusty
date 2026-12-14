@@ -34,6 +34,7 @@ impl BodyDecoder<'_, '_> {
         call: &CallIr,
         call_ty: Ty,
         identity: &CallableIdentity,
+        call_start: i32,
     ) -> Result<(ExprId, Ty), String> {
         if identity.package == "kotlin.internal.ir" && identity.classes.is_empty() {
             return self.internal_ir_call(call, call_ty, identity);
@@ -422,6 +423,7 @@ impl BodyDecoder<'_, '_> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("unpublishable overridden result type: {error:?}"))?;
 
+        let source_line = self.line_of(call_start);
         let expr = lower_plugin_external_call(
             self.index,
             &mut self.templates,
@@ -453,7 +455,7 @@ impl BodyDecoder<'_, '_> {
                 dispatch_class: receiver_class,
                 extension_receiver,
                 arguments: &checked_args,
-                source_line: None,
+                source_line,
             },
         )
         .ok_or_else(|| {

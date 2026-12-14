@@ -1,12 +1,16 @@
 // WITH_POWER_ASSERT
 // WITH_STDLIB
+fun checkTotal(total: Int) {
+    require(total == 3)
+}
+
 fun box(): String {
-    val total = 1 + 1
+    var message = ""
     try {
-        require(total == 3)
+        checkTotal(2)
     } catch (e: IllegalArgumentException) {
-        val message = e.message ?: return "FAIL: no message"
-        return if (message.contains("require(total == 3)") && message.contains("total")) "OK" else "FAIL: $message"
+        message = "${e.message}"
     }
-    return "FAIL: no exception"
+    val expected = "\nrequire(total == 3)\n        |     |\n        |     false\n        2\n"
+    return if (message == expected) "OK" else "FAIL: $message"
 }

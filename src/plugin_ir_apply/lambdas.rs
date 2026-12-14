@@ -181,6 +181,7 @@ impl BodyDecoder<'_, '_> {
             index: self.index,
             templates: self.templates.clone(),
             encoded: self.encoded,
+            line_starts: self.line_starts.clone(),
             values: child_values,
             next_ir_slot: param_count as u32,
         };

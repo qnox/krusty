@@ -128,6 +128,50 @@ impl CheckedModule {
             }
         }
     }
+
+    /// Record dependency metadata for each transformed source file before target emission consumes
+    /// it.
+    pub(super) fn observe_metadata<M: crate::backend::DependencyMetadata>(
+        &mut self,
+        metadata: &M,
+        state: &mut M::State,
+        diags: &mut DiagSink,
+    ) {
+        let semantic_platform = self.state.symbols.semantic_platform();
+        let native_plugins = self.state.symbols.native_plugins();
+        for retained in &mut self.files {
+            let mut ir = std::mem::replace(&mut retained.ir, crate::ir::IrFile::with_package(None));
+            let mut callables = std::mem::take(&mut retained.callables);
+            let dependency_exports = std::mem::take(&mut retained.dependency_exports);
+            let exports = {
+                let file = CheckedIrFile {
+                    ir,
+                    kind: CheckedIrUnitKind::Source,
+                    source: retained.source,
+                    classifiers: CheckedBackendClassifiers::new(
+                        &self.state.facts,
+                        semantic_platform,
+                    ),
+                    callables,
+                    klib_first_stage_inlining: retained.klib_first_stage_inlining,
+                    klib_dependency_inline_bodies: None,
+                    dependency_exports,
+                    native_plugins,
+                    module_name: &self.state.module_name,
+                    program_module_name: &self.state.module_name,
+                    stems: &self.state.stems,
+                    origins: self.state.file_origins(retained.raw_source),
+                };
+                let exports = metadata.record_ir_file(&file, state, diags);
+                ir = file.ir;
+                callables = file.callables;
+                exports
+            };
+            retained.ir = ir;
+            retained.callables = callables;
+            retained.dependency_exports = exports;
+        }
+    }
 }
 
 /// The checked files of one module, in source order, as Pass 2 hands them off.

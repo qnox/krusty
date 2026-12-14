@@ -11,10 +11,11 @@ use krusty_plugin_api::ir::{
 use krusty_plugin_api::ModuleIrPlugin;
 
 use crate::assignable::{applied_supertype, can_be_null, is_assignable, TyCtx};
-use crate::backend::{Artifact, Backend, CheckedBackendCallables};
+use crate::backend::{Artifact, Backend, CheckedBackendCallables, DependencyMetadata};
 use crate::compiler::{
     emit_analyzed_with_observer, inline_body_was_expanded, ArtifactOrigin, CheckedBodyObserver,
-    CheckedModuleTransform, ModuleFile, ModuleTransformContext, ObservedBody, ObservedModule,
+    CheckedModuleTransform, EmissionSession, EmittedDependencyModule, ModuleFile,
+    ModuleTransformContext, ObservedBody, ObservedModule,
 };
 use crate::diag::{DiagSink, DiagnosticKind, Span};
 use crate::fir::{
@@ -71,6 +72,42 @@ pub fn emit_analyzed_with_module_ir_plugin<B: Backend>(
         diags,
         sink,
     );
+}
+
+/// Emits one module into an [`EmissionSession`] with `plugin` inspecting and rewriting the
+/// module's checked IR before dependency metadata recording or target lowering runs.
+pub fn emit_module_with_module_ir_plugin<B: Backend, M: DependencyMetadata>(
+    session: &mut EmissionSession<'_, B>,
+    analysis: impl Into<StreamingSourceSetAnalysis>,
+    stems: &[String],
+    paths: &[String],
+    metadata: &M,
+    plugin: &mut dyn ModuleIrPlugin,
+    diags: &mut DiagSink,
+) -> Option<EmittedDependencyModule> {
+    if paths.len() != stems.len() {
+        diags.error_kind(
+            Span::new(0, 0),
+            DiagnosticKind::PluginRefusal,
+            format!(
+                "compiler plugins need the path of every source: {} paths were given for {} sources",
+                paths.len(),
+                stems.len()
+            ),
+        );
+        return None;
+    }
+    session.emit_module_with_observer(
+        analysis,
+        stems,
+        metadata,
+        PluginIrObserver(ModuleIrEncoder::new(paths)),
+        |observer| PluginIrTransform {
+            encoder: Some(observer.0),
+            plugin,
+        },
+        diags,
+    )
 }
 
 struct PluginIrObserver<'p>(ModuleIrEncoder<'p>);
@@ -365,12 +402,25 @@ fn decode_function_body(
         index: context.index,
         templates,
         encoded: context.encoded,
+        line_starts: utf16_line_starts(&context.encoded.ir.files[file_idx].text),
         values,
         next_ir_slot,
     };
     let block = decoder.body(&function.body)?;
     files[file_idx].ir.functions[fun_id as usize].body = Some(block);
     Ok(())
+}
+
+fn utf16_line_starts(text: &str) -> Vec<u32> {
+    let mut starts = vec![0u32];
+    let mut offset = 0u32;
+    for ch in text.chars() {
+        offset += ch.len_utf16() as u32;
+        if ch == '\n' {
+            starts.push(offset);
+        }
+    }
+    starts
 }
 
 pub(super) struct BodyDecoder<'a, 'b> {
@@ -386,11 +436,30 @@ pub(super) struct BodyDecoder<'a, 'b> {
     pub(super) index: &'a ResolvedModuleIndex,
     pub(super) templates: DependencyTemplateCache,
     pub(super) encoded: &'a EncodedModule,
+    pub(super) line_starts: Vec<u32>,
     pub(super) values: Vec<Option<ScopedLocal>>,
     pub(super) next_ir_slot: u32,
 }
 
 impl BodyDecoder<'_, '_> {
+    pub(super) fn line_of(&self, offset: i32) -> Option<u32> {
+        if offset < 0 || self.line_starts.is_empty() {
+            return None;
+        }
+        let line = self
+            .line_starts
+            .partition_point(|&start| start <= offset as u32) as u32;
+        (line > 0).then_some(line)
+    }
+
+    fn end_line_of(&self, span: krusty_plugin_api::ir::Span) -> Option<u32> {
+        let offset = if span.end > span.start {
+            span.end - 1
+        } else {
+            span.end
+        };
+        self.line_of(offset)
+    }
     pub(super) fn alloc_ir_slot(&mut self) -> Result<u32, String> {
         let slot = self.next_ir_slot;
         self.next_ir_slot = slot
@@ -448,8 +517,21 @@ impl BodyDecoder<'_, '_> {
 
     pub(super) fn statement(&mut self, statement: &StatementIr) -> Result<ExprId, String> {
         match statement {
-            StatementIr::Variable(variable) => self.variable(variable),
-            StatementIr::Expression(expression) => self.expression(expression).map(|(id, _)| id),
+            StatementIr::Variable(variable) => {
+                let decl = self.variable(variable)?;
+                if let Some(line) = self.line_of(variable.span.start) {
+                    self.ir.set_source_line_if_absent(decl, line);
+                    self.ir.set_statement_line(decl, line);
+                }
+                Ok(decl)
+            }
+            StatementIr::Expression(expression) => {
+                let (id, _) = self.expression(expression)?;
+                if let Some(line) = self.line_of(expression.span.start) {
+                    self.ir.set_statement_line(id, line);
+                }
+                Ok(id)
+            }
         }
     }
 
@@ -490,7 +572,7 @@ impl BodyDecoder<'_, '_> {
     }
 
     pub(super) fn expression(&mut self, expression: &ExpressionIr) -> Result<(ExprId, Ty), String> {
-        match &expression.kind {
+        let (expr, ty) = match &expression.kind {
             ExpressionKind::Constant(constant) => self.constant(constant),
             ExpressionKind::GetValue(ValueId(slot)) => {
                 let Some(local) = self
@@ -562,7 +644,7 @@ impl BodyDecoder<'_, '_> {
                 };
                 Ok((expr, Ty::Nothing))
             }
-            ExpressionKind::Call(call) => self.call(call),
+            ExpressionKind::Call(call) => self.call(call, expression.span.start),
             ExpressionKind::Block(block) => self.block_expr(block),
             ExpressionKind::StringConcatenation(parts) => self.string_concatenation(parts),
             ExpressionKind::FunctionExpression(lambda) => self.function_expression(lambda),
@@ -579,7 +661,14 @@ impl BodyDecoder<'_, '_> {
                 Ok((expr, Ty::Nothing))
             }
             ExpressionKind::Try(try_ir) => self.try_expr(try_ir),
+        }?;
+        if let Some(line) = self.line_of(expression.span.start) {
+            self.ir.set_source_line_if_absent(expr, line);
         }
+        if let Some(end_line) = self.end_line_of(expression.span) {
+            self.ir.set_end_line_if_absent(expr, end_line);
+        }
+        Ok((expr, ty))
     }
 
     fn block_expr(&mut self, block: &BlockIr) -> Result<(ExprId, Ty), String> {
@@ -621,15 +710,82 @@ impl BodyDecoder<'_, '_> {
 
     fn string_concatenation(&mut self, parts: &[ExpressionIr]) -> Result<(ExprId, Ty), String> {
         let mut lowered = Vec::with_capacity(parts.len());
-        for part in parts {
-            let (id, _) = self.expression(part)?;
-            lowered.push(id);
+        let mut pending_text = String::new();
+        let mut pending_span: Option<krusty_plugin_api::ir::Span> = None;
+        let mut has_dynamic_part = false;
+        self.collect_concat_parts(
+            parts,
+            &mut pending_text,
+            &mut pending_span,
+            &mut has_dynamic_part,
+            &mut lowered,
+        )?;
+        self.flush_concat_string(&mut pending_text, &mut pending_span, &mut lowered);
+        if !has_dynamic_part && lowered.len() == 1 {
+            return Ok((lowered[0], Ty::String));
         }
         let expr = self
             .ir
             .add_expr(IrExpr::StringConcat(lowered, IrConcatForm::Template));
         self.ir.set_logical_type(expr, Ty::String);
         Ok((expr, Ty::String))
+    }
+
+    fn collect_concat_parts(
+        &mut self,
+        parts: &[ExpressionIr],
+        pending_text: &mut String,
+        pending_span: &mut Option<krusty_plugin_api::ir::Span>,
+        has_dynamic_part: &mut bool,
+        lowered: &mut Vec<ExprId>,
+    ) -> Result<(), String> {
+        for part in parts {
+            match &part.kind {
+                ExpressionKind::StringConcatenation(nested) => self.collect_concat_parts(
+                    nested,
+                    pending_text,
+                    pending_span,
+                    has_dynamic_part,
+                    lowered,
+                )?,
+                ExpressionKind::Constant(Constant::String(text)) => {
+                    pending_text.push_str(text);
+                    pending_span.get_or_insert(part.span);
+                }
+                _ => {
+                    self.flush_concat_string(pending_text, pending_span, lowered);
+                    *has_dynamic_part = true;
+                    let (id, _) = self.expression(part)?;
+                    lowered.push(id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_concat_string(
+        &mut self,
+        pending_text: &mut String,
+        pending_span: &mut Option<krusty_plugin_api::ir::Span>,
+        lowered: &mut Vec<ExprId>,
+    ) {
+        let Some(span) = pending_span.take() else {
+            return;
+        };
+        let constant = self
+            .ir
+            .add_expr(IrExpr::Const(IrConst::String(KtString::from(
+                pending_text.as_str(),
+            ))));
+        pending_text.clear();
+        self.ir.set_logical_type(constant, Ty::String);
+        if let Some(line) = self.line_of(span.start) {
+            self.ir.set_source_line(constant, line);
+        }
+        if let Some(end_line) = self.end_line_of(span) {
+            self.ir.set_end_line(constant, end_line);
+        }
+        lowered.push(constant);
     }
 
     fn when_expr(&mut self, when: &WhenIr) -> Result<(ExprId, Ty), String> {
@@ -709,7 +865,9 @@ impl BodyDecoder<'_, '_> {
                 binding,
                 ty: catch_ty,
                 body: catch_body,
-                line: None,
+                line: self
+                    .line_of(catch.parameter.span.start)
+                    .or_else(|| self.line_of(catch.result.span.start)),
             });
         }
         let finally = try_ir
@@ -747,7 +905,7 @@ impl BodyDecoder<'_, '_> {
         Ok((expr, ty))
     }
 
-    fn call(&mut self, call: &CallIr) -> Result<(ExprId, Ty), String> {
+    fn call(&mut self, call: &CallIr, call_start: i32) -> Result<(ExprId, Ty), String> {
         let call_ty = ty_from_identity(&call.ty, self.platform)?;
         match &call.callee {
             Callee::Module { file, function } => {
@@ -765,9 +923,9 @@ impl BodyDecoder<'_, '_> {
                     .ok_or_else(|| {
                         format!("plugin IR called unknown module function ({file}, {function})")
                     })?;
-                self.module_call(call, call_ty, target_callable)
+                self.module_call(call, call_ty, target_callable, call_start)
             }
-            Callee::External(identity) => self.external_call(call, call_ty, identity),
+            Callee::External(identity) => self.external_call(call, call_ty, identity, call_start),
         }
     }
 
@@ -776,6 +934,7 @@ impl BodyDecoder<'_, '_> {
         call: &CallIr,
         call_ty: Ty,
         target_callable: CallableId,
+        call_start: i32,
     ) -> Result<(ExprId, Ty), String> {
         let callable = self.index.callable(target_callable).ok_or_else(|| {
             format!("plugin IR called unknown module callable {target_callable:?}")
@@ -851,6 +1010,7 @@ impl BodyDecoder<'_, '_> {
             call_ty,
             &format!("typed call to module function `{}`", record.name),
         )?;
+        let source_line = self.line_of(call_start);
         let expr = lower_plugin_module_call(
             self.index,
             &mut self.templates,
@@ -866,7 +1026,7 @@ impl BodyDecoder<'_, '_> {
                 arguments: &checked_args,
                 specialized_parameters: &record.parameters,
                 substitutions: &[],
-                source_line: None,
+                source_line,
             },
         )
         .ok_or_else(|| format!("plugin IR cannot lower module call `{}`", record.name))?
@@ -888,10 +1048,18 @@ pub(super) fn format_ty(ty: Ty) -> String {
         TyKind::Nothing => "Nothing".to_string(),
         TyKind::Null => "Nothing?".to_string(),
         TyKind::Nullable(inner) => format!("{}?", format_ty(inner)),
-        TyKind::Obj(name, args) if args.is_empty() => name.segment_ref().to_string(),
         TyKind::Obj(name, args) => {
-            let rendered = args.iter().copied().map(format_ty).collect::<Vec<_>>();
-            format!("{}<{}>", name.segment_ref(), rendered.join(", "))
+            let base = if name.namespace() == crate::types::type_name("kotlin") {
+                name.segment_ref().to_string()
+            } else {
+                name.render()
+            };
+            if args.is_empty() {
+                base
+            } else {
+                let rendered = args.iter().copied().map(format_ty).collect::<Vec<_>>();
+                format!("{base}<{}>", rendered.join(", "))
+            }
         }
         _ => format!("{ty:?}"),
     }

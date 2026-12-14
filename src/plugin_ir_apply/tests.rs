@@ -96,13 +96,14 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
             index,
             templates: std::mem::take(&mut templates),
             encoded: &dummy_encoded,
+            line_starts: Vec::new(),
             values: Vec::new(),
             next_ir_slot: 0,
         };
 
         let (_, suspended) = by_name["suspended"];
         assert_eq!(
-            decoder.module_call(&empty_call(Vec::new()), Ty::Int, suspended),
+            decoder.module_call(&empty_call(Vec::new()), Ty::Int, suspended, -1),
             Err(
                 "plugin IR called suspend module function `suspended` from a non-suspend function"
                     .into()
@@ -111,7 +112,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
 
         let (_, inlined) = by_name["inlined"];
         assert_eq!(
-            decoder.module_call(&empty_call(Vec::new()), Ty::Int, inlined),
+            decoder.module_call(&empty_call(Vec::new()), Ty::Int, inlined, -1),
             Err("plugin IR called inline module function `inlined`".into())
         );
 
@@ -121,13 +122,13 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
             kind: ExpressionKind::Constant(Constant::Int(1)),
         });
         assert_eq!(
-            decoder.module_call(&empty_call(vec![int_arg]), Ty::Int, variadic),
+            decoder.module_call(&empty_call(vec![int_arg]), Ty::Int, variadic, -1),
             Err("plugin IR called vararg module function `variadic`".into())
         );
 
         let (_, member) = by_name["member"];
         assert_eq!(
-            decoder.module_call(&empty_call(Vec::new()), Ty::Int, member),
+            decoder.module_call(&empty_call(Vec::new()), Ty::Int, member, -1),
             Err("plugin IR called member module function `member`".into())
         );
     }
@@ -156,6 +157,146 @@ object Singleton { fun member(): Int = 4 }
     );
     assert!(!diags.has_errors(), "{:?}", diags.diags);
     let mut transform = CheckRefusalsTransform;
+    crate::compiler::emit_analyzed_transforming(
+        analysis,
+        &["Demo".to_string()],
+        &NoopBackend,
+        Some(&mut transform),
+        &mut diags,
+        &mut |_, _| {},
+    );
+    assert!(!diags.has_errors(), "{:?}", diags.diags);
+}
+
+#[test]
+fn string_concatenation_folds_adjacent_constants_and_records_utf16_line_numbers() {
+    let source_text = "// h1\n// \u{1F600}\npackage demo\nfun fmt(x: Int): String = \"\"\n";
+    let line_starts = utf16_line_starts(source_text);
+    // Line 1: "// h1\n" (6), Line 2: "// 😀\n" (3 + 2 + 1 = 6 => start 12), Line 3: "package demo\n" (13 => start 25), Line 4: 29 => 54
+    assert_eq!(line_starts, vec![0, 6, 12, 25, 54]);
+
+    let mut diags = DiagSink::new();
+    let inputs = [SourceInput::kotlin(source_text).with_file_stem("Demo")];
+    let analysis = crate::frontend::analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::new(
+            CompilationTarget::Native,
+            Box::new(EmptySymbolSource),
+        ),
+        &Session::new(LangFeatures::new(), "app"),
+        &mut diags,
+    );
+    assert!(!diags.has_errors(), "{:?}", diags.diags);
+
+    let line4_offset = 25i32;
+    let line2_start = 9i32;
+
+    struct CheckFoldingAndLines {
+        line2_start: i32,
+        line4_offset: i32,
+    }
+
+    impl CheckedModuleTransform for CheckFoldingAndLines {
+        fn transform(
+            &mut self,
+            files: &mut [ModuleFile<'_>],
+            context: &ModuleTransformContext<'_>,
+            _diags: &mut DiagSink,
+        ) {
+            let index = context.index;
+            let platform = context.symbols.semantic_platform();
+            let source = SourceFileId::from_raw(0);
+            let decl = *index.source_inventory(source).first().expect("fmt decl");
+            let file = &mut files[0];
+            let module_source = crate::ir::IrModuleSource {
+                source: file.source,
+                package: index.source_package(file.source).expect("demo package"),
+            };
+            let encoded = EncodedModule {
+                ir: ModuleIr { files: Vec::new() },
+                files: Vec::new(),
+            };
+            let mut decoder = BodyDecoder {
+                ir: file.ir,
+                callables: file.callables,
+                file_idx: 0,
+                source: module_source,
+                owner: decl,
+                enclosing_name: "fmt".into(),
+                parent_lambdas: 0,
+                return_type: Ty::String,
+                platform,
+                index,
+                templates: DependencyTemplateCache::default(),
+                encoded: &encoded,
+                line_starts: utf16_line_starts(
+                    "// h1\n// \u{1F600}\npackage demo\nfun fmt(x: Int): String = \"\"\n",
+                ),
+                values: vec![Some(ScopedLocal {
+                    ir_slot: 0,
+                    ty: Ty::Int,
+                    mutable: false,
+                    is_parameter: true,
+                    name: "x".into(),
+                })],
+                next_ir_slot: 1,
+            };
+            let span2 = IrSpan {
+                start: self.line2_start,
+                end: self.line2_start + 2,
+            };
+            let span4 = IrSpan {
+                start: self.line4_offset,
+                end: self.line4_offset + 5,
+            };
+            let stmt = StatementIr::Expression(ExpressionIr {
+                span: span4,
+                kind: ExpressionKind::Return(Box::new(ExpressionIr {
+                    span: span4,
+                    kind: ExpressionKind::StringConcatenation(vec![
+                        ExpressionIr {
+                            span: span2,
+                            kind: ExpressionKind::Constant(Constant::String("a".into())),
+                        },
+                        ExpressionIr {
+                            span: span4,
+                            kind: ExpressionKind::Constant(Constant::String("b".into())),
+                        },
+                        ExpressionIr {
+                            span: IrSpan::UNDEFINED,
+                            kind: ExpressionKind::StringConcatenation(vec![ExpressionIr {
+                                span: span4,
+                                kind: ExpressionKind::Constant(Constant::String("c".into())),
+                            }]),
+                        },
+                        ExpressionIr {
+                            span: span4,
+                            kind: ExpressionKind::GetValue(ValueId(0)),
+                        },
+                    ]),
+                })),
+            });
+            let lowered_stmt = decoder.statement(&stmt).expect("statement lowers");
+            assert_eq!(file.ir.statement_line(lowered_stmt), Some(4));
+            let IrExpr::Return(Some(concat_id)) = file.ir.expr(lowered_stmt) else {
+                panic!("expected return expression");
+            };
+            let IrExpr::StringConcat(parts, _) = file.ir.expr(*concat_id) else {
+                panic!("expected string concat expression");
+            };
+            assert_eq!(parts.len(), 2);
+            assert!(matches!(
+                file.ir.expr(parts[0]),
+                IrExpr::Const(IrConst::String(s)) if s.as_str() == Some("abc")
+            ));
+            assert_eq!(file.ir.source_line(parts[0]), Some(2));
+        }
+    }
+
+    let mut transform = CheckFoldingAndLines {
+        line2_start,
+        line4_offset,
+    };
     crate::compiler::emit_analyzed_transforming(
         analysis,
         &["Demo".to_string()],

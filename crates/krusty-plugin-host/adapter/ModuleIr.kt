@@ -30,6 +30,7 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrStringConcatenationImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrThrowImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrTryImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrWhenImpl
+import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.IrTypeArgument
@@ -37,6 +38,8 @@ import org.jetbrains.kotlin.ir.types.createType
 import org.jetbrains.kotlin.ir.types.impl.IrStarProjectionImpl
 import org.jetbrains.kotlin.ir.types.impl.makeTypeProjection
 import org.jetbrains.kotlin.ir.util.NaiveSourceBasedFileEntryImpl
+import org.jetbrains.kotlin.ir.util.classId
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import java.io.DataInputStream
@@ -59,6 +62,9 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
 
     /** The module's functions, by file and then by position in it, as krusty numbers them. */
     private val functions = mutableListOf<List<IrSimpleFunction>>()
+
+    /** Maps JVM alias-resolved `ClassId`s back to the class `ClassId` krusty sent. */
+    val remappedClasses = HashMap<ClassId, ClassId>()
 
     /**
      * Reads the module's files and builds them, unattached to the session's module: each file, in
@@ -409,7 +415,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             1 -> {
                 val identity = readCallable()
                 if (identity.kind == CallableKind.CONSTRUCTOR) throw Refused("$identity is a constructor, not a function or an accessor")
-                ({ resolveFunction(ir, identity).symbol })
+                ({ resolveFunction(ir, identity, remappedClasses).symbol })
             }
             else -> throw Refused("unknown callee kind $tag")
         }
@@ -466,14 +472,20 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
 
     private fun DataInputStream.readType(function: IrSimpleFunction): IrType = irType(readType(), function)
 
+    private fun resolveClass(requested: ClassId, describe: () -> String): IrClassSymbol {
+        val symbol = ir.pluginContext.referenceClass(requested)
+            ?: throw Refused("${describe()} names no class on the session's classpath")
+        recordRemappedClass(remappedClasses, requested, symbol.owner.classId)
+        return symbol
+    }
+
     private fun irType(identity: TypeIdentity, function: IrSimpleFunction): IrType {
         if (identity.annotations.isNotEmpty()) {
             throw Refused("the plugin host cannot build annotated types yet: ${identity.annotations.joinToString()}")
         }
         return when (identity) {
             is ClassType -> {
-                val symbol = ir.pluginContext.referenceClass(identity.classifier.classId)
-                    ?: throw Refused("${identity.classifier} names no class on the session's classpath")
+                val symbol = resolveClass(identity.classifier.classId) { "${identity.classifier}" }
                 symbol.createType(identity.nullable, identity.arguments.map { irArgument(it, function) })
             }
             is TypeParameterType -> throw Refused(
