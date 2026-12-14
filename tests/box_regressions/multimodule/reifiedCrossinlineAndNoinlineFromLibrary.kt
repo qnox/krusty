@@ -8,7 +8,7 @@ package lib
 inline fun <reified T, R> convert(value: Any, crossinline transform: (T) -> R): R = transform(value as T)
 
 inline fun <reified T> choose(value: Any, noinline fallback: () -> T, other: () -> T): T =
-    if (value is T) value else fallback()
+    if (value is T) other() else fallback()
 
 // MODULE: main(lib)
 // FILE: Main.kt
@@ -22,6 +22,6 @@ fun box(): String {
     } catch (e: ClassCastException) {
     }
     val picked = choose<String>(1, { "O" }, { "x" })
-    val kept = choose<String>("K", { "x" }, { "y" })
+    val kept = choose<String>("K", { "x" }, { "K" })
     return picked + kept
 }
