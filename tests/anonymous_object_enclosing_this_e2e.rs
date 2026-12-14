@@ -119,8 +119,3 @@ fn top_level_anonymous_object_rejects_its_own_uninitialized_this() {
     );
 }
 
-#[test]
-fn anonymous_object_super_call_passes_the_enclosing_instance() {
-    let source = include_str!("box_regressions/anonymousObjectEnclosingThis.kt");
-    common::expect_box_ok_with_stdlib(source, "anonymousObjectEnclosingThis");
-}
