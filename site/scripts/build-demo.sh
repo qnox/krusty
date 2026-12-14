@@ -62,7 +62,8 @@ cargo build --locked -p krusty-browser --target wasm32-unknown-unknown \
     --remove-name-section --remove-producers-section --out-dir "$bindings" \
     target/wasm32-unknown-unknown/browser/krusty_browser.wasm
 
+# The module is published uncompressed: the host compresses it in transit, and WebAssembly
+# streaming instantiation of that response lets the browser cache the compiled module.
 cp -- "$bindings/compiler.js" "$assets/compiler.js"
-gzip -n -9 -c "$bindings/compiler_bg.wasm" > "$assets/compiler_bg.wasm.gz.tmp"
-mv -- "$assets/compiler_bg.wasm.gz.tmp" "$assets/compiler_bg.wasm.gz"
-wc -c "$bindings/compiler_bg.wasm" "$assets/compiler_bg.wasm.gz"
+cp -- "$bindings/compiler_bg.wasm" "$assets/compiler_bg.wasm"
+wc -c "$assets/compiler_bg.wasm"

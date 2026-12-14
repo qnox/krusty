@@ -75,27 +75,7 @@ function startCompilation() {
     const job = pending;
     pending = undefined;
 
-    if (!compiler) {
-        const worker = new Worker(new URL("./compiler-worker.js", import.meta.url), { type: "module" });
-        compiler = worker;
-        worker.onmessage = ({ data }) => {
-            if (data.phase === "compiling") {
-                loaded = true;
-                status.textContent = "Compiling…";
-            } else {
-                compilationFinished(data);
-            }
-        };
-        worker.onerror = (error) => {
-            if (compiler === worker) {
-                compilationFinished({
-                    id: compiling?.id,
-                    error: error.message || "Could not load the compiler.",
-                });
-            }
-        };
-    }
-
+    startWorker();
     compiling = {
         id: job.id,
         timeout: setTimeout(() => compilationFinished({
@@ -105,6 +85,39 @@ function startCompilation() {
     };
     compiler.postMessage(job);
     prepareRunner();
+}
+
+function startWorker() {
+    if (compiler) return;
+    const worker = new Worker(new URL("./compiler-worker.js", import.meta.url), { type: "module" });
+    compiler = worker;
+    worker.onmessage = ({ data }) => {
+        if (data.phase === "ready") {
+            loaded = true;
+        } else if (data.phase === "compiling") {
+            loaded = true;
+            status.textContent = "Compiling…";
+        } else {
+            compilationFinished(data);
+        }
+    };
+    worker.onerror = (error) => {
+        if (compiler === worker) {
+            compilationFinished({
+                id: compiling?.id,
+                error: error.message || "Could not load the compiler.",
+            });
+        }
+    };
+}
+
+// The first interaction with the demo starts the download, module compile and library open, so
+// that they overlap with the visitor reading and typing instead of delaying the first Run.
+// Merely loading the page starts nothing.
+function warm() {
+    if (compiler) return;
+    startWorker();
+    compiler.postMessage({ warm: true });
 }
 
 function compilationFinished(data) {
@@ -184,6 +197,10 @@ source.addEventListener("input", () => {
     }
     refreshHighlight();
 });
+for (const target of [source, run, live]) {
+    target.addEventListener("focus", warm, { once: true });
+    target.addEventListener("pointerdown", warm, { once: true });
+}
 source.addEventListener("focus", loadHighlight);
 source.addEventListener("scroll", syncScroll);
 live.addEventListener("change", () => {

@@ -10,14 +10,11 @@ async function loadAsset(name) {
 
 async function prepareCompiler() {
     const bindings = new URL("compiler.js", assets);
-    const [module, archive, manifest] = await Promise.all([
+    const [module, binary, manifest] = await Promise.all([
         import(/* @vite-ignore */ bindings.href),
-        loadAsset("compiler_bg.wasm.gz"),
+        loadAsset("compiler_bg.wasm"),
         loadAsset("libraries.json").then((response) => response.json()),
     ]);
-    const binary = new Response(archive.body.pipeThrough(new DecompressionStream("gzip")), {
-        headers: { "Content-Type": "application/wasm" },
-    });
     const [, { stdlib, dependencies }] = await Promise.all([
         module.default({ module_or_path: binary }),
         readLibraries(manifest, async (name) => {
@@ -32,9 +29,14 @@ async function prepareCompiler() {
 }
 
 let compiler;
-self.onmessage = async ({ data: { id, source } }) => {
+self.onmessage = async ({ data: { id, source, warm } }) => {
     try {
         compiler ??= prepareCompiler();
+        if (warm) {
+            // The error, if any, is reported to the Run that awaits the same promise.
+            compiler.then(() => self.postMessage({ phase: "ready" }), () => {});
+            return;
+        }
         const instance = await compiler;
         self.postMessage({ id, phase: "compiling" });
         const result = instance.compile(source);

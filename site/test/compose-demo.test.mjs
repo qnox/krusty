@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { gunzipSync } from "node:zlib";
 
 const assets = new URL("../public/demo-assets/", import.meta.url);
 
@@ -22,7 +21,7 @@ test("the browser compiler runs a Compose program and reports the next edit's di
     skip: !process.env.KRUSTY_BROWSER_TEST,
 }, async (context) => {
     const { default: init, Archive, Compiler } = await import(new URL("compiler.js", assets));
-    await init({ module_or_path: gunzipSync(await readFile(new URL("compiler_bg.wasm.gz", assets))) });
+    await init({ module_or_path: await readFile(new URL("compiler_bg.wasm", assets)) });
     const { readLibraries } = await import("../src/demo/libraries.mjs");
     const manifest = JSON.parse(await readFile(new URL("libraries.json", assets), "utf8"));
     const { stdlib, dependencies } = await readLibraries(manifest, async (name) => {
