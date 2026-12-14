@@ -714,17 +714,10 @@ fn default_accessor_bridge_shape(
         }
         PropertyAccessorSide::Setter => (vec![accessor], Ty::Unit),
     };
-    let nullability = parameters
-        .first()
-        .copied()
-        .unwrap_or(result)
-        .is_reference()
-        .then(|| {
-            nullability_annotation(
-                crate::declared_type_nullability::declared_reference_nullability(declared.ty),
-            )
-        })
-        .flatten();
+    let nullability = crate::declared_type_nullability::declared_annotation(
+        declared.ty,
+        parameters.first().copied().unwrap_or(result),
+    );
     let (annotations, parameter_annotations, generic, visibility, local_names) = match side {
         PropertyAccessorSide::Getter => (
             declared.accessor_annotations.getter.clone(),

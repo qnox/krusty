@@ -360,6 +360,7 @@ pub fn lower_file(
         reference_identities: HashMap::default(),
         holders: HashMap::default(),
         references: HashMap::default(),
+        reference_ordinals: 0,
         dependency_properties,
         dependency_property_skips: HashMap::default(),
         implemented_collections: implemented_collections(ir, classifiers),
@@ -622,6 +623,8 @@ struct FileLowering<'a> {
     holders: HashMap<String, DataId>,
     /// The emitted pieces of each property reference, by the expression that creates it.
     references: HashMap<u32, references::ReferenceSite>,
+    /// How many `kt_prop_<n>` reference types have been named, so each name is drawn once.
+    reference_ordinals: usize,
     /// One marker per (referenced declaration, bound-ness) this file mentions.
     reference_identities: HashMap<functions::ReferenceIdentity, DataId>,
     /// The runtime-known types this file puts a class of its OWN behind, by resolved identity.
