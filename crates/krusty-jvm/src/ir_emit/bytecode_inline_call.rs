@@ -1265,6 +1265,7 @@ impl Emitter<'_> {
         // kotlinc's `markLineNumberAfterInlineIfNeeded`: inside a condition the caller's line is
         // marked again for the jump that follows; elsewhere it is forgotten, so the next mark of
         // any line is written.
+        let restores_line = self.restores_line_after_inline();
         // KotlinNothingValueExceptionLowering gives the synthetic throw the call's offsets.
         // An inlined Nothing body can make the throw unreachable while its line still survives.
         if let Some(line) = call_mark.filter(|_| {
@@ -1272,9 +1273,9 @@ impl Emitter<'_> {
                 && !code.can_fall_through()
                 && self.value_ty(call_expression) == Ty::Nothing
         }) {
-            code.line_after_inlined_bottom(self.inside_condition, line);
+            code.line_after_inlined_bottom(restores_line, line);
         } else {
-            code.line_after_inline(self.inside_condition);
+            code.line_after_inline(restores_line);
         }
 
         for lease in leases {
