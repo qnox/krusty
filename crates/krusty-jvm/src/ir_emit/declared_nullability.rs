@@ -138,3 +138,134 @@ pub(super) fn declared_nullability(ir: &IrFile, fid: u32) -> DeclaredNullability
         parameters: param_anns,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::ir_emit::invariant_tests::emit_for_test;
+    use crate::ir_emit::EmitRun;
+    use krusty::ir::{
+        IrAccessorLines, IrConst, IrExpr, IrFile, IrStatic, IrStaticAccessors, IrStaticPhases,
+    };
+    use krusty::jvm::classreader::{parse_class, JavaNullability};
+    use krusty::types::{type_name, Ty, Visibility};
+
+    fn facade_erased_static(
+        name: &str,
+        ty: Ty,
+        erased_declared_ty: Ty,
+        init: u32,
+        line: u32,
+    ) -> IrStatic {
+        IrStatic {
+            name: name.into(),
+            ty,
+            init: Some(init),
+            is_var: true,
+            is_const: false,
+            is_lateinit: false,
+            owner: None,
+            visibility: Visibility::Public,
+            erased_declared_ty: Some(erased_declared_ty),
+            accessors: IrStaticAccessors::DEFAULT,
+            line,
+            accessor_lines: IrAccessorLines::default(),
+            source_order: 0,
+            property_delegate: false,
+            deferred: false,
+            phase: IrStaticPhases::default(),
+        }
+    }
+
+    #[test]
+    fn primitive_erased_value_class_static_accessors_omit_nullability_annotations() {
+        let mut ir = IrFile::default();
+        let value_ty = Ty::obj_name(type_name("demo/UIntBox"));
+        let ref_ty = Ty::obj_name(type_name("demo/LabelBox"));
+
+        let prim_init = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        ir.statics.push(facade_erased_static(
+            "prim",
+            Ty::Int,
+            value_ty,
+            prim_init,
+            3,
+        ));
+
+        let ref_init = ir.add_expr(IrExpr::Const(IrConst::String("ok".into())));
+        ir.statics.push(facade_erased_static(
+            "text",
+            Ty::String,
+            ref_ty,
+            ref_init,
+            4,
+        ));
+
+        let null_ref_init = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.statics.push(facade_erased_static(
+            "opt",
+            Ty::nullable(Ty::String),
+            Ty::nullable(ref_ty),
+            null_ref_init,
+            5,
+        ));
+
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "StaticNullabilityFixtureKt", &run)
+            .unwrap_or_else(|| panic!("emitted classes: {:?}", run.emit_error()));
+        let bytes = &classes
+            .iter()
+            .find(|(name, _)| name == "StaticNullabilityFixtureKt")
+            .expect("facade class")
+            .1;
+        let info = parse_class(bytes).expect("readable facade class");
+
+        for (name, desc) in [("getPrim", "()I"), ("setPrim", "(I)V")] {
+            let method = info
+                .methods
+                .iter()
+                .find(|m| m.name == name && m.descriptor == desc)
+                .unwrap_or_else(|| panic!("missing {name}{desc}"));
+            assert_eq!(
+                method.return_nullability, None,
+                "{name}{desc} must carry no return nullability annotation"
+            );
+            assert!(
+                method.parameter_nullability.iter().all(Option::is_none),
+                "{name}{desc} must carry no parameter nullability annotation: {:?}",
+                method.parameter_nullability
+            );
+        }
+
+        let get_text = info
+            .methods
+            .iter()
+            .find(|m| m.name == "getText")
+            .expect("getText");
+        assert_eq!(get_text.return_nullability, Some(JavaNullability::NotNull));
+        let set_text = info
+            .methods
+            .iter()
+            .find(|m| m.name == "setText")
+            .expect("setText");
+        assert_eq!(
+            set_text.parameter_nullability,
+            vec![Some(JavaNullability::NotNull)]
+        );
+
+        let get_opt = info
+            .methods
+            .iter()
+            .find(|m| m.name == "getOpt")
+            .expect("getOpt");
+        assert_eq!(get_opt.return_nullability, Some(JavaNullability::Nullable));
+        let set_opt = info
+            .methods
+            .iter()
+            .find(|m| m.name == "setOpt")
+            .expect("setOpt");
+        assert_eq!(
+            set_opt.parameter_nullability,
+            vec![Some(JavaNullability::Nullable)]
+        );
+    }
+}

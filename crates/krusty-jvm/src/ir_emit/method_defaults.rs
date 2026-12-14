@@ -102,7 +102,7 @@ pub(super) fn emit_default_stub(
             facade,
         },
         ret,
-        defaults.iter().flatten().copied(),
+        default_stub_roots(ir, fid, defaults),
     );
     // Default expressions are source code: an inline call among them opens the same frame, with
     // its marker store and variable-table entries, as it does in any other body.
@@ -632,7 +632,7 @@ pub(super) fn emit_facade_default_stub(
             facade,
         },
         ret,
-        defaults.iter().flatten().copied(),
+        default_stub_roots(ir, fid, defaults),
     );
     // Default expressions are source code: an inline call among them opens the same frame, with
     // its marker store and variable-table entries, as it does in any other body.
@@ -773,6 +773,24 @@ fn release_default_stub_suffix(
             .frame
             .leave(FrameKey::Parameter((parameter_count + mask) as u16));
     }
+    // The body starts in the first mask slot, so the leases over the mask and marker slots no
+    // longer bound where it is laid out.
+    let first = emitter.frame.size();
+    emitter.temporaries.hand_back_from(first);
+}
+
+/// Expression roots emitted inside a `$default` stub: the default-parameter initializers,
+/// together with any copied inline function body emitted directly in the stub tail.
+fn default_stub_roots<'a>(
+    ir: &'a IrFile,
+    fid: u32,
+    defaults: &'a [Option<u32>],
+) -> impl Iterator<Item = ExprId> + 'a {
+    defaults
+        .iter()
+        .flatten()
+        .copied()
+        .chain(copied_inline_body(ir, fid))
 }
 
 /// The body an inline function's `$default` stub carries. kotlinc's stub calls the function

@@ -23,6 +23,19 @@ pub(super) fn clinit_statics<'ir>(
         .collect()
 }
 
+/// Expression roots emitted inside an interface's `<clinit>`: its direct static initializers
+/// plus any companion `init` body emitted alongside them.
+pub(super) fn clinit_roots<'a>(
+    ir: &'a IrFile,
+    class: &IrClass,
+    statics: &'a [(u32, &'a krusty::ir::IrStatic, krusty::ir::ExprId)],
+) -> impl Iterator<Item = ExprId> + 'a {
+    statics
+        .iter()
+        .map(|&(_, _, init)| init)
+        .chain(ir.companion_clinit_body(class.fq_name))
+}
+
 /// Whether the interface itself has initialization to run.
 pub(super) fn needs_clinit(
     ir: &IrFile,
