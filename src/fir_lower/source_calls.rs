@@ -2160,6 +2160,10 @@ impl BodyLowering<'_> {
             let function = function.expect("a compiled-body route names the callee's template");
             self.ir.record_compiled_inline_call(call, function);
             self.record_compiled_type_arguments(call, function, substitutions);
+        } else if let Some(function) = physical_function {
+            // A generic callee of this module keeps its checked type arguments for a consumer that
+            // writes the call out (a KLIB body).
+            self.record_compiled_type_arguments(call, function, substitutions);
         }
         argument_boundaries::record(
             self.ir,
