@@ -50,7 +50,8 @@ fun box(): String {
     if (interceptions != 1) return "fail interceptions: $interceptions"
     if (releases != 0) return "fail early release: $releases"
 
-    first.resume("O")
+    val okResult: Result<String> = Result.success("O")
+    first.resumeWith(okResult)
     if (result?.getOrNull() != "OK") return "fail result: $result"
     if (releases != 1) return "fail releases: $releases"
     if (released !== first) return "fail released a different instance"
