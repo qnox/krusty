@@ -14,6 +14,10 @@ suspend fun first(): String = suspendWith { "a" }
 
 suspend fun second(): String = suspendWith { "b" }
 
+suspend fun third(): Int = suspendWith { 1 }
+
+suspend fun fourth(): Int = suspendWith { 2 }
+
 // MODULE: main(lib)
 // FILE: main.kt
 package fixture
@@ -22,14 +26,21 @@ import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
 import lib.first
+import lib.fourth
 import lib.second
+import lib.third
 
 fun box(): String {
     var total = ""
     val completion = Continuation<Unit>(EmptyCoroutineContext) { it.getOrThrow() }
     val addFirst: suspend () -> Unit = { total += first() }
     val addSecond: suspend () -> Unit = { total += second() }
+    var sum = 0
+    val addThird: suspend () -> Unit = { sum += third() }
+    val addFourth: suspend () -> Unit = { sum += fourth() }
     addFirst.startCoroutine(completion)
     addSecond.startCoroutine(completion)
-    return if (total == "ab") "OK" else "fail: $total"
+    addThird.startCoroutine(completion)
+    addFourth.startCoroutine(completion)
+    return if (total == "ab" && sum == 3) "OK" else "fail: $total $sum"
 }
