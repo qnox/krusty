@@ -10,8 +10,10 @@ use crate::types::Ty;
 /// A read whose non-null proof is in scope where it is lowered.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum NullProvenRead {
-    /// A safe-call temporary inside the selector its `null` test guards, or a stable value inside
-    /// the code a `null` test of it guards ([`BodyLowering::condition_proofs`]).
+    /// A safe-call temporary inside the selector its `null` test guards.
+    SafeCallTemporary(crate::metadata::klib_ir::KlibIrSymbol),
+    /// A stable value inside the code a `null` test of it guards
+    /// ([`BodyLowering::condition_proofs`]).
     Value(crate::metadata::klib_ir::KlibIrSymbol),
     /// A field read on a value, in the `else` of a compiler-generated `when` testing the same read
     /// against `null`. A generated data or value class member reads the field it tested without
@@ -134,7 +136,7 @@ impl BodyLowering<'_> {
             self.ir
                 .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_read, null));
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
-        let proof = NullProvenRead::Value(symbol.clone());
+        let proof = NullProvenRead::SafeCallTemporary(symbol.clone());
         self.null_proven.insert(proof.clone());
         let selector = self.expression(present.result);
         self.null_proven.remove(&proof);
@@ -170,7 +172,7 @@ impl BodyLowering<'_> {
         };
         if !self
             .null_proven
-            .contains(&NullProvenRead::Value(symbol.clone()))
+            .contains(&NullProvenRead::SafeCallTemporary(symbol.clone()))
             || target.is_nullable()
         {
             return Ok(None);
@@ -224,17 +226,21 @@ impl BodyLowering<'_> {
         actual: Ty,
         expected: Ty,
     ) -> Lowered<Option<ExprId>> {
+        // A safe-call temporary is read afresh under the cast its null test proves.
+        if let Some(cast) = self.null_proven_receiver(read, expected)? {
+            return Ok(Some(cast));
+        }
         let Some(proof) = NullProvenRead::from_read(self.arena, read) else {
             return Ok(None);
         };
-        if !self.null_proven.contains(&proof) {
+        let proven = self.null_proven.contains(&proof)
+            || matches!(
+                &proof,
+                NullProvenRead::Value(symbol)
+                    if self.null_proven.contains(&NullProvenRead::SafeCallTemporary(symbol.clone()))
+            );
+        if !proven {
             return Ok(None);
-        }
-        // A safe-call temporary is read afresh under the cast its null test proves.
-        if matches!(proof, NullProvenRead::Value(_)) {
-            if let Some(cast) = self.null_proven_receiver(read, expected)? {
-                return Ok(Some(cast));
-            }
         }
         Ok(self.definitely_non_null_view(lowered, actual, expected))
     }
@@ -256,9 +262,16 @@ impl BodyLowering<'_> {
         if !(super::is_value_of(proven, expected) || self.is_supertype_of(expected, proven)) {
             return None;
         }
-        let cast = self
-            .ir
-            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, lowered, proven));
+        let op = if proven.is_reference() && actual.is_reference() && !proven.is_ty_param() {
+            IrTypeOp::Cast
+        } else {
+            IrTypeOp::ImplicitCoercion
+        };
+        let cast = self.ir.add_expr(
+            IrExpr::type_op(op, lowered, proven).with_same_erased_upper_bound(
+                op == IrTypeOp::Cast && self.linker.same_erased_upper_bound(actual, proven),
+            ),
+        );
         let cast = self.typed(cast, proven);
         if super::is_value_of(proven, expected) {
             return Some(cast);

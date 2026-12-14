@@ -698,6 +698,53 @@ fn a_nullable_function_value_without_a_null_proof_is_not_invoked() {
 }
 
 #[test]
+fn a_nullable_function_value_under_a_null_proof_invokes_as_source_does() {
+    let parameter = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
+        let checked = body.param(0);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let function = body.param(0);
+        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
+        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
+        let fallback = body.int(0);
+        let guarded = body.when_("IF", vec![(condition, invocation)], fallback, T::Int);
+        Some(vec![body.ret(guarded)])
+    });
+    assert_eq!(
+        lowered_f(&parameter),
+        source_body(
+            "fun f(a: (() -> Int)?): Int {\n return if (a != null) a() else 0\n}\n",
+            "f",
+            1
+        )
+    );
+
+    let local = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
+        let initial = body.param(0);
+        let (variable, symbol) = body.val(T::NullableFunction0Int, initial);
+        let checked = body.get(&symbol, T::NullableFunction0Int);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let function = body.get(&symbol, T::NullableFunction0Int);
+        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
+        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
+        let fallback = body.int(0);
+        let guarded = body.when_("IF", vec![(condition, invocation)], fallback, T::Int);
+        Some(vec![variable, body.ret(guarded)])
+    });
+    assert_eq!(
+        lowered_f(&local),
+        source_body(
+            "fun f(a: (() -> Int)?): Int {\n val g = a\n return if (g != null) g() else 0\n}\n",
+            "f",
+            1
+        )
+    );
+}
+
+#[test]
 fn an_equality_the_checker_would_classify_otherwise_declines() {
     let ints = binary(&[T::Int, T::Int], |body, a, b| {
         body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"))
