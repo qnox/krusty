@@ -12,6 +12,7 @@ use super::mangling::{
     property_signature, Accessor, CallableShape, ClassScope, DeclarationContainer, ManglingError,
     Placement, PropertyShape, SignatureType, TypeParameterShape, TypeView,
 };
+use super::signature_tree::SignatureTree;
 use super::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::semantic::{
     KotlinClass, KotlinConstructor, KotlinFunction, KotlinMember, KotlinProperty, KotlinType,
@@ -36,19 +37,8 @@ impl SignatureType for KotlinType {
                         "suspend function type {internal} has no continuation"
                     ))
                 };
-                let [parameters @ .., continuation, _] = args.as_slice() else {
-                    return Err(malformed());
-                };
-                let KotlinType::Class {
-                    args: continuation_args,
-                    ..
-                } = continuation
-                else {
-                    return Err(malformed());
-                };
-                let [result] = continuation_args.as_slice() else {
-                    return Err(malformed());
-                };
+                let (parameters, result) =
+                    KotlinType::suspend_function_parts(args).ok_or_else(malformed)?;
                 TypeView::Class {
                     fq_name: Cow::Owned(format!(
                         "kotlin.coroutines.SuspendFunction{}",
@@ -72,6 +62,7 @@ impl SignatureType for KotlinType {
                 id: *id,
                 nullable: *nullable,
             },
+            KotlinType::Dynamic => TypeView::Dynamic,
             KotlinType::InProjection(inner) => TypeView::In(inner),
             KotlinType::OutProjection(inner) => TypeView::Out(inner),
             KotlinType::Star => TypeView::Star,
@@ -227,6 +218,132 @@ pub fn package_function_signature(
     with_container(container, |container| callable_signature(container, &shape))
 }
 
+/// The types a compiled function's signature is mangled from, where a compiler plugin changed them
+/// from the ones its metadata declares.
+pub struct CompiledSignatureTypes {
+    pub receiver: Option<SignatureTree<KotlinTypeParameterId>>,
+    /// The context parameters, then the value parameters, then the ones the plugin appended.
+    pub parameters: Vec<SignatureTree<KotlinTypeParameterId>>,
+}
+
+/// The identity of `function` once a plugin changed its parameter types to `types`. Everything
+/// else the signature writes (name, placement, type parameters, `expect`, vararg) is the
+/// metadata's.
+pub fn compiled_function_signature(
+    container: MetadataContainer<'_>,
+    function: &KotlinFunction,
+    types: &CompiledSignatureTypes,
+) -> Result<KlibPublicIdSignature, ManglingError> {
+    let (placement, _) = placement(
+        &function.name,
+        function.is_static,
+        function.receiver.as_ref(),
+    )?;
+    let (contexts, params) = types
+        .parameters
+        .split_at_checked(function.context_count)
+        .ok_or_else(|| {
+            ManglingError::new(format!(
+                "function {} has fewer parameters than context parameters",
+                function.name
+            ))
+        })?;
+    let vararg = function
+        .vararg
+        .map(|index| {
+            index.checked_sub(function.context_count).ok_or_else(|| {
+                ManglingError::new(format!(
+                    "function {} marks context parameter {index} as vararg",
+                    function.name
+                ))
+            })
+        })
+        .transpose()?;
+    let own_bounds = owned_bounds(&function.formals)?;
+    let shape = CallableShape {
+        name: &function.name,
+        contexts: contexts.iter().collect(),
+        receiver: types.receiver.as_ref(),
+        params: params.iter().collect(),
+        vararg,
+        type_parameters: owned_type_parameters(&function.formals, &own_bounds),
+        expect: function.is_expect,
+        placement,
+    };
+    with_compiled_container(container, |container| callable_signature(container, &shape))?
+}
+
+/// The identity of `constructor` once a plugin changed its parameter types to `parameters`.
+/// Everything else the signature writes is the metadata's.
+pub fn compiled_constructor_signature(
+    container: MetadataContainer<'_>,
+    constructor: &KotlinConstructor,
+    parameters: &[SignatureTree<KotlinTypeParameterId>],
+) -> Result<KlibPublicIdSignature, ManglingError> {
+    let shape = CallableShape {
+        name: "<init>",
+        contexts: Vec::new(),
+        receiver: None,
+        params: parameters.iter().collect(),
+        vararg: constructor.vararg,
+        type_parameters: Vec::new(),
+        expect: false,
+        placement: Placement::Ordinary,
+    };
+    with_compiled_container(container, |container| callable_signature(container, &shape))?
+}
+
+/// `build` over `container` with its classes' type parameters and bounds written as signature
+/// trees, the form a compiled declaration's own types take.
+fn with_compiled_container<R>(
+    container: MetadataContainer<'_>,
+    build: impl FnOnce(DeclarationContainer<'_, SignatureTree<KotlinTypeParameterId>>) -> R,
+) -> Result<R, ManglingError> {
+    let class_bounds = container
+        .classes
+        .iter()
+        .map(|class| owned_bounds(class.type_params))
+        .collect::<Result<Vec<_>, _>>()?;
+    let classes: Vec<_> = container
+        .classes
+        .iter()
+        .zip(&class_bounds)
+        .map(|(class, bounds)| ClassScope {
+            name: class.name,
+            type_parameters: owned_type_parameters(class.type_params, bounds),
+            expect: class.expect,
+        })
+        .collect();
+    Ok(build(DeclarationContainer {
+        package: container.package,
+        classes: &classes,
+        native_interop_library: container.native_interop_library,
+    }))
+}
+
+type Bounds = Vec<Vec<SignatureTree<KotlinTypeParameterId>>>;
+
+fn owned_bounds(parameters: &[KotlinTypeParameter]) -> Result<Bounds, ManglingError> {
+    parameters
+        .iter()
+        .map(|parameter| parameter.bounds.iter().map(SignatureTree::of).collect())
+        .collect()
+}
+
+fn owned_type_parameters<'a>(
+    parameters: &[KotlinTypeParameter],
+    bounds: &'a Bounds,
+) -> Vec<TypeParameterShape<'a, SignatureTree<KotlinTypeParameterId>>> {
+    parameters
+        .iter()
+        .zip(bounds)
+        .map(|(parameter, bounds)| TypeParameterShape {
+            id: parameter.id,
+            bounds: bounds.iter().collect(),
+        })
+        .collect()
+}
+
 fn package_property_shape(
     property: &KotlinProperty,
 ) -> Result<PropertyShape<'_, KotlinType>, ManglingError> {
@@ -287,6 +404,34 @@ pub fn package_property_accessor_signature(
     with_container(container, |container| {
         accessor_signature(container, &shape, accessor)
     })
+}
+
+/// The setter identity after the producer changed its value type. The property, its
+/// receiver and contexts, and its own type parameters keep their metadata identities.
+pub(crate) fn compiled_property_setter_signature(
+    container: MetadataContainer<'_>,
+    property: &KotlinProperty,
+    value: &SignatureTree<KotlinTypeParameterId>,
+) -> Result<KlibAccessorIdSignature, ManglingError> {
+    let declared = package_property_shape(property)?;
+    let contexts = declared
+        .contexts
+        .into_iter()
+        .map(SignatureTree::of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let receiver = declared.receiver.map(SignatureTree::of).transpose()?;
+    let own_bounds = owned_bounds(&property.formals)?;
+    let shape = PropertyShape {
+        name: declared.name,
+        contexts: contexts.iter().collect(),
+        receiver: receiver.as_ref(),
+        type_parameters: owned_type_parameters(&property.formals, &own_bounds),
+        expect: declared.expect,
+        placement: declared.placement,
+    };
+    with_compiled_container(container, |container| {
+        accessor_signature(container, &shape, Accessor::Setter { value })
+    })?
 }
 
 fn member_property_shape(

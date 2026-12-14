@@ -41,7 +41,6 @@ callableReference/arrayOfNulls.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/enumValueOfMethod.kt
-callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/generticReferences.kt
 casts/asForConstants.kt
@@ -147,9 +146,6 @@ inline/crossinlineLambdaAllocation.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
-inlineClasses/boxReturnValueOnOverride/kt35234.kt
-inlineClasses/boxReturnValueOnOverride/kt35234Generic.kt
-inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt

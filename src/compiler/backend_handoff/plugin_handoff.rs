@@ -83,24 +83,13 @@ impl CheckedSourceFacts for HandoffSourceFacts<'_> {
             context_parameters: fact.context_count > 0,
             defaults: fact.declares_parameter_defaults,
             default_parameters: fact.default_parameters,
-            synthetic_parameters: synthetic_parameters(&fact.descriptor, fact.params.len()),
+            synthetic_parameters: fact.synthetic_parameters.clone(),
             composable_parameters: fact.composable_parameters,
             target_scheme: fact.target_scheme.clone(),
             inline_modifiers: fact.inline_modifiers.clone(),
             declared_parameters: fact.declared_params.clone(),
         })
     }
-}
-
-/// The parameters a compiled entry with `descriptor` takes after the `source` parameters the
-/// declaration states, whose count the callable fact publishes whether it is a top-level function
-/// or a member. A count is enough: the entry is the one the provider aligned with that declaration,
-/// so its first `source` parameters are the declaration's own, and what follows is the tail a
-/// compiler plugin appended.
-fn synthetic_parameters(descriptor: &str, source: usize) -> Box<[Ty]> {
-    crate::jvm::jvm_libraries::parse_method_desc(descriptor)
-        .map(|(entry, _)| entry.into_iter().skip(source).collect())
-        .unwrap_or_default()
 }
 
 /// The runtime declarations one file's plugins selected, by the declarations the compilation sees.
@@ -156,35 +145,5 @@ impl PluginRuntime for HandoffRuntime<'_> {
             annotations: fact.annotations.to_vec(),
             creator_field_type: fact.creator_field_type,
         })
-    }
-}
-
-#[cfg(test)]
-mod synthetic_parameter_tests {
-    use super::synthetic_parameters;
-    use crate::types::Ty;
-
-    #[test]
-    fn the_parameters_after_the_source_ones_are_synthetic() {
-        let tail = synthetic_parameters("(Ljava/lang/String;JII)V", 1);
-        assert_eq!(&*tail, &[Ty::Long, Ty::Int, Ty::Int]);
-    }
-
-    #[test]
-    fn a_member_without_source_parameters_takes_its_whole_entry_as_synthetic() {
-        let tail = synthetic_parameters("(Landroidx/compose/runtime/Composer;I)V", 0);
-        assert_eq!(tail.len(), 2);
-        assert_eq!(tail[1], Ty::Int);
-    }
-
-    #[test]
-    fn an_entry_with_fewer_parameters_than_the_source_ones_has_none() {
-        assert!(synthetic_parameters("(J)V", 2).is_empty());
-        assert!(synthetic_parameters("not a descriptor", 1).is_empty());
-    }
-
-    #[test]
-    fn an_entry_of_only_the_source_parameters_has_none() {
-        assert!(synthetic_parameters("(Ljava/lang/String;)V", 1).is_empty());
     }
 }
