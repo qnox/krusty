@@ -2046,3 +2046,101 @@ fn nullable_unboxed_value_class_string_template() {
         }
     }
 }
+
+const ENUM_INTERFACE_ABSTRACT_SOURCE: &str =
+    include_str!("box_regressions/enumImplementsInterfaceAbstractMember.kt");
+
+#[test]
+fn enum_implements_interface_abstract_member_parity() {
+    const ACC_ABSTRACT: u16 = 0x0400;
+    let stdlib = common::stdlib_jar();
+    let compiled = common::compile_in_process(
+        ENUM_INTERFACE_ABSTRACT_SOURCE,
+        "EnumImplementsInterfaceAbstractMember",
+        &[stdlib],
+        Some(&common::jdk_modules()),
+    )
+    .expect("enum abstract interface fixture must compile");
+    let class_access = |target: &str| -> u16 {
+        let bytes = &compiled
+            .iter()
+            .find(|(name, _)| name == target)
+            .unwrap_or_else(|| panic!("missing class {target}"))
+            .1;
+        krusty::jvm::classreader::parse_class(bytes)
+            .expect("valid class")
+            .access
+    };
+    assert_ne!(
+        class_access("AbstractEnumByEntry") & ACC_ABSTRACT,
+        0,
+        "enum implementing an interface method via entries must be ACC_ABSTRACT"
+    );
+    assert_eq!(
+        class_access("ConcreteEnumByDefault") & ACC_ABSTRACT,
+        0,
+        "enum inheriting only concrete interface default methods must not be ACC_ABSTRACT"
+    );
+    assert_eq!(
+        class_access("ConcreteEnumByBody") & ACC_ABSTRACT,
+        0,
+        "enum implementing interface methods directly in the enum body must not be ACC_ABSTRACT"
+    );
+
+    for class in [
+        "AbstractEnumMemberIf",
+        "DefaultEnumMemberIf",
+        "OverriddenEnumMemberIf",
+        "AbstractEnumByEntry",
+        "AbstractEnumByEntry$E1",
+        "ConcreteEnumByDefault",
+        "ConcreteEnumByDefault$E1",
+        "ConcreteEnumByBody",
+        "EnumImplementsInterfaceAbstractMemberKt",
+    ] {
+        match common::byte_diff_against_kotlinc(
+            "EnumImplementsInterfaceAbstractMember",
+            ENUM_INTERFACE_ABSTRACT_SOURCE,
+            class,
+        ) {
+            None => panic!("enum interface abstract parity: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("{error}"),
+        }
+    }
+}
+
+#[test]
+fn inline_lambda_dead_named_long_local_reserves_two_slots_before_lvt_pruning() {
+    let source = r#"
+inline fun catchFailure(block: () -> Unit): Throwable? = try {
+    block()
+    null
+} catch (e: Throwable) {
+    e
+}
+
+fun withoutDead(): Throwable? = catchFailure {
+    throw IllegalArgumentException()
+}
+
+fun withDeadLoop(): Throwable? = catchFailure {
+    for (i in 7L downTo 1L step -1L) {}
+}
+
+fun withDeadUnsignedLoop(): Throwable? = catchFailure {
+    for (i in 7uL downTo 1uL step -1L) {}
+}
+
+fun withDeadZeroStepLoop(): Throwable? = catchFailure {
+    for (i in 7L downTo 1L step 0L) {}
+}
+
+fun withDeadUnsignedZeroStepLoop(): Throwable? = catchFailure {
+    for (i in 7uL downTo 1uL step 0L) {}
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("DeadInlineLocals.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}

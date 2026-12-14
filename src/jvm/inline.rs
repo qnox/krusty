@@ -2562,6 +2562,8 @@ mod tests {
             defining_class: "T".into(),
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
+            jumps_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         };
         let mut cw = ClassWriter::new("T", "java/lang/Object");
         let out = splice_unified(&body, "(I)I", 1, &[], 0, &mut cw).expect("splice");
@@ -2588,6 +2590,8 @@ mod tests {
             defining_class: "T".into(),
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
+            jumps_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         };
         let mut cw = ClassWriter::new("T", "java/lang/Object");
         let out = splice_unified(&body, "()I", 0, &[], 0, &mut cw).expect("splice");
@@ -2895,6 +2899,8 @@ mod tests {
             defining_class: "T".into(),
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
+            jumps_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         };
         assert!(!is_reified_inline(&body));
     }
