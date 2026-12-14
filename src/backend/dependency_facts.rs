@@ -986,9 +986,19 @@ pub struct CheckedBackendCallables {
     /// with the parameters a plugin's transform appended to each.
     plugin_runtime: HashMap<ExternalCallableId, Box<[Ty]>>,
     char_sequence_protocol: Option<CharSequenceProtocol>,
+    /// Each runtime entry's callbacks: the exported library functions the target runtime calls
+    /// while it runs the entry, which are emitted wherever the entry is.
+    runtime_callbacks: HashMap<ExternalCallableId, Vec<ExternalCallableId>>,
 }
 
 impl CheckedBackendCallables {
+    /// The callbacks the target runtime makes while it runs the entry `target`.
+    pub(crate) fn runtime_callbacks(&self, target: ExternalCallableId) -> &[ExternalCallableId] {
+        self.runtime_callbacks
+            .get(&target)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// The classifiers declaring the member callables this file selected: the classes whose
     /// layout a call of one of them dispatches through.
     pub fn declaring_classifiers(&self) -> impl Iterator<Item = TypeName> + '_ {
@@ -1385,15 +1395,19 @@ impl CheckedBackendCallables {
     ) -> Result<(), DependencyFactError> {
         let entries = self
             .callables
-            .values()
-            .filter_map(|fact| fact.dependency_callable.clone())
+            .iter()
+            .filter_map(|(&target, fact)| Some((target, fact.dependency_callable.clone()?)))
             .collect::<Vec<_>>();
-        for entry in entries {
+        for (target, entry) in entries {
             for callback in provider.runtime_callbacks(&entry) {
                 let (identity, _) = provider
                     .external_callable_by_dependency(&callback)
                     .ok_or(DependencyFactError::UnrealizedRuntimeCallback)?;
                 self.freeze_callable(identity, &mut *callable)?;
+                self.runtime_callbacks
+                    .entry(target)
+                    .or_default()
+                    .push(identity);
             }
         }
         Ok(())
