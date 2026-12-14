@@ -683,10 +683,17 @@ fun box(): String {
     let outcome = lane.compile_and_run(
         &std::env::temp_dir(),
         "native_a_worker_requests_its_termination",
-        &[("native_a_worker_requests_its_termination.kt".to_string(), SOURCE.to_string())],
+        &[(
+            "native_a_worker_requests_its_termination.kt".to_string(),
+            SOURCE.to_string(),
+        )],
         SOURCE,
     );
-    assert_eq!(outcome, Outcome::Pass, "native_a_worker_requests_its_termination");
+    assert_eq!(
+        outcome,
+        Outcome::Pass,
+        "native_a_worker_requests_its_termination"
+    );
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
@@ -720,10 +727,17 @@ fun box(): String {
     let outcome = lane.compile_and_run(
         &std::env::temp_dir(),
         "native_a_worker_termination_drops_delayed_jobs_without_processing_them",
-        &[("native_a_worker_termination_drops_delayed_jobs_without_processing_them.kt".to_string(), SOURCE.to_string())],
+        &[(
+            "native_a_worker_termination_drops_delayed_jobs_without_processing_them.kt".to_string(),
+            SOURCE.to_string(),
+        )],
         SOURCE,
     );
-    assert_eq!(outcome, Outcome::Pass, "native_a_worker_termination_drops_delayed_jobs_without_processing_them");
+    assert_eq!(
+        outcome,
+        Outcome::Pass,
+        "native_a_worker_termination_drops_delayed_jobs_without_processing_them"
+    );
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
