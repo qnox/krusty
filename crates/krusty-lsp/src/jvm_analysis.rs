@@ -7,6 +7,8 @@
 use krusty::features::LangFeatures;
 use krusty::jvm::classpath::Classpath;
 use krusty::source::{SourceInput, SourceKind};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::compiler_analysis::{self, SourceSetAnalysis};
 
@@ -85,51 +87,55 @@ pub(crate) fn java_stub_generations() -> u32 {
 }
 
 impl JavaStubMemo {
-    /// Install stubs for `java_sources`. Returns whether the caller must clear the overlay.
+    /// The classpath one analysis runs against. Without Java sources, or when they cannot be
+    /// stubbed, that is `prepared`. Otherwise it is a classpath of its own over `paths` with the
+    /// stubs installed: the prepared classpath is shared by every request and never written, and a
+    /// classpath over the cached libraries costs milliseconds.
     ///
     /// Kotlin files in `inputs` are the classifiers those stubs may name. A change to those files
-    /// or to the enabled language features rebuilds the overlay: a feature can make a Kotlin file
+    /// or to the enabled language features rebuilds the stubs: a feature can make a Kotlin file
     /// fail to parse, and a parse error publishes none of that file's classifiers.
-    pub(crate) fn install(
+    pub(crate) fn classpath(
         &mut self,
-        classpath: &Classpath,
+        prepared: &Arc<Classpath>,
+        paths: &[PathBuf],
         java_sources: &[String],
         inputs: &[SourceInput<'_>],
         features: &LangFeatures,
-    ) -> bool {
+    ) -> Arc<Classpath> {
         if java_sources.is_empty() {
-            return false;
+            return Arc::clone(prepared);
         }
         let kotlin_sources = inputs
             .iter()
             .filter(|input| input.kind == SourceKind::Kotlin)
             .map(|input| input.text)
             .collect::<Vec<_>>();
-        let snapshot = classpath.content_snapshot();
+        let snapshot = prepared.content_snapshot();
         let overlay_fingerprint = overlay_fingerprint(&kotlin_sources, features);
-        if self.ready
+        let reusable = self.ready
             && self.snapshot.as_ref() == Some(&snapshot)
             && self.java_sources == java_sources
-            && self.overlay_fingerprint == overlay_fingerprint
-        {
-            classpath.set_stub_overlay(self.stubs.clone());
-            return true;
+            && self.overlay_fingerprint == overlay_fingerprint;
+        if !reusable {
+            let Some(stubs) =
+                stub_java_beside_kotlin(java_sources, &kotlin_sources, features, prepared)
+            else {
+                self.ready = false;
+                return Arc::clone(prepared);
+            };
+            #[cfg(test)]
+            JAVA_STUB_GENERATIONS.with(|count| count.set(count.get().saturating_add(1)));
+            self.snapshot = Some(snapshot);
+            self.java_sources = java_sources.to_vec();
+            self.overlay_fingerprint = overlay_fingerprint;
+            self.stubs = stubs;
+            self.ready = true;
         }
-        let Some(stubs) =
-            stub_java_beside_kotlin(java_sources, &kotlin_sources, features, classpath)
-        else {
-            self.ready = false;
-            return false;
-        };
-        #[cfg(test)]
-        JAVA_STUB_GENERATIONS.with(|count| count.set(count.get().saturating_add(1)));
-        self.snapshot = Some(snapshot);
-        self.java_sources = java_sources.to_vec();
-        self.overlay_fingerprint = overlay_fingerprint;
-        self.stubs = stubs.clone();
-        self.ready = true;
-        classpath.set_stub_overlay(stubs);
-        true
+        let own = Classpath::new(paths.to_vec());
+        own.prepare_for_source_analysis();
+        own.set_stub_overlay(self.stubs.clone());
+        Arc::new(own)
     }
 }
 
@@ -145,13 +151,19 @@ mod tests {
         let kotlin = "package app\ninterface Item\ncontext(String)\nfun noted() {}\n";
         let java = "package app;\npublic class Box { public Box(Item item) {} }\n".to_string();
         let inputs = [SourceInput::kotlin(kotlin)];
-        let classpath = Classpath::empty();
+        let classpath = Arc::new(Classpath::empty());
         let mut memo = JavaStubMemo::default();
         reset_java_stub_generations();
 
         let mut disabled = LangFeatures::new();
         disabled.disable("ContextReceivers");
-        assert!(memo.install(&classpath, std::slice::from_ref(&java), &inputs, &disabled));
+        memo.classpath(
+            &classpath,
+            &[],
+            std::slice::from_ref(&java),
+            &inputs,
+            &disabled,
+        );
         assert_eq!(java_stub_generations(), 1);
         assert!(
             constructor_descriptor(&memo.stubs, "(LItem;)V"),
@@ -160,7 +172,13 @@ mod tests {
 
         let mut enabled = LangFeatures::new();
         enabled.enable("ContextReceivers");
-        assert!(memo.install(&classpath, std::slice::from_ref(&java), &inputs, &enabled));
+        memo.classpath(
+            &classpath,
+            &[],
+            std::slice::from_ref(&java),
+            &inputs,
+            &enabled,
+        );
         assert_eq!(
             java_stub_generations(),
             2,

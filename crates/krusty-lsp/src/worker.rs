@@ -1182,6 +1182,11 @@ impl PreparedClasspath {
         Arc::clone(&self.launch)
     }
 
+    /// The paths [`Self::for_request`] builds its classpath from.
+    fn paths_for_request(&self, requested: Option<&[PathBuf]>) -> Vec<PathBuf> {
+        requested.map_or_else(|| self.launch_paths.clone(), <[PathBuf]>::to_vec)
+    }
+
     fn for_request(&mut self, requested: Option<&[PathBuf]>) -> Arc<Classpath> {
         let Some(requested) = requested else {
             return Arc::clone(&self.launch);
@@ -1307,13 +1312,14 @@ pub fn run_analysis_worker<R: BufRead, W: Write>(
             .collect::<Vec<_>>();
         let language = WireLanguage::settings(request.language.as_ref())?;
         let classpath = prepared.for_request(request.classpath.as_deref());
-        let stub_overlay_set = java_stubs.install(
+        let analysis_classpath = java_stubs.classpath(
             &classpath,
+            &prepared.paths_for_request(request.classpath.as_deref()),
             &request.java_sources,
             &inputs,
             &language.features,
         );
-        let platform = JvmLibraries::new(classpath.clone());
+        let platform = JvmLibraries::new(analysis_classpath);
         let source_set = compiler_analysis::analyze_source_inputs_prefix_with_features(
             &inputs,
             request.result_count,
@@ -1417,9 +1423,6 @@ pub fn run_analysis_worker<R: BufRead, W: Write>(
             crate::analysis::MAX_SOURCE_SET_NAVIGATION_ENTRIES,
             MAX_WORKER_MESSAGE_BYTES,
         )?;
-        if stub_overlay_set {
-            classpath.clear_stub_overlay();
-        }
         let response = encode_response(&analyses)?;
         // A clean EOF makes the supervisor retry the request in a fresh worker.
         if !classpath.snapshot_is_current() {
@@ -1512,13 +1515,14 @@ fn render_dump_request(
         .unwrap_or(sources.len())
         .max(result_count)
         .min(sources.len());
-    let stub_overlay_set = java_stubs.install(
+    let analysis_classpath = java_stubs.classpath(
         &classpath,
+        &prepared.paths_for_request(request.analysis.classpath.as_deref()),
         &request.analysis.java_sources,
         &inputs,
         &language.features,
     );
-    let platform = JvmLibraries::new(classpath.clone());
+    let platform = JvmLibraries::new(analysis_classpath);
     let analysis = compiler_analysis::analyze_source_inputs_prefix_with_features(
         &inputs,
         result_count,
@@ -1532,9 +1536,6 @@ fn render_dump_request(
         request.target,
         &request.label,
     );
-    if stub_overlay_set {
-        classpath.clear_stub_overlay();
-    }
     let dump = text.map(|text| UnpublishedDump {
         text,
         cache_key: request.cache_key,
