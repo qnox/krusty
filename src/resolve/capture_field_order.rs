@@ -396,6 +396,7 @@ impl super::Checker<'_> {
             delegate_reads: HashMap::default(),
             unordered: None,
             use_site: CaptureUseSite::Body,
+            in_constructor_prefix: false,
             stored: HashSet::default(),
             construction_reads: Vec::new(),
         };
@@ -692,11 +693,22 @@ enum Closure<'w> {
     /// A body: parameter defaults, then the body.
     Callable(Vec<ExprId>),
     /// Constructor code of the local class: its direct reads are construction reads.
-    Construction(Vec<ExprId>, CaptureReadNamespace),
+    /// When `in_constructor_prefix` is true, expressions execute before `super(...)` completes,
+    /// so enclosing local-function and local-classifier calls read constructor parameters too.
+    Construction(Vec<ExprId>, CaptureReadNamespace, bool),
     /// A lambda whose lexical values come from the constructor that creates it.
-    ConstructorLambda(ExprId, CaptureReadNamespace),
+    ConstructorLambda(ExprId, CaptureReadNamespace, bool),
+    /// Direct local superclass of this local class, included for its constructor prefix.
+    /// Captures it forwards without body uses stay constructor parameters on the subclass.
+    Superclass(DeclId),
     /// A local function or classifier, included where it is used.
     Included(Inclusion),
+    /// Enclosing local function called inside a constructor prefix (`super(...)` or secondary
+    /// delegation): its captures stay constructor parameters rather than stored fields.
+    ConstructorPrefixLocalFunction(StmtId),
+    /// Local classifier constructed inside a constructor prefix: its captures stay constructor
+    /// parameters rather than stored fields.
+    ConstructorPrefixClassifier(DeclId),
     /// Dispatch receiver of a local delegated-property accessor. The accessor is a local
     /// function: its captures follow the enclosing closure's own reads, as kotlinc's do.
     DelegateDispatch(u32),
@@ -762,6 +774,9 @@ struct FirstUses<'w, 'c> {
     /// An included local function whose captures have no complete first-use order.
     unordered: Option<UnorderedCapture>,
     use_site: CaptureUseSite,
+    /// True while walking expressions before `super(...)` completes (`super(...)` args, primary
+    /// defaults, secondary delegation args, and constructor-prefix lambdas).
+    in_constructor_prefix: bool,
     /// Fields some use other than a construction read names.
     stored: HashSet<u32>,
     construction_reads: Vec<ExprId>,
@@ -781,9 +796,10 @@ fn constructor_code<'w>(
     declaration: Option<DeclId>,
     roots: Vec<ExprId>,
     namespace: CaptureReadNamespace,
+    in_constructor_prefix: bool,
 ) -> Closure<'w> {
     if declaration.is_some() {
-        Closure::Construction(roots, namespace)
+        Closure::Construction(roots, namespace, in_constructor_prefix)
     } else {
         Closure::Callable(roots)
     }
@@ -888,6 +904,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             delegate_reads,
             unordered: None,
             use_site: CaptureUseSite::Body,
+            in_constructor_prefix: false,
             stored: HashSet::default(),
             construction_reads: Vec::new(),
         }
@@ -907,19 +924,28 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                     self.expression(root, &mut closure_uses);
                 }
             }
-            Closure::Construction(roots, namespace) => {
+            Closure::Construction(roots, namespace, in_constructor_prefix) => {
                 self.read_namespace = namespace;
                 self.use_site = CaptureUseSite::Constructor;
+                self.in_constructor_prefix = in_constructor_prefix;
                 for root in roots {
                     self.expression(root, &mut closure_uses);
                 }
                 self.use_site = CaptureUseSite::Body;
+                self.in_constructor_prefix = false;
             }
-            Closure::ConstructorLambda(body, namespace) => {
+            Closure::ConstructorLambda(body, namespace, in_constructor_prefix) => {
                 self.read_namespace = namespace;
                 self.use_site = CaptureUseSite::ConstructorLambda;
+                self.in_constructor_prefix = in_constructor_prefix;
                 self.expression(body, &mut closure_uses);
                 self.use_site = CaptureUseSite::Body;
+                self.in_constructor_prefix = false;
+            }
+            Closure::Superclass(declaration)
+            | Closure::ConstructorPrefixClassifier(declaration) => {
+                let fields = self.carried_fields(declaration, &mut closure_uses);
+                closure_uses.direct.extend(fields);
             }
             Closure::Included(inclusion) => {
                 if !self.included.insert(inclusion) {
@@ -927,12 +953,15 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 }
                 match inclusion {
                     Inclusion::LocalFunction(statement) => {
-                        self.local_function(statement, &mut closure_uses);
+                        self.local_function(statement, true, &mut closure_uses);
                     }
                     Inclusion::Classifier(declaration) => {
                         self.classifier(declaration, &mut closure_uses);
                     }
                 }
+            }
+            Closure::ConstructorPrefixLocalFunction(statement) => {
+                self.local_function(statement, false, &mut closure_uses);
             }
             Closure::DelegateDispatch(field) => self.stored_use(field, &mut closure_uses),
         }
@@ -1082,13 +1111,12 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             CaptureReadNamespace::OwnStorage
         };
         uses.nested
-            .push((0, constructor_code(declaration, primary, namespace)));
+            .push((0, constructor_code(declaration, primary, namespace, true)));
         if let Some(superclass) = declaration.and_then(|declaration| {
             self.checker
                 .local_superclass_declaration(declaration, class)
         }) {
-            uses.nested
-                .push((0, Closure::Included(Inclusion::Classifier(superclass))));
+            uses.nested.push((0, Closure::Superclass(superclass)));
         }
         for method in &class.methods {
             let roots = callable_roots(&method.params, &method.body);
@@ -1111,17 +1139,27 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 CtorDelegation::None => &[][..],
                 CtorDelegation::This(call) | CtorDelegation::Super(call) => call.args.as_slice(),
             };
-            let roots = constructor
+            let prefix = constructor
                 .params
                 .iter()
                 .filter_map(|parameter| parameter.default)
                 .chain(delegation.iter().copied())
-                .chain(constructor.body)
                 .collect();
             uses.nested.push((
                 constructor.span.lo,
-                constructor_code(declaration, roots, CaptureReadNamespace::OwnStorage),
+                constructor_code(declaration, prefix, CaptureReadNamespace::OwnStorage, true),
             ));
+            if let Some(body) = constructor.body {
+                uses.nested.push((
+                    constructor.span.lo,
+                    constructor_code(
+                        declaration,
+                        vec![body],
+                        CaptureReadNamespace::OwnStorage,
+                        false,
+                    ),
+                ));
+            }
         }
         // An inner class is a local declaration of the class, included where it is constructed.
         let file = self.checker.file;
@@ -1134,7 +1172,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
 
     /// An included local function. One declared inside the class reads its storage directly; one
     /// declared outside it uses the values the class captured for it.
-    fn local_function(&mut self, statement: StmtId, uses: &mut ClosureUses<'w>) {
+    fn local_function(&mut self, statement: StmtId, store: bool, uses: &mut ClosureUses<'w>) {
         let checker = self.checker;
         let Stmt::LocalFun(function) = checker.file.stmt(statement) else {
             return;
@@ -1153,7 +1191,11 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             Some(Ok(order)) => {
                 for identity in order {
                     if let Some(field) = self.captured_binding(*identity) {
-                        self.stored_use(field, uses);
+                        if store {
+                            self.stored_use(field, uses);
+                        } else {
+                            uses.direct.push(field);
+                        }
                     }
                 }
             }
@@ -1350,9 +1392,8 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         let file = checker.file;
         let position = self.position(expression);
         if let Some(&object) = file.anonymous_object_classes.get(&expression) {
-            // A forwarded super-constructor argument runs at the construction site, which binds it
-            // as the object's argument, not as a read of this class's constructor parameter.
-            let use_site = std::mem::replace(&mut self.use_site, CaptureUseSite::Body);
+            // A forwarded super-constructor argument runs at the construction site, so it inherits
+            // this site's construction lifetime (e.g. a nested anonymous object inside `super(...)`).
             for &argument in checker
                 .discovered_anonymous_super_forwards
                 .get(&object)
@@ -1361,7 +1402,6 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             {
                 self.expression(argument, uses);
             }
-            self.use_site = use_site;
             // Interface delegates execute at this enclosing site too. Preserve its construction
             // lifetime: an initializer can use its parameter, while a later method needs storage.
             if let Decl::Class(class) = file.decl(object) {
@@ -1451,7 +1491,13 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             },
         };
         if let Some(function) = function {
-            let function = Closure::Included(Inclusion::LocalFunction(function));
+            let inside = matches!(self.owner, Owner::Class)
+                && self.inside_class(checker.file.stmt_spans[function.0 as usize]);
+            let function = if self.in_constructor_prefix && !inside {
+                Closure::ConstructorPrefixLocalFunction(function)
+            } else {
+                Closure::Included(Inclusion::LocalFunction(function))
+            };
             uses.nested.push((position, function));
         }
         if let Some(classifier) = checker
@@ -1459,14 +1505,22 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             .get(&expression)
             .and_then(|constructor| checker.constructed_local_classifier(constructor))
         {
-            let classifier = Closure::Included(Inclusion::Classifier(classifier));
+            let classifier = if self.in_constructor_prefix {
+                Closure::ConstructorPrefixClassifier(classifier)
+            } else {
+                Closure::Included(Inclusion::Classifier(classifier))
+            };
             uses.nested.push((position, classifier));
         }
         if let Expr::Lambda { body, .. } = file.expr(expression) {
             let lambda = match self.use_site {
                 CaptureUseSite::Body => Closure::Callable(vec![*body]),
                 CaptureUseSite::Constructor | CaptureUseSite::ConstructorLambda => {
-                    Closure::ConstructorLambda(*body, self.read_namespace)
+                    Closure::ConstructorLambda(
+                        *body,
+                        self.read_namespace,
+                        self.in_constructor_prefix,
+                    )
                 }
             };
             uses.nested.push((position, lambda));

@@ -2162,3 +2162,42 @@ fun make(): KClassAnn = KClassAnn(String::class, arrayOf(Int::class), arrayOf(Lo
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn constructor_prefix_capture_storage_matches_kotlinc() {
+    let source = include_str!("box_regressions/constructorPrefixCaptureStorage.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("ConstructorPrefixCaptureStorage.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "constructor_prefix_capture_storage");
+
+    let secondary_super_source = r#"
+fun testSecondarySuperCapture(a: String, b: String): String {
+    open class Base {
+        open fun read(): String = a
+    }
+    class Sub : Base {
+        constructor() : super()
+        fun extra(): String = b
+    }
+    return Sub().read() + Sub().extra()
+}
+
+fun box(): String {
+    val result = testSecondarySuperCapture("O", "K")
+    return if (result == "OK") "OK" else "fail:$result"
+}
+"#;
+    let secondary_classes = common::classes_against_kotlinc_module(&[(
+        "SecondaryLocalSuperCapture.kt",
+        secondary_super_source,
+    )]);
+    let secondary_diffs = secondary_classes.differences();
+    assert!(
+        secondary_diffs.is_empty(),
+        "{}",
+        secondary_diffs.join("\n\n")
+    );
+    common::expect_box_ok_with_stdlib(secondary_super_source, "secondary_local_super_capture");
+}

@@ -1078,3 +1078,63 @@ fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
         })
     );
 }
+
+#[test]
+fn local_superclass_capture_stays_in_constructor_parameter_unless_body_uses_it() {
+    let source = r#"
+fun harness(superOnly: String, alsoBody: String): String {
+    open class Base {
+        open fun read(): String = superOnly + alsoBody
+    }
+    class Derived : Base() {
+        fun extra(): String = alsoBody
+    }
+    return Derived().read() + Derived().extra()
+}
+"#;
+    let (index, bodies) = checked_streamed_bodies(source);
+    let harness = bodies
+        .iter()
+        .find(|body| {
+            index.declaration_name(DeclarationId::from_raw(body.owner().raw())) == Some("harness")
+        })
+        .expect("harness body");
+    let captures = (0..harness.statement_count())
+        .filter_map(|raw| {
+            match &harness
+                .statement(FirStatementId::from_raw(raw as u32))?
+                .kind
+            {
+                FirStatementKind::LocalDeclaration {
+                    declaration,
+                    captures,
+                    ..
+                } => Some((*declaration, captures)),
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let (_, derived_captures) = captures
+        .into_iter()
+        .find(|(declaration, _)| is_local_capture_subclass(&index, *declaration))
+        .expect("derived local class declaration");
+    let super_only_value = harness.parameters()[0].value;
+    let also_body_value = harness.parameters()[1].value;
+    let super_only = derived_captures
+        .iter()
+        .find(|capture| capture.source == FirLocalClassCaptureSource::Value(super_only_value))
+        .expect("superOnly capture");
+    let also_body = derived_captures
+        .iter()
+        .find(|capture| capture.source == FirLocalClassCaptureSource::Value(also_body_value))
+        .expect("alsoBody capture");
+    assert_eq!(derived_captures.len(), 2);
+    assert!(
+        !super_only.stored,
+        "superclass-forwarded capture without subclass body use stays constructor parameter"
+    );
+    assert!(
+        also_body.stored,
+        "capture also read in subclass method stays stored"
+    );
+}
