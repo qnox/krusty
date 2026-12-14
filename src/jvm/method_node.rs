@@ -19,6 +19,7 @@
 //! port of kotlinc's `MethodInliner`.
 
 mod assemble;
+mod dead_lines;
 mod flow;
 mod nodes;
 mod pool;
@@ -28,6 +29,7 @@ mod stack_shape;
 pub use assemble::{
     encode_instruction, AssembleError, AssembledCode, AssembledLocal, ConstantSink,
 };
+pub(crate) use dead_lines::{place_dead_lines, split_dead_lines, DeadLineEntry};
 pub use flow::LabelPositions;
 pub(crate) use nodes::InlineLocalRange;
 pub use nodes::{Constant, Handle, Insn, LabelId, LocalVariable, MethodNode, Node, TryCatchBlock};

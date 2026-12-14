@@ -12,7 +12,7 @@ use super::bytecode_analysis::{entry_locals, VerificationType};
 use super::{ClassWriter, Const};
 use crate::jvm::bytecode_passes::{descriptors, local_slots};
 use crate::jvm::classreader::{ExcEntry, MethodCode, MethodLocal, C};
-use crate::jvm::method_node::MethodNode;
+use crate::jvm::method_node::{split_dead_lines, MethodNode};
 use crate::jvm::source_map::DependencyMap;
 
 /// The one method a writer holds, with its body.
@@ -54,7 +54,15 @@ impl ClassWriter {
             Some(text) => Some(Arc::new(DependencyMap::parse(&text)?)),
             None => None,
         };
-        let (lines, dead_lines) = Self::split_dead_lines(method);
+        // The builder's facts describe its own bytes: once a pass rewrote them they no longer hold.
+        let builder = method
+            .rewrite_source
+            .as_ref()
+            .map(|source| &source.builder)
+            .filter(|builder| builder.bytes == method.code.as_deref().unwrap_or_default());
+        let (lines, dead_lines) = split_dead_lines(&method.lnt, |index| {
+            builder.and_then(|builder| builder.revived_dead_line_pc(index))
+        });
         let body = MethodCode {
             max_stack: method.max_stack,
             max_locals: method.max_locals,
@@ -77,10 +85,8 @@ impl ClassWriter {
             defining_class: self.internal_name.clone(),
             dependency_source_map,
             bootstrap_methods: self.bootstrap_methods.clone(),
-            jump_labels_after_line: method
-                .rewrite_source
-                .as_ref()
-                .map(|source| source.builder.jump_labels_after_line())
+            jumps_after_line: builder
+                .map(|builder| builder.jumps_after_line())
                 .unwrap_or_default(),
             dead_lines,
         };
@@ -93,24 +99,6 @@ impl ClassWriter {
 }
 
 impl ClassWriter {
-    /// The method's `LineNumberTable` without the entries of removed dead code (written at offset
-    /// 0 behind a later offset), and those lines with the offset reachable code resumed at.
-    fn split_dead_lines(method: &super::MethodInfo) -> (Vec<(u16, u16)>, Vec<(u16, u16)>) {
-        let builder = method.rewrite_source.as_ref().map(|source| &source.builder);
-        let mut lines = Vec::with_capacity(method.lnt.len());
-        let mut dead = Vec::new();
-        for (index, &(pc, line)) in method.lnt.iter().enumerate() {
-            let resume = (pc == 0 && lines.last().is_some_and(|&(last, _)| last > 0))
-                .then(|| builder.and_then(|builder| builder.revived_dead_line_pc(index)))
-                .flatten();
-            match resume {
-                Some(resume) => dead.push((resume, line)),
-                None => lines.push((pc, line)),
-            }
-        }
-        (lines, dead)
-    }
-
     /// The pool as the class-file reader holds it, slot 0 included.
     fn reader_pool(&self) -> Vec<C> {
         std::iter::once(C::Other)
@@ -193,13 +181,37 @@ impl ClassWriter {
         } else {
             None
         };
-        let jump_labels_after_line = node
-            .jump_targets_after_line()
+        let jumps_after_line: Vec<(u16, u16)> = node
+            .jumps_after_line()
             .into_iter()
-            .filter_map(|label| assembled.offset_of(label))
+            .filter_map(|(ordinal, label)| {
+                Some((
+                    *assembled.insn_offsets.get(ordinal)?,
+                    assembled.offset_of(label)?,
+                ))
+            })
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
+        // A line number whose label no node places was written at offset 0: a dead line, which
+        // stands ahead of the instruction that follows it in the node.
+        let mut resumes = std::collections::VecDeque::new();
+        let mut ordinal = 0;
+        for entry in &node.nodes {
+            match entry {
+                crate::jvm::method_node::Node::Insn(_) => ordinal += 1,
+                crate::jvm::method_node::Node::Line { start, .. }
+                    if assembled.offset_of(*start).is_none() =>
+                {
+                    resumes.push_back(assembled.insn_offsets.get(ordinal).copied());
+                }
+                _ => {}
+            }
+        }
+        let code_end = u16::try_from(assembled.code.len()).ok()?;
+        let (lines, dead_lines) = split_dead_lines(&assembled.line_numbers, |_| {
+            resumes.pop_front().map(|resume| resume.unwrap_or(code_end))
+        });
         Some(MethodCode {
             max_stack: assembled.max_stack,
             max_locals: assembled.max_locals,
@@ -227,13 +239,13 @@ impl ClassWriter {
                     descriptor: local.desc,
                 })
                 .collect(),
-            lines: assembled.line_numbers,
+            lines,
             source_file: origin.source_file.clone(),
             defining_class: origin.defining_class.clone(),
             dependency_source_map: origin.dependency_source_map.clone(),
             bootstrap_methods: self.bootstrap_methods.clone(),
-            jump_labels_after_line,
-            dead_lines: Vec::new(),
+            jumps_after_line,
+            dead_lines,
         })
     }
 }
