@@ -304,6 +304,14 @@ impl Constructor {
             .map(|(_, desc)| descriptor_words(desc))
             .sum();
         let new_end = kept_end + recaptured_words;
+        // The analyzed frame must follow the same shift as each non-parameter local, including
+        // the words reserved for parameters the constructor never reads.
+        let max_locals = self
+            .body
+            .max_locals
+            .checked_sub(old_end)
+            .and_then(|locals| new_end.checked_add(locals))
+            .ok_or(unsupported("an invalid constructor local frame"))?;
         // `None` for a lambda's slot, which nothing may read any more.
         let place = |slot: u16| -> Option<u16> {
             if slot == 0 {
@@ -348,6 +356,7 @@ impl Constructor {
             }
         }
         self.body.local_variables = locals;
+        self.body.max_locals = max_locals;
         // A name two lambdas both capture (the call site's `this$0`) is one field, stored from the
         // first parameter that carries it; the later parameter stays in the descriptor unread.
         let mut slot = kept_end;
@@ -547,6 +556,7 @@ mod tests {
             }),
             Node::Insn(Insn::Op(0xb1)),
         ]);
+        node.max_locals = node.locals_top().max(2);
         node
     }
 
@@ -585,6 +595,40 @@ mod tests {
             }]
         );
         assert_eq!(plan.body.nodes, constructor(Vec::new()).nodes);
+    }
+
+    #[test]
+    fn recaptured_parameters_shift_the_constructor_local_frame() {
+        let call = "(Ljava/lang/String;)V";
+        let mut original = constructor(vec![
+            var(ALOAD, 0),
+            var(ALOAD, 1),
+            put(OWNER, "$prefix"),
+            Node::Insn(Insn::Op(0x09)), // lconst_0
+            var(0x37, 2),               // lstore
+            var(0x16, 2),               // lload
+            Node::Insn(Insn::Op(0x58)), // pop2
+        ]);
+        original.max_locals = 4;
+        let mut plan = extract(&original, OWNER, &prefix(), call).expect("extracts");
+        let captures = [
+            ("$text".to_owned(), STRING.to_owned()),
+            ("$count".to_owned(), "J".to_owned()),
+        ];
+        plan.inline_lambdas(OWNER, call, &[0], &captures)
+            .expect("replaces a lambda with its three capture words");
+
+        assert_eq!(plan.desc, "(Ljava/lang/String;J)V");
+        assert_eq!(plan.body.max_locals, 6);
+        assert_eq!(
+            plan.body.nodes[..4],
+            [
+                Node::Insn(Insn::Op(0x09)),
+                var(0x37, 4),
+                var(0x16, 4),
+                Node::Insn(Insn::Op(0x58)),
+            ]
+        );
     }
 
     #[test]

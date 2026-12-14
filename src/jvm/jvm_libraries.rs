@@ -356,28 +356,15 @@ impl JvmLibraries {
             let Some((mut params, physical_ret)) = parse_method_desc(&c.descriptor) else {
                 continue;
             };
-            if is_default && params.len() >= 2 {
-                // A `$default` synthetic appends mask/marker slots that do not identify the source
-                // overload. Remove that ABI tail BEFORE metadata alignment: otherwise the mask of a
-                // two-parameter overload can prefix-match a real third `Int` parameter and make the
-                // longer sibling win. A suspend Continuation precedes this tail and deliberately
-                // remains for the selected metadata declaration to classify and trim generically.
-                params.truncate(params.len() - 2);
-            }
             // Select metadata ONCE from the JVM name and descriptor-derived parameter shape. A
-            // `$default` synthetic has no entry of its own, so its suffix and mask/marker ABI tail are
-            // normalized first; a value-class-mangled name stays intact and matches `MetaFn.jvm_name`.
-            // Suspend-ness is one fact on that exact callable, beside arity/default/return facts —
-            // never a name-wide lookup that can leak to an ordinary same-named sibling.
-            let meta = self.cp.metadata_call_facts_name(
-                c.owner,
-                meta_name,
-                &params,
-                &physical_ret,
-                false,
-                &|name| self.metadata_value_class_underlying(name),
-            );
-            if self.hides_callable(meta.deprecated_hidden, meta.hidden_since, meta.since_kotlin) {
+            // `$default` synthetic has no entry of its own, so `$default` alignment validates its
+            // continuation/mask/marker ABI tail against the declaration; a value-class-mangled name
+            // stays intact and matches `MetaFn.jvm_name`. Suspend-ness is one fact on that exact
+            // callable, beside arity/default/return facts — never a name-wide lookup that can leak
+            // to an ordinary same-named sibling.
+            let meta =
+                self.top_level_call_facts(c.owner, meta_name, is_default, &params, physical_ret);
+            if self.excludes_callable(c.owner, &meta) {
                 continue;
             }
             let source_name = meta.source_name.clone().unwrap_or_else(|| name.to_string());
@@ -409,10 +396,9 @@ impl JvmLibraries {
                 params.clone_from(declared);
             }
             let inline = meta.is_inline;
-            let call_sig = meta.call_sig;
+            let call_sig = meta.call_sig.clone();
             let contract = meta.contract.clone();
             let context_count = meta.context_count;
-            let declared_params = meta.declared_params.clone().map(Vec::into_boxed_slice);
             // Context parameters' metadata nullability rides `platform_nullable_params`; matching
             // applies it arg-driven (Java semantics), but the checker ALSO needs it on the stored
             // callable (context source resolution reads the callable's context param types
@@ -459,6 +445,7 @@ impl JvmLibraries {
                     *parameter = *declared;
                 }
             }
+            let declared_params = Some(meta.declared_or(&params));
             let inline_kind = metadata_inline(inline, meta.has_reified_type_params, c.public);
             let generic_sig_for_callable = meta.generic_sig.clone().or_else(|| {
                 self.callable_generic_sig(
@@ -1445,38 +1432,11 @@ impl JvmLibraries {
                     member.semantic_role = Some(crate::types::SemanticCallRole::DataClassCopy);
                 }
                 if let Some(declaration) = declaration {
-                    let facts = crate::libraries::builtin_declaration::BuiltinMemberDeclaration {
-                        owner: internal_name,
-                        name: &member.name,
-                        params: &member.params,
-                        ret: member.ret,
-                        is_property: false,
-                        is_operator: declaration.is_operator(),
-                        is_infix: declaration.is_infix(),
-                        annotations: &member.annotations,
-                    };
-                    use crate::libraries::builtin_member_realization as rules;
-                    let range = rules::unsigned_range_construction(&facts);
-                    let operation = rules::unsigned_member_operation(&facts);
-                    let unsigned_bitwise = rules::unsigned_bitwise_intrinsic(&facts);
-                    if let Some(realization) =
-                        range.or_else(|| rules::primitive_iterator_next(&facts))
-                    {
-                        member.realization = realization;
-                    }
-                    if let Some((element, operation)) = operation {
-                        unsigned_intrinsics::realize_unsigned_member(
-                            element,
-                            operation,
-                            &mut member,
-                        );
-                    }
-                    if let Some(intrinsic) = unsigned_bitwise {
-                        unsigned_intrinsics::realize_unsigned_bitwise_member(
-                            intrinsic,
-                            &mut member,
-                        );
-                    }
+                    unsigned_intrinsics::realize_declared_member(
+                        internal_name,
+                        declaration,
+                        &mut member,
+                    );
                 }
                 // A concrete Kotlin interface declaration may have no body on the interface at
                 // all. Ordinary calls still dispatch through the interface method, as kotlinc's do;

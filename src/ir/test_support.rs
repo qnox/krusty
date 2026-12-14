@@ -48,6 +48,7 @@ pub fn blank_class(fq: &str) -> IrClass {
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,
+        has_unimplemented_abstract_members: false,
         is_open: false,
         superclass: "kotlin/Any".into(),
         super_arg_prelude: Vec::new(),

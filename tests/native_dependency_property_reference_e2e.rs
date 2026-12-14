@@ -82,3 +82,13 @@ fn a_bound_dependency_property_reference_evaluates_its_receiver_once() {
          }\n";
     every_backend_agrees_with_kotlinc("DependencyPropertyReceiverOnce", source);
 }
+
+/// A file with references to a property of its own AND of a dependency defines both kinds of
+/// reference type; they draw their symbol names from one counter, so none is defined twice.
+#[test]
+fn own_and_dependency_property_references_in_one_file_get_distinct_types() {
+    every_backend_agrees_with_kotlinc(
+        "OwnAndDependencyPropertyReferences",
+        include_str!("box_regressions/PropertyReferencesOwnAndDependency.kt"),
+    );
+}
