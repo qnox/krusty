@@ -1719,7 +1719,37 @@ fn distinct_overloads(left: &FunctionInfo, right: &FunctionInfo) -> bool {
         || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
         || left.semantic_signature().formals.is_empty()
             != right.semantic_signature().formals.is_empty()
-        || left.semantic_receiver() != right.semantic_receiver()
+        || declared_receivers_differ(left, right)
+}
+
+/// Whether both are extensions and the receivers differ once each declaration's own
+/// type parameters are named by position: a copy of one declaration reached through another module
+/// has the same receiver over its own copies of the type parameters.
+fn declared_receivers_differ(left: &FunctionInfo, right: &FunctionInfo) -> bool {
+    use crate::libraries::FnKind;
+    if left.kind != FnKind::Extension || right.kind != FnKind::Extension {
+        return false;
+    }
+    let positional = |function: &FunctionInfo| {
+        let signature = function.semantic_signature();
+        let receiver = signature.receiver?;
+        let bindings = signature
+            .formals
+            .iter()
+            .enumerate()
+            .map(|(index, formal)| {
+                (
+                    crate::types::TyParamName::from(formal),
+                    Ty::ty_param(
+                        &format!("\0receiver-formal:{index}"),
+                        Ty::nullable(Ty::obj("kotlin/Any")),
+                    ),
+                )
+            })
+            .collect::<GSigBinds>();
+        Some(ty_subst(receiver, &bindings))
+    };
+    matches!((positional(left), positional(right)), (Some(left), Some(right)) if left != right)
 }
 
 fn source_aware_most_specific_with_ties<'a, I>(
