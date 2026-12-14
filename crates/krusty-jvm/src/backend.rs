@@ -372,6 +372,7 @@ fn run_backend_passes_after_plugins(
             classpath,
             module: classifiers.module(),
             abstract_overrides: &abstract_overrides,
+            module_name,
         },
     )?;
     // A mutable mapped delegation's forwarders, and so their bridges, follow the mapped Java class.

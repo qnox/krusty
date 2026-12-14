@@ -59,9 +59,9 @@ impl LoweringCheckpoint {
             .retain(|class, _| *class < first_class);
         for class in removed {
             ir.classifier_hierarchies.remove(&class);
+            ir.superclass_chains.remove(&class);
             ir.function_overrides.remove(&class);
             ir.property_overrides.remove(&class);
-            ir.classifier_hierarchies.remove(&class);
         }
         ir.restore_declared_class_self_type_owners(&self.class_self_types);
         ir.class_method_owners
