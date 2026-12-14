@@ -745,6 +745,95 @@ fn a_nullable_function_value_under_a_null_proof_invokes_as_source_does() {
 }
 
 #[test]
+fn a_nullable_type_parameter_under_a_null_proof_narrows_as_source_does() {
+    let demo = demo(
+        &[
+            ("accept", &[T::Any], T::Int),
+            ("f", &[T::NullableP], T::Int),
+        ],
+        |name, body| {
+            if name == "accept" {
+                let result = body.int(1);
+                return Some(vec![body.ret(result)]);
+            }
+            let checked = body.param(0);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+            let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+            let argument = body.param(0);
+            let call = body.call("accept", vec![argument], T::Int);
+            let fallback = body.int(0);
+            let guarded = body.when_("IF", vec![(condition, call)], fallback, T::Int);
+            Some(vec![body.ret(guarded)])
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let f = demo
+        .lower(&mut unit, "f", &["f", "accept"])
+        .expect("lowers");
+    validated(unit.ir());
+    assert!(unit.ir().exprs.iter().any(|expr| {
+        matches!(
+            expr,
+            crate::ir::IrExpr::TypeOp {
+                op: crate::ir::IrTypeOp::Cast,
+                same_erased_upper_bound: true,
+                ..
+            }
+        )
+    }));
+    let lowered = lowered_body(&unit, f);
+    let (_, metadata_tail) = lowered
+        .split_once("metadata-tp:")
+        .expect("the KLIB body names its formal");
+    let metadata_id = &metadata_tail[..metadata_tail
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .count()];
+    let source = source_body(
+        "fun accept(a: Any): Int {\n return 1\n}\nfun <P> f(a: P?): Int {\n return if (a != null) accept(a) else 0\n}\n",
+        "f",
+        1,
+    );
+    let (_, source_tail) = source
+        .split_once("tp:")
+        .expect("the source body names its formal");
+    let source_id = &source_tail[..source_tail
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ':')
+        .count()];
+    assert_eq!(
+        lowered.replace(&format!("metadata-tp:{metadata_id}"), "P"),
+        source.replace(&format!("tp:{source_id}"), "P"),
+    );
+}
+
+#[test]
+fn a_condition_proven_local_under_an_implicit_cast_narrows_as_source_does() {
+    let demo = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+        let initial = body.param(0);
+        let (variable, symbol) = body.val(T::NullableString, initial);
+        let checked = body.get(&symbol, T::NullableString);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let proven = body.get(&symbol, T::NullableString);
+        let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, proven, T::String);
+        let fallback = body.string("");
+        let guarded = body.when_("IF", vec![(condition, cast)], fallback, T::String);
+        Some(vec![variable, body.ret(guarded)])
+    });
+    assert_eq!(
+        lowered_f(&demo),
+        source_body(
+            "fun f(a: String?): String {\n val g = a\n return if (g != null) g else \"\"\n}\n",
+            "f",
+            1
+        )
+    );
+}
+
+#[test]
 fn an_equality_the_checker_would_classify_otherwise_declines() {
     let ints = binary(&[T::Int, T::Int], |body, a, b| {
         body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"))

@@ -262,11 +262,7 @@ impl BodyLowering<'_> {
         if !(super::is_value_of(proven, expected) || self.is_supertype_of(expected, proven)) {
             return None;
         }
-        let op = if proven.is_reference() && actual.is_reference() && !proven.is_ty_param() {
-            IrTypeOp::Cast
-        } else {
-            IrTypeOp::ImplicitCoercion
-        };
+        let op = IrTypeOp::smart_cast(proven);
         let cast = self.ir.add_expr(
             IrExpr::type_op(op, lowered, proven).with_same_erased_upper_bound(
                 op == IrTypeOp::Cast && self.linker.same_erased_upper_bound(actual, proven),

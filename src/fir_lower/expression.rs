@@ -1848,18 +1848,8 @@ impl BodyLowering<'_> {
                 to,
                 same_erased_upper_bound,
             } => self.ir.add_expr(
-                IrExpr::type_op(
-                    // A smart cast to `Nothing?` records that the value is null: the read keeps
-                    // its own representation, and kotlinc emits no cast for it.
-                    if to.get().is_reference() && to.get().non_null() != Ty::Nothing {
-                        IrTypeOp::Cast
-                    } else {
-                        IrTypeOp::ImplicitCoercion
-                    },
-                    expression,
-                    to.get(),
-                )
-                .with_same_erased_upper_bound(same_erased_upper_bound),
+                IrExpr::type_op(IrTypeOp::smart_cast(to.get()), expression, to.get())
+                    .with_same_erased_upper_bound(same_erased_upper_bound),
             ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self
