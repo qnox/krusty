@@ -43,6 +43,9 @@ pub(super) struct IrTables {
     /// The type parameters of the class whose members are being written, each with its symbol.
     /// A member's types name them beside the member's own type parameters.
     pub(super) class_parameters: Vec<(Ty, u64)>,
+    /// Whether a callable reference's adapter parameters are written with kotlinc's
+    /// `ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE` origin, which Kotlin 2.5 introduced.
+    pub(super) marks_reference_adapter_parameters: bool,
 }
 
 impl IrTables {
