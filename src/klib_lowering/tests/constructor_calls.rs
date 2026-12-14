@@ -4,6 +4,7 @@ use super::*;
 use crate::klib_libraries::{KlibIntrinsicFacts, KlibLibraryInput};
 use crate::libraries::ExternalCallableRealization;
 use crate::metadata::klib_ir::tree::{KlibIrTypeArgument, KlibIrVariance};
+use crate::types::TyKind;
 
 #[derive(Clone, Copy, Debug)]
 enum RawConstructorChange {
@@ -204,8 +205,19 @@ fn a_compiled_constructor_authenticates_the_provider_paired_callback_type() {
         .external_callable_by_dependency(&identity)
         .unwrap();
     let selected = provider.klib_body_callable().unwrap();
-    super::super::constructor_calls::authenticate(selected, libraries.declaration_bodies())
-        .unwrap_or_else(|reason| panic!("the exact compiled constructor: {reason:?}"));
+    let declaration =
+        super::super::constructor_calls::authenticate(selected, libraries.declaration_bodies())
+            .unwrap_or_else(|reason| panic!("the exact compiled constructor: {reason:?}"));
+    // A body compiled with the plugin passes the compiled callback, not the source one.
+    assert_ne!(
+        declaration.declared_parameters(),
+        selected.params(),
+        "the declared parameters are the compiled ones"
+    );
+    let TyKind::Fun(callback) = declaration.declared_parameters()[0].kind() else {
+        panic!("the compiled callback is a function type");
+    };
+    assert_eq!(callback.params.len(), 2, "the callback takes Composer and the change mask");
 
     let trees = read_declaration_trees(&KlibArchive::open(&path).unwrap()).unwrap();
     let mut trees = trees.into_trees();

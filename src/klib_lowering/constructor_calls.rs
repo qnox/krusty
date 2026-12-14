@@ -53,7 +53,7 @@ pub(super) fn authenticate(
     selected: KlibBodyCallable<'_>,
     bodies: &KlibDeclarationBodies,
 ) -> Result<ConstructorDeclaration, KlibBodyDeclineReason> {
-    let declaration = authenticate_declaration(selected)?;
+    let mut declaration = authenticate_declaration(selected)?;
     let header = class_headers::authenticate(selected, bodies)?;
     let function = header.function;
     require_constructor_kind(function)?;
@@ -110,8 +110,10 @@ pub(super) fn authenticate(
     }
     let mut symbols = HashSet::default();
     let mut varargs = VarargParameters::default();
+    let mut compiled_types = Vec::with_capacity(function.regular_parameters.len());
     for (index, parameter) in function.regular_parameters.iter().enumerate() {
         let ty = semantic_type(header.arena, &header.types, parameter.ty)?;
+        compiled_types.push(ty);
         let expected_type = match compiled_parameters {
             Some(parameters) => {
                 parameters[index] == KlibIrSignatureType::read(header.arena, parameter.ty)
@@ -139,6 +141,11 @@ pub(super) fn authenticate(
         }
     }
     varargs.authenticate(Some(selected), false)?;
+    // A call from a compiled body passes the values the plugin's compiled constructor takes, such
+    // as `(Composer, Int) -> Unit` for a `@Composable () -> Unit` parameter, not the source types.
+    if compiled_parameters.is_some() {
+        declaration.params = compiled_types;
+    }
     if !matches!(header.arena.ty(function.return_type),
         KlibIrType::Simple { classifier, nullability: KlibIrNullability::NotSpecified | KlibIrNullability::DefinitelyNotNull, .. }
         if classifier.kind == KlibIrSymbolKind::Class
