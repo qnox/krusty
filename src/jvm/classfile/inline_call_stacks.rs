@@ -50,7 +50,51 @@ fn inline_call_markers(code: &[u8]) -> Option<Vec<usize>> {
     Some(found)
 }
 
+/// The first remaining [`CODEGEN_MARKER_OP`] instruction in `code`, if any, or `Err(())` when
+/// `code` fails instruction decoding.
+fn stray_codegen_marker(code: &[u8]) -> Result<Option<(usize, Option<CodegenMarker>)>, ()> {
+    let mut pc = 0;
+    while pc < code.len() {
+        let len = instruction_len(code, pc).ok_or(())?;
+        if code[pc] == CODEGEN_MARKER_OP {
+            let marker = code
+                .get(pc + 1)
+                .copied()
+                .and_then(CodegenMarker::from_operand);
+            return Ok(Some((pc, marker)));
+        }
+        pc += len;
+    }
+    Ok(None)
+}
+
 impl ClassWriter {
+    /// Reject any method whose final bytecode still contains an internal [`CODEGEN_MARKER_OP`]
+    /// stand-in instruction after coroutine transformation and inline-call stack normalization.
+    pub(super) fn reject_stray_codegen_markers(&self) -> Vec<String> {
+        let mut failures = Vec::new();
+        for method in &self.methods {
+            let Some(code) = method.code.as_deref() else {
+                continue;
+            };
+            let name = self.cp.utf8_at(method.name).unwrap_or("?");
+            let desc = self.cp.utf8_at(method.desc).unwrap_or("?");
+            match stray_codegen_marker(code) {
+                Ok(None) => {}
+                Ok(Some((pc, marker))) => failures.push(format!(
+                    "{}.{name}{desc}: internal codegen marker ({marker:?}) reached the finished \
+                     class file at pc {pc}",
+                    self.internal_name
+                )),
+                Err(()) => failures.push(format!(
+                    "{}.{name}{desc}: bytecode could not be decoded after transformations",
+                    self.internal_name
+                )),
+            }
+        }
+        failures
+    }
+
     /// Normalize the operand stack around the inline calls of every method that saved it and is
     /// not a transformed coroutine. Each method that cannot be normalized is reported, by name and
     /// descriptor, with the reason.
@@ -161,5 +205,39 @@ mod tests {
             0xb0,
         ];
         assert_eq!(inline_call_markers(&code), Some(vec![1, 7]));
+    }
+
+    #[test]
+    fn a_method_with_stray_suspend_marker_fails_the_class() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.suspend_marker(0, &mut writer);
+        code.ret_void();
+        code.link();
+        writer.add_method(ACC_PUBLIC | ACC_STATIC, "f", "()V", &code);
+
+        let finished = writer.finish_with_coroutines();
+        assert!(finished.bytes.is_empty(), "the class is not written");
+        assert_eq!(
+            finished.failures,
+            vec![
+                "T.f()V: internal codegen marker (Some(Mark)) reached the finished class file at pc 1"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn an_operand_byte_of_0xff_is_not_a_stray_codegen_marker() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.instruction(&[0x10, 0xff], 1, false); // bipush -1
+        code.ireturn();
+        code.link();
+        writer.add_method(ACC_PUBLIC | ACC_STATIC, "f", "()I", &code);
+
+        let finished = writer.finish_with_coroutines();
+        assert!(finished.failures.is_empty(), "{:?}", finished.failures);
+        assert!(!finished.bytes.is_empty(), "the class is written");
     }
 }
