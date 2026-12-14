@@ -27727,25 +27727,6 @@ impl<'a> Checker<'a> {
         self.file.member_name_span(member, name)
     }
 
-    fn nullable_receiver_call_span(&self, call: ExprId) -> Span {
-        if let Expr::Call { callee, .. } = self.file.expr(call) {
-            if let Some((_, span)) = self
-                .file
-                .non_adjacent_member_dot_spans
-                .iter()
-                .find(|(member, _)| *member == callee.0)
-            {
-                return *span;
-            }
-        }
-        let name = self.call_callee_name_span(call);
-        Span::new(name.lo.saturating_sub(1), name.lo)
-    }
-
-    fn report_nullable_receiver_call(&mut self, call: ExprId, receiver: Ty) {
-        self.report_nullable_receiver(self.nullable_receiver_call_span(call), receiver);
-    }
-
     /// The declined smart cast a receiver use needed, if any: `probe` is the report site's own
     /// "callee exists on the non-null receiver" test, run against the declined target — only a
     /// use that actually needed the cast reports it. Returns the variable's name, the declined

@@ -205,10 +205,10 @@ pub enum SigExpr {
         scope: SignatureScopeId,
     },
     /// A read of a member property that a condition narrowed (`items != null && items.size`).
-    /// Evaluation selects `value` and yields the narrowed form `narrowed`, as kotlinc types the
-    /// read. Whether the property may be smart-cast is the body check's diagnostic: an unstable
-    /// one reports its own smart-cast error there.
-    NarrowedRead {
+    /// Evaluation selects `value`; the narrowed form `narrowed` holds only when that selection
+    /// chose a stable property (a `val` with a default getter that nothing can override), so a
+    /// `var`, custom getter or delegate keeps the declared type exactly as the body check does.
+    StableNarrowed {
         value: SigExprId,
         narrowed: SigExprId,
     },
@@ -362,7 +362,7 @@ impl SignatureGraph {
                     pending.push(value);
                     pending.push(target);
                 }
-                Some(SigExpr::NarrowedRead { value, narrowed }) => {
+                Some(SigExpr::StableNarrowed { value, narrowed }) => {
                     pending.push(value);
                     pending.push(narrowed);
                 }

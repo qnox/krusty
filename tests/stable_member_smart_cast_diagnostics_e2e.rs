@@ -15,6 +15,8 @@ fn unstable_member_reads_in_inferred_bodies_report_kotlincs_complete_diagnostics
         "class C(var items: List<String>?) {\n    fun f() = null != items && items.size > 0\n}",
         "class C(var items: List<String>?) {\n    fun f(): Boolean = items != null && items.isEmpty()\n}",
         "class C(var items: List<String>?) {\n    fun f() = items != null && items.isEmpty()\n}",
+        // An unstable read keeps its declared type as a value: the inferred results stay nullable.
+        "class C(var items: List<String>?) {\n    fun g() = if (items != null) items else emptyList()\n    fun h() = if (items is ArrayList<*>) items else null\n}\nfun t1(c: C): List<String> = c.g()\nfun t2(c: C): ArrayList<*>? = c.h()",
     ];
     let stdlib = common::stdlib_jar();
     for (index, source) in cases.iter().enumerate() {
