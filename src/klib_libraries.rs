@@ -55,7 +55,9 @@ pub(crate) use target_intrinsics::{
     ir_string_annotation, is_runtime_entry_ir, runtime_entry_callbacks, runtime_entry_symbol,
     runtime_export_symbol, wasm_import,
 };
-pub use target_intrinsics::{KlibIntrinsicCallable, KlibIntrinsicFacts};
+pub use target_intrinsics::{
+    KlibIntrinsicCallable, KlibIntrinsicFacts, RuntimeCallback, RUNTIME_CALLBACKS,
+};
 
 /// Declarations of a set of KLIB libraries, published as one symbol source.
 ///
