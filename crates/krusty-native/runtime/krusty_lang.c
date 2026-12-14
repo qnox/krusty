@@ -1123,15 +1123,28 @@ void kt_report_uncaught(const char *thread, size_t thread_length) {
     kt_sys_exit(134);
 }
 
+/* The standard library's `@ExportForCppRuntime("Kotlin_runUnhandledExceptionHook")`: it runs the
+   hook `setUnhandledExceptionHook` installed on the exception, and raises the exception itself
+   when no hook is installed. A program that never reaches the library's export has no hook to
+   run, so this default does what the library's does with none. */
+__attribute__((weak)) void Kotlin_runUnhandledExceptionHook(KRef thrown) { kt_throw(thrown); }
+
 /* `kotlin.native.processUnhandledException(throwable)`, which the standard library binds to
-   `@GCUnsafeCall("Kotlin_processUnhandledException")`: report `thrown` on stderr as Kotlin/Native's
-   default hook does, then end the program as `terminateWithUnhandledException` does: with no hook
-   installed the processing is that termination. A hook installed by `setUnhandledExceptionHook`
-   is not consulted. */
+   `@GCUnsafeCall("Kotlin_processUnhandledException")`. Kotlin/Native's runtime runs the program's
+   unhandled exception hook on `thrown`; an exception the hook raises, which is `thrown` itself when
+   there is no hook, is reported on stderr as Kotlin/Native's default does, and ends the program as
+   `terminateWithUnhandledException` does. A hook that returns has processed the exception, and the
+   program carries on. */
 void Kotlin_processUnhandledException(KRef thrown) {
+    Kotlin_runUnhandledExceptionHook(thrown);
+    if (kt_pending == NULL) {
+        return;
+    }
+    KRef raised = kt_pending;
+    kt_clear_pending();
     kt_sys_write(2, "Uncaught Kotlin exception: ", 27);
-    kt_write_uncaught_exception(thrown, "main", 4);
-    for (KRef cause = kt_throwable_cause(thrown); cause != NULL; cause = kt_throwable_cause(cause)) {
+    kt_write_uncaught_exception(raised, "main", 4);
+    for (KRef cause = kt_throwable_cause(raised); cause != NULL; cause = kt_throwable_cause(cause)) {
         kt_sys_write(2, "Caused by: ", 11);
         kt_write_uncaught_exception(cause, "main", 4);
     }
