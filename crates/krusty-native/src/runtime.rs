@@ -82,6 +82,80 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
+    /// The Kotlin exports the runtime's sources call, read from the sources themselves: a
+    /// `Kotlin_*` function that the runtime defines weakly outside a setter macro.
+    fn weakly_defined_kotlin_exports(sources: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for line in sources.lines() {
+            let Some(rest) = line.strip_prefix("__attribute__((weak)) ") else {
+                continue;
+            };
+            let Some(start) = rest.find("Kotlin_") else {
+                continue;
+            };
+            let name: String = rest[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if rest[start + name.len()..].starts_with('(') {
+                found.push(name);
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// The text of the C function `name` defined at the left margin, up to its closing brace.
+    fn function_text<'a>(sources: &'a str, name: &str) -> &'a str {
+        let marker = format!(" {name}(");
+        let start = sources
+            .lines()
+            .scan(0usize, |offset, line| {
+                let at = *offset;
+                *offset += line.len() + 1;
+                Some((at, line))
+            })
+            .find(|(_, line)| {
+                line.contains(&marker) && line.ends_with('{') && !line.starts_with(' ')
+            })
+            .map(|(at, _)| at)
+            .unwrap_or_else(|| panic!("the runtime defines {name}"));
+        let end = sources[start..]
+            .find("\n}")
+            .map_or(sources.len(), |at| start + at);
+        &sources[start..end]
+    }
+
+    /// `krusty::klib_libraries::RUNTIME_CALLBACKS` is what the runtime's sources say: every export
+    /// the runtime defines weakly is listed, and each listed entry calls its export.
+    #[test]
+    fn the_runtime_callback_contract_is_what_the_runtime_sources_call() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+        let mut sources = String::new();
+        for entry in std::fs::read_dir(&directory).expect("the runtime sources") {
+            let path = entry.expect("a runtime source").path();
+            if path.extension().is_some_and(|extension| extension == "c") {
+                sources.push_str(&std::fs::read_to_string(&path).expect("read a runtime source"));
+                sources.push('\n');
+            }
+        }
+        let mut listed: Vec<String> = krusty::klib_libraries::RUNTIME_CALLBACKS
+            .iter()
+            .map(|callback| callback.export.to_owned())
+            .collect();
+        listed.sort();
+        assert_eq!(weakly_defined_kotlin_exports(&sources), listed);
+        for callback in krusty::klib_libraries::RUNTIME_CALLBACKS {
+            let entry = function_text(&sources, callback.entry);
+            assert!(
+                entry.contains(&format!("{}(", callback.export)),
+                "{} must call {}",
+                callback.entry,
+                callback.export
+            );
+        }
+    }
+
     /// A C driver needs only the public runtime declarations and the system interface.
     #[test]
     fn the_exposed_headers_compile_for_every_target() {
