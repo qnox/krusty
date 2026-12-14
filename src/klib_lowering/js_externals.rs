@@ -223,7 +223,7 @@ fn crossing(
         return Ok(IrJsExternalType::Kotlin(ty));
     }
     if let TyKind::Fun(signature) = value.kind() {
-        return function_crossing(source, bodies, arena, raw, ty, value, &signature);
+        return function_crossing(source, bodies, arena, raw, ty, value, signature);
     }
     let class = match value.kind() {
         TyKind::Obj(owner, arguments) if arguments.is_empty() => {
