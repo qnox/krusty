@@ -697,6 +697,80 @@ fun box(): String {
     assert!(!reason.contains("returned"), "{reason}");
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.setUnhandledExceptionHook` exists only on Native, so there is
+/// no JVM oracle; kotlinc-native 2.4.21 runs the hook on the exception and returns from
+/// `processUnhandledException` when the hook does. The hook is a Kotlin function the library
+/// exports to the runtime, which no Kotlin body calls.
+#[test]
+fn native_processing_an_unhandled_exception_runs_the_installed_hook_and_carries_on() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.processUnhandledException
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    var seen = ""
+    setUnhandledExceptionHook { seen += it.message + ";" }
+    processUnhandledException(IllegalStateException("first"))
+    processUnhandledException(IllegalStateException("second"))
+    return if (seen == "first;second;") "OK" else "seen=" + seen
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeUnhandledExceptionHook",
+        &[(
+            "nativeUnhandledExceptionHook.kt".to_string(),
+            SOURCE.to_string(),
+        )],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeUnhandledExceptionHook");
+}
+
+/// PLATFORM-SPECIFIC: as above. kotlinc-native 2.4.21 reports the exception a hook raises, in place
+/// of the one it was given, and ends the program.
+#[test]
+fn native_an_unhandled_exception_hook_that_throws_is_reported_and_terminates() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.processUnhandledException
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    setUnhandledExceptionHook { throw RuntimeException("hook throws") }
+    processUnhandledException(IllegalStateException("given"))
+    return "returned"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeThrowingUnhandledExceptionHook",
+        &[(
+            "nativeThrowingUnhandledExceptionHook.kt".to_string(),
+            SOURCE.to_string(),
+        )],
+        SOURCE,
+    );
+    let Outcome::Failed(reason) = outcome else {
+        panic!("the program must not return from processUnhandledException: {outcome:?}");
+    };
+    assert!(reason.contains("Uncaught Kotlin exception: "), "{reason}");
+    assert!(reason.contains("hook throws"), "{reason}");
+    assert!(!reason.contains("given"), "{reason}");
+    assert!(!reason.contains("returned"), "{reason}");
+}
+
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
 /// `GC.collect` is `external`, bound to the runtime by `@GCUnsafeCall`; every object reachable
 /// from the program must survive the collection it requests.
