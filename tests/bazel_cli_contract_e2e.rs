@@ -349,7 +349,8 @@ fn the_persistent_worker_serves_intellijs_argument_surface() {
         lines,
         [
             r#"{"exitCode":0,"output":"","requestId":1}"#,
-            r#"{"exitCode":0,"output":"","requestId":2}"#,
+            // What the forwarded option makes the compilation print reaches the response.
+            r#"{"exitCode":0,"output":"warning: the argument '-Xjvm-default' is deprecated since Kotlin 2.2.0. It will be removed in one of the future releases. Use `-jvm-default` instead.\n","requestId":2}"#,
             r#"{"exitCode":1,"output":"krusty: malformed work request: --java-count 4, but --srcs lists 0 Java source(s)","requestId":3}"#,
             r#"{"exitCode":0,"output":"","requestId":4}"#,
             r#"{"exitCode":0,"output":"","requestId":5}"#,
@@ -406,6 +407,69 @@ fn the_persistent_worker_serves_intellijs_argument_surface() {
         !forwarded_code.contains("checkNotNullParameter"),
         "forwarded -Xno-param-assertions must not be overwritten:\n{forwarded_code}"
     );
+}
+
+/// What a compilation prints belongs to its request. The worker answers with it in the response,
+/// which bazel shows with the action, and writes nothing to its own standard error: that is one
+/// stream for every request the worker is serving, kept in a log nobody is shown.
+#[test]
+fn the_persistent_worker_answers_with_what_a_compilation_prints() {
+    use std::io::Write;
+
+    let dir = workspace("worker-prints");
+    let source = dir.join("F.kt");
+    std::fs::write(&source, "fun f() = 1\n").expect("write source");
+    // Diagnostics name a file under the working directory by its path from there.
+    let here = std::env::current_dir().expect("working directory");
+    let location = source.strip_prefix(&here).unwrap_or(&source).display();
+    let printed = format!(
+        "{location}:1:1: warning: visibility must be specified in explicit API mode.\n\
+         fun f() = 1\n\
+         ^^^^^\n\
+         {location}:1:5: warning: return type must be specified in explicit API mode.\n\
+         fun f() = 1\n    ^\n"
+    );
+
+    // The same compilation as a command line prints the warnings to standard error.
+    let command_line = std::process::Command::new(common::krusty_binary())
+        .arg("-Xexplicit-api=warning")
+        .arg("-d")
+        .arg(dir.join("command-line.jar"))
+        .arg(&source)
+        .output()
+        .expect("run krusty");
+    assert!(command_line.status.success());
+    assert_eq!(String::from_utf8_lossy(&command_line.stderr), printed);
+
+    let mut worker = std::process::Command::new(common::krusty_binary())
+        .arg("--persistent_worker")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start worker");
+    let json = |text: &str| {
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    };
+    writeln!(
+        worker.stdin.take().expect("worker stdin"),
+        r#"{{"arguments":["--kotlinc-arg","-Xexplicit-api=warning","--srcs","{}","--out","{}"],"requestId":1}}"#,
+        json(&source.to_string_lossy()),
+        json(&dir.join("worker.jar").to_string_lossy()),
+    )
+    .expect("send the request");
+    let answered = worker.wait_with_output().expect("worker exit");
+    assert!(answered.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&answered.stdout),
+        format!(
+            "{{\"exitCode\":0,\"output\":\"{}\",\"requestId\":1}}\n",
+            json(&printed)
+        )
+    );
+    assert_eq!(String::from_utf8_lossy(&answered.stderr), "");
 }
 
 /// A mixed target, as intellij-community's builder compiles it: the Kotlin reads the Java as

@@ -16,7 +16,7 @@ use crate::diag::{DiagSink, Span};
 use crate::resolve::PassTwoSymbols;
 
 /// One checked source file, waiting for its target emission.
-struct RetainedSourceFile {
+pub(super) struct RetainedSourceFile {
     raw_source: usize,
     ir: crate::ir::IrFile,
     source: crate::fir::SourceFileId,
@@ -129,18 +129,32 @@ pub(super) struct RetainedFiles {
     origins: crate::fx_hash::HashMap<usize, crate::fir::OriginStore>,
 }
 
-impl RetainedFiles {
-    /// Keep `file`, a checked source file of the module being checked, for target emission.
-    pub(super) fn retain(&mut self, raw_source: usize, file: CheckedIrFile<'_>) {
+impl RetainedSourceFile {
+    /// What target emission needs of `file`, a checked source file of the module being checked,
+    /// once the borrows of its check are over.
+    pub(super) fn detach(raw_source: usize, file: CheckedIrFile<'_>) -> Self {
         debug_assert_eq!(file.kind, CheckedIrUnitKind::Source);
-        self.files.push(RetainedSourceFile {
+        Self {
             raw_source,
             ir: file.ir,
             source: file.source,
             callables: file.callables,
             klib_first_stage_inlining: file.klib_first_stage_inlining,
             dependency_exports: file.dependency_exports,
-        });
+        }
+    }
+}
+
+impl RetainedFiles {
+    /// Keep `file`, a checked source file of the module being checked, for target emission.
+    pub(super) fn retain(&mut self, raw_source: usize, file: CheckedIrFile<'_>) {
+        self.retain_detached(RetainedSourceFile::detach(raw_source, file));
+    }
+
+    /// Keep a file a pool job detached. Files are kept in source order, whatever order they were
+    /// checked in.
+    pub(super) fn retain_detached(&mut self, file: RetainedSourceFile) {
+        self.files.push(file);
     }
 
     /// Keep the origin store the retained file `raw_source` was checked with.
