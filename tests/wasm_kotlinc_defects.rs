@@ -18,7 +18,9 @@
 //! libraries serialize to the first of them), and `WasmAtomicArrayAnswersItsSize` (an atomic
 //! array's `size`, which kotlinc's JVM and Native atomicfu transforms reject).
 //! `WasmFusedFunInterfaceReferenceIgnoresContexts` (a reference converted in place to a fun
-//! interface leaves the contexts it binds out of its equality and hash).
+//! interface leaves the contexts it binds out of its equality and hash), and
+//! `WasmSafeCallAlsoReboxesPrimitive` (a nullable primitive safe call through `also` re-boxes its
+//! returned integer).
 //! `wasmThrowableCapturesJavaScriptHostFrames` observes JavaScript host frames on `wasm-js`.
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
@@ -138,6 +140,12 @@ const DEFECTS: &[WasmDefect] = &[
         stem: "wasmClassInitializationOrder",
         source: include_str!("kotlinc_defects/classInitializationOrder.kt"),
         observed: Observed::Answer("aBD"),
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmSafeCallAlsoReboxesPrimitive",
+        source: include_str!("kotlinc_defects/wasmSafeCallAlsoReboxesPrimitive.kt"),
+        observed: Observed::Answer("[false, true, false, true]"),
         targets: BOTH,
     },
 ];
@@ -860,4 +868,68 @@ fn erased_scalar_result_reads_obey_the_null_cast_profile() {
         );
     }
     std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn safe_call_also_preserves_boxed_identity_under_jvm_platform_behavior() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::QuirkFixes;
+
+    let fixes = QuirkFixes::from_argument("-Xjvm-platform-behavior")
+        .unwrap()
+        .unwrap();
+    let features = LangFeatures::from_environment().with_fixes(fixes);
+    for (stem, source) in [
+        (
+            "wasmSafeCallAlsoIdentityJvmBehavior",
+            include_str!("kotlinc_defects/wasmSafeCallAlsoReboxesPrimitive.kt"),
+        ),
+        (
+            "wasmSafeCallLetReboxesJvmBehavior",
+            include_str!("kotlinc_defects/nativeSmartCastReusesGuardedPrimitiveBox.kt"),
+        ),
+        (
+            "wasmSafeCallWideningConversionJvmBehavior",
+            "inline fun <T> T.myAlso(): T {\n\
+                 if (false) return this\n\
+                 return this\n\
+             }\n\
+             fun widen(x: Int?): Any? = if (x != null) x.toLong() else null\n\
+             fun widenInline(x: Int?): Any? = if (x != null) x.myAlso().toLong() else null\n\
+             fun box(): String {\n\
+                 val v = widen(1)\n\
+                 if (v !is Long || v != 1L) return \"bad: $v\"\n\
+                 val vi = widenInline(1)\n\
+                 if (vi !is Long || vi != 1L) return \"bad inline: $vi\"\n\
+                 if (widen(null) != null || widenInline(null) != null) return \"non-null\"\n\
+                 return \"OK\"\n\
+             }\n",
+        ),
+    ] {
+        let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+        std::fs::create_dir_all(&work).unwrap();
+        let inputs = [(stem.to_owned(), source.to_owned())];
+        for &target in BOTH {
+            let lane = WasmLane { target };
+            assert!(focused_wasm_lane_available(&lane, stem));
+            let backend = lane.backend("").unwrap();
+            let compiled = super::box_lane::compile_with_features(
+                &inputs,
+                source,
+                lane.test_target(),
+                &backend,
+                "box",
+                super::DECLINE_PREFIX,
+                &features,
+            )
+            .unwrap();
+            assert_eq!(
+                lane.run_artifacts(&work, stem, "jvm", source, compiled),
+                Outcome::Pass,
+                "{} JVM-profile safe-call box identity ({stem})",
+                target.name()
+            );
+        }
+        std::fs::remove_dir_all(work).unwrap();
+    }
 }

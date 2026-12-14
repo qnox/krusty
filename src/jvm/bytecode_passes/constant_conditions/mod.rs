@@ -265,6 +265,10 @@ fn round(
             }
         }
     }
+    if !method.dead_arrival_labels.is_empty() {
+        method.dead_arrival_labels.clear();
+        changed = true;
+    }
     method.nodes = nodes;
     Ok(changed)
 }

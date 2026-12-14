@@ -1,0 +1,93 @@
+default/
+default/linkdata/
+=== default/linkdata/module
+module_name: <enumconstants>
+package: enumconstants
+default/linkdata/package_enumconstants/
+=== default/linkdata/package_enumconstants/0_enumconstants.knm
+package {
+  typealias {
+    flags: 7
+    name: EVar
+    underlying_type: kotlinx/cinterop/UIntVarOf<^enumconstants/E>
+    expanded_type: kotlinx/cinterop/UIntVarOf<kotlin/UInt /* = ^enumconstants/E */>
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+  }
+  typealias {
+    flags: 7
+    name: E
+    underlying_type: kotlin/UInt
+    expanded_type: kotlin/UInt
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+  }
+  package_fq_name: enumconstants
+}
+is_empty: 0
+fq_name: enumconstants
+=== default/linkdata/package_enumconstants/1_enumconstants.knm
+package {
+  property {
+    name: A
+    return_type: kotlin/Int
+    getter_flags: 6
+    flags: 10759
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    compile_time_value: int(1)
+  }
+  property {
+    name: C
+    return_type: kotlin/Int
+    getter_flags: 6
+    flags: 10759
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    compile_time_value: int(7)
+  }
+  property {
+    name: D
+    return_type: kotlin/Int
+    getter_flags: 6
+    flags: 10759
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    compile_time_value: int(2)
+  }
+  property {
+    name: X
+    return_type: kotlin/Int
+    getter_flags: 6
+    flags: 10759
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    compile_time_value: int(5)
+  }
+  property {
+    name: B
+    return_type: kotlin/UInt
+    getter_flags: 6
+    flags: 10759
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    compile_time_value: int(2 flags=1)
+  }
+  package_fq_name: enumconstants
+}
+is_empty: 0
+fq_name: enumconstants
+=== default/manifest
+abi_version=2.4.0
+builtins_platform=NATIVE
+compiler_version=2.4.21
+depends=stdlib
+exportForwardDeclarations=
+headers=enumconstants.h
+includedForwardDeclarations=
+includedHeaders=1785da75946f97aa80831de3e1156cd43f33aab4017096264ff26ab72073db98 builtins
+interop=true
+ir_provider=kotlin.native.cinterop
+ir_signature_versions=1,2
+metadata_version=2.4.0
+native_targets=linux_x64
+package=enumconstants
+unique_name=enumconstants
+default/resources/
+default/targets/
+default/targets/linux_x64/
+default/targets/linux_x64/included/
+default/targets/linux_x64/native/
