@@ -271,12 +271,10 @@ module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[25:getCa
 module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[39:hasSingleCodepointDecompositionInternal] member=17672076246703043346 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[12:versionToken] member=13025634938854379709 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[13:startInternal] member=2440428751785065787 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[13:stateOfFuture] member=824749316711464353 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[15:executeInternal] member=10096362834220958049 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[16:waitForAnyFuture] member=5712883629044221548 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[21:waitWorkerTermination] member=10311171996184752946 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[24:getActiveWorkersInternal] member=3019804756712243006 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[26:requestTerminationInternal] member=13515707142005343251 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[27:getPlatfromThreadIdInternal] member=3384985136431418974 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,3:ref] declaration=1[20:getWeakReferenceImpl] member=2846900103452753779 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,7:runtime] declaration=2[2:GC,8:schedule] member=18202290275918702170 mask=0
