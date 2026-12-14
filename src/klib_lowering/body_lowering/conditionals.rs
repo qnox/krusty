@@ -197,7 +197,25 @@ impl BodyLowering<'_> {
             return self.branch(result, true);
         }
         let lowered = self.branch(result, false)?;
+        let lowered = self.proven_branch_read(result, lowered, ty)?;
         self.branch_value(lowered, ty)
+    }
+
+    /// A branch value `lowered` from the read `result` of a nullable value, as the non-null `ty`
+    /// the branch is typed, when the branch runs only where the read is proven non-null.
+    fn proven_branch_read(
+        &mut self,
+        result: KlibIrExprId,
+        lowered: ExprId,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let actual = self.lowered_type(lowered);
+        if !actual.is_nullable() || ty.is_nullable() {
+            return Ok(lowered);
+        }
+        Ok(self
+            .null_proven_read(result, lowered, actual, ty)?
+            .unwrap_or(lowered))
     }
 
     /// An `if`-`else if` chain. `if (a) x else if (b) y else z` is `if (a) x else (if (b) y else
@@ -262,6 +280,7 @@ impl BodyLowering<'_> {
     fn if_result(&mut self, result: KlibIrExprId, ty: Ty) -> Lowered<ExprId> {
         if ty != Ty::Unit {
             let lowered = self.branch(result, false)?;
+            let lowered = self.proven_branch_read(result, lowered, ty)?;
             return self.branch_value(lowered, ty);
         }
         let lowered = self.branch(result, true)?;
