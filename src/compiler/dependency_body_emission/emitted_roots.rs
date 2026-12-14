@@ -1211,7 +1211,8 @@ pub(super) fn ordinary_roots<'a>(
         if bodies.function_has_body(selected.identity()) != Some(true) {
             continue;
         }
-        if callees
+        let superclasses = superclass_realizations(platform, bodies, selected.identity());
+        if with_realized_declarations(callees.clone(), &superclasses)
             .constructor_initialization_callees(selected.identity(), bodies)
             .map_err(|reason| format!("an invalid superclass constructor root: {reason:?}"))?
             .is_some()
