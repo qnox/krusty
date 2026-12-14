@@ -92,9 +92,12 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let jvm_ty = ir_ty_to_jvm(&type_operand);
-        // The frames an `Object` coercion consumes through reference coercions: a suspension
-        // point's erased result they return needs no narrowing cast.
+        // The frames an `Object` coercion consumes through coercions: a suspension point's erased
+        // result they return needs no narrowing, and no boxing again when a scalar coercion sits
+        // between.
         let mut object_consumed = Vec::new();
+        let mut through_scalar = false;
+        let mut consumed_body = None;
         if op == IrTypeOp::ImplicitCoercion && jvm_ty == Ty::obj("java/lang/Object") {
             let mut consumed = arg;
             loop {
@@ -107,9 +110,30 @@ impl Emitter<'_> {
                         arg,
                         type_operand,
                         ..
-                    } if ir_ty_to_jvm(type_operand).is_reference() => consumed = *arg,
-                    _ => break,
+                    } => {
+                        through_scalar |= ir_ty_to_jvm(type_operand).is_jvm_scalar();
+                        consumed = *arg;
+                    }
+                    _ => {
+                        consumed_body = Some(consumed);
+                        break;
+                    }
                 }
+            }
+        }
+        if let Some(body) = consumed_body.filter(|_| through_scalar) {
+            if self.returns_erased_suspension(body) {
+                self.emit_value(body, code);
+                for frame in object_consumed {
+                    self.object_consumed_frames.remove(&frame);
+                }
+                return;
+            }
+        }
+        if through_scalar {
+            // Only a body that returns the point's erased result keeps its box.
+            for frame in std::mem::take(&mut object_consumed) {
+                self.object_consumed_frames.remove(&frame);
             }
         }
         self.emit_type_operation_consuming(expression, op, arg, type_operand, code);

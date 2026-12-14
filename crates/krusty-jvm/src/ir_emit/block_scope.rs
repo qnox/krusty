@@ -661,6 +661,11 @@ impl Emitter<'_> {
         if self.inline_coercions.is_deferred(value) {
             return None;
         }
+        // A lambda the result comes from owns the conversion: it precedes that lambda's own
+        // return, inside its frame.
+        if spliced_lambda_result_owner(self.ir, arg).is_some() {
+            return None;
+        }
         self.transformed_result(value)
             .is_none()
             .then_some(CopiedFrameResult::Coercion {
@@ -912,6 +917,19 @@ impl Emitter<'_> {
             };
         }
         false
+    }
+
+    /// Whether `block` is a copied body returning a suspension point's erased result.
+    pub(super) fn returns_erased_suspension(&self, block: u32) -> bool {
+        let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(block)
+        else {
+            return false;
+        };
+        self.ir.is_inline_result_boundary(block)
+            && self.erases_copied_frame_result(block)
+            && self.erased_suspension_point(*value).is_some()
     }
 
     fn erases_copied_frame_result(&self, block: u32) -> bool {
