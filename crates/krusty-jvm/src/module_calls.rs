@@ -493,13 +493,15 @@ pub(super) fn realize_default_arguments(
     Some((parameters, physical, plan))
 }
 
+/// The physical parameter types, operands and operand plan of a call that omits arguments.
+type RealizedDefaults = (Vec<krusty::types::Ty>, Vec<ExprId>, Vec<DefaultCallOperand>);
+
 fn realize_local_default_arguments(
     ir: &mut IrFile,
     function: krusty::ir::FunId,
     defaults: &[u32],
     args: Vec<ExprId>,
-) -> Result<(Vec<krusty::types::Ty>, Vec<ExprId>, Vec<DefaultCallOperand>), ModuleRealizationTarget>
-{
+) -> Result<RealizedDefaults, ModuleRealizationTarget> {
     let parameters = ir
         .functions
         .get(function as usize)
