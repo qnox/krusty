@@ -12,7 +12,7 @@ use super::bytecode_analysis::{entry_locals, VerificationType};
 use super::{ClassWriter, Const};
 use crate::jvm::bytecode_passes::{descriptors, local_slots};
 use crate::jvm::classreader::{ExcEntry, MethodCode, MethodLocal, C};
-use crate::jvm::method_node::{split_dead_lines, MethodNode};
+use crate::jvm::method_node::{dead_line_resumes, split_dead_lines, MethodNode};
 use crate::jvm::source_map::DependencyMap;
 
 /// The one method a writer holds, with its body.
@@ -195,25 +195,7 @@ impl ClassWriter {
             .collect();
         // A line number whose label no node places was written at offset 0: a dead line, which
         // stands ahead of the instruction that follows it in the node.
-        let code_end = u16::try_from(assembled.code.len()).ok()?;
-        let mut resumes: Vec<Option<u16>> = Vec::new();
-        let mut ordinal = 0;
-        for entry in &node.nodes {
-            match entry {
-                crate::jvm::method_node::Node::Insn(_) => ordinal += 1,
-                // The table lists one entry per line node, in node order.
-                crate::jvm::method_node::Node::Line { start, .. } => {
-                    resumes.push(assembled.offset_of(*start).is_none().then(|| {
-                        assembled
-                            .insn_offsets
-                            .get(ordinal)
-                            .copied()
-                            .unwrap_or(code_end)
-                    }))
-                }
-                _ => {}
-            }
-        }
+        let resumes = dead_line_resumes(node, &assembled);
         let (lines, dead_lines) = split_dead_lines(&assembled.line_numbers, |index| {
             resumes.get(index).copied().flatten()
         });

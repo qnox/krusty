@@ -310,7 +310,7 @@ impl BodyFirChecker<'_> {
         })
     }
 
-    fn external_member_getter(
+    pub(super) fn external_member_getter(
         getter: &crate::symbol_resolver::ResolvedMember,
     ) -> Option<ExternalPropertyTarget> {
         Some(ExternalPropertyTarget {

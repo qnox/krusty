@@ -1,7 +1,7 @@
 //! Lines of dead code that kotlinc's dead-code pass removes: how a written table carries them and
 //! where a method node stands them.
 
-use super::{MethodNode, Node};
+use super::{AssembledCode, MethodNode, Node};
 
 /// A line of removed dead code: how many other entries of the table precede it, the line, and the
 /// bytecode offset where reachable code resumed (when known from the builder).
@@ -67,4 +67,30 @@ pub(crate) fn place_dead_lines(node: &mut MethodNode, dead: &[DeadLineEntry], of
         let start = node.new_label();
         node.nodes.insert(at, Node::Line { line, start });
     }
+}
+
+/// For each line node of `node`, in node order (the order of the table assembly writes), the offset
+/// reachable code resumed at when no node places the line's label, else `None`. Assembly writes
+/// such a dead line at offset 0; the offset of the instruction that follows it in the node (the
+/// end of the code when none does) is where it stands.
+pub(crate) fn dead_line_resumes(node: &MethodNode, assembled: &AssembledCode) -> Vec<Option<u16>> {
+    let code_end = u16::try_from(assembled.code.len()).unwrap_or(u16::MAX);
+    let mut resumes = Vec::new();
+    let mut ordinal = 0;
+    for entry in &node.nodes {
+        match entry {
+            Node::Insn(_) => ordinal += 1,
+            Node::Line { start, .. } => {
+                resumes.push(assembled.offset_of(*start).is_none().then(|| {
+                    assembled
+                        .insn_offsets
+                        .get(ordinal)
+                        .copied()
+                        .unwrap_or(code_end)
+                }))
+            }
+            Node::Label(_) => {}
+        }
+    }
+    resumes
 }
