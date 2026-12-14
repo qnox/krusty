@@ -26,8 +26,9 @@ mod char_array_text;
 mod ir_annotation_arguments;
 mod runtime_bindings;
 pub(crate) use runtime_bindings::{
-    is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
+    is_runtime_entry_ir, runtime_entry_callbacks, runtime_entry_symbol, runtime_export_symbol,
 };
+pub use runtime_bindings::{RuntimeCallback, RUNTIME_CALLBACKS};
 mod unchecked_array_elements;
 mod wasm_imports;
 mod wasm_operations;

@@ -1798,6 +1798,13 @@ impl<'s> CallLinker for Linker<'_, 's> {
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
         let signature = KlibDeclarationSignature::Public(callee.clone());
         let identity = self.callee_identity(callee)?;
+        // A runtime entry calls the functions its library exports to the runtime back, which no
+        // body calls: they are emitted with the first body that reaches the entry.
+        for callback in self.sources.bodies.runtime_callbacks(&identity) {
+            if let KlibDeclarationSignature::Public(exported) = &callback.declaration {
+                self.link(ir, exported)?;
+            }
+        }
         if let Some(linked) = self.program_member(ir, &identity)? {
             return Ok(linked);
         }
@@ -2617,6 +2624,13 @@ impl<'s> Linker<'_, 's> {
             }
         }
         let declared = declare_function(ir, &header);
+        // The runtime calls a function the library exports to it back through that symbol.
+        if let Some(symbol) = crate::klib_libraries::runtime_export_symbol(arena, function) {
+            ir.runtime_bindings.insert(
+                declared,
+                crate::ir::RuntimeBinding::Export(symbol.to_owned()),
+            );
+        }
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
         callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
         self.functions.insert(identity.clone(), declared);

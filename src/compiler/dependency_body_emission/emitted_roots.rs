@@ -1135,7 +1135,21 @@ pub(super) fn ordinary_roots<'a>(
     let target_represents_classifier = capabilities.represents_classifier;
     let mut roots = Vec::new();
     let mut seen = HashSet::default();
-    for (expression, target, construction) in emitted_file_targets(source)? {
+    let mut targets = emitted_file_targets(source)?;
+    // A runtime entry the file emits calls back into the functions its library exports, which no
+    // expression calls: they are roots wherever the entry is.
+    let callbacks = targets
+        .iter()
+        .flat_map(|&(expression, target, _)| {
+            source
+                .callables
+                .runtime_callbacks(target)
+                .iter()
+                .map(move |&callback| (expression, callback, false))
+        })
+        .collect::<Vec<_>>();
+    targets.extend(callbacks);
+    for (expression, target, construction) in targets {
         let callable = source
             .callables
             .callable(target)
