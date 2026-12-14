@@ -572,13 +572,13 @@ impl BodyLowering<'_> {
         } else {
             self.operand(serialized.condition, Ty::Boolean)
                 .and_then(|cond| {
-                    let body = if temporary.is_none() {
-                        let guards = self.mutable_condition_proofs(serialized.condition, true);
-                        self.guarded_loop_block(statements, guards)?
-                    } else {
-                        self.loop_body(statements, temporary)?
-                    };
-                    Ok((cond, body))
+                    // The body runs where the condition held: a null test of a `var` no statement
+                    // of the body can store to (before the read it guards) narrows it there.
+                    let proofs = self.region_condition_proofs(serialized.condition, true, &[]);
+                    let entered = self.enter_null_proofs(proofs);
+                    let body = self.loop_body(statements, temporary);
+                    self.leave_null_proofs(entered);
+                    Ok((cond, body?))
                 })
         };
         self.loops.pop();

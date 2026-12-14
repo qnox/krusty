@@ -109,27 +109,30 @@ impl Host {
 
     /// The JavaScript loader that runs `<module_name>.wasm` under this target with Node.js.
     pub(super) fn loader(&self, module_name: &str, js: &JsFunctions) -> String {
+        let fs = js.module_binding("$krustyFs");
+        let globals = js.module_binding("$krustyGlobals");
+        let import_fs = format!("import {fs} from 'node:fs';\n");
         let read = format!(
-            "import fs from 'node:fs';\n\
-             const bytes = fs.readFileSync(new URL('./{module_name}.wasm', import.meta.url));\n\
+            "const bytes = {fs}.readFileSync(new URL('./{module_name}.wasm', import.meta.url));\n\
              const module = new WebAssembly.Module(bytes);\n"
         );
         match self.target {
             // `console.log` queues its output on a piped stdout, so the module's own writes join
             // the same stream rather than overtaking it with a synchronous write.
             WasmTarget::Js => format!(
-                "{read}let memory;\nlet exports;\n{CAPTURE_STACK}\n{}\
+                "{import_fs}{}{{\n{read}let memory;\nlet exports;\n{CAPTURE_STACK}\n{}\
                  const imports = {{\n  krusty: {{\n    write: (pointer, length) => {{\n      \
                  process.stdout.write(new Uint8Array(memory.buffer, pointer, length).slice());\n    }},\n    captureStack,\n  }},\n{}}};\n\
                  const instance = new WebAssembly.Instance(module, imports);\n\
                  exports = instance.exports;\n\
                  memory = exports.memory;\n\
-                 exports._start();\n",
-                js.loader_imports("exports"),
+                 exports._start();\n}}\n",
+                js.loader_globals(&globals),
+                js.loader_imports("exports", &globals),
                 if js.is_empty() { "" } else { "  js_code,\n" },
             ),
             WasmTarget::Wasi => format!(
-                "import {{ WASI }} from 'node:wasi';\n{read}\
+                "{import_fs}import {{ WASI }} from 'node:wasi';\n{read}\
                  const wasi = new WASI({{ version: 'preview1', args: process.argv.slice(1), env: process.env }});\n\
                  const instance = new WebAssembly.Instance(module, wasi.getImportObject());\n\
                  wasi.start(instance);\n"
@@ -155,6 +158,9 @@ function captureStack() {
 }
 "#;
 
+pub(super) const NEW_STRING: &str = "krusty_new_stack_string";
+pub(super) const SET_STRING_UNIT: &str = "krusty_set_stack_string_unit";
+
 fn define_string_writer(module: &mut Module, (chars, string): (u32, u32)) {
     let allocate = module.declare();
     let ty = module.func_type(vec![ValType::I32], vec![ValType::reference(string)]);
@@ -170,7 +176,7 @@ fn define_string_writer(module: &mut Module, (chars, string): (u32, u32)) {
             code,
         },
     );
-    module.export_function("krusty_new_stack_string", allocate);
+    module.export_function(NEW_STRING, allocate);
 
     let set = module.declare();
     let ty = module.func_type(
@@ -191,5 +197,5 @@ fn define_string_writer(module: &mut Module, (chars, string): (u32, u32)) {
             code,
         },
     );
-    module.export_function("krusty_set_stack_string_unit", set);
+    module.export_function(SET_STRING_UNIT, set);
 }

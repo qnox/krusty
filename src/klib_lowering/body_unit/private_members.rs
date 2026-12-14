@@ -14,9 +14,10 @@ impl<'u, 's> Linker<'u, 's> {
     ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
         // A private member is called only from its own class or a class nested in it, whose
         // member body this lowering made active before it.
-        if self.sources.callees.get(identity).is_some()
-            || self.sources.externals.contains_key(identity)
-        {
+        // A provider record owns every member it publishes. A private member the call closure
+        // reached has none: its emitted body is the one this lowering gives it as a member of its
+        // class.
+        if self.sources.callees.get(identity).is_some() {
             return Ok(None);
         }
         let Some(active) = self.private_member_class(ir, identity)? else {

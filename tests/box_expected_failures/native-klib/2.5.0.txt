@@ -210,7 +210,6 @@ reflection/typeOf/nonReifiedTypeParameters/upperBounds.kt
 reflection/types/innerGenericArguments.kt
 reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
-regressions/directInvokeNameBasedDestructuring.kt
 regressions/kt2246.kt
 regressions/objectCaptureOuterConstructorProperty.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt

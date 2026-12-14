@@ -68,10 +68,16 @@ impl BodyLowering<'_> {
             ));
         }
         let lhs = self.operand(first.condition, Ty::Boolean)?;
-        let mut guards =
-            self.mutable_condition_proofs(first.condition, kind == IrShortCircuitKind::And);
-        self.retain_unwritten_guards(&[KlibIrStatement::Expression(rhs)], &mut guards);
-        let rhs = self.with_mutable_guards(guards, |body| body.operand(rhs, Ty::Boolean))?;
+        // The right operand runs only where the left held (`&&`) or failed (`||`).
+        let proofs = self.region_condition_proofs(
+            first.condition,
+            kind == IrShortCircuitKind::And,
+            &[KlibIrStatement::Expression(rhs)],
+        );
+        let entered = self.enter_null_proofs(proofs);
+        let rhs = self.operand(rhs, Ty::Boolean);
+        self.leave_null_proofs(entered);
+        let rhs = rhs?;
         let constant = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(expected)));
         let branches = match kind {
             IrShortCircuitKind::And => vec![(Some(lhs), rhs), (None, constant)],
@@ -130,9 +136,17 @@ impl BodyLowering<'_> {
             return Err(mismatch("a `when` without an `else` is not typed `Unit`"));
         }
         let mut lowered = Vec::with_capacity(branches.len());
+        // Each branch runs where its condition holds and every earlier one failed.
+        let mut failed = Vec::new();
         for branch in conditions {
             let condition = self.operand(branch.condition, Ty::Boolean)?;
-            lowered.push((Some(condition), self.when_result(branch.result, ty)?));
+            let proofs = self.condition_proofs(branch.condition, true);
+            let entered = self.enter_null_proofs(proofs);
+            let result = self.when_result(branch.result, ty);
+            self.leave_null_proofs(entered);
+            lowered.push((Some(condition), result?));
+            let proofs = self.condition_proofs(branch.condition, false);
+            failed.extend(self.enter_null_proofs(proofs));
         }
         if let Some(otherwise) = otherwise {
             let proof = match conditions {
@@ -149,6 +163,7 @@ impl BodyLowering<'_> {
             }
             lowered.push((None, result?));
         }
+        self.leave_null_proofs(failed);
         let when = self.ir.add_expr(IrExpr::When {
             branches: lowered,
             origin: crate::ir::IrWhenOrigin::Synthesized,
@@ -193,12 +208,22 @@ impl BodyLowering<'_> {
     fn if_chain(&mut self, branches: &[KlibIrBranch], ty: Ty) -> Lowered<ExprId> {
         let (conditions, otherwise) = self.split_else(branches)?;
         let mut lowered = Vec::with_capacity(conditions.len());
+        // Each branch runs where its condition holds and every earlier one failed.
+        let mut failed = Vec::new();
         for branch in conditions {
             let condition = self.operand(branch.condition, Ty::Boolean)?;
-            lowered.push((condition, self.if_result(branch.result, ty)?));
+            let proofs = self.condition_proofs(branch.condition, true);
+            let entered = self.enter_null_proofs(proofs);
+            let result = self.if_result(branch.result, ty);
+            self.leave_null_proofs(entered);
+            lowered.push((condition, result?));
+            let proofs = self.condition_proofs(branch.condition, false);
+            failed.extend(self.enter_null_proofs(proofs));
         }
-        let mut otherwise = match otherwise {
-            Some(otherwise) => self.if_result(otherwise, ty)?,
+        let otherwise = otherwise.map(|otherwise| self.if_result(otherwise, ty));
+        self.leave_null_proofs(failed);
+        let mut otherwise = match otherwise.transpose()? {
+            Some(otherwise) => otherwise,
             None if ty == Ty::Unit => {
                 let empty = self.ir.add_expr(IrExpr::Block {
                     stmts: Vec::new(),
