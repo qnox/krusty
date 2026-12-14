@@ -64,6 +64,9 @@ pub(super) struct StringBuilders {
     /// `(builder, index: Int, value: String?) -> builder`: places `value`, or `"null"`, at the
     /// unit `index`, which the caller checked lies within the units in use.
     pub(super) insert_string: u32,
+    /// `(builder, index: Int) -> builder`: removes the unit `index`, which the caller checked lies
+    /// within the units in use, moving the units after it down.
+    pub(super) delete_at: u32,
     /// `(builder) -> String`: the units in use, copied.
     pub(super) to_string: u32,
     /// `(builder) -> Int`.
@@ -137,6 +140,7 @@ impl StringBuilders {
             append_clamped_range: module.declare(),
             append_char: module.declare(),
             insert_string: module.declare(),
+            delete_at: module.declare(),
             to_string,
             length: module.declare(),
             get: module.declare(),
@@ -164,6 +168,7 @@ impl StringBuilders {
         builders.define_append_string(module, layout);
         builders.define_append_char(module, layout, reserve);
         builders.define_insert_string(module, layout, reserve);
+        builders.define_delete_at(module, layout);
         builders.define_to_string(module, layout, objects);
         builders.define_length(module, layout);
         builders.define_get(module, layout);
@@ -344,6 +349,38 @@ impl StringBuilders {
         code.local_get(builder);
         let locals = vec![ValType::reference(layout.chars), ValType::I32, ValType::I32];
         module.define(self.insert_string, Function { ty, locals, code });
+    }
+
+    fn define_delete_at(&self, module: &mut Module, layout: Layout) {
+        let ty = module.func_type(vec![REFERENCE, ValType::I32], vec![REFERENCE]);
+        let (builder, index) = (0, 1);
+        let mut code = Code::default();
+        // The units after `index` move down one; array.copy handles the overlap.
+        layout.storage(&mut code, builder);
+        code.local_get(index);
+        layout.storage(&mut code, builder);
+        code.local_get(index).i32_const(1).op(ADD32);
+        layout.length(&mut code, builder);
+        code.local_get(index)
+            .op(SUB32)
+            .i32_const(1)
+            .op(SUB32)
+            .array_copy(layout.chars, layout.chars);
+        code.local_get(builder)
+            .ref_cast(false, HeapType::Concrete(layout.object));
+        layout.length(&mut code, builder);
+        code.i32_const(1)
+            .op(SUB32)
+            .struct_set(layout.object, LENGTH_FIELD);
+        code.local_get(builder);
+        module.define(
+            self.delete_at,
+            Function {
+                ty,
+                locals: Vec::new(),
+                code,
+            },
+        );
     }
 
     fn define_claim_unit(&self, module: &mut Module, layout: Layout) {
