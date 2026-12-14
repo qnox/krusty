@@ -11,7 +11,9 @@ pub(super) fn require_body(
     arena: &KlibIrArena,
     function: &KlibIrFunction,
 ) -> Result<(), KlibBodyDeclineReason> {
-    if crate::klib_libraries::wasm_import(arena, function).is_none() {
+    if crate::klib_libraries::wasm_import(arena, function).is_none()
+        && !crate::klib_libraries::is_runtime_entry_ir(arena, function)
+    {
         super::block_statements(function)?;
     }
     Ok(())
