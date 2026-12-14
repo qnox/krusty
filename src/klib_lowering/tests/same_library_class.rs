@@ -1238,7 +1238,7 @@ type ProducedExternals = crate::fx_hash::HashMap<
     super::super::EmittedDependencyCallable,
 >;
 
-fn produce_library(
+pub(super) fn produce_library(
     name: &str,
     source_text: &str,
 ) -> Option<(std::path::PathBuf, crate::klib_libraries::KlibLibraries)> {
