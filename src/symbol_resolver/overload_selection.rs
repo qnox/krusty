@@ -1710,13 +1710,16 @@ pub(super) fn distinct_source_declarations(left: &FunctionInfo, right: &Function
 /// declaration reached twice: distinct source declarations, or a library pair of which only one is
 /// a vararg (`listOf(element)` and `listOf(vararg elements)`), which the non-vararg tie-break
 /// decides, or of which only one declares type parameters of its own (`assertThat(Boolean)` and
-/// `assertThat(T : Comparable<*>)` at `T := Boolean`), which the generic tie-break decides. A copy of
-/// one declaration has the same type parameters wherever it is reached.
+/// `assertThat(T : Comparable<*>)` at `T := Boolean`), which the generic tie-break decides, or which
+/// declare different receivers (`AndCombinator<A>.and` and `AndCombinator<Tuple2<T1, T2>>.and`),
+/// which the declaration comparison decides. A copy of one declaration has the same type parameters
+/// and receiver wherever it is reached.
 fn distinct_overloads(left: &FunctionInfo, right: &FunctionInfo) -> bool {
     distinct_source_declarations(left, right)
         || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
         || left.semantic_signature().formals.is_empty()
             != right.semantic_signature().formals.is_empty()
+        || left.semantic_receiver() != right.semantic_receiver()
 }
 
 fn source_aware_most_specific_with_ties<'a, I>(
@@ -1945,7 +1948,23 @@ fn receiver_argument_fits(
         || arg.binds_result_to(src, *p)
 }
 
+/// The best candidates at one priority; declarations that the instantiated shapes leave tied are
+/// still ordered by their own declarations, as kotlinc ranks them.
 fn best_by_args_at_priority_with_ties<'a>(
+    lib: &dyn SemanticPlatform,
+    src: &dyn SymbolSource,
+    cands: &[(&'a FunctionInfo, Vec<Ty>)],
+    args: &[CallArgKind],
+) -> CandidateSelectionWithTies<&'a FunctionInfo> {
+    match instantiated_shape_selection(lib, src, cands, args) {
+        CandidateSelectionWithTies::Ambiguous(tied) => {
+            by_declaration_specificity(src, tied, args.len())
+        }
+        decided => decided,
+    }
+}
+
+fn instantiated_shape_selection<'a>(
     lib: &dyn SemanticPlatform,
     src: &dyn SymbolSource,
     cands: &[(&'a FunctionInfo, Vec<Ty>)],
