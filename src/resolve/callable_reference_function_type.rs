@@ -4,6 +4,68 @@
 use super::*;
 
 impl<'a> Checker<'a> {
+    /// The function type each member reference on a star-projected receiver is realized with.
+    /// The checked type reads a star in an input position as `Nothing`, which admits no value;
+    /// the realized carrier takes the value the declaration's parameter holds, which is the
+    /// star's upper bound, as kotlinc's IR approximates the capture (`Box<*>::bar` is invoked
+    /// with `Any?`).
+    pub(super) fn callable_reference_realized_types(&self) -> HashMap<ExprId, Ty> {
+        self.callable_reference_types
+            .iter()
+            .filter_map(|(&expression, &function)| {
+                let ExprLowering::CallableReference {
+                    binding,
+                    target: CallableReferenceTarget::Member { receiver, member },
+                } = self.expr_lowers.get(&expression)?
+                else {
+                    return None;
+                };
+                let realized = self.realized_member_reference_type(
+                    function.non_null(),
+                    matches!(binding, CallableReferenceBinding::Unbound),
+                    *receiver,
+                    member,
+                )?;
+                Some((expression, realized))
+            })
+            .collect()
+    }
+
+    fn realized_member_reference_type(
+        &self,
+        function: Ty,
+        unbound: bool,
+        receiver: Ty,
+        member: &crate::libraries::LibraryMember,
+    ) -> Option<Ty> {
+        let TyKind::Fun(signature) = function.kind() else {
+            return None;
+        };
+        let declared = member.declared_params.as_deref()?;
+        if declared.len() != member.params.len() {
+            return None;
+        }
+        let bindings = self.member_receiver_type_bindings(receiver, member);
+        let first = usize::from(unbound);
+        let mut changed = false;
+        let mut params = signature.params.clone();
+        for (index, declared) in declared.iter().enumerate() {
+            let slot = params.get_mut(first + index)?;
+            let (TyKind::TyParam(name, _) | TyKind::Var(name, _)) = declared.kind() else {
+                continue;
+            };
+            if let Some(star) = bindings.get(name.as_str()) {
+                if let TyKind::StarProjection(bound) = star.kind() {
+                    if *slot == Ty::Nothing {
+                        *slot = bound;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed.then(|| signature.with_components(params, signature.ret))
+    }
+
     /// The referenced callable's own function type, not the type a previous expected
     /// instantiation adapted it to.
     pub(super) fn declared_callable_reference_function_type(

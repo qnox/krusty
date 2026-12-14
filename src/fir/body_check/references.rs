@@ -9,7 +9,7 @@ impl BodyFirChecker<'_> {
         let span = self.file.expr_span(expression);
         let function = self
             .info
-            .callable_reference_type(expression)
+            .callable_reference_realized_type(expression)
             .filter(|ty| ty.non_null().is_fun())
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
         ResolvedTy::new(function)
