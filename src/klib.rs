@@ -28,6 +28,7 @@
 //! entries as bytes and stops there.
 
 mod annotation_ir;
+pub mod archive_host;
 pub mod backend;
 mod body_encoding;
 mod body_tree;
@@ -110,7 +111,7 @@ pub struct KlibArchive {
     /// entry's CRC-32 is checked against that directory, so a later read yields the opened
     /// generation's bytes or fails. A caller that consults a few packages of a large library then
     /// inflates only those entries.
-    semantic_entries: BTreeMap<String, OnceLock<Vec<u8>>>,
+    semantic_entries: BTreeMap<String, OnceLock<Arc<[u8]>>>,
     /// The digest of `semantic_entries`, kept once it has been computed in full. The selected
     /// entries and their bytes are fixed for this instance, so a second request for the same
     /// digest would only hash them again; a failed digest is not kept. Another instance of the
@@ -453,22 +454,24 @@ impl KlibArchive {
         self.semantic_entries
             .values()
             .filter_map(|bytes| bytes.get())
-            .map(Vec::len)
+            .map(|bytes| bytes.len())
             .sum()
     }
 
+    /// SHA-256 over one record per entry: the name and the length-delimited digest of its bytes.
+    /// Each entry is inflated once, and the host that digests it shares those bytes with every
+    /// later read. The record stream is small, so the host digests it as one buffer.
     fn digest_semantic_entries(&self) -> Result<[u8; 32], KlibError> {
-        use sha2::{Digest as _, Sha256};
-
-        let mut digest = Sha256::new();
+        let host = archive_host::archive_host();
+        let mut records = Vec::new();
         for entry in self.semantic_entries.keys() {
-            let bytes = self.read(entry)?;
-            digest.update((entry.len() as u64).to_le_bytes());
-            digest.update(entry.as_bytes());
-            digest.update((bytes.len() as u64).to_le_bytes());
-            digest.update(&bytes);
+            let bytes = self.read_shared(entry)?;
+            records.extend((entry.len() as u64).to_le_bytes());
+            records.extend(entry.as_bytes());
+            records.extend((bytes.len() as u64).to_le_bytes());
+            records.extend(host.sha256(&bytes));
         }
-        Ok(digest.finalize().into())
+        Ok(host.sha256(&records))
     }
 
     /// Reopen `path` with the same selected channels as this archive snapshot.
@@ -479,6 +482,12 @@ impl KlibArchive {
     /// Read one entry's bytes. Missing or unreadable entries are corruption, never an empty symbol
     /// source.
     pub fn read(&self, entry: &str) -> Result<Vec<u8>, KlibError> {
+        Ok(self.read_shared(entry)?.to_vec())
+    }
+
+    /// [`Self::read`] without a copy: a selected entry is inflated on its first read and every
+    /// later read shares those bytes.
+    pub fn read_shared(&self, entry: &str) -> Result<Arc<[u8]>, KlibError> {
         validate_entry_path(&self.root, entry)?;
         if self
             .entries
@@ -491,14 +500,14 @@ impl KlibArchive {
             });
         }
         let Some(frozen) = self.semantic_entries.get(entry) else {
-            return self.read_source(entry);
+            return Ok(self.read_source(entry)?.into());
         };
         if let Some(bytes) = frozen.get() {
-            return Ok(bytes.clone());
+            return Ok(Arc::clone(bytes));
         }
         // Two readers may race to the first read; both read the same checked generation.
         let bytes = self.read_source(entry)?;
-        Ok(frozen.get_or_init(|| bytes).clone())
+        Ok(Arc::clone(frozen.get_or_init(|| bytes.into())))
     }
 
     /// Record which entries belong to the selected channels, without reading them.
@@ -518,7 +527,7 @@ impl KlibArchive {
     fn freeze_semantic_entries(&self) -> Result<(), KlibError> {
         for (entry, frozen) in &self.semantic_entries {
             let bytes = self.read_source(entry)?;
-            let _ = frozen.set(bytes);
+            let _ = frozen.set(bytes.into());
         }
         Ok(())
     }
@@ -1422,6 +1431,40 @@ mod tests {
         }
 
         std::fs::remove_dir_all(root).expect("remove zip generation fixtures");
+    }
+
+    #[test]
+    fn the_fingerprint_digests_one_record_per_entry_by_name_length_and_entry_digest() {
+        use sha2::{Digest as _, Sha256};
+
+        let root = temp_dir("klib-digest-definition");
+        let path = write_stored_zip(
+            &root,
+            "digest.klib",
+            &[
+                ("default/manifest", b"unique_name=fixture\n"),
+                ("default/linkdata/module", b"first"),
+            ],
+        );
+        let mut expected = Sha256::new();
+        for (entry, bytes) in [
+            ("default/linkdata/module", &b"first"[..]),
+            ("default/manifest", &b"unique_name=fixture\n"[..]),
+        ] {
+            expected.update((entry.len() as u64).to_le_bytes());
+            expected.update(entry.as_bytes());
+            expected.update((bytes.len() as u64).to_le_bytes());
+            expected.update(Sha256::digest(bytes));
+        }
+        let expected: [u8; 32] = expected.finalize().into();
+        assert_eq!(
+            KlibArchive::open(&path)
+                .expect("open")
+                .content_fingerprint()
+                .expect("fingerprint"),
+            expected
+        );
+        std::fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
