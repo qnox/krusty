@@ -124,6 +124,19 @@ probe:   0.5 a::one"
 [ "$(sed 's/ [0-9]*s$/ 0s/' "$fixture/timed.err")" = "$expected" ] \
     || fail "timed run printed:"$'\n'"$(cat "$fixture/timed.err")"
 
+# The resident-memory figure comes from the process running the named executable, and is empty for
+# an executable nothing runs.
+cp "$(command -v sleep)" "$fixture/resident-probe"
+"$fixture/resident-probe" 30 &
+probe_pid=$!
+sleep 1
+resident=$(test_binary_resident_mib "$fixture/resident-probe")
+kill "$probe_pid" 2>/dev/null || true
+[[ $resident =~ ^[0-9]+$ ]] \
+    || fail "a running executable reported no resident memory"
+[ -z "$(test_binary_resident_mib "$fixture/never-run")" ] \
+    || fail "an executable nothing runs reported resident memory"
+
 if [ "$failures" -ne 0 ]; then
     echo "quiet-test-binary: $failures failure(s)" >&2
     exit 1
