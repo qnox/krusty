@@ -928,6 +928,11 @@ fn private_member_class(
         return platform
             .klib_body_class_contract(declaring)
             .or_else(|| {
+                let crate::metadata::klib_ir::KlibIrSignature::Public(signature) =
+                    &class.base.symbol.signature
+                else {
+                    return None;
+                };
                 crate::klib_lowering::serialized_class_contract(
                     bodies,
                     &identity.module,
