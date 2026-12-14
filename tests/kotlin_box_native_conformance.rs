@@ -14,6 +14,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use super::common::expect_native_exit_report;
 use krusty::conformance::TestTarget;
 use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 
@@ -667,34 +668,12 @@ fun box(): String {
     return "returned"
 }
 "#;
-    let target = host().expect("Native KLIB/runtime is required for this test");
-    let lane = NativeLane {
-        target: Some(target),
-    };
-    let outcome = lane.compile_and_run(
-        &std::env::temp_dir(),
-        "nativeProcessUnhandledException",
-        &[(
-            "nativeProcessUnhandledException.kt".to_string(),
-            SOURCE.to_string(),
-        )],
+    expect_native_exit_report(
         SOURCE,
+        "nativeProcessUnhandledException",
+        134,
+        "Uncaught Kotlin exception: kotlin.IllegalStateException: outer\nCaused by: kotlin.RuntimeException: inner\n",
     );
-    let Outcome::Failed(reason) = outcome else {
-        panic!("the program must not return from processUnhandledException: {outcome:?}");
-    };
-    for expected in [
-        "Uncaught Kotlin exception: ",
-        "outer",
-        "Caused by: ",
-        "inner",
-    ] {
-        assert!(
-            reason.contains(expected),
-            "missing {expected:?} in {reason}"
-        );
-    }
-    assert!(!reason.contains("returned"), "{reason}");
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.setUnhandledExceptionHook` exists only on Native, so there is
@@ -749,26 +728,12 @@ fun box(): String {
     return "returned"
 }
 "#;
-    let target = host().expect("Native KLIB/runtime is required for this test");
-    let lane = NativeLane {
-        target: Some(target),
-    };
-    let outcome = lane.compile_and_run(
-        &std::env::temp_dir(),
-        "nativeThrowingUnhandledExceptionHook",
-        &[(
-            "nativeThrowingUnhandledExceptionHook.kt".to_string(),
-            SOURCE.to_string(),
-        )],
+    expect_native_exit_report(
         SOURCE,
+        "nativeThrowingUnhandledExceptionHook",
+        134,
+        "Uncaught Kotlin exception: kotlin.RuntimeException: hook throws\n",
     );
-    let Outcome::Failed(reason) = outcome else {
-        panic!("the program must not return from processUnhandledException: {outcome:?}");
-    };
-    assert!(reason.contains("Uncaught Kotlin exception: "), "{reason}");
-    assert!(reason.contains("hook throws"), "{reason}");
-    assert!(!reason.contains("given"), "{reason}");
-    assert!(!reason.contains("returned"), "{reason}");
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.

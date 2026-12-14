@@ -157,6 +157,46 @@ pub fn expect_native_exit(src: &str, stem: &str, code: i32, said: &str) {
     }
 }
 
+/// Require the native backend to LOWER `src` and the program to END ABNORMALLY with exit status
+/// `code`, and its whole stderr, less the stack-frame lines kotlinc-native prints (`    at …`, its
+/// addresses differ on every run, and `    ... and N more …`), to be exactly `report`.
+#[allow(dead_code)]
+pub fn expect_native_exit_report(src: &str, stem: &str, code: i32, report: &str) {
+    let Some(target) = krusty_native::NativeTarget::host() else {
+        return;
+    };
+    if !krusty_native::can_link(target) {
+        return;
+    }
+    match native_box_outcome(src, stem, target) {
+        NativeBox::Unavailable => {}
+        NativeBox::Exited {
+            code: ended,
+            stdout,
+            stderr,
+        } => {
+            assert_eq!(ended, Some(code), "{stem}: stderr {stderr:?}");
+            assert_eq!(stdout, "", "{stem}");
+            let frames_removed: String = stderr
+                .lines()
+                .filter(|line| !line.starts_with("    at ") && !line.starts_with("    ... and "))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            assert_eq!(frames_removed, report, "{stem}");
+        }
+        NativeBox::Declined(reason) => {
+            panic!("{stem}: the native backend must lower this program — {reason}")
+        }
+        NativeBox::Answered(answer) => {
+            panic!("{stem}: it ran to completion, answering {answer:?}")
+        }
+        failure => panic!(
+            "{stem}: the native backend ran it wrong — {}",
+            failure.as_failure()
+        ),
+    }
+}
+
 #[derive(Debug)]
 pub enum NativeBox {
     /// What `box()` returned. The JVM's answer for the same program is the oracle.
