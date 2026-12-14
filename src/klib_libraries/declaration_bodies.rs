@@ -1669,7 +1669,6 @@ impl KlibDeclarationBodies {
             return Vec::new();
         };
         super::runtime_entry_callbacks(entry)
-            .iter()
             .filter_map(|symbol| self.libraries[library].runtime_export(symbol))
             .filter_map(declaration_signature)
             .map(|declaration| KlibDependencyCallable {

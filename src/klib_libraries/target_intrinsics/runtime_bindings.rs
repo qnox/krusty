@@ -62,14 +62,31 @@ pub(crate) fn runtime_export_symbol<'a>(
     )
 }
 
+/// One edge of the Kotlin/Native C runtime's contract with the standard library: while the runtime
+/// runs `entry`, a `@GCUnsafeCall` symbol, it calls back into the library function exported to it
+/// as `export`, a `@ExportForCppRuntime` symbol. Nothing in Kotlin calls that function, and the
+/// entry cannot run without it, so it is a root wherever the entry is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeCallback {
+    pub entry: &'static str,
+    pub export: &'static str,
+}
+
+/// Every such edge of krusty's Native C runtime. The runtime owns this list: the Native backend's
+/// tests read the runtime's sources and require exactly these entries to call exactly these
+/// exports, each of which the runtime defines weakly so that a program that never reaches the
+/// library's export links the default. Kotlin/Native keeps every `@ExportForCppRuntime` function
+/// for the same reason; a program here keeps only those its entries reach.
+pub const RUNTIME_CALLBACKS: &[RuntimeCallback] = &[RuntimeCallback {
+    entry: "Kotlin_processUnhandledException",
+    export: "Kotlin_runUnhandledExceptionHook",
+}];
+
 /// The `@ExportForCppRuntime` symbols the C runtime calls back through while it runs the entry
-/// `entry`. The library function exported under each is a root wherever the entry is: nothing in
-/// Kotlin calls it, and the entry cannot run without it. Each row is the Kotlin/Native runtime's
-/// own contract for that entry (`Kotlin_processUnhandledException` runs the program's unhandled
-/// exception hook, which the library keeps in Kotlin).
-pub(crate) fn runtime_entry_callbacks(entry: &str) -> &'static [&'static str] {
-    match entry {
-        "Kotlin_processUnhandledException" => &["Kotlin_runUnhandledExceptionHook"],
-        _ => &[],
-    }
+/// `entry`, from [`RUNTIME_CALLBACKS`].
+pub(crate) fn runtime_entry_callbacks(entry: &str) -> impl Iterator<Item = &'static str> + '_ {
+    RUNTIME_CALLBACKS
+        .iter()
+        .filter(move |callback| callback.entry == entry)
+        .map(|callback| callback.export)
 }
