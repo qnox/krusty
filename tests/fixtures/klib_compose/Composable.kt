@@ -43,3 +43,13 @@ fun Later(work: suspend (Int) -> Unit) {
 
 fun Run(content: @Composable () -> Unit) {
 }
+
+@Composable
+@androidx.compose.runtime.ComposableTarget("x")
+fun Targeted() {
+}
+
+context(label: String)
+@Composable
+fun Scoped(content: @Composable () -> Unit) {
+}
