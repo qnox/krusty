@@ -38,7 +38,11 @@ fn library_bodies_call_dependency_property_setters() {
 
 #[test]
 fn library_bodies_read_the_internal_properties_of_an_internal_object() {
-    library_bodies_run_natively(OBJECT_LIBRARY, OBJECT_CONSUMER, "SameLibraryInternalObjectProperty");
+    library_bodies_run_natively(
+        OBJECT_LIBRARY,
+        OBJECT_CONSUMER,
+        "SameLibraryInternalObjectProperty",
+    );
 }
 
 fn library_bodies_run_natively(library_source: &str, consumer_body: &str, stem: &str) {
@@ -112,9 +116,8 @@ fn library_bodies_run_natively(library_source: &str, consumer_body: &str, stem: 
         target,
     )
     .unwrap();
-    let output =
-        common::native_backend::run_native_image(&image, stem, &[], &[])
-            .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
+    let output = common::native_backend::run_native_image(&image, stem, &[], &[])
+        .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
     assert!(
         output.status.success(),
         "Native consumer: {}",
