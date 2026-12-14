@@ -195,7 +195,7 @@ impl ClassWriter {
             .collect();
         // A line number whose label no node places was written at offset 0: a dead line, which
         // stands ahead of the instruction that follows it in the node.
-        let resumes = dead_line_resumes(&node, &assembled);
+        let resumes = dead_line_resumes(node, &assembled);
         let (lines, dead_lines) = split_dead_lines(&assembled.line_numbers, |index| {
             resumes.get(index).copied().flatten()
         });
