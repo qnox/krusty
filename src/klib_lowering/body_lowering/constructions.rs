@@ -18,7 +18,7 @@ pub(super) struct ConstructorOperands {
     /// The constructor of the module being compiled the call constructs through, for a class the
     /// module redeclares.
     pub(super) program: Option<crate::fir::DeclarationId>,
-    pub(super) local_access: Option<crate::ir::IrConstructorAccess>,
+    pub(super) local_target: Option<crate::ir::IrConstructorTarget>,
     /// The constructor of the class this unit materializes that a dependency constructor call
     /// selects.
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
@@ -105,7 +105,7 @@ impl BodyLowering<'_> {
                 self.semantic(argument)
             })
             .collect::<Lowered<Vec<_>>>()?;
-        let (declaration, external_target, program, local_access, materialized, body) =
+        let (declaration, external_target, program, local_target, materialized, body) =
             match &access.symbol.signature {
                 KlibIrSignature::Public(callee)
                     if !self.linker.links_privately(&access.symbol.signature) =>
@@ -133,7 +133,7 @@ impl BodyLowering<'_> {
                         linked.declaration,
                         None,
                         None,
-                        Some(linked.access),
+                        Some(linked.target),
                         None,
                         None,
                     )
@@ -185,7 +185,7 @@ impl BodyLowering<'_> {
             declaration,
             external_target,
             program,
-            local_access,
+            local_target,
             materialized,
             body,
             params,
@@ -285,7 +285,7 @@ impl BodyLowering<'_> {
             declaration,
             external_target,
             program,
-            local_access,
+            local_target,
             materialized,
             body,
             params,
@@ -360,9 +360,7 @@ impl BodyLowering<'_> {
         });
         // The construction selects its constructor by place, as a source construction records it:
         // a generic class's instantiated parameters need not spell its declared ones.
-        let target = local_access
-            .map(super::super::same_library_class::construction_target)
-            .or(materialized);
+        let target = local_target.or(materialized);
         if let Some(target) = target {
             self.ir.construction_targets.insert(site, target);
         }

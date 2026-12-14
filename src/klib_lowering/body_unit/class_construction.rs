@@ -185,7 +185,8 @@ impl<'u, 's> Linker<'u, 's> {
             let delegate = secondary_delegation(&plan, superclass, self.constructors)?;
             let secondaries = &mut ir.classes[class as usize].secondary_ctors;
             secondaries.push(materialized_secondary(
-                &plan.header,
+                plan.header.function,
+                plan.header.outer.is_some(),
                 &header,
                 delegate,
                 initialize,
@@ -371,40 +372,12 @@ impl<'u, 's> Linker<'u, 's> {
         }
         let classifier = delegation.header.contract.classifier;
         let header = super::super::function_lowering::initializer_header(&delegation.header)?;
-        let function = declare_function(ir, &header);
-        ir.functions[function as usize].is_static = false;
-        ir.functions[function as usize].dispatch_receiver = Some(classifier);
-        ir.set_method_visibility(function, crate::types::Visibility::Private);
-        let method = u32::try_from(ir.classes[class as usize].methods.len())
-            .expect("a method index fits u32");
-        ir.classes[class as usize].methods.push(function);
-        ir.note_class_method(class, function);
         let self_type = ir.declared_class_self_type(classifier).ok_or_else(|| {
             KlibBodyDeclineReason::SignatureMismatch(
                 "a materialized class has no declared self type".to_owned(),
             )
         })?;
-        let receiver = ir.add_expr(IrExpr::GetValue(0));
-        ir.set_logical_type(receiver, self_type);
-        let args = header
-            .params()
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| {
-                let value = ir.add_expr(IrExpr::GetValue(
-                    u32::try_from(index + 1).expect("a value index fits u32"),
-                ));
-                ir.set_logical_type(value, *ty);
-                Some(value)
-            })
-            .collect();
-        let run = ir.add_expr(IrExpr::MethodCall {
-            class,
-            index: method,
-            receiver,
-            args,
-        });
-        ir.set_logical_type(run, Ty::Unit);
+        let (function, run) = secondary_initializer(ir, class, self_type, &header);
         // The target is the primary constructor, or the materialized secondary one at its place.
         let delegate = match self
             .constructors
@@ -436,7 +409,8 @@ impl<'u, 's> Linker<'u, 's> {
         };
         let secondaries = &mut ir.classes[class as usize].secondary_ctors;
         secondaries.push(materialized_secondary(
-            &delegation.header,
+            delegation.header.function,
+            delegation.header.outer.is_some(),
             &header,
             delegate,
             run,
@@ -1553,20 +1527,57 @@ fn secondary_delegation(
     })
 }
 
-/// The secondary constructor `plan` initializes its class through: it delegates to `delegate`,
-/// whose arguments its initialization lowers, then runs `initialize`, the class's own field and
-/// initializer effects. It is a realization of a library declaration, which publishes its own
-/// Kotlin metadata, so it records none here.
-fn materialized_secondary(
-    declaration: &super::super::class_headers::ClassMemberHeader<'_, '_>,
+/// Declare the private method that runs the constructor's statements after its delegation.
+pub(super) fn secondary_initializer(
+    ir: &mut IrFile,
+    class: crate::ir::ClassId,
+    self_type: Ty,
+    header: &super::super::function_lowering::FunctionHeader,
+) -> (crate::ir::FunId, crate::ir::ExprId) {
+    let classifier = ir.classes[class as usize].fq_name_id();
+    let function = declare_function(ir, header);
+    ir.functions[function as usize].is_static = false;
+    ir.functions[function as usize].dispatch_receiver = Some(classifier);
+    ir.set_method_visibility(function, crate::types::Visibility::Private);
+    let method = u32::try_from(ir.classes[class as usize].methods.len())
+        .expect("a method index fits u32");
+    ir.classes[class as usize].methods.push(function);
+    ir.note_class_method(class, function);
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    ir.set_logical_type(receiver, self_type);
+    let args = header
+        .params()
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| {
+            let value = ir.add_expr(IrExpr::GetValue(
+                u32::try_from(index + 1).expect("a value index fits u32"),
+            ));
+            ir.set_logical_type(value, *ty);
+            Some(value)
+        })
+        .collect();
+    let run = ir.add_expr(IrExpr::MethodCall {
+        class,
+        index: method,
+        receiver,
+        args,
+    });
+    ir.set_logical_type(run, Ty::Unit);
+    (function, run)
+}
+
+/// The class's secondary constructor delegates to `delegate` before running `initialize`.
+/// The producer owns its Kotlin metadata.
+pub(super) fn materialized_secondary(
+    function: &crate::metadata::klib_ir::tree::KlibIrFunction,
+    inner: bool,
     header: &super::super::function_lowering::FunctionHeader,
     delegate: crate::ir::CtorDelegateTarget,
     initialize: crate::ir::ExprId,
 ) -> crate::ir::IrSecondaryCtor {
     // An inner class's outer instance is the compiler-supplied prefix every constructor shares.
-    let (prefix, params) = header
-        .params()
-        .split_at(usize::from(declaration.outer.is_some()));
+    let (prefix, params) = header.params().split_at(usize::from(inner));
     let params = params.to_vec();
     crate::ir::IrSecondaryCtor {
         annotations: crate::ir::DeclarationAnnotations::default(),
@@ -1575,8 +1586,7 @@ fn materialized_secondary(
         lines: crate::ir::IrSecondaryCtorLines::default(),
         prefix_params: prefix.to_vec(),
         declared_spellings: Default::default(),
-        named_params: declaration
-            .function
+        named_params: function
             .regular_parameters
             .iter()
             .zip(&params)
