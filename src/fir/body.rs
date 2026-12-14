@@ -494,7 +494,12 @@ pub struct FirCall {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LocalBinding {
     pub(crate) value: LocalValueId,
+    /// Storage/IR type of the binding (`componentN()` return type for immutable positional
+    /// destructuring, declared type otherwise).
     pub(crate) ty: ResolvedTy,
+    /// Source-declared type of the binding, used to detect smart casts separately from reads of
+    /// a wider explicit type annotation.
+    pub(crate) declared_ty: ResolvedTy,
     /// A `var` (or `lateinit var`): the binding can be reassigned after it is read.
     pub(crate) mutable: bool,
     pub(crate) lateinit: bool,
