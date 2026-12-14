@@ -883,12 +883,7 @@ fn build_resume_entry(
         value: None,
     });
     let entry = ir.add_fun(IrFunction {
-        name: if takes_result {
-            "invokeSuspend"
-        } else {
-            "doResume"
-        }
-        .to_string(),
+        name: base.resume_entry_name.to_string(),
         params: if takes_result {
             vec![machine_result_ty]
         } else {
@@ -942,12 +937,7 @@ fn publish_resume_entry(
             overridden_semantic_role: None,
             collection_barrier: None,
             overridden_is_interface: false,
-            name: if takes_result {
-                "invokeSuspend"
-            } else {
-                "doResume"
-            }
-            .to_string(),
+            name: base.resume_entry_name.to_string(),
             declared_parameters,
             declared_result: any,
             applied_parameters: applied_parameters.clone(),

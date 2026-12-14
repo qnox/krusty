@@ -215,6 +215,7 @@ fn selected_shape(
         constructor: constructor.external_identity?,
         constructor_takes_context: shape.constructor_takes_context,
         resume_entry: entry.callable.external_identity?,
+        resume_entry_name: shape.entry,
         resume_entry_owner: entry_owner,
         resume_entry_parameter: if shape.takes_result {
             Some(*entry.semantic_params().first()?)

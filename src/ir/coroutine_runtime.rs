@@ -55,6 +55,8 @@ pub struct IrCoroutineBase {
     /// Whether the constructor also takes the machine's context, `completion?.context`, which the
     /// base's one-argument constructor derives from the completion.
     pub constructor_takes_context: bool,
+    /// The entry's declared name, as the stdlib spells it.
+    pub resume_entry_name: &'static str,
     /// The class declaring the entry, the base itself or one of its superclasses.
     pub resume_entry_owner: crate::types::TypeName,
     /// The entry's `Result` parameter, when the target's protocol passes the resumed value as an
