@@ -860,11 +860,15 @@ pub struct WorkResponse {
 /// Serve one request. Returns the response bazel should receive. A request krusty does not
 /// compile is handed to the JPS builder when `setup` names one, and fails otherwise. `builder` is
 /// that builder as the worker's earlier requests left it; requests handed to it take turns.
+///
+/// `compile` answers with what the compilation printed, its warnings and notes. They belong to
+/// this request, so they travel in its response: the worker's standard error is one stream for
+/// every request it serves at once, which bazel keeps in the worker's log and shows nobody.
 pub fn serve(
     request: &WorkRequest,
     setup: &WorkerSetup,
     builder: &Mutex<JpsBuilder>,
-    compile: &dyn Fn(WorkUnit) -> Result<(), WorkFailure>,
+    compile: &dyn Fn(WorkUnit) -> Result<String, WorkFailure>,
 ) -> WorkResponse {
     let arguments = match expand_flagfiles(&request.arguments) {
         Ok(arguments) => arguments,
@@ -897,10 +901,10 @@ pub fn serve(
                 .splice(0..0, setup.kotlinc_args.iter().cloned());
             let label = unit.target_label.clone();
             match compile(unit) {
-                Ok(()) => {
+                Ok(printed) => {
                     return WorkResponse {
                         exit_code: 0,
-                        output: note,
+                        output: format!("{note}{printed}"),
                         request_id: request.request_id,
                     }
                 }
@@ -920,14 +924,14 @@ pub fn serve(
         }
         None => WorkResponse {
             exit_code: 1,
-            output: format!("{note}{}", failure.report),
+            output: format!("{note}{}{}", failure.printed, failure.report),
             request_id: request.request_id,
         },
     }
 }
 
-/// Compiles one translated work request.
-pub type Compile = Arc<dyn Fn(WorkUnit) -> Result<(), WorkFailure> + Send + Sync>;
+/// Compiles one translated work request and answers with what the compilation printed.
+pub type Compile = Arc<dyn Fn(WorkUnit) -> Result<String, WorkFailure> + Send + Sync>;
 
 /// What the requests of one worker share.
 pub struct Serving {
@@ -2036,7 +2040,7 @@ mod tests {
             &request,
             &WorkerSetup::default(),
             &Mutex::default(),
-            &|_unit| Ok(()),
+            &|_unit| Ok(String::new()),
         );
         assert_eq!(
             response,
@@ -2067,7 +2071,7 @@ mod tests {
             &request,
             &WorkerSetup::default(),
             &Mutex::default(),
-            &|_unit| Ok(()),
+            &|_unit| Ok(String::new()),
         );
         assert_eq!(
             response,
@@ -2101,7 +2105,7 @@ mod tests {
             &request,
             &WorkerSetup::default(),
             &Mutex::default(),
-            &|_unit| Ok(()),
+            &|_unit| Ok(String::new()),
         );
         assert_eq!(
             response,
@@ -2168,7 +2172,7 @@ mod tests {
     /// duplicate response for `requestId`: the running request's own response is the one answer.
     #[test]
     fn a_cancellation_never_gives_an_id_a_second_response() {
-        let serving = Serving::new(WorkerSetup::default(), Arc::new(|_unit| Ok(())));
+        let serving = Serving::new(WorkerSetup::default(), Arc::new(|_unit| Ok(String::new())));
         let request = r#"{"arguments":["--srcs","A.kt","--out","o.jar"],"requestId":7}"#;
         let cancel = r#"{"cancel":true,"requestId":7}"#;
         let running = serving.accept(request).expect("a request is answered");
@@ -2187,13 +2191,65 @@ mod tests {
             r#"{"arguments":["--srcs","B.kts","--out","o.jar"],"requestId":8}"#,
             "\n",
         );
-        let output = answered(requests.as_bytes(), Arc::new(|_unit| Ok(())));
+        let output = answered(requests.as_bytes(), Arc::new(|_unit| Ok(String::new())));
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 2, "one response per request: {lines:?}");
         assert!(lines[0].contains("\"exitCode\":0") && lines[0].contains("\"requestId\":7"));
         // The refusal is a FAILED response, not a crash: bazel reports the action, the worker lives.
         assert!(lines[1].contains("\"exitCode\":1") && lines[1].contains("\"requestId\":8"));
         assert!(lines[1].contains("only .kt and .java sources"));
+    }
+
+    /// What a compilation printed follows the worker's own notes in its response, and precedes
+    /// the report of a compilation that failed.
+    #[test]
+    fn a_response_carries_what_the_compilation_printed() {
+        let request = WorkRequest {
+            arguments: args(&[
+                "--x_explicit_api",
+                "disable",
+                "--srcs",
+                "A.kt",
+                "--out",
+                "o.jar",
+            ]),
+            request_id: 9,
+            ..WorkRequest::default()
+        };
+        let served = |compile: &dyn Fn(WorkUnit) -> Result<String, WorkFailure>| {
+            serve(
+                &request,
+                &WorkerSetup::default(),
+                &Mutex::default(),
+                compile,
+            )
+        };
+        assert_eq!(
+            served(&|_unit| Ok("A.kt:1:1: warning: w\n".to_string())),
+            WorkResponse {
+                exit_code: 0,
+                output: "krusty: no effect on output: --x_explicit_api disable\n\
+                         A.kt:1:1: warning: w\n"
+                    .to_string(),
+                request_id: 9,
+            }
+        );
+        assert_eq!(
+            served(&|_unit| {
+                Err(
+                    WorkFailure::new(FailureKind::Errors, "A.kt:2:1: error: e\n")
+                        .after("A.kt:1:1: warning: w\n".to_string()),
+                )
+            }),
+            WorkResponse {
+                exit_code: 1,
+                output: "krusty: no effect on output: --x_explicit_api disable\n\
+                         A.kt:1:1: warning: w\n\
+                         A.kt:2:1: error: e\n"
+                    .to_string(),
+                request_id: 9,
+            }
+        );
     }
 
     /// A compile failure is reported through the response, and the worker keeps serving.
@@ -2276,7 +2332,7 @@ mod tests {
         };
         let response = serve(&request, &setup, &Mutex::default(), &|unit| {
             assert_eq!(unit.kotlinc_args, args(&["-no-stdlib", "-progressive"]));
-            Ok(())
+            Ok(String::new())
         });
         assert_eq!(response.exit_code, 0, "{}", response.output);
     }
@@ -2336,7 +2392,7 @@ mod tests {
             arguments: args(&["--srcs", "B.kts", "--out", "o.jar"]),
             ..WorkRequest::default()
         };
-        let response = serve(&rejected, &setup, &builder, &|_unit| Ok(()));
+        let response = serve(&rejected, &setup, &builder, &|_unit| Ok(String::new()));
         assert_eq!(
             response,
             WorkResponse {
@@ -2353,7 +2409,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_request_is_answered_not_fatal() {
-        let output = answered(&b"not json\n"[..], Arc::new(|_unit| Ok(())));
+        let output = answered(&b"not json\n"[..], Arc::new(|_unit| Ok(String::new())));
         let text = output;
         assert!(text.contains("\"exitCode\":1"), "{text}");
         assert!(text.contains("unreadable work request"));
