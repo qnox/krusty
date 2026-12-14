@@ -114,7 +114,20 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(Some(None));
         }
-        let equal = self.values_equal(lhs, rhs, class)?;
+        // A class carried as an address holds the machine word itself, not an object `equals`
+        // could be asked of: its `equals` compares those words.
+        let carries_address = self
+            .file
+            .values
+            .project(class)
+            .non_null()
+            .obj_internal()
+            .is_some_and(krusty::backend::address_carriers::is_address_class);
+        let equal = if carries_address {
+            self.builder.ins().icmp(IntCC::Equal, lhs, rhs)
+        } else {
+            self.values_equal(lhs, rhs, class)?
+        };
         Ok(Some(Some(if op == IrBinOp::Ne {
             let one = self.builder.ins().iconst(types::I8, 1);
             self.builder.ins().bxor(equal, one)

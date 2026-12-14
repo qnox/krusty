@@ -474,6 +474,40 @@ fn a_source_call_passes_a_carried_class_to_a_type_parameter_bounded_by_its_ances
     );
 }
 
+const ADDRESS_EQUALITY_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.interpretPointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toCPointer
+
+fun box(): String {
+    val first = 4096L.toCPointer<LongVar>()!!
+    val same = 4096L.toCPointer<LongVar>()!!
+    val other = 8192L.toCPointer<LongVar>()!!
+    if (first != same) return \"equal pointers differ\"
+    if (first == other) return \"different pointers are equal\"
+    if (interpretPointed<LongVar>(first.rawValue).ptr != same) return \"the address of a pointee differs\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn a_source_comparison_of_pointers_compares_their_addresses() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let objects = compile_consumer(target, &[stdlib], ADDRESS_EQUALITY_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`==` of two pointers is the comparison of the addresses they carry"
+    );
+}
+
 #[test]
 fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
     let Some(target) = host() else { return };
