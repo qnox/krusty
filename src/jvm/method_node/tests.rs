@@ -99,6 +99,8 @@ impl TestPool {
             defining_class: "Test".to_string(),
             dependency_source_map: None,
             bootstrap_methods: self.bootstrap_methods.clone(),
+            jumps_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         }
     }
 }
@@ -438,6 +440,7 @@ fn a_branch_into_an_instruction_is_malformed() {
         exception_table: Vec::new(),
         line_numbers: Vec::new(),
         local_variables: Vec::new(),
+        insn_offsets: Vec::new(),
         label_offsets: Vec::new(),
     });
     assert_eq!(
@@ -613,6 +616,7 @@ fn a_branch_or_line_at_the_end_of_the_code_is_malformed() {
         exception_table: Vec::new(),
         line_numbers: Vec::new(),
         local_variables: Vec::new(),
+        insn_offsets: Vec::new(),
         label_offsets: Vec::new(),
     });
     assert_eq!(
@@ -706,4 +710,140 @@ fn a_codegen_marker_reads_as_the_inline_marker_call_it_stands_for() {
             })
         );
     }
+}
+
+#[test]
+fn a_jump_target_bound_after_the_line_stands_behind_it() {
+    // 0 goto 3; 3 (line 7) return. The target is bound after the line entry, so the node stands
+    // it after the line number, apart from the line's own label.
+    let code = [0xa7, 0x00, 0x03, 0xb1];
+    let lines = [(3u16, 7u16)];
+    let after = [(1u16, 3u16)];
+    let attribute = CodeAttribute {
+        max_stack: 0,
+        max_locals: 0,
+        code: &code,
+        handlers: &[],
+        lines: &lines,
+        locals: &[],
+        jumps_after_line: &after,
+        dead_lines: &[],
+    };
+    let node = MethodNode::read_code(0x0008, "f", "()V", &attribute, &TestPool::new()).unwrap();
+    let Node::Insn(Insn::Jump { target, .. }) = &node.nodes[0] else {
+        panic!("the body starts with the jump");
+    };
+    let Node::Label(line_label) = &node.nodes[1] else {
+        panic!("the line's label follows");
+    };
+    assert_eq!(
+        node.nodes[2],
+        Node::Line {
+            line: 7,
+            start: *line_label
+        }
+    );
+    assert_eq!(node.nodes[3], Node::Label(*target));
+    assert_ne!(target, line_label);
+    assert_eq!(node.jumps_after_line(), vec![(0, *target)]);
+    // Assembled again, the target stands at the same offset behind the line.
+    let assembled = node.assemble(&mut TestPool::new()).unwrap();
+    assert_eq!(assembled.offset_of(*target), Some(3));
+}
+
+#[test]
+fn only_the_jump_recorded_for_an_offset_stands_behind_its_line() {
+    // 0 iconst_0; 1 ifeq 7; 4 goto 7; 7 (line 9) return. Only the goto's target was bound after
+    // the line entry; the ifeq's stands in the run of labels ahead of the line.
+    let code = [0x03, 0x99, 0x00, 0x06, 0xa7, 0x00, 0x03, 0xb1];
+    let lines = [(7u16, 9u16)];
+    let after = [(4u16, 7u16)];
+    let attribute = CodeAttribute {
+        max_stack: 1,
+        max_locals: 0,
+        code: &code,
+        handlers: &[],
+        lines: &lines,
+        locals: &[],
+        jumps_after_line: &after,
+        dead_lines: &[],
+    };
+    let node = MethodNode::read_code(0x0008, "f", "()V", &attribute, &TestPool::new()).unwrap();
+    let targets: Vec<LabelId> = node
+        .nodes
+        .iter()
+        .filter_map(|entry| match entry {
+            Node::Insn(Insn::Jump { target, .. }) => Some(*target),
+            _ => None,
+        })
+        .collect();
+    let [conditional, unconditional] = targets[..] else {
+        panic!("two jumps");
+    };
+    let line_label = node
+        .nodes
+        .iter()
+        .find_map(|entry| match entry {
+            Node::Line { start, .. } => Some(*start),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(conditional, line_label);
+    assert_ne!(unconditional, line_label);
+    assert_eq!(node.jumps_after_line(), vec![(2, unconditional)]);
+}
+
+#[test]
+fn the_after_line_fact_follows_the_jump_through_a_rewrite_that_moves_offsets() {
+    let code = [0xa7, 0x00, 0x03, 0xb1];
+    let lines = [(3u16, 7u16)];
+    let after = [(1u16, 3u16)];
+    let attribute = CodeAttribute {
+        max_stack: 0,
+        max_locals: 0,
+        code: &code,
+        handlers: &[],
+        lines: &lines,
+        locals: &[],
+        jumps_after_line: &after,
+        dead_lines: &[],
+    };
+    let mut node = MethodNode::read_code(0x0008, "f", "()V", &attribute, &TestPool::new()).unwrap();
+    node.nodes.insert(0, Node::Insn(Insn::Op(0x00)));
+    let assembled = node.assemble(&mut TestPool::new()).unwrap();
+    let facts: Vec<(u16, u16)> = node
+        .jumps_after_line()
+        .into_iter()
+        .map(|(ordinal, label)| {
+            (
+                assembled.insn_offsets[ordinal],
+                assembled.offset_of(label).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(facts, vec![(1, 4)]);
+}
+
+#[test]
+fn a_dead_line_stands_ahead_of_the_instruction_where_code_resumed() {
+    // 0 nop; 1 return, with a dead line 7 that reachable code resumed ahead of offset 1.
+    let code = [0x00, 0xb1];
+    let dead = [(0usize, 7u16, Some(1u16))];
+    let attribute = CodeAttribute {
+        max_stack: 0,
+        max_locals: 0,
+        code: &code,
+        handlers: &[],
+        lines: &[],
+        locals: &[],
+        jumps_after_line: &[],
+        dead_lines: &dead,
+    };
+    let node = MethodNode::read_code(0x0008, "f", "()V", &attribute, &TestPool::new()).unwrap();
+    assert!(matches!(node.nodes[0], Node::Insn(_)));
+    assert!(matches!(node.nodes[1], Node::Line { line: 7, .. }));
+    assert!(matches!(node.nodes[2], Node::Insn(_)));
+    // Assembled, the line is written at offset 0, as ASM writes an unplaced label's.
+    let assembled = node.assemble(&mut TestPool::new()).unwrap();
+    assert_eq!(assembled.line_numbers, vec![(0, 7)]);
 }
