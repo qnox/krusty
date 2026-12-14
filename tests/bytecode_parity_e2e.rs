@@ -1997,3 +1997,115 @@ fn annotation_impl_tostring_chunks_stringbuilder_at_23_parts() {
         "expected LargeAnn (23 parts) to chunk appends with astore_1/aload_1/pop:\n{large_ts}"
     );
 }
+
+#[test]
+fn inherited_default_forwarder_coerces_specialized_reference_argument() {
+    let cases: [(&str, &str, &[&str]); 2] = [
+        (
+            "InCustomObjectRange",
+            include_str!("box_regressions/inCustomObjectRangeDefaultForwarder.kt"),
+            &[
+                "A",
+                "InCustomObjectRangeKt",
+                "InCustomObjectRangeKt$rangeTo$1",
+            ],
+        ),
+        (
+            "ArrayDefaultForwarder",
+            include_str!("box_regressions/arrayDefaultForwarder.kt"),
+            &["ArrI", "ArrC", "ArrayDefaultForwarderKt"],
+        ),
+    ];
+    for (stem, src, classes) in cases {
+        for &class in classes {
+            match common::byte_diff_against_kotlinc(stem, src, class) {
+                None => panic!("{stem}/{class}: reference toolchain unavailable"),
+                Some(Ok(())) => {}
+                Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn nullable_unboxed_value_class_string_template() {
+    let src = include_str!("box_regressions/nullableUnboxedValueClassStringTemplate.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let stem = "NullableUnboxedValueClassStringTemplate";
+    for class in [
+        "X",
+        "S",
+        "Y",
+        "P",
+        "NullableUnboxedValueClassStringTemplateKt",
+    ] {
+        match common::byte_diff_against_kotlinc(stem, &src, class) {
+            None => panic!("{stem}/{class}: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("{stem}/{class}: {error}"),
+        }
+    }
+}
+
+const ENUM_INTERFACE_ABSTRACT_SOURCE: &str =
+    include_str!("box_regressions/enumImplementsInterfaceAbstractMember.kt");
+
+#[test]
+fn enum_implements_interface_abstract_member_parity() {
+    const ACC_ABSTRACT: u16 = 0x0400;
+    let stdlib = common::stdlib_jar();
+    let compiled = common::compile_in_process(
+        ENUM_INTERFACE_ABSTRACT_SOURCE,
+        "EnumImplementsInterfaceAbstractMember",
+        &[stdlib],
+        Some(&common::jdk_modules()),
+    )
+    .expect("enum abstract interface fixture must compile");
+    let class_access = |target: &str| -> u16 {
+        let bytes = &compiled
+            .iter()
+            .find(|(name, _)| name == target)
+            .unwrap_or_else(|| panic!("missing class {target}"))
+            .1;
+        krusty::jvm::classreader::parse_class(bytes)
+            .expect("valid class")
+            .access
+    };
+    assert_ne!(
+        class_access("AbstractEnumByEntry") & ACC_ABSTRACT,
+        0,
+        "enum implementing an interface method via entries must be ACC_ABSTRACT"
+    );
+    assert_eq!(
+        class_access("ConcreteEnumByDefault") & ACC_ABSTRACT,
+        0,
+        "enum inheriting only concrete interface default methods must not be ACC_ABSTRACT"
+    );
+    assert_eq!(
+        class_access("ConcreteEnumByBody") & ACC_ABSTRACT,
+        0,
+        "enum implementing interface methods directly in the enum body must not be ACC_ABSTRACT"
+    );
+
+    for class in [
+        "AbstractEnumMemberIf",
+        "DefaultEnumMemberIf",
+        "OverriddenEnumMemberIf",
+        "AbstractEnumByEntry",
+        "AbstractEnumByEntry$E1",
+        "ConcreteEnumByDefault",
+        "ConcreteEnumByDefault$E1",
+        "ConcreteEnumByBody",
+        "EnumImplementsInterfaceAbstractMemberKt",
+    ] {
+        match common::byte_diff_against_kotlinc(
+            "EnumImplementsInterfaceAbstractMember",
+            ENUM_INTERFACE_ABSTRACT_SOURCE,
+            class,
+        ) {
+            None => panic!("enum interface abstract parity: reference toolchain unavailable"),
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("{error}"),
+        }
+    }
+}

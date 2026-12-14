@@ -383,8 +383,12 @@ fn bind_inherited_dependency_members(
         else {
             continue;
         };
-        if let Some(class) = crate::symbol_source::SymbolSource::classifier(platform, target) {
-            bindings.bind_dependency_target_arity(stub.id, class.type_params.len());
+        // A provider's variance list states every type parameter or none of them: a list of
+        // another length proves nothing about the class, so nothing is bound for it.
+        if let Some(class) = crate::symbol_source::SymbolSource::classifier(platform, target)
+            .filter(|class| class.type_param_variances.len() == class.type_params.len())
+        {
+            bindings.bind_dependency_target_variances(stub.id, class.type_param_variances.to_vec());
         }
         // Constructors keep the target's declaration-owned class formals. Inherited member
         // projection needs the applied receiver, which this header pass supplies only for

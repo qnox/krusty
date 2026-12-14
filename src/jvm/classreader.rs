@@ -676,6 +676,14 @@ pub struct MethodCode {
     /// constant pool, so relocating the instruction into another class means re-interning the entry
     /// there too. Empty when the class declares none.
     pub bootstrap_methods: Vec<(u16, Vec<u16>)>,
+    /// The jumps (and switch cases) whose target was bound after the target offset's line entry, as
+    /// `(an offset inside the jump instruction, the target offset)`: kotlinc's method node stands
+    /// that target label behind the line number, and the reader keeps it so for these jumps only.
+    pub jumps_after_line: Vec<(u16, u16)>,
+    /// The lines kotlinc's dead-code pass removes, which stand in the method node where reachable
+    /// code resumed and are kept out of [`Self::lines`] (the written table puts such an entry at
+    /// offset 0). See [`crate::jvm::method_node::DeadLineEntry`].
+    pub dead_lines: Vec<crate::jvm::method_node::DeadLineEntry>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -994,6 +1002,8 @@ impl ClassBodies {
             defining_class: self.defining_class.clone(),
             dependency_source_map: self.dependency_source_map.clone(),
             bootstrap_methods: self.bootstrap_methods.clone(),
+            jumps_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         })
     }
 }

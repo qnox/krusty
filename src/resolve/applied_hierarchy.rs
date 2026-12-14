@@ -116,4 +116,32 @@ impl SymbolTable {
         }
         hierarchy
     }
+
+    /// Ordered non-interface superclass chain of `root`, nearest superclass first, computed via
+    /// the unified [`crate::symbol_resolver::superclass_chain_through`] rule across source and
+    /// dependency classifiers.
+    pub(crate) fn superclass_chain(&self, root: TypeName) -> Vec<TypeName> {
+        crate::symbol_resolver::superclass_chain_through(
+            root,
+            |owner| {
+                self.class_by_type_name(owner)
+                    .map(|class| class.is_interface())
+                    .unwrap_or_else(|| {
+                        self.libraries
+                            .classifier(owner)
+                            .is_some_and(|classifier| classifier.is_interface())
+                    })
+            },
+            |owner| {
+                if let Some(class) = self.class_by_type_name(owner) {
+                    class.super_internal.into_iter().collect()
+                } else {
+                    self.libraries
+                        .classifier(owner)
+                        .map(|classifier| classifier.supertypes.iter().collect())
+                        .unwrap_or_default()
+                }
+            },
+        )
+    }
 }
