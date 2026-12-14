@@ -109,7 +109,7 @@ fn a_serialized_fake_override_uses_the_linked_class_and_its_declared_supertype()
 
     let module = "inherited_caller";
     let class = KlibPublicIdSignature::classifier(type_name("owner/ChildCounter"));
-    let fixture_library = KlibLibraries::open(&[caller.clone()]).unwrap();
+    let fixture_library = KlibLibraries::open(std::slice::from_ref(&caller)).unwrap();
     let bodies = fixture_library.declaration_bodies();
     let (found_module, inherited) = bodies
         .callable_references()
