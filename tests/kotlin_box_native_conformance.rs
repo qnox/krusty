@@ -1319,6 +1319,42 @@ fun box(): String {
     compile_native_against_official_producer(&source, "integerConversionsFromOfficialKlib");
 }
 
+// PLATFORM-SPECIFIC: `kotlin.native.processUnhandledException` and its hook are Kotlin/Native
+// only. A library body, not the program, calls the runtime entry: the library's exported hook runner
+// must be emitted with it, and the program's own hook runs.
+#[test]
+fn native_a_library_body_processing_an_unhandled_exception_runs_the_programs_hook() {
+    let producer = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+import kotlin.native.processUnhandledException
+
+fun report(message: String) {
+    processUnhandledException(IllegalStateException(message))
+}
+"#;
+    let consumer = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    var seen = ""
+    setUnhandledExceptionHook { seen += it.message + ";" }
+    report("first")
+    report("second")
+    return if (seen == "first;second;") "OK" else "seen=" + seen
+}
+"#;
+    let source = format!("// MODULE: lib\n{producer}// MODULE: main(lib)\n{consumer}");
+    use super::kotlin_native_multimodule_support::{
+        kotlin_native_multimodule_outcome, NativeModulesOutcome,
+    };
+    assert_eq!(
+        kotlin_native_multimodule_outcome(&source),
+        Some(NativeModulesOutcome::Answer("OK".into())),
+    );
+    compile_native_against_official_producer(&source, "libraryProcessesUnhandledException");
+}
+
 fn compile_native_against_official_producer(source: &str, stem: &str) {
     let Some(target) = host() else {
         if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
