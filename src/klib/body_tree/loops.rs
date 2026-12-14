@@ -103,7 +103,7 @@ impl Translation<'_> {
     /// counter never steps past the type's last value.
     pub(super) fn range_loop(&mut self, found: RangeLoop<'_>) -> Option<BodyExprId> {
         let counter = found.counter;
-        if (counter != Ty::Int && counter != Ty::Long) || found.variable_ty != counter {
+        if (counter != Ty::Int && counter != Ty::Long) || !self.supported(found.variable_ty) {
             return None;
         }
         let (start, end, operation) = match found.source {
@@ -121,6 +121,11 @@ impl Translation<'_> {
         if self.ty(start) != counter || self.ty(end) != counter {
             return None;
         }
+        let (entry, post_test) = match operation {
+            FirRangeOperation::Until | FirRangeOperation::OpenEnd => (IrBinOp::Lt, false),
+            FirRangeOperation::Through => (IrBinOp::Le, true),
+            FirRangeOperation::DownTo => (IrBinOp::Ge, true),
+        };
         let mut statements = Vec::new();
         // The bounds run in source order: `next()..next()` reads its start first.
         let induction = self.temporary(&mut statements, counter, start, true);
@@ -131,18 +136,13 @@ impl Translation<'_> {
             break_id: id,
             continue_target: LoopTarget::Continue(id),
         });
-        let iteration = self.counted_iteration(&found, induction, operation);
+        let iteration = self.counted_iteration(&found, induction, operation, post_test);
         self.frame.loops.pop();
         let (body, variable) = iteration?;
         let read = |translation: &mut Self, local| {
             translation
                 .body
                 .push(counter, BodyKind::GetValue(ValueRef::Local(local)))
-        };
-        let (entry, post_test) = match operation {
-            FirRangeOperation::Until | FirRangeOperation::OpenEnd => (IrBinOp::Lt, false),
-            FirRangeOperation::Through => (IrBinOp::Le, true),
-            FirRangeOperation::DownTo => (IrBinOp::Ge, true),
         };
         let (current, bound) = (read(self, induction), read(self, last));
         let entered = self.relation(entry, current, bound)?;
@@ -189,26 +189,38 @@ impl Translation<'_> {
     }
 
     /// One iteration of a counted loop: the loop variable, the counter's step, then the body.
-    /// Answers the iteration and the loop variable's id.
+    /// Answers the iteration and the `counter`-typed local tested against the bound for inclusive
+    /// post-tests (a temporary copy when the source loop variable is declared with a supertype).
     pub(super) fn counted_iteration(
         &mut self,
         found: &RangeLoop<'_>,
         induction: u32,
         operation: FirRangeOperation,
+        post_test: bool,
     ) -> Option<(BodyExprId, u32)> {
         let counter = found.counter;
         let current = self
             .body
             .push(counter, BodyKind::GetValue(ValueRef::Local(induction)));
-        let local = self.declare(found.variable, counter)?;
-        let variable = BodyStatement::Variable(BodyVariable {
+        let mut statements = Vec::with_capacity(4);
+        let (initializer, post_test_local) = if post_test && found.variable_ty != counter {
+            let saved = self.temporary(&mut statements, counter, current, false);
+            let value = self
+                .body
+                .push(counter, BodyKind::GetValue(ValueRef::Local(saved)));
+            (value, Some(saved))
+        } else {
+            (current, None)
+        };
+        let local = self.declare(found.variable, found.variable_ty)?;
+        statements.push(BodyStatement::Variable(BodyVariable {
             local,
             name: VariableName::Source(found.variable_name?.to_owned()),
-            ty: counter,
+            ty: found.variable_ty,
             mutable: false,
-            initializer: Some(current),
+            initializer: Some(initializer),
             origin: "DEFINED",
-        });
+        }));
         let step = self.body.push(
             counter,
             BodyKind::Const(if counter == Ty::Long {
@@ -234,18 +246,16 @@ impl Translation<'_> {
             },
         )?;
         let body = self.expr(found.body)?;
+        statements.push(BodyStatement::Expression(advance));
+        statements.push(BodyStatement::Expression(body));
         let iteration = self.push(
             Ty::Unit,
             BodyKind::Block {
-                statements: vec![
-                    variable,
-                    BodyStatement::Expression(advance),
-                    BodyStatement::Expression(body),
-                ],
+                statements,
                 origin: None,
             },
         )?;
-        Some((iteration, local))
+        Some((iteration, post_test_local.unwrap_or(local)))
     }
 
     /// Declares a compiler temporary holding `value` among `statements`.
