@@ -836,28 +836,15 @@ impl KlibDeclarationBodies {
             });
         }
 
-        let mut pending = self
-            .dependencies
-            .get(body_module)
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect::<VecDeque<_>>();
-        let mut visited = HashSet::default();
         let mut owner = None;
-        while let Some(module) = pending.pop_front() {
-            if !visited.insert(module.clone()) {
-                continue;
-            }
-            if self
-                .owners
-                .contains_key(&(module.clone(), signature.clone()))
-                && owner.replace(module.clone()).is_some()
+        for module in self.reference_provider_modules(body_module) {
+            if module != body_module
+                && self
+                    .owners
+                    .contains_key(&(module.clone(), signature.clone()))
+                && owner.replace(module).is_some()
             {
                 return KlibCalleeOrigin::Ambiguous;
-            }
-            if let Some(dependencies) = self.dependencies.get(&module) {
-                pending.extend(dependencies.iter().cloned());
             }
         }
         match owner {
@@ -2693,6 +2680,37 @@ mod tests {
         assert!(reachable.contains("middle"));
         assert!(reachable.contains("leaf"));
         assert!(!reachable.contains("unrelated"));
+    }
+
+    #[test]
+    fn a_wasm_js_producer_inherits_from_every_wasm_js_library_of_the_program() {
+        let library = |module: &str, wasm_js: bool| {
+            let mut library = KlibBodyLibrary::new(
+                module.to_owned(),
+                Vec::<String>::new(),
+                KlibIrModuleTrees::default(),
+            );
+            library.is_wasm_js = wasm_js;
+            library
+        };
+        let bodies = KlibDeclarationBodies::from_body_libraries(vec![
+            library("producer", true),
+            library("supplier", true),
+            library("native", false),
+        ])
+        .expect("the fixture has unique modules");
+        let providers = bodies.reference_provider_modules("producer");
+        assert!(providers.contains("producer"));
+        assert!(providers.contains("supplier"));
+        assert!(!providers.contains("native"));
+        assert_eq!(bodies.body_provider_modules("producer").len(), 1);
+
+        let bodies = KlibDeclarationBodies::from_body_libraries(vec![
+            library("producer", false),
+            library("supplier", false),
+        ])
+        .expect("the fixture has unique modules");
+        assert_eq!(bodies.reference_provider_modules("producer").len(), 1);
     }
 
     #[test]

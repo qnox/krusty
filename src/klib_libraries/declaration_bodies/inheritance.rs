@@ -22,6 +22,25 @@ use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember, Kli
 use crate::metadata::klib_ir::KlibIrSignature;
 
 impl KlibDeclarationBodies {
+    /// The modules a declaration a body in `body_module` references can resolve in: the
+    /// producer's manifest closure and, for a Kotlin/Wasm JS producer, every Kotlin/Wasm JS
+    /// library of the program. Kotlinc's Wasm and JS libraries record no `depends` beyond the
+    /// platform stdlib, and the linker resolves a symbol they reference, or a supertype's member,
+    /// against the whole program. A producer of another platform has only the edges its
+    /// manifest records.
+    pub(crate) fn reference_provider_modules(&self, body_module: &str) -> HashSet<String> {
+        let mut providers = self.body_provider_modules(body_module);
+        if self.is_wasm_js_module(body_module) {
+            providers.extend(
+                self.modules
+                    .iter()
+                    .filter(|(_, library)| self.wasm_js_libraries.contains(library))
+                    .map(|(module, _)| module.clone()),
+            );
+        }
+        providers
+    }
+
     /// The one serialized declaration the fake override `declaration` inherits. Of several
     /// inherited declarations, only one with a body is the implementation it inherits; more than
     /// one is ambiguous. When none has a body, the fake override is abstract and stands for the
@@ -492,7 +511,7 @@ impl KlibDeclarationBodies {
     ) -> Result<Option<(&KlibIrArena, &KlibIrClass)>, ()> {
         let wanted = KlibIrSignature::Public(signature.clone());
         let mut found = None;
-        for module in self.body_provider_modules(body_module) {
+        for module in self.reference_provider_modules(body_module) {
             let Some(&library) = self.modules.get(&module) else {
                 continue;
             };
@@ -589,7 +608,7 @@ impl KlibDeclarationBodies {
         member: &KlibPublicIdSignature,
     ) -> Result<Option<(&KlibIrArena, &KlibIrClass)>, ()> {
         let mut found = None;
-        for module in self.body_provider_modules(body_module) {
+        for module in self.reference_provider_modules(body_module) {
             let Some(&library) = self.modules.get(&module) else {
                 continue;
             };
