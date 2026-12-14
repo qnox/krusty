@@ -18,7 +18,9 @@ use std::borrow::Borrow;
 use std::sync::{Arc, OnceLock};
 
 use crate::fx_hash::{HashMap, HashSet};
-use crate::libraries::{function_classifiers, CompiledConstructorEntry};
+use crate::libraries::{
+    function_classifiers, CompiledConstructorEntry, KlibCompiledFunctionParameters,
+};
 use crate::metadata::id_signature::{
     compiled_constructor_signature, compiled_function_signature, constructor_signature,
     package_function_signature, CompiledSignatureTypes, KlibDeclarationPath, KlibPublicIdSignature,
@@ -48,6 +50,7 @@ pub(super) struct CompiledEntry {
     pub(super) synthetic_parameters: Box<[Ty]>,
     /// The applier scheme the plugin recorded on the compiled function.
     pub(super) target_scheme: Option<Box<str>>,
+    pub(super) compiled_parameters: Arc<KlibCompiledFunctionParameters>,
 }
 
 /// Why a metadata function has no compiled entry.
@@ -380,6 +383,11 @@ impl Library {
         let signature = compiled_function_signature(container, declaration, &types.mangled).ok()?;
         (&signature == candidate).then(|| CompiledEntry {
             signature: candidate.clone(),
+            compiled_parameters: Arc::new(KlibCompiledFunctionParameters::from_paired_entry(
+                arena,
+                function,
+                function.regular_parameters.len() - types.appended.len(),
+            )),
             synthetic_parameters: types.appended,
             target_scheme: target_scheme(arena, function),
         })
