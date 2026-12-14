@@ -17,6 +17,16 @@ annotation class Scalars(
     val floats: FloatArray,
 )
 
+@Target(AnnotationTarget.FUNCTION)
+annotation class Defaults(
+    val ints: IntArray = [],
+    val names: Array<String> = ["a", "b"],
+    val floats: FloatArray = [1.5f],
+)
+
+@Defaults
+fun defaulted(): String = "defaulted"
+
 @Scalars(byte = 1, short = 2, float = 0.5f, ints = [3, 4], longs = [], chars = ['a'], bools = [true], floats = [1.5f])
 fun marked(): String = "marked"
 
@@ -29,6 +39,7 @@ import fixture.*
 
 fun box(): String {
     if (marked() != "marked") return "marked"
+    if (defaulted() != "defaulted") return "defaulted"
     if (Holder(2).size != 2) return "size"
     return "OK"
 }

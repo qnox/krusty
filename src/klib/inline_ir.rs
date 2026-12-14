@@ -215,6 +215,18 @@ impl ParameterDefault {
         let (body, value) = super::body_tree::expression_body(scope, default)?;
         Some(Self::Expression(body, value))
     }
+
+    /// The default `default` of an annotation class's element.
+    pub(super) fn of_annotation_element(
+        scope: &BodyScope<'_>,
+        default: crate::ir::ExprId,
+    ) -> Option<Self> {
+        if is_null_default(scope.ir, default) {
+            return Some(Self::Null);
+        }
+        let (body, value) = super::body_tree::annotation_default_body(scope, default)?;
+        Some(Self::Expression(body, value))
+    }
 }
 
 #[derive(Clone)]
