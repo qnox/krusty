@@ -1458,6 +1458,50 @@ impl<'s> CallLinker for Linker<'_, 's> {
         Ok(LinkedCallableReference::new(declaration, callable, call))
     }
 
+    fn link_file_private_reference(
+        &mut self,
+        ir: &mut IrFile,
+        file: u32,
+        slot: u32,
+    ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
+        let declaration = KlibDeclarationSignature::FileLocal { file, slot };
+        let identity = KlibDependencyCallable {
+            module: self.active_module.clone(),
+            declaration: declaration.clone(),
+        };
+        let unavailable = || {
+            KlibBodyDeclineReason::UnsupportedOperation(
+                "a callable reference without an exact file-private declaration",
+            )
+        };
+        let (_, function) = self
+            .sources
+            .bodies
+            .file_private_function_root(&identity)
+            .ok_or_else(unavailable)?;
+        if function.base.symbol.kind != crate::metadata::klib_ir::KlibIrSymbolKind::Function
+            || function.constructor
+            || function.dispatch_receiver.is_some()
+            || function.extension_receiver.is_some()
+            || !function.context_parameters.is_empty()
+            || function.type_parameters.is_empty()
+            || function
+                .type_parameters
+                .iter()
+                .any(|formal| formal.is_reified())
+            || function
+                .regular_parameters
+                .iter()
+                .any(|parameter| parameter.vararg_element_type.is_some())
+            || function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0
+            || crate::metadata::semantic::declaration_visibility(function.base.flags)
+                != crate::types::Visibility::Private
+        {
+            return Err(unavailable());
+        }
+        self.link_file_private(ir, declaration, identity)
+    }
+
     fn same_type(&self, left: Ty, right: Ty) -> bool {
         self.sources.callees.same_type(left, right)
     }

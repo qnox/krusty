@@ -528,6 +528,15 @@ pub(super) trait CallLinker {
 
     /// Whether `left` and `right` are one type in the calling compilation's class model, apart
     /// from projections that restate their parameter's declaration-site variance.
+    fn link_file_private_reference(
+        &mut self,
+        _ir: &mut IrFile,
+        _file: u32,
+        _slot: u32,
+    ) -> Lowered<LinkedCallee> {
+        unsupported("a callable reference without an exact file-private declaration")
+    }
+
     fn same_type(&self, left: Ty, right: Ty) -> bool;
 
     /// The declared upper bounds of the classifier `owner`'s type parameter at `index` in the

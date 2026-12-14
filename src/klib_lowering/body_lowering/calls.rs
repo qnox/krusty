@@ -976,6 +976,35 @@ impl BodyLowering<'_> {
         self.linked_call_with(linked, access, ty, CallDispatch::Virtual)
     }
 
+    /// A plain reference's forwarding wrapper has exactly the applied declaration's signature.
+    pub(super) fn linked_private_reference_call(
+        &mut self,
+        mut linked: LinkedCallee,
+        access: &KlibIrMemberAccess,
+        parameters: &[Ty],
+        result: Ty,
+    ) -> Lowered<ExprId> {
+        let bindings = self.private_reference_bindings(&linked, access)?;
+        apply_local_type_arguments(&mut linked, &bindings);
+        if linked.receiver.is_some()
+            || linked.params.as_slice() != parameters
+            || linked.ret != result
+        {
+            return Err(mismatch(
+                "a reference wrapper disagrees with its applied declaration",
+            ));
+        }
+        let declared_result = linked.ret;
+        self.linked_applied_call(
+            linked,
+            access,
+            result,
+            CallDispatch::Virtual,
+            None,
+            declared_result,
+        )
+    }
+
     /// [`Self::linked_call`], with the dispatch the call site names: a `super` call reaches the
     /// qualifier's implementation itself, never a subclass's override.
     fn linked_call_with(
@@ -989,6 +1018,26 @@ impl BodyLowering<'_> {
         let declared_formals = linked.type_parameters.clone();
         let declared_result = linked.ret;
         let linked = self.substituted(linked, access)?;
+        self.linked_applied_call(
+            linked,
+            access,
+            ty,
+            dispatch,
+            Some((&declared_parameters, &declared_formals)),
+            declared_result,
+        )
+    }
+
+    /// Emit a call after applying the declaration's own type arguments.
+    fn linked_applied_call(
+        &mut self,
+        linked: LinkedCallee,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+        dispatch: CallDispatch,
+        declaration: Option<(&[Ty], &[crate::types::TyParamName])>,
+        declared_result: Ty,
+    ) -> Lowered<ExprId> {
         let operands = self.call_operands(
             access,
             ty,
@@ -1001,10 +1050,44 @@ impl BodyLowering<'_> {
                 class_type_parameters: &linked.class_type_parameters,
                 parameter_defaults: &linked.parameter_defaults,
                 vararg: None,
-                declaration: Some((&declared_parameters, &declared_formals)),
+                declaration,
             },
         )?;
         self.linked_call_with_operands(linked, operands, dispatch, Some(access))
+    }
+
+    /// Read a reference's explicit type arguments and check the complete declaration bounds.
+    fn private_reference_bindings(
+        &self,
+        linked: &LinkedCallee,
+        access: &KlibIrMemberAccess,
+    ) -> Lowered<crate::types::TyParamBindings> {
+        let formals = &linked.type_parameters;
+        let Some(bounds) = linked.type_parameter_bounds.as_ref().filter(|bounds| {
+            bounds.len() == formals.len() && formals.len() == access.type_arguments.len()
+        }) else {
+            return Err(mismatch(
+                "a reference has no complete declaration type application",
+            ));
+        };
+        let bindings = self
+            .bind_type_arguments(formals, access, &crate::fx_hash::HashMap::default(), None)?
+            .bindings;
+        for (formal, bounds) in formals.iter().zip(bounds) {
+            for bound in bounds {
+                let expected = crate::types::ty_subst_formals(*bound, formals, &bindings);
+                if !self.linker.constructor_bound(
+                    self.header.type_parameters(),
+                    bindings[formal],
+                    expected,
+                ) {
+                    return Err(mismatch(
+                        "a reference's type argument violates its declaration bound",
+                    ));
+                }
+            }
+        }
+        Ok(bindings)
     }
 
     /// A call of `linked` with the operands its call site supplies, dispatched as `dispatch`.
@@ -1947,15 +2030,7 @@ impl BodyLowering<'_> {
             let bindings = self
                 .bind_type_arguments(&linked.type_parameters, access, &captured, None)?
                 .bindings;
-            // A member of a generic class keeps naming its class's type parameters, which
-            // [`Self::call_operands`] binds from the dispatch receiver's type.
-            let formals = linked.type_parameters.clone();
-            let substitute = |ty: Ty| crate::types::ty_subst_formals(ty, &formals, &bindings);
-            for param in &mut linked.params {
-                *param = substitute(*param);
-            }
-            linked.ret = substitute(linked.ret);
-            linked.receiver = linked.receiver.map(substitute);
+            apply_local_type_arguments(&mut linked, &bindings);
             return Ok(linked);
         }
         let Callee::External {
@@ -1983,6 +2058,16 @@ impl BodyLowering<'_> {
             .map(|receiver| receiver.substitute_erased(&bindings));
         Ok(linked)
     }
+}
+
+/// A generic class's own formals stay in the types until the dispatch receiver applies them.
+fn apply_local_type_arguments(linked: &mut LinkedCallee, bindings: &crate::types::TyParamBindings) {
+    let substitute = |ty: Ty| crate::types::ty_subst_formals(ty, &linked.type_parameters, bindings);
+    for parameter in &mut linked.params {
+        *parameter = substitute(*parameter);
+    }
+    linked.ret = substitute(linked.ret);
+    linked.receiver = linked.receiver.map(substitute);
 }
 
 /// What a call or property access binds its declaration's own type parameters to.

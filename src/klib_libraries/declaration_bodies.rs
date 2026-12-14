@@ -993,6 +993,21 @@ impl KlibDeclarationBodies {
         Some((trees, arena, function))
     }
 
+    /// The exact function root named by a file-local slot in its own producer module.
+    pub(crate) fn file_private_function_root(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        if !matches!(
+            identity.declaration,
+            KlibDeclarationSignature::FileLocal { .. }
+        ) {
+            return None;
+        }
+        let library = *self.modules.get(&identity.module)?;
+        self.libraries[library].file_private_function_root(&ir_signature(&identity.declaration))
+    }
+
     /// The file-local class `module` itself serializes under `signature`.
     ///
     /// A file-local identity is meaningful only in the library that wrote it. Producer

@@ -356,3 +356,66 @@ fn assert_ambiguous_identity(libraries: &KlibLibraries) {
     );
     super::demo_package::assert_unit_is_empty(&unit);
 }
+
+#[test]
+fn private_generic_reference_requires_the_same_invocation_and_reflection_target() {
+    use super::super::callable_references::{declaration_reference, DeclarationTarget};
+    use crate::metadata::klib_ir::tree::{KlibIrBody, KlibIrExprKind, KlibIrStatement};
+    use crate::metadata::klib_ir::KlibIrSignature;
+
+    let producer = ProducerDirectory::new();
+    let archive = producer.0.join("privateGenericReference.klib");
+    std::fs::write(
+        &archive,
+        include_bytes!(
+            "../../../tests/fixtures/klib_legacy_private_generic_reference/privateGenericReference.klib"
+        ),
+    )
+    .unwrap();
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(archive)]).unwrap();
+    let factory = libraries.symbols(
+        SymbolNamespace::Package(type_name("fixture/genericreference")),
+        "segmentFactory",
+    );
+    let [factory] = factory.callables.functions() else {
+        panic!("one declared generic factory");
+    };
+    let selected = libraries
+        .external_callable(factory.callable.external_identity.unwrap())
+        .unwrap();
+    let bodies = libraries.declaration_bodies();
+    let (arena, factory) = bodies
+        .function(selected.klib_body_callable().unwrap().identity())
+        .unwrap();
+    let Some(KlibIrBody::Block(statements)) = &factory.body else {
+        panic!("the factory's serialized body");
+    };
+    let [KlibIrStatement::Expression(result)] = statements.as_slice() else {
+        panic!("the factory returns its one reference");
+    };
+    let KlibIrExprKind::Return { value, .. } = arena.expr(*result).kind else {
+        panic!("the factory has an explicit return");
+    };
+    let reference = arena.expr(value);
+    let admitted = declaration_reference(arena, reference).expect("an exact private reference");
+    let DeclarationTarget::PrivateGeneric { file, slot } = admitted.target else {
+        panic!("the target is a private generic declaration");
+    };
+    assert_eq!(admitted.access.type_arguments.len(), 1);
+    let mut different_target = reference.clone();
+    let KlibIrExprKind::RichFunctionReference {
+        reflection_target: Some(target),
+        ..
+    } = &mut different_target.kind
+    else {
+        panic!("the legacy reference upgrades to a reflective wrapper");
+    };
+    target.signature = KlibIrSignature::FileLocal {
+        file,
+        slot: slot + 1,
+    };
+    assert_eq!(
+        super::super::closure_forms::emitted_closure_function(arena, &different_target),
+        None
+    );
+}
