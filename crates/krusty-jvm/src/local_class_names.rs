@@ -250,6 +250,20 @@ pub(crate) fn realize_copied_lambda_class_names(
         })
         .collect::<Vec<_>>();
     ir.lambda_class_names.extend(lambdas);
+    let references = ir
+        .callable_reference_provenance
+        .iter()
+        .filter(|(expression, _)| !ir.callable_reference_names.contains_key(expression))
+        .map(|(&expression, provenance)| {
+            let name = provenance_name(provenance, &facade, ir, &mut physical);
+            let path = declaration_path(provenance, &facade, ir);
+            (expression, name, path)
+        })
+        .collect::<Vec<_>>();
+    for (expression, name, path) in references {
+        ir.callable_reference_names.insert(expression, name);
+        ir.declaration_paths.insert(name, path);
+    }
 }
 
 /// Classes declared in a lifted lambda sort under its lifted declaration name. Their classfile

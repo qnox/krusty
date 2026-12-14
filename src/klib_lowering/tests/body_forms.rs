@@ -7,13 +7,17 @@ use crate::fx_hash::HashMap;
 
 use super::super::*;
 use super::demo_package::*;
-use super::{distribution_root, frozen_function, kotlin_class, lowered_body, stdlib, validated};
+use super::{
+    distribution_root, frozen_function, kotlin_class, lowered_body, public_symbol, stdlib,
+    validated,
+};
 use crate::klib_libraries::{KlibBodyLibrary, KlibDeclarationBodies};
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrStatement, KlibIrTypeOperator,
+    KlibIrArena, KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess,
+    KlibIrStatement, KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{
-    read_declaration_trees, KlibIrConstant, KlibIrModuleTrees, KlibIrSignature,
+    read_declaration_trees, KlibIrConstant, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind,
 };
 use crate::metadata::semantic::semantic_ty;
 use crate::types::Ty;
@@ -2010,5 +2014,139 @@ fn stdlib_range_literal_membership_is_a_bounds_comparison_after_realization() {
         "scope {scope {return@Some(0) when[Le(Char(55296): kotlin/Char, v0: kotlin/Char): \
          Boolean -> Le(v0: kotlin/Char, Char(57343): kotlin/Char): Boolean, else -> \
          Boolean(false): Boolean]: Boolean: Nothing}: Nothing}"
+    );
+}
+
+#[test]
+fn a_check_not_null_widened_to_a_non_null_supertype_lowers_and_rejects_mismatch() {
+    use super::super::ir_builtins::{BuiltinOperator, IrBuiltinOperators};
+
+    let operators = IrBuiltinOperators::new();
+    let check_not_null = operators
+        .signature(BuiltinOperator::CheckNotNull)
+        .expect("`CHECK_NOT_NULL` signature");
+
+    struct IntAndStringToAny;
+
+    impl crate::assignable::TypeOracle for IntAndStringToAny {
+        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+            if ty == Ty::String || ty == Ty::Int {
+                vec![Ty::obj("kotlin/Any")]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    let facts = KlibCalleeFacts::default().with_type_oracle(&IntAndStringToAny);
+
+    let widened_ref = demo(&[("f", &[T::NullableString], T::Any)], |_, body| {
+        let a = body.param(0);
+        let string_ty = body.ty(T::String);
+        let call = body.expr(
+            T::Any,
+            KlibIrExprKind::Call {
+                access: KlibIrMemberAccess {
+                    symbol: public_symbol(KlibIrSymbolKind::Function, check_not_null.clone()),
+                    arguments: KlibIrArguments::Flat(vec![Some(a)]),
+                    type_arguments: vec![Some(string_ty)],
+                    origin: None,
+                },
+                super_qualifier: None,
+            },
+        );
+        Some(vec![body.ret(call)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function(widened_ref.callable("f"), &widened_ref.bodies, &facts)
+        .expect("a CHECK_NOT_NULL widened to Any lowers");
+    let ir = unit.ir();
+    validated(ir);
+    assert!(ir.exprs.iter().any(|expr| matches!(
+        expr,
+        crate::ir::IrExpr::NotNullAssert {
+            check: crate::ir::NullCheck::Source,
+            ..
+        }
+    )));
+
+    let widened_primitive = demo(&[("f", &[T::NullableInt], T::Any)], |_, body| {
+        let a = body.param(0);
+        let int_ty = body.ty(T::Int);
+        let call = body.expr(
+            T::Any,
+            KlibIrExprKind::Call {
+                access: KlibIrMemberAccess {
+                    symbol: public_symbol(KlibIrSymbolKind::Function, check_not_null.clone()),
+                    arguments: KlibIrArguments::Flat(vec![Some(a)]),
+                    type_arguments: vec![Some(int_ty)],
+                    origin: None,
+                },
+                super_qualifier: None,
+            },
+        );
+        Some(vec![body.ret(call)])
+    });
+    let mut boxed_unit = DependencyBodyUnit::default();
+    boxed_unit
+        .lower_function(
+            widened_primitive.callable("f"),
+            &widened_primitive.bodies,
+            &facts,
+        )
+        .expect("a primitive CHECK_NOT_NULL widened to Any lowers with coercion");
+    let boxed_ir = boxed_unit.ir();
+    validated(boxed_ir);
+    assert!(boxed_ir.exprs.iter().any(|expr| matches!(
+        expr,
+        crate::ir::IrExpr::TypeOp {
+            op: crate::ir::IrTypeOp::ImplicitCoercion,
+            type_operand,
+            ..
+        } if *type_operand == Ty::obj("kotlin/Any")
+    )));
+
+    let nullable_result = demo(&[("f", &[T::NullableString], T::NullableAny)], |_, body| {
+        let a = body.param(0);
+        let string_ty = body.ty(T::String);
+        let call = body.expr(
+            T::NullableAny,
+            KlibIrExprKind::Call {
+                access: KlibIrMemberAccess {
+                    symbol: public_symbol(KlibIrSymbolKind::Function, check_not_null.clone()),
+                    arguments: KlibIrArguments::Flat(vec![Some(a)]),
+                    type_arguments: vec![Some(string_ty)],
+                    origin: None,
+                },
+                super_qualifier: None,
+            },
+        );
+        Some(vec![body.ret(call)])
+    });
+    assert_eq!(
+        nullable_result.declined("f", &[]),
+        "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: `CHECK_NOT_NULL` is typed apart from its type argument)"
+    );
+
+    let unrelated_result = demo(&[("f", &[T::NullableString], T::Int)], |_, body| {
+        let a = body.param(0);
+        let string_ty = body.ty(T::String);
+        let call = body.expr(
+            T::Int,
+            KlibIrExprKind::Call {
+                access: KlibIrMemberAccess {
+                    symbol: public_symbol(KlibIrSymbolKind::Function, check_not_null.clone()),
+                    arguments: KlibIrArguments::Flat(vec![Some(a)]),
+                    type_arguments: vec![Some(string_ty)],
+                    origin: None,
+                },
+                super_qualifier: None,
+            },
+        );
+        Some(vec![body.ret(call)])
+    });
+    assert_eq!(
+        unrelated_result.declined("f", &[]),
+        "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: `CHECK_NOT_NULL` is typed apart from its type argument)"
     );
 }

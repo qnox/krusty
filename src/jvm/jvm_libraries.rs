@@ -356,27 +356,14 @@ impl JvmLibraries {
             let Some((mut params, physical_ret)) = parse_method_desc(&c.descriptor) else {
                 continue;
             };
-            if is_default && params.len() >= 2 {
-                // A `$default` synthetic appends mask/marker slots that do not identify the source
-                // overload. Remove that ABI tail BEFORE metadata alignment: otherwise the mask of a
-                // two-parameter overload can prefix-match a real third `Int` parameter and make the
-                // longer sibling win. A suspend Continuation precedes this tail and deliberately
-                // remains for the selected metadata declaration to classify and trim generically.
-                params.truncate(params.len() - 2);
-            }
             // Select metadata ONCE from the JVM name and descriptor-derived parameter shape. A
-            // `$default` synthetic has no entry of its own, so its suffix and mask/marker ABI tail are
-            // normalized first; a value-class-mangled name stays intact and matches `MetaFn.jvm_name`.
-            // Suspend-ness is one fact on that exact callable, beside arity/default/return facts —
-            // never a name-wide lookup that can leak to an ordinary same-named sibling.
-            let meta = self.cp.metadata_call_facts_name(
-                c.owner,
-                meta_name,
-                &params,
-                &physical_ret,
-                false,
-                &|name| self.metadata_value_class_underlying(name),
-            );
+            // `$default` synthetic has no entry of its own, so `$default` alignment validates its
+            // continuation/mask/marker ABI tail against the declaration; a value-class-mangled name
+            // stays intact and matches `MetaFn.jvm_name`. Suspend-ness is one fact on that exact
+            // callable, beside arity/default/return facts — never a name-wide lookup that can leak
+            // to an ordinary same-named sibling.
+            let meta =
+                self.top_level_call_facts(c.owner, meta_name, is_default, &params, physical_ret);
             if self.excludes_callable(c.owner, &meta) {
                 continue;
             }
