@@ -143,8 +143,9 @@ impl Host {
 
 /// The browser supplies the module bytes and receives decoded stdout.
 pub(super) fn browser_loader(js: &JsFunctions) -> String {
+    let globals = js.module_binding("$krustyGlobals");
     format!(
-        "export async function run(bytes, write) {{
+        "{}export async function run(bytes, write) {{
 \
          let memory;
 let exports;
@@ -174,7 +175,8 @@ console.log = (...values) => write(values.map(String).join(' ') + '\\n');
 \
          }}
 ",
-        js.loader_imports("exports"),
+        js.loader_globals(&globals),
+        js.loader_imports("exports", &globals),
         if js.is_empty() { "" } else { "js_code" },
     )
 }
