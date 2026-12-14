@@ -564,7 +564,12 @@ impl<'t> BodyEncoder<'t> {
             2,
             u64::from(self.tables.string("LOCAL_FUNCTION_FOR_LAMBDA")),
         );
-        base.field_varint(4, LOCAL_FUNCTION_FLAGS);
+        let flags = if lambda.suspend {
+            LOCAL_FUNCTION_FLAGS | crate::metadata::function_flags::IS_SUSPEND
+        } else {
+            LOCAL_FUNCTION_FLAGS
+        };
+        base.field_varint(4, flags);
         let result = self.ty(lambda.result);
         let name = self.tables.string(&lambda.name);
         let mut function_base = Pb::new();
@@ -694,6 +699,7 @@ mod tests {
         let function_class =
             KlibPublicIdSignature::classifier(crate::types::TypeName::from("kotlin/Function0"));
         let lambda = |id, statements| BodyLambda {
+            suspend: false,
             parameter_names: Vec::new(),
             id,
             name: "<anonymous>".to_string(),

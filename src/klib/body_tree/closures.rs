@@ -137,8 +137,16 @@ impl Translation<'_> {
             || function.params.len() != captures + found.arity
             || !self.supported(found.ty)
             || !self.supported(function.ret)
-            || ir.suspend_funs.contains(&found.implementation)
         {
+            return None;
+        }
+        // A suspend lambda is a `SuspendFunctionN` whose local function is marked `suspend`; the
+        // continuation is no parameter of either until CPS lowering adds it.
+        let suspend = ir.suspend_funs.contains(&found.implementation);
+        let suspend_class = crate::types::TypeName::from(
+            format!("kotlin/coroutines/SuspendFunction{}", found.arity).as_str(),
+        );
+        if suspend != matches!(found.ty.kind(), TyKind::Obj(class, _) if class == suspend_class) {
             return None;
         }
         let TyKind::Obj(_, arguments) = found.ty.kind() else {
@@ -189,14 +197,19 @@ impl Translation<'_> {
             .map(|index| format!("1:{index}"))
             .collect::<Vec<_>>()
             .join(";");
-        let class = KlibPublicIdSignature::classifier(crate::types::TypeName::from(
-            format!("{}{}", found.overridden_class, found.arity).as_str(),
-        ));
+        let class = if suspend {
+            KlibPublicIdSignature::classifier(suspend_class)
+        } else {
+            KlibPublicIdSignature::classifier(crate::types::TypeName::from(
+                format!("{}{}", found.overridden_class, found.arity).as_str(),
+            ))
+        };
         self.push(
             found.ty,
             BodyKind::Lambda(Box::new(BodyLambda {
                 id,
                 name: found.name,
+                suspend,
                 parameters,
                 result: function.ret,
                 statements: statements?,
@@ -322,6 +335,7 @@ impl Translation<'_> {
             BodyKind::Lambda(Box::new(BodyLambda {
                 id,
                 name: "<anonymous>".to_owned(),
+                suspend: false,
                 parameters: vec![(cont_name, cont_ty)],
                 result: lambda_ret,
                 statements: statements?,
@@ -448,7 +462,7 @@ pub(in crate::klib) fn function_type_class(ty: Ty) -> Option<Ty> {
     let TyKind::Fun(shape) = ty.kind() else {
         return None;
     };
-    if shape.context_count != 0 || shape.suspend {
+    if shape.context_count != 0 {
         return None;
     }
     let arguments = shape
@@ -457,8 +471,13 @@ pub(in crate::klib) fn function_type_class(ty: Ty) -> Option<Ty> {
         .copied()
         .chain(std::iter::once(shape.ret))
         .collect::<Vec<_>>();
+    let family = if shape.suspend {
+        "kotlin/coroutines/SuspendFunction"
+    } else {
+        "kotlin/Function"
+    };
     Some(Ty::obj_args_name(
-        crate::types::TypeName::from(format!("kotlin/Function{}", shape.params.len()).as_str()),
+        crate::types::TypeName::from(format!("{family}{}", shape.params.len()).as_str()),
         &arguments,
     ))
 }

@@ -326,6 +326,8 @@ pub(super) struct BodyLambda {
     /// The local function's name: `<anonymous>` for a lambda, the referenced function's for a
     /// callable reference.
     pub(super) name: String,
+    /// The local function is `suspend`: the lambda is a `SuspendFunctionN`.
+    pub(super) suspend: bool,
     pub(super) parameters: Vec<(String, Ty)>,
     /// The `@ParameterName` each parameter's type carries, for a callable reference whose
     /// function type names the referenced declaration's parameters; empty for a lambda.

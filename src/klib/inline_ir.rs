@@ -385,7 +385,7 @@ pub(super) fn prepared_function(
             let inline_modifier = if identity.role == IrParameterRole::ExtensionReceiver {
                 crate::types::InlineParameterModifier::None
             } else {
-                declared_modifiers.next()?
+                declared_modifiers.next().unwrap_or_default()
             };
             let name = match (&identity.source_name, identity.role) {
                 (Some(name), _) => name.clone(),
