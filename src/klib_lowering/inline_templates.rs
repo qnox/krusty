@@ -1352,7 +1352,7 @@ struct MemberDeclaration<'a> {
 }
 
 /// A template's call of the member `callee`, by the provider's identity `target`. Its signature is
-/// the provider's: the member declares no type parameters or extension receiver, and the
+/// the provider's: the member declares no extension receiver, and the
 /// serialized declaration must belong to the class metadata names as its owner. The dispatch
 /// receiver is read at its class's type, applied to the class's own type parameters when the class
 /// is generic.
@@ -1369,15 +1369,18 @@ fn member_call(
         receiver,
         reference_dispatch,
     } = member;
-    let generic = realization
+    let formals = realization
         .callable
         .generic_sig
         .as_deref()
-        .is_some_and(|generic| !generic.formals.is_empty());
-    if !declaration.type_parameters.is_empty() || generic {
-        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-            "type parameters",
-        ));
+        .map(|generic| generic.formals.clone())
+        .unwrap_or_default();
+    if declaration.type_parameters.len() != formals.len() {
+        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+            "{} serialized type parameters, {} selected",
+            declaration.type_parameters.len(),
+            formals.len()
+        )));
     }
     if declaration.extension_receiver.is_some() {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
@@ -1425,8 +1428,15 @@ fn member_call(
         ret,
         context_count: realization.callable.context_count,
         singleton_dispatch: None,
-        type_parameters: Vec::new(),
-        type_parameter_bounds: Some(Vec::new()),
+        type_parameters: formals,
+        type_parameter_bounds: Some(
+            realization
+                .callable
+                .generic_sig
+                .as_ref()
+                .map(|signature| signature.formal_bounds.clone())
+                .unwrap_or_default(),
+        ),
         class_type_parameters,
         parameter_defaults: Vec::new(),
         edge: Default::default(),
