@@ -74,7 +74,7 @@ pub(crate) use scope_level_values::ScopedValue;
 mod selected_call_instantiation;
 mod separately_mapped_selection;
 pub(crate) use selected_call_instantiation::{
-    declaration_default_callable, selected_default_callable,
+    declaration_default_callable, has_bare_bounded_formal_parameter, selected_default_callable,
 };
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;
