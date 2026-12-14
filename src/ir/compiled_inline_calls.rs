@@ -28,8 +28,11 @@ pub enum SameModuleInlining {
 pub struct CompiledInlineOperands {
     /// The dispatch receiver of a member call, the body's `this`.
     pub receiver: Option<ExprId>,
-    /// One value per declared parameter, in parameter order.
+    /// One value per declared parameter in parameter order, except that a member call which omits
+    /// an argument supplies none for it (its `$default` stub's masks stand for it).
     pub arguments: Vec<ExprId>,
+    /// The declared parameter each of `arguments` is for.
+    pub parameters: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -40,6 +43,10 @@ pub(super) struct CompiledInlineCalls {
         Option<std::sync::Arc<dyn Fn(crate::types::TypeName) -> bool + Send + Sync>>,
     /// Each call kept for the backend → the function whose compiled body it inlines.
     calls: HashMap<ExprId, FunId>,
+    /// Each call of `calls` that passes its masks to the callee's `$default` stub → whether the
+    /// stub takes the member's receiver as its first operand (a `@JvmStatic` member's stub has
+    /// none).
+    default_stubs: HashMap<ExprId, bool>,
     /// Each region expanded in IR from a same-module function's template → that function's module
     /// declaration. A cross-file callee's `FunId` is the caller file's imported copy, so only the
     /// module-wide callable names the template the same way in every file.
@@ -147,22 +154,50 @@ impl IrFile {
                 dispatch_receiver,
                 args,
                 ..
-            } => Some(CompiledInlineOperands {
-                receiver: *dispatch_receiver,
-                arguments: args.clone(),
-            }),
+            } => {
+                // A call of a `$default` stub takes its member's receiver as the first operand.
+                let stub_receiver = self
+                    .compiled_inline_calls
+                    .default_stubs
+                    .get(&call)
+                    .copied()
+                    .unwrap_or(false);
+                let (receiver, arguments) = match args.split_first() {
+                    Some((&receiver, rest)) if stub_receiver => (Some(receiver), rest),
+                    _ => (*dispatch_receiver, args.as_slice()),
+                };
+                Some(CompiledInlineOperands {
+                    receiver,
+                    arguments: arguments.to_vec(),
+                    parameters: (0..arguments.len()).collect(),
+                })
+            }
             IrExpr::MethodCall { receiver, args, .. } => Some(CompiledInlineOperands {
                 receiver: Some(*receiver),
-                arguments: args
+                arguments: args.iter().flatten().copied().collect(),
+                parameters: args
                     .iter()
-                    .map(|argument| {
-                        argument
-                            .expect("a call inlined from a compiled body supplies every argument")
-                    })
+                    .enumerate()
+                    .filter_map(|(parameter, argument)| argument.map(|_| parameter))
                     .collect(),
             }),
             _ => None,
         }
+    }
+
+    /// Whether `call` passes its masks to the `$default` stub of the member it inlines, whose
+    /// first operand is that member's receiver.
+    pub fn calls_default_stub(&self, call: ExprId) -> bool {
+        self.compiled_inline_calls.default_stubs.contains_key(&call)
+    }
+
+    /// Record that `call`, inlined from a compiled body, passes its masks to the callee's `$default`
+    /// stub, which takes the member's receiver as its first operand when `receiver_first`.
+    pub fn record_default_stub_call(&mut self, call: ExprId, receiver_first: bool) {
+        debug_assert!(self.compiled_inline_call(call).is_some());
+        self.compiled_inline_calls
+            .default_stubs
+            .insert(call, receiver_first);
     }
 
     /// Record that `region` is the template of the module callable `template` expanded in IR at a
@@ -210,6 +245,11 @@ impl IrFile {
     pub fn move_compiled_inline_call(&mut self, source: ExprId, target: ExprId) {
         if let Some(function) = self.compiled_inline_calls.calls.remove(&source) {
             self.compiled_inline_calls.calls.insert(target, function);
+            if let Some(stub) = self.compiled_inline_calls.default_stubs.remove(&source) {
+                self.compiled_inline_calls
+                    .default_stubs
+                    .insert(target, stub);
+            }
         }
     }
 }
@@ -221,9 +261,11 @@ impl InheritedFacts for CompiledInlineCalls {
             lowering: _,
             target_representation: _,
             calls,
+            default_stubs,
             expansions,
         } = self;
         calls.inherit(source, target);
+        default_stubs.inherit(source, target);
         expansions.inherit(source, target);
     }
 
@@ -232,14 +274,17 @@ impl InheritedFacts for CompiledInlineCalls {
             lowering: _,
             target_representation: _,
             calls,
+            default_stubs,
             expansions,
         } = self;
         calls.relocate(source, target);
+        default_stubs.relocate(source, target);
         expansions.relocate(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
         self.calls.truncate_from(first);
+        self.default_stubs.truncate_from(first);
         self.expansions.truncate_from(first);
     }
 }

@@ -1969,8 +1969,23 @@ impl BodyLowering<'_> {
         // declaration's default stub, as kotlinc's does, so it expands nothing here. Any other call
         // either stays a call the backend inlines from the callee's compiled body, or expands the
         // callee's template here.
+        // A member the file declares inlines its compiled `$default` stub when the call omits
+        // arguments, as kotlinc does; every other omission expands the template.
+        let inlines_default_stub = has_defaults
+            && dispatch_receiver.is_some()
+            && self
+                .index
+                .enclosing_classifier(callable.declaration)
+                .is_some_and(|classifier| !self.ir.is_value_class_name(classifier.classifier))
+            && function
+                .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(target, function, &inline_lambdas, has_defaults)
+            self.same_module_inline_route(
+                target,
+                function,
+                &inline_lambdas,
+                has_defaults && !inlines_default_stub,
+            )
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(

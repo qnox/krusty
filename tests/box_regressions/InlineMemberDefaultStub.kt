@@ -1,0 +1,25 @@
+// A member call that omits an inline function's default inlines the compiled `$default` stub with
+// its mask, as kotlinc does, rather than expanding the template at the call.
+class C {
+    private val s = 5L
+
+    private inline fun update(f: (Long) -> Long): Long = f(s)
+
+    private inline fun take(step: Long, scale: Long = 1L): Long = update { it + step * scale }
+
+    inline fun twice(value: Int, factor: Int = 2): Int = value * factor
+
+    fun skip(step: Long): Long = take(step)
+
+    fun give(step: Long): Long = take(step, 3L)
+
+    fun both(value: Int): Int = twice(value) + twice(value, 3)
+}
+
+fun box(): String {
+    val c = C()
+    if (c.skip(2L) != 7L) return "FAIL skip"
+    if (c.give(2L) != 11L) return "FAIL give"
+    if (c.both(4) != 20) return "FAIL both"
+    return "OK"
+}

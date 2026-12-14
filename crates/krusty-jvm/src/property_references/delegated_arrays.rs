@@ -190,13 +190,26 @@ fn compiled_body_unread_operands(ir: &IrFile) -> Vec<ExprId> {
         let Some(operands) = ir.compiled_inline_operands(call) else {
             continue;
         };
+        // A `$default` stub's operands include the masks it reads itself, and no body value stands
+        // for them, so what the member's body leaves unread cannot be told from them here.
+        if ir.calls_default_stub(call) {
+            continue;
+        }
         let read = krusty::ir::read_values(ir, body);
+        // The body's values are its receiver, then each declared parameter.
+        let receiver = usize::from(operands.receiver.is_some());
         unread.extend(
             operands
                 .receiver
                 .into_iter()
-                .chain(operands.arguments)
-                .enumerate()
+                .map(|operand| (0, operand))
+                .chain(
+                    operands
+                        .parameters
+                        .into_iter()
+                        .map(|parameter| parameter + receiver)
+                        .zip(operands.arguments),
+                )
                 .filter(|&(value, _)| !read.contains(&(value as u32)))
                 .map(|(_, operand)| operand),
         );

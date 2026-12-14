@@ -493,12 +493,15 @@ pub(super) fn realize_default_arguments(
     Some((parameters, physical, plan))
 }
 
+/// The physical parameter types, operands and operand plan of a call that omits arguments.
+type RealizedDefaults = (Vec<krusty::types::Ty>, Vec<ExprId>, Vec<DefaultCallOperand>);
+
 fn realize_local_default_arguments(
     ir: &mut IrFile,
     function: krusty::ir::FunId,
     defaults: &[u32],
     args: Vec<ExprId>,
-) -> Result<(Vec<ExprId>, Vec<DefaultCallOperand>), ModuleRealizationTarget> {
+) -> Result<RealizedDefaults, ModuleRealizationTarget> {
     let parameters = ir
         .functions
         .get(function as usize)
@@ -522,7 +525,6 @@ fn realize_local_default_arguments(
         extension_receiver_parameter,
         &stub_boxed,
     )
-    .map(|(_, args, plan)| (args, plan))
     .ok_or(ModuleRealizationTarget::Function(function))
 }
 
@@ -542,11 +544,70 @@ pub(super) fn realize_default_calls(
                 dispatch_receiver,
                 args,
             } if let Callee::LocalWithDefaults { function, defaults } = &**call_callee => {
-                let (args, plan) = realize_local_default_arguments(ir, *function, defaults, args)?;
+                let (_, args, plan) =
+                    realize_local_default_arguments(ir, *function, defaults, args)?;
                 Some((
                     IrExpr::Call {
                         callee: Box::new(Callee::LocalDefault(*function)),
                         dispatch_receiver,
+                        args,
+                    },
+                    plan,
+                ))
+            }
+            // A member call that omits arguments and inlines the member's compiled body passes the
+            // masks of its `$default` stub, which is the body kotlinc inlines.
+            IrExpr::MethodCall {
+                class,
+                index,
+                receiver,
+                args,
+            } if ir.compiled_inline_call(raw as ExprId).is_some()
+                && args.iter().any(Option::is_none) =>
+            {
+                let function = *ir
+                    .classes
+                    .get(class as usize)
+                    .and_then(|class| class.methods.get(index as usize))
+                    .ok_or(ModuleRealizationTarget::Function(0))?;
+                let failure = ModuleRealizationTarget::Function(function);
+                let owner = ir.classes[class as usize].fq_name;
+                let target = ir.declared_callable(function).ok_or(failure)?;
+                let defaults = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, argument)| argument.is_none())
+                    .map(|(parameter, _)| parameter as u32)
+                    .collect::<Vec<_>>();
+                let supplied = args.into_iter().flatten().collect();
+                let (mut params, mut args, mut plan) =
+                    realize_local_default_arguments(ir, function, &defaults, supplied)?;
+                // A named object's `@JvmStatic` member has a static stub that takes no receiver; the
+                // object value is the instance the stub's defaults read.
+                let receiver_first =
+                    super::ir_emit::jvm_static_members::singleton_static_owner(ir, function)
+                        .is_none();
+                if receiver_first {
+                    params.insert(0, krusty::types::Ty::obj_name(owner));
+                    args.insert(0, receiver);
+                    plan.insert(0, DefaultCallOperand::supplied(receiver));
+                } else if !super::ir_emit::jvm_static_members::receiver_is_inert(ir, receiver) {
+                    return Err(failure);
+                }
+                ir.record_default_stub_call(raw as ExprId, receiver_first);
+                let name = format!("{}$default", ir.functions[function as usize].name);
+                let ret = ir.functions[function as usize].ret;
+                Some((
+                    IrExpr::Call {
+                        callee: Box::new(Callee::CrossFile {
+                            facade: owner,
+                            name,
+                            params,
+                            ret,
+                            module_target: Some(target),
+                            module_default_call: true,
+                        }),
+                        dispatch_receiver: None,
                         args,
                     },
                     plan,
@@ -562,7 +623,8 @@ pub(super) fn realize_default_calls(
                 defaults,
             } = &**call_callee =>
             {
-                let (args, plan) = realize_local_default_arguments(ir, *function, defaults, args)?;
+                let (_, args, plan) =
+                    realize_local_default_arguments(ir, *function, defaults, args)?;
                 Some((
                     IrExpr::Call {
                         callee: Box::new(Callee::ClassStaticDefault {

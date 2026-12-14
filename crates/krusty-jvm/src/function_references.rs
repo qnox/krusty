@@ -1455,8 +1455,10 @@ pub(super) fn realize(
                 let Some(operands) = ir.compiled_inline_operands(call) else {
                     continue;
                 };
-                let inline_parameters = (0..operands.arguments.len())
-                    .map(|parameter| {
+                let inline_parameters = operands
+                    .parameters
+                    .iter()
+                    .map(|&parameter| {
                         crate::inline_parameters::is_inline_parameter(ir, call, parameter)
                             == Some(true)
                     })
