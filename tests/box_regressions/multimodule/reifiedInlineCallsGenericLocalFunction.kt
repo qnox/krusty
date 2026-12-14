@@ -6,7 +6,11 @@ package lib
 
 fun <R> keep(value: R): R = value
 
+inline fun <R> keepInline(value: R): R = value
+
 inline fun <reified T> checked(value: Any): T = keep(value as T)
+
+inline fun <reified T> checkedInline(value: Any): T = keepInline(value as T)
 
 // MODULE: main(lib)
 // FILE: Main.kt
@@ -14,6 +18,7 @@ import lib.*
 
 fun box(): String {
     if (checked<String>("OK") != "OK") return "fail value"
+    if (checkedInline<String>("OK") != "OK") return "fail inline value"
     try {
         checked<String>(1)
         return "fail cast"

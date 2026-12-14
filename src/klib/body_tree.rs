@@ -1746,7 +1746,11 @@ impl Translation<'_> {
             (true, Some(_)) => self.received_on(target, arguments.first().copied())?,
             _ => target,
         };
-        if let (Callee::Local(function), None) = (callee, dispatch_receiver) {
+        // The expansion copies the callee's parameter types unchanged, so a generic callee stays a
+        // call that carries its type arguments.
+        if let (Callee::Local(function), None, true) =
+            (callee, dispatch_receiver, type_arguments.is_empty())
+        {
             if let Some(expansion) = self.inline_local_call(*function, &target, &arguments, ty) {
                 return Some(expansion);
             }
