@@ -998,6 +998,12 @@ pub trait SignatureSemantics:
         false
     }
 
+    /// Whether the value read selected at `origin` is a stable member property, so a condition on
+    /// it narrows later reads. A semantics that keeps no selection state proves nothing.
+    fn value_read_is_stable(&self, _origin: OriginId) -> bool {
+        false
+    }
+
     /// The typealias selected while resolving the compact type expression at `origin`. Selection
     /// is recorded by the authoritative type-resolution operation; consumers never repeat lookup
     /// from the source spelling.
