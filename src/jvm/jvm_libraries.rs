@@ -569,6 +569,11 @@ impl JvmLibraries {
             callable.suspend = builtin.is_suspend;
             callable.source_receiver = builtin.generic_sig.receiver;
             callable.generic_sig = Some(Box::new(builtin.generic_sig.clone()));
+            callable.declared_params = Some(
+                builtin
+                    .generic_sig
+                    .parameters_with_receiver(builtin.context_count),
+            );
             callable.return_value_status = Some(builtin.return_value_status);
             callable.reified_type_parameter_ordinals = builtin
                 .reified_type_parameter_ordinals
