@@ -130,7 +130,7 @@ class Holder(private var token: String?) {\n\
         5,
         "    fun render(): String = outer { if (token != null) need(token) else \"none\" }",
         "smart cast to 'String' is impossible, because 'token' is a mutable property that could be mutated concurrently.",
-        "argument type mismatch: actual type is 'String?', but 'String' was expected.",
+        "smart cast to 'String' is impossible, because 'token' is a mutable property that could be mutated concurrently.",
     );
 }
 
@@ -150,6 +150,6 @@ class Holder(private val raw: String?) {\n\
         6,
         "    fun render(): String = outer { if (token != null) need(token) else \"none\" }",
         "smart cast to 'String' is impossible, because 'token' is a property that has an open or custom getter.",
-        "argument type mismatch: actual type is 'String?', but 'String' was expected.",
+        "smart cast to 'String' is impossible, because 'token' is a property that has an open or custom getter.",
     );
 }

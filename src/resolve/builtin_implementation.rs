@@ -22,24 +22,7 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
         match selected {
             SelectedExternal::Callable(identity) => record_member(&mut facts, source, identity)?,
             SelectedExternal::DefaultProvider(identity) => {
-                // The provider is realized as its own declaration, which may be the default
-                // holder of the selected one rather than an identity-carrying declaration.
-                if let Some(realization) = source.external_callable(identity) {
-                    if let (
-                        crate::libraries::ExternalCallableKind::Member,
-                        Some(SemanticCallableOwner::Classifier(owner)),
-                    ) = (realization.kind, realization.declaration_owner)
-                    {
-                        facts.entry(identity).or_insert_with(|| {
-                            builtin_implementation_facts(
-                                source,
-                                owner,
-                                &realization.callable.name,
-                                identity,
-                            )
-                        });
-                    }
-                }
+                record_default_provider(&mut facts, source, identity);
             }
             SelectedExternal::Property(identity) => {
                 let Some(property) = source.external_property(identity) else {
@@ -71,7 +54,30 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
     Ok(facts)
 }
 
-fn record_member(
+/// Record checker-computed builtin implementation facts for a default provider (e.g. a `$default`
+/// bridge or interface default holder).
+pub(crate) fn record_default_provider(
+    facts: &mut Facts,
+    source: &dyn crate::symbol_source::SymbolSource,
+    identity: ExternalCallableId,
+) {
+    // The provider is realized as its own declaration, which may be the default holder of the
+    // selected one rather than an identity-carrying declaration.
+    if let Some(realization) = source.external_callable(identity) {
+        if let (
+            crate::libraries::ExternalCallableKind::Member,
+            Some(SemanticCallableOwner::Classifier(owner)),
+        ) = (realization.kind, realization.declaration_owner)
+        {
+            facts.entry(identity).or_insert_with(|| {
+                builtin_implementation_facts(source, owner, &realization.callable.name, identity)
+            });
+        }
+    }
+}
+
+/// Record checker-computed builtin implementation facts for one selected external member.
+pub(crate) fn record_member(
     facts: &mut Facts,
     source: &dyn crate::symbol_source::SymbolSource,
     identity: ExternalCallableId,

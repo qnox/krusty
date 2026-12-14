@@ -519,6 +519,9 @@ impl Checker<'_> {
                                         values: vec![index],
                                         whole_array: true,
                                         mapped_whole: false,
+                                        default_at_or_before: (0..=index).any(|param| {
+                                            selected.call_sig.param_has_default(param)
+                                        }),
                                         array: parameter,
                                     }
                                 } else {
