@@ -112,4 +112,3 @@ fn a_literals_own_to_string_names_the_class() {
         "OK",
     );
 }
-

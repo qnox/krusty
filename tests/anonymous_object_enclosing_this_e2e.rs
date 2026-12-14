@@ -118,4 +118,3 @@ fn top_level_anonymous_object_rejects_its_own_uninitialized_this() {
         &["Main.kt:2:31: cannot access '<this>' before the instance has been initialized."],
     );
 }
-

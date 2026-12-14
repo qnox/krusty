@@ -82,4 +82,3 @@ fn a_builder_block_captures_and_runs_once_over_the_subject() {
     expect_box_ok_with_stdlib(source, "BuilderBlockCaptures");
     expect_native_box(source, "BuilderBlockCaptures", "OK");
 }
-

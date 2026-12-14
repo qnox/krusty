@@ -149,4 +149,3 @@ fn dependency_map_and_set_subtypes_do_not_borrow_runtime_properties() {
         "kotlin/collections/AbstractCollection.size",
     );
 }
-
