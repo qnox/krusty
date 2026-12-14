@@ -22,11 +22,20 @@ pub(in crate::ir_emit) struct CompiledInlineCallee {
     body: krusty::jvm::classreader::MethodCode,
 }
 
+/// Which compiled method of a function a call inlines: the function's own, or the `$default` stub
+/// a call that omits arguments passes its masks to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::ir_emit) struct CalleeBody {
+    function: u32,
+    default_stub: bool,
+}
+
 /// The callees of one emission pass and the classes they declare, compiled before any of their
 /// callers.
 #[derive(Default)]
 pub(in crate::ir_emit) struct CompiledInlineCallees {
-    functions: std::cell::RefCell<HashMap<u32, Result<Rc<CompiledInlineCallee>, &'static str>>>,
+    functions:
+        std::cell::RefCell<HashMap<CalleeBody, Result<Rc<CompiledInlineCallee>, &'static str>>>,
     pub(super) classes: super::compiled_module_classes::CompiledModuleClasses,
 }
 
@@ -40,6 +49,7 @@ pub(in crate::ir_emit) fn compile_inline_callees(
     class_meta: &dyn Fn(&str) -> Option<KotlinMetadata>,
 ) {
     let mut functions = Vec::new();
+    let mut bodies = std::collections::HashSet::new();
     for (call, function) in ir.compiled_inline_calls() {
         if !names_compiled_callee(ir, call, function) {
             env.run.set_emit_error(format!(
@@ -49,6 +59,10 @@ pub(in crate::ir_emit) fn compile_inline_callees(
             return;
         }
         functions.push(function);
+        bodies.insert(CalleeBody {
+            function,
+            default_stub: ir.calls_default_stub(call),
+        });
     }
     functions.sort_unstable();
     functions.dedup();
@@ -66,18 +80,27 @@ pub(in crate::ir_emit) fn compile_inline_callees(
         // under the same names.
         let names = env.run.regenerated_object_names.snapshot();
         let machines = env.run.machine_classes.borrow().len();
-        let callee = compile_callee(ir, function, facade, env, opts).map(Rc::new);
-        let regenerated = env.run.machine_classes.borrow_mut().split_off(machines);
-        env.run
-            .compiled_inline_callees
-            .classes
-            .read_only(regenerated);
-        env.run.regenerated_object_names.restore(names);
-        env.run
-            .compiled_inline_callees
-            .functions
-            .borrow_mut()
-            .insert(function, callee);
+        for default_stub in [false, true] {
+            let body = CalleeBody {
+                function,
+                default_stub,
+            };
+            if !bodies.contains(&body) {
+                continue;
+            }
+            let callee = compile_callee(ir, body, facade, env, opts).map(Rc::new);
+            let regenerated = env.run.machine_classes.borrow_mut().split_off(machines);
+            env.run
+                .compiled_inline_callees
+                .classes
+                .read_only(regenerated);
+            env.run.regenerated_object_names.restore(names.clone());
+            env.run
+                .compiled_inline_callees
+                .functions
+                .borrow_mut()
+                .insert(body, callee);
+        }
         // The classes its body declares, which its callers' inlining reads and may regenerate.
         super::compiled_module_classes::compile_declared_classes(
             ir, function, facade, env, opts, class_meta,
@@ -176,7 +199,6 @@ fn names_compiled_callee(ir: &IrFile, call: u32, function: u32) -> bool {
         } if let (
             Callee::CrossFile {
                 module_target: Some(target),
-                module_default_call: false,
                 ..
             },
             None,
@@ -199,7 +221,7 @@ fn names_compiled_callee(ir: &IrFile, call: u32, function: u32) -> bool {
 /// file, and read back the method it emitted.
 fn compile_callee(
     ir: &IrFile,
-    function: u32,
+    body: CalleeBody,
     facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
@@ -209,6 +231,7 @@ fn compile_callee(
     // template names the class that declares it. Any other same-file callee belongs to this
     // file's facade, and another file's template names the facade and source unit common
     // lowering recorded for it.
+    let function = body.function;
     let declaring_class = ir
         .classes
         .iter()
@@ -248,31 +271,51 @@ fn compile_callee(
     cw.set_source_file(Some(file.name.to_string()));
     // A callee of another file numbers what it inlines past that file's lines, not the caller's.
     cw.start_source_map(u16::try_from(file.line_count).unwrap_or(u16::MAX).max(1));
-    emit_method_inner(
-        ir,
-        function,
-        MethodSlot {
-            static_owner: StaticOwner::of(declaring_class),
-            instance,
-        },
-        &owner,
-        facade,
-        &mut cw,
-        env,
-    );
-    function_debug::attach_declared_function_debug(
-        ir,
-        env.override_results,
-        function,
-        &owner,
-        &mut cw,
-    );
+    if body.default_stub {
+        // The stub a call that omits arguments inlines, with the masks it passes: a member's takes
+        // its receiver as the first parameter, so no slot 0 is `this`.
+        let (declaration, defaults) = crate::default_wrappers::member_function(ir, function)
+            .ok_or("a compiled inline callee has no default stub to inline")?;
+        method_defaults::emit_default_stub(
+            method_defaults::DefaultStubSource {
+                ir,
+                fid: declaration,
+                defaults,
+            },
+            Some(StaticOwner::of(declaring_class)),
+            &owner,
+            facade,
+            &mut cw,
+            env,
+            false,
+        );
+    } else {
+        emit_method_inner(
+            ir,
+            function,
+            MethodSlot {
+                static_owner: StaticOwner::of(declaring_class),
+                instance,
+            },
+            &owner,
+            facade,
+            &mut cw,
+            env,
+        );
+        function_debug::attach_declared_function_debug(
+            ir,
+            env.override_results,
+            function,
+            &owner,
+            &mut cw,
+        );
+    }
     let method = cw
         .sole_emitted_method_for_inlining()
         .ok_or("a compiled inline callee's body does not read back as one method")?;
     Ok(CompiledInlineCallee {
         owner,
-        instance,
+        instance: instance && !body.default_stub,
         name: method.name,
         descriptor: method.descriptor,
         body: method.body,
@@ -295,12 +338,16 @@ impl Emitter<'_> {
             .ir
             .compiled_inline_operands(call_expression)
             .expect("a call routed to a compiled inline body has operands");
+        let default_stub = self.ir.calls_default_stub(call_expression);
         let compiled = self
             .run
             .compiled_inline_callees
             .functions
             .borrow()
-            .get(&function)
+            .get(&CalleeBody {
+                function,
+                default_stub,
+            })
             .cloned()
             .unwrap_or(Err(
                 "a compiled inline callee was not compiled before its callers",
@@ -312,7 +359,7 @@ impl Emitter<'_> {
                 return;
             }
         };
-        if callee.instance != operands.receiver.is_some() {
+        if callee.instance != (operands.receiver.is_some() && !default_stub) {
             self.run.set_inline_bail(
                 "a compiled inline callee's dispatch receiver does not match its call",
             );
@@ -324,6 +371,7 @@ impl Emitter<'_> {
         } else {
             callee.descriptor.clone()
         };
+        let stub_receiver = operands.receiver.is_some();
         let args = operands
             .receiver
             .into_iter()
@@ -338,6 +386,34 @@ impl Emitter<'_> {
             allow_owner_bridge: true,
             for_inline_copy: false,
         };
+        // A `$default` stub takes its member's receiver as its first operand.
+        let leading = usize::from(callee.instance) + usize::from(default_stub && stub_receiver);
+        let defaults = if default_stub {
+            let IrExpr::Call {
+                callee: call_callee,
+                ..
+            } = self.ir.expr(call_expression)
+            else {
+                unreachable!("a default stub call is a call");
+            };
+            let Callee::CrossFile { params, .. } = &**call_callee else {
+                unreachable!("a default stub call is a cross-file call");
+            };
+            match self.default_bridge_masks(call_expression, &args, leading, params) {
+                Ok(Some(masks)) => Some(masks),
+                Ok(None) => {
+                    self.run
+                        .set_inline_bail("a default stub call passes no masks");
+                    return;
+                }
+                Err(reason) => {
+                    self.run.set_inline_bail(reason);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let reified = crate::reified_operations::splice_arguments(
             self.ir,
             call_expression,
@@ -349,10 +425,10 @@ impl Emitter<'_> {
             call_expression,
             target: &target,
             args: &args,
-            leading_non_argument_operands: usize::from(callee.instance),
+            leading_non_argument_operands: leading,
             body: &callee.body,
             reified: &reified,
-            defaults: None,
+            defaults: defaults.as_ref(),
             same_module: true,
         };
         let call_frame = self.frame.mark();

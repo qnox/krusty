@@ -33,10 +33,10 @@ pub struct MissingInlineParameterFacts {
     pub parameter: usize,
 }
 
-/// The arguments of `call`, by parameter, when the backend inlines its callee: a must-inline
+/// The arguments of `call` with the parameter each is for, when the backend inlines its callee: a must-inline
 /// library call, a call to an `inline` function of this module, or a call inlined from its callee's
 /// compiled body.
-pub(super) fn inlined_call_arguments(ir: &IrFile, call: ExprId) -> Option<Vec<ExprId>> {
+pub(super) fn inlined_call_arguments(ir: &IrFile, call: ExprId) -> Option<Vec<(usize, ExprId)>> {
     match ir.expr(call) {
         IrExpr::Call {
             callee: call_callee,
@@ -47,12 +47,18 @@ pub(super) fn inlined_call_arguments(ir: &IrFile, call: ExprId) -> Option<Vec<Ex
             ..
         } = &**call_callee =>
         {
-            Some(args.clone())
+            Some(args.iter().copied().enumerate().collect())
         }
-        IrExpr::Call { args, .. } if ir.module_inline_calls.contains(&call) => Some(args.clone()),
-        _ => ir
-            .compiled_inline_operands(call)
-            .map(|operands| operands.arguments),
+        IrExpr::Call { args, .. } if ir.module_inline_calls.contains(&call) => {
+            Some(args.iter().copied().enumerate().collect())
+        }
+        _ => ir.compiled_inline_operands(call).map(|operands| {
+            operands
+                .parameters
+                .into_iter()
+                .zip(operands.arguments)
+                .collect()
+        }),
     }
 }
 
@@ -66,7 +72,7 @@ pub fn mark_must_inline_lambdas(ir: &mut IrFile) -> Result<(), MissingInlinePara
         let Some(args) = inlined_call_arguments(ir, call) else {
             continue;
         };
-        for (parameter, a) in args.into_iter().enumerate() {
+        for (parameter, a) in args {
             let IrExpr::Lambda { impl_fn, .. } = &ir.exprs[a as usize] else {
                 continue;
             };
