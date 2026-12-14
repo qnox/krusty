@@ -374,11 +374,13 @@ impl BodyLowering<'_> {
         let dispatch_capture_slot = dispatch_capture.map(|value| {
             let slot = captures.len() as u32;
             captures.push(value);
-            capture_types.push(crate::types::Ty::obj_name(
-                enclosing
-                    .expect("a checked dispatch receiver has a classifier")
-                    .classifier,
-            ));
+            capture_types.push(crate::types::Ty::obj_name(reflection_owner.unwrap_or_else(
+                || {
+                    enclosing
+                        .expect("a checked dispatch receiver has a classifier")
+                        .classifier
+                },
+            )));
             slot
         });
         let extension_capture_slot = extension_capture.map(|value| {
@@ -408,7 +410,17 @@ impl BodyLowering<'_> {
                     let Some(receiver_ty) = own_parameters.first().copied() else {
                         return Ok(None);
                     };
-                    let expected = crate::types::Ty::obj_name(enclosing.classifier);
+                    // A receiver that already applies the declaring class (`Box<*>::total`) is that
+                    // class's dispatch receiver as it stands: kotlinc's IR has no conversion for
+                    // it, whatever its type arguments.
+                    let expected = if matches!(
+                        receiver_ty.kind(),
+                        crate::types::TyKind::Obj(owner, _) if owner == enclosing.classifier
+                    ) {
+                        receiver_ty
+                    } else {
+                        crate::types::Ty::obj_name(enclosing.classifier)
+                    };
                     crate::ir::IrCallableReference::apply_adapter_target_type(
                         &mut adapter_input_types[0],
                         expected,
@@ -591,7 +603,10 @@ impl BodyLowering<'_> {
             .expect("too many callable-reference adapter parameters");
         let call = self.same_file_call(super::source_calls::SameFileCall {
             target: callable.id,
-            dispatch: super::source_calls::DispatchOperand::plain(dispatch_receiver),
+            dispatch: super::source_calls::DispatchOperand {
+                receiver: dispatch_receiver,
+                class: dispatch_capture_slot.and(reflection_owner),
+            },
             extension_receiver,
             arguments: &arguments,
             specialized_parameters: &signature_parameters,
