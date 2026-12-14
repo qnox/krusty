@@ -22,6 +22,7 @@ mod inventory;
 mod lookup;
 pub(crate) mod parameter_defaults;
 mod platform;
+mod resident_budget;
 mod runtime_exception_layouts;
 mod serialized_references;
 mod shared_libraries;
@@ -51,8 +52,8 @@ pub use serialized_references::{
     KlibReferenceBinding, KlibReferenceBindings, KlibReferenceDispatch, KlibReferenceOrigin,
 };
 pub(crate) use target_intrinsics::{
-    ir_string_annotation, is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
-    wasm_import,
+    ir_string_annotation, is_runtime_entry_ir, runtime_entry_callbacks, runtime_entry_symbol,
+    runtime_export_symbol, wasm_import,
 };
 pub use target_intrinsics::{KlibIntrinsicCallable, KlibIntrinsicFacts};
 
@@ -446,6 +447,13 @@ impl SymbolSource for KlibLibraries {
     )> {
         self.lookups
             .dependency_callable(linked, || self.realize_dependency_callable(linked))
+    }
+
+    fn runtime_callbacks(
+        &self,
+        entry: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.declaration_bodies().runtime_callbacks(entry)
     }
 
     fn is_platform_stdlib_dependency(
