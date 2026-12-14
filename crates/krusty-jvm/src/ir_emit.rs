@@ -67,6 +67,7 @@ use constructor_descriptors::{
 };
 mod companion_field;
 mod copied_code;
+mod copied_frame_body_locals;
 mod coroutine_machine;
 mod debug_lines;
 mod declaration_annotations;
