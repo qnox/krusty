@@ -419,3 +419,71 @@ fn a_safe_call_proves_only_the_exact_temporary_operand() {
         "the KLIB body of `demo.f` (it converts a value implicitly)"
     );
 }
+
+#[test]
+fn a_mutable_loop_guard_expires_after_a_write_before_the_read() {
+    for in_condition in [false, true] {
+        let demo = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
+            let input = body.param(0);
+            let (declaration, symbol) = body.var(T::NullableBoolean, input);
+            let guarded = body.get(&symbol, T::NullableBoolean);
+            let is_null = null_test(body, guarded);
+            let is_not_null = body.builtin(not(), vec![is_null], None);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let store = body.set(&symbol, null);
+            let read = body.get(&symbol, T::NullableBoolean);
+            let narrowed = body.builtin(not(), vec![read], None);
+            let discarded = KlibIrStatement::Expression(body.coerced(narrowed));
+            let (condition, statements) = if in_condition {
+                let truth = KlibIrStatement::Expression(body.boolean(true));
+                let rhs = body.block(vec![store, truth], T::Boolean);
+                let falsity = body.boolean(false);
+                (
+                    body.when_("ANDAND", vec![(is_not_null, rhs)], falsity, T::Boolean),
+                    vec![discarded],
+                )
+            } else {
+                (is_not_null, vec![store, discarded])
+            };
+            let loop_body = body.block(statements, T::Unit);
+            let loop_ = body.loop_(1, condition, loop_body, false);
+            let result = body.boolean(false);
+            Some(vec![declaration, loop_, body.ret(result)])
+        });
+        assert_eq!(
+            demo.declined("f", &[]),
+            "the KLIB body of `demo.f` (it converts a value implicitly)",
+            "write in condition: {in_condition}"
+        );
+    }
+}
+
+#[test]
+fn an_outer_mutable_guard_cannot_prove_reads_on_a_nested_back_edge() {
+    let demo = demo(
+        &[("f", &[T::NullableBoolean, T::Boolean], T::Boolean)],
+        |_, body| {
+            let input = body.param(0);
+            let (declaration, symbol) = body.var(T::NullableBoolean, input);
+            let guarded = body.get(&symbol, T::NullableBoolean);
+            let is_null = null_test(body, guarded);
+            let is_not_null = body.builtin(not(), vec![is_null], None);
+            let read = body.get(&symbol, T::NullableBoolean);
+            let narrowed = body.builtin(not(), vec![read], None);
+            let discarded = KlibIrStatement::Expression(body.coerced(narrowed));
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let store = body.set(&symbol, null);
+            let inner_body = body.block(vec![discarded, store], T::Unit);
+            let repeat = body.param(1);
+            let inner = body.loop_(2, repeat, inner_body, false);
+            let outer_body = body.block(vec![inner], T::Unit);
+            let outer = body.loop_(1, is_not_null, outer_body, false);
+            let result = body.boolean(false);
+            Some(vec![declaration, outer, body.ret(result)])
+        },
+    );
+    assert_eq!(
+        demo.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
+}
