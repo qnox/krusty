@@ -1979,7 +1979,15 @@ impl BodyLowering<'_> {
                 .enclosing_classifier(callable.declaration)
                 .is_some_and(|classifier| !self.ir.is_value_class_name(classifier.classifier))
             && function
-                .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
+                .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function))
+            // The default of an omitted function-typed parameter is a lambda class the stub
+            // constructs; the inliner reads such a class from the classpath, which a class of this
+            // module is not yet on.
+            && !default_argument_positions.iter().any(|&parameter| {
+                selected_declaration_parameter_types
+                    .get(parameter as usize)
+                    .is_some_and(|ty| matches!(ty.non_null().kind(), crate::types::TyKind::Fun(_)))
+            });
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
             self.same_module_inline_route(
                 target,
