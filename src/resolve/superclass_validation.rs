@@ -100,14 +100,7 @@ impl Checker<'_> {
         let cyclic_header = self.has_cyclic_supertype_diagnostic(class);
         let diagnostic = match &shape {
             _ if cyclic_header || class.is_enum() => None,
-            Some(shape) if shape.kind == crate::libraries::TypeKind::Object => {
-                self.diags.error_named(
-                    class.base_class_span.unwrap_or(class.span),
-                    crate::diag::names::SINGLETON_IN_SUPERTYPE,
-                    "Cannot extend an object.",
-                );
-                None
-            }
+            Some(shape) if shape.kind == crate::libraries::TypeKind::Object => None,
             Some(shape) if !shape.inheritance.is_extensible => {
                 Some(if shape.kind == crate::libraries::TypeKind::Class {
                     (
@@ -128,21 +121,6 @@ impl Checker<'_> {
         };
         if let Some((span, message)) = diagnostic {
             self.diags.error(span, message);
-        }
-        if let Some(span) = class.base_class_span.filter(|span| {
-            !cyclic_header
-                && !self.file.base_class_callee_spans.contains_key(&span.lo)
-                && self.requires_superclass_initialization(declaration, class, current_owner)
-        }) {
-            if let Some(shape) = &shape {
-                if shape.kind == crate::libraries::TypeKind::Class && !shape.is_annotation() {
-                    self.diags.error_named(
-                        span,
-                        crate::diag::names::SUPERTYPE_NOT_INITIALIZED,
-                        "This type has a constructor, so it must be initialized here.",
-                    );
-                }
-            }
         }
         if !abstract_members_later {
             self.check_class_abstract_members(declaration, class, current_owner);
@@ -322,6 +300,37 @@ impl Checker<'_> {
         }
     }
 
+    fn check_written_supertype_validity(
+        &mut self,
+        parent: TypeName,
+        span: Span,
+        has_constructor_call: bool,
+        requires_init: bool,
+    ) {
+        let Some(shape) = self.resolver().classifier(parent) else {
+            return;
+        };
+        if shape.kind == crate::libraries::TypeKind::Object {
+            self.diags.error_named(
+                span,
+                crate::diag::names::SINGLETON_IN_SUPERTYPE,
+                "Cannot extend an object.",
+            );
+            return;
+        }
+        if !has_constructor_call
+            && requires_init
+            && shape.kind == crate::libraries::TypeKind::Class
+            && !shape.is_annotation()
+        {
+            self.diags.error_named(
+                span,
+                crate::diag::names::SUPERTYPE_NOT_INITIALIZED,
+                "This type has a constructor, so it must be initialized here.",
+            );
+        }
+    }
+
     fn check_uninitialized_and_singleton_supertypes(
         &mut self,
         declaration: DeclId,
@@ -333,39 +342,35 @@ impl Checker<'_> {
         }
         let requires_init =
             self.requires_superclass_initialization(declaration, class, current_owner);
-        for reference in &class.supertypes {
-            let Some(ty) = self
-                .resolved_type_tys
-                .get(&(reference.span.lo, reference.span.hi))
-                .copied()
-            else {
-                continue;
-            };
-            if ty.mentions_error() {
-                continue;
-            }
-            let Some(owner) = ty.non_null().kotlin_class_internal() else {
-                continue;
-            };
-            let Some(shape) = self.resolver().classifier(owner) else {
-                continue;
-            };
-            if shape.kind == crate::libraries::TypeKind::Object {
-                self.diags.error_named(
-                    reference.span,
-                    crate::diag::names::SINGLETON_IN_SUPERTYPE,
-                    "Cannot extend an object.",
-                );
-            } else if requires_init
-                && shape.kind == crate::libraries::TypeKind::Class
-                && !shape.is_annotation()
-            {
-                self.diags.error_named(
-                    reference.span,
-                    crate::diag::names::SUPERTYPE_NOT_INITIALIZED,
-                    "This type has a constructor, so it must be initialized here.",
-                );
-            }
+        let mut parents = class
+            .supertypes
+            .iter()
+            .filter_map(|reference| {
+                let ty = self
+                    .resolved_type_tys
+                    .get(&(reference.span.lo, reference.span.hi))
+                    .copied()?;
+                if ty.mentions_error() {
+                    return None;
+                }
+                let owner = ty.non_null().kotlin_class_internal()?;
+                Some((owner, reference.span, false))
+            })
+            .collect::<Vec<_>>();
+        if let Some((_, superclass, _)) = self.selected_superclass(class, current_owner) {
+            let span = class.base_class_span.unwrap_or(class.span);
+            let has_constructor_call = class
+                .base_class_span
+                .is_none_or(|span| self.file.base_class_callee_spans.contains_key(&span.lo));
+            parents.push((superclass, span, has_constructor_call));
+        }
+        for (parent, span, has_constructor_call) in parents {
+            self.check_written_supertype_validity(
+                parent,
+                span,
+                has_constructor_call,
+                requires_init,
+            );
         }
     }
 

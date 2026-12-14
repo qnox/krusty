@@ -147,6 +147,7 @@ class SubPrimary() : OpenBase
 object Obj : OpenBase
 class ExtendObj : Singleton
 object ObjExtendObj : Singleton
+class ValidBase : OpenBase()
 class ValidSecondary : OpenBase {
     constructor() : super()
 }
