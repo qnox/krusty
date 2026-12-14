@@ -27,8 +27,10 @@ impl<'u, 's> Linker<'u, 's> {
             return Ok(None);
         };
         if declaration.dispatch_receiver.is_none()
-            || crate::metadata::semantic::declaration_visibility(declaration.base.flags)
-                != crate::types::Visibility::Private
+            || !matches!(
+                crate::metadata::semantic::declaration_visibility(declaration.base.flags),
+                crate::types::Visibility::Private | crate::types::Visibility::Internal
+            )
         {
             return Ok(None);
         }

@@ -6,6 +6,7 @@ use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
 const LIBRARY: &str = include_str!("box_regressions/sameLibraryPropertySetter.kt");
+const OBJECT_LIBRARY: &str = include_str!("box_regressions/sameLibraryInternalObjectProperty.kt");
 
 const CONSUMER: &str = "\
 fun box(): String {
@@ -20,8 +21,27 @@ fun box(): String {
 }
 ";
 
+const OBJECT_CONSUMER: &str = "\
+fun box(): String {
+    if (run(1) != -1) return \"unarmed\"
+    arm { it + 1 }
+    if (run(1) != 2) return \"armed\"
+    if (run(5) != 7) return \"counted\"
+    return \"OK\"
+}
+";
+
 #[test]
 fn library_bodies_call_dependency_property_setters() {
+    library_bodies_run_natively(LIBRARY, CONSUMER, "SameLibraryPropertySetter");
+}
+
+#[test]
+fn library_bodies_read_the_internal_properties_of_an_internal_object() {
+    library_bodies_run_natively(OBJECT_LIBRARY, OBJECT_CONSUMER, "SameLibraryInternalObjectProperty");
+}
+
+fn library_bodies_run_natively(library_source: &str, consumer_body: &str, stem: &str) {
     let Some(_) = std::env::var_os("KRUSTY_KOTLIN_NATIVE") else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
@@ -29,8 +49,8 @@ fn library_bodies_call_dependency_property_setters() {
         );
         return;
     };
-    let consumer = format!("package fixture\n{CONSUMER}");
-    common::expect_box_ok_with_stdlib(LIBRARY, "SameLibraryPropertySetterOracle");
+    let consumer = format!("package fixture\n{consumer_body}");
+    common::expect_box_ok_with_stdlib(library_source, &format!("{stem}Oracle"));
     let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
         .map(std::path::PathBuf::from)
         .expect("the caller requires an official Native distribution");
@@ -38,7 +58,7 @@ fn library_bodies_call_dependency_property_setters() {
     let source = work.join("PropertySetter.kt");
     // The shared program's `box` is the single-module oracle. The producer library exports
     // functions; this consumer supplies the entry.
-    let native_library = LIBRARY;
+    let native_library = library_source;
     let producer = native_library
         .split_once("\nfun box():")
         .expect("the shared program declares box")
@@ -93,7 +113,7 @@ fn library_bodies_call_dependency_property_setters() {
     )
     .unwrap();
     let output =
-        common::native_backend::run_native_image(&image, "SameLibraryPropertySetter", &[], &[])
+        common::native_backend::run_native_image(&image, stem, &[], &[])
             .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
     assert!(
         output.status.success(),
