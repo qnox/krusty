@@ -1125,9 +1125,9 @@ void kt_report_uncaught(const char *thread, size_t thread_length) {
 
 /* `kotlin.native.processUnhandledException(throwable)`, which the standard library binds to
    `@GCUnsafeCall("Kotlin_processUnhandledException")`: report `thrown` on stderr as Kotlin/Native's
-   default hook does, and carry on. Unlike an exception nothing caught, it does not end the
-   program; `terminateWithUnhandledException` is the one that does. A hook installed by
-   `setUnhandledExceptionHook` is not consulted. */
+   default hook does, then end the program as `terminateWithUnhandledException` does: with no hook
+   installed the processing is that termination. A hook installed by `setUnhandledExceptionHook`
+   is not consulted. */
 void Kotlin_processUnhandledException(KRef thrown) {
     kt_sys_write(2, "Uncaught Kotlin exception: ", 27);
     kt_write_uncaught_exception(thrown, "main", 4);
@@ -1135,6 +1135,7 @@ void Kotlin_processUnhandledException(KRef thrown) {
         kt_sys_write(2, "Caused by: ", 11);
         kt_write_uncaught_exception(cause, "main", 4);
     }
+    kt_sys_exit(134);
 }
 
 /* ---- kotlin.io ----------------------------------------------------------------------------- */
