@@ -1,0 +1,339 @@
+default/
+default/linkdata/
+=== default/linkdata/module
+module_name: <exclusions>
+package: exclusions
+default/linkdata/package_exclusions/
+=== default/linkdata/package_exclusions/0_exclusions.knm
+package {
+  package_fq_name: exclusions
+}
+class {
+  flags: 7
+  fq_name: exclusions/S
+  companion_object_name: Companion
+  supertype: kotlinx/cinterop/CStructVar
+  nested_class_name: Companion
+  constructor {
+    value_parameter {
+      name: rawPtr
+      type: kotlin/native/internal/NativePtr /* = ^kotlinx/cinterop/NativePtr */
+    }
+  }
+  property {
+    name: a
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1798
+    getter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+    setter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct(spelling = string("struct  { int a; }"))
+  annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+}
+class {
+  flags: 391
+  fq_name: exclusions/S.Companion
+  supertype: kotlinx/cinterop/CStructVar.Type
+  constructor {
+    flags: 2
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct.VarType(size = long(4), align = int(4))
+  annotation: @kotlin/Deprecated(message = string("Use sizeOf<T>() or alignOf<T>() instead."), replaceWith = annotation(@kotlin/ReplaceWith(imports = array(), expression = string(""))), level = enum(kotlin/DeprecationLevel .WARNING))
+}
+class {
+  flags: 7
+  fq_name: exclusions/F
+  companion_object_name: Companion
+  supertype: kotlinx/cinterop/CStructVar
+  nested_class_name: Companion
+  constructor {
+    value_parameter {
+      name: rawPtr
+      type: kotlin/native/internal/NativePtr /* = ^kotlinx/cinterop/NativePtr */
+    }
+  }
+  property {
+    name: mask
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1798
+    getter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+    setter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct(spelling = string("struct  { int mask; }"))
+  annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+}
+class {
+  flags: 391
+  fq_name: exclusions/F.Companion
+  supertype: kotlinx/cinterop/CStructVar.Type
+  constructor {
+    flags: 2
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct.VarType(size = long(4), align = int(4))
+  annotation: @kotlin/Deprecated(message = string("Use sizeOf<T>() or alignOf<T>() instead."), replaceWith = annotation(@kotlin/ReplaceWith(imports = array(), expression = string(""))), level = enum(kotlin/DeprecationLevel .WARNING))
+}
+class {
+  flags: 7
+  fq_name: exclusions/U
+  companion_object_name: Companion
+  supertype: kotlinx/cinterop/CStructVar
+  nested_class_name: Companion
+  constructor {
+    value_parameter {
+      name: rawPtr
+      type: kotlin/native/internal/NativePtr /* = ^kotlinx/cinterop/NativePtr */
+    }
+  }
+  property {
+    name: a
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1798
+    getter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+    setter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct(spelling = string("union { int a; }"))
+  annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+}
+class {
+  flags: 391
+  fq_name: exclusions/U.Companion
+  supertype: kotlinx/cinterop/CStructVar.Type
+  constructor {
+    flags: 2
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct.VarType(size = long(4), align = int(4))
+  annotation: @kotlin/Deprecated(message = string("Use sizeOf<T>() or alignOf<T>() instead."), replaceWith = annotation(@kotlin/ReplaceWith(imports = array(), expression = string(""))), level = enum(kotlin/DeprecationLevel .WARNING))
+}
+class {
+  flags: 32903
+  fq_name: exclusions/E
+  companion_object_name: Companion
+  supertype: kotlin/Enum<exclusions/E>
+  supertype: kotlinx/cinterop/CEnum
+  nested_class_name: Var, Companion
+  constructor {
+    flags: 2
+    value_parameter {
+      name: value
+      type: kotlin/UInt
+    }
+  }
+  property {
+    name: value
+    return_type: kotlin/UInt
+    getter_flags: 86
+    flags: 534
+  }
+  enum_entry {
+    name: EA
+    annotation: @kotlinx/cinterop/internal/ConstantValue.UInt(value = int(0 flags=1))
+    ordinal: 0
+  }
+  annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+}
+class {
+  fq_name: exclusions/E.Var
+  companion_object_name: Companion
+  supertype: kotlinx/cinterop/CEnumVar
+  nested_class_name: Companion
+  constructor {
+    value_parameter {
+      name: rawPtr
+      type: kotlin/native/internal/NativePtr /* = ^kotlinx/cinterop/NativePtr */
+    }
+  }
+  property {
+    name: value
+    return_type: exclusions/E
+    setter_value_parameter {
+      name: value
+      type: exclusions/E
+    }
+    getter_flags: 198
+    setter_flags: 198
+    flags: 1798
+  }
+}
+class {
+  flags: 391
+  fq_name: exclusions/E.Var.Companion
+  supertype: kotlinx/cinterop/CPrimitiveVar.Type
+  constructor {
+    flags: 2
+  }
+  annotation: @kotlinx/cinterop/internal/CEnumVarTypeSize(size = int(4))
+  annotation: @kotlin/Deprecated(message = string("Use sizeOf<T>() or alignOf<T>() instead."), replaceWith = annotation(@kotlin/ReplaceWith(imports = array(), expression = string(""))), level = enum(kotlin/DeprecationLevel .WARNING))
+}
+class {
+  flags: 390
+  fq_name: exclusions/E.Companion
+  constructor {
+    flags: 2
+  }
+  function {
+    name: byValue
+    return_type: exclusions/E
+    value_parameter {
+      name: value
+      type: kotlin/UInt
+    }
+    flags: 7
+    annotation: @kotlin/Deprecated(message = string("Will be removed."), replaceWith = annotation(@kotlin/ReplaceWith(imports = array(), expression = string(""))), level = enum(kotlin/DeprecationLevel .WARNING))
+  }
+}
+is_empty: 0
+fq_name: exclusions
+class_name: exclusions/S, exclusions/S.Companion, exclusions/F, exclusions/F.Companion, exclusions/U, exclusions/U.Companion, exclusions/E, exclusions/E.Var, exclusions/E.Var.Companion, exclusions/E.Companion
+=== default/linkdata/package_exclusions/1_exclusions.knm
+package {
+  function {
+    name: kept_function
+    return_type: kotlin/Int
+    value_parameter {
+      name: arg0
+      type: kotlin/Int
+    }
+    flags: 36871
+    annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("kept_function"))
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+  }
+  property {
+    name: E_
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1799
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("E"))
+    setter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("E"))
+  }
+  property {
+    name: F_
+    return_type: kotlinx/cinterop/CPointer<exclusions/F> /* = ^kotlinx/cinterop/CArrayPointer<exclusions/F> */
+    getter_flags: 199
+    flags: 519
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("F"))
+    getter_annotation: @kotlinx/cinterop/internal/CGlobalAccess.Pointer()
+  }
+  property {
+    name: S_
+    return_type: kotlin/Long
+    setter_value_parameter {
+      name: value
+      type: kotlin/Long
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1799
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("S"))
+    setter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("S"))
+  }
+  property {
+    name: U_
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1799
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("U"))
+    setter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("U"))
+  }
+  property {
+    name: fwd
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1799
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("fwd"))
+    setter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("fwd"))
+  }
+  property {
+    name: kept_var
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1799
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("kept_var"))
+    setter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("kept_var"))
+  }
+  property {
+    name: KEPT_MACRO
+    return_type: kotlin/Int
+    getter_flags: 6
+    flags: 10759
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    compile_time_value: int(6)
+  }
+  property {
+    name: S__
+    return_type: kotlin/Int
+    getter_flags: 6
+    flags: 10759
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    compile_time_value: int(7)
+  }
+  package_fq_name: exclusions
+}
+is_empty: 0
+fq_name: exclusions
+=== default/manifest
+abi_version=2.4.0
+builtins_platform=NATIVE
+compiler_version=2.4.21
+depends=stdlib
+excludedFunctions=dropped_var dropped_function
+excludedMacros=DROPPED_MACRO
+exportForwardDeclarations=cnames.structs.fwd
+headers=exclusions.h
+includedForwardDeclarations=cnames.structs.fwd
+includedHeaders=a31b06c72b1968c0198f894faf6e1a8e9ce2e2d35b7f34e4c9f5ebf841e53ca8 builtins
+interop=true
+ir_provider=kotlin.native.cinterop
+ir_signature_versions=1,2
+metadata_version=2.4.0
+native_targets=linux_x64
+package=exclusions
+unique_name=exclusions
+default/resources/
+default/targets/
+default/targets/linux_x64/
+default/targets/linux_x64/included/
+default/targets/linux_x64/native/

@@ -39,32 +39,6 @@ impl ProductionSignatureSemantics<'_> {
         ])
     }
 
-    /// Capture storage visible from a compact inferred member signature. Pass-1 capture discovery
-    /// has already selected the lexical value and its semantic type; evaluating the dependency
-    /// must consume that fact directly instead of pretending the generated field is a Kotlin
-    /// property and reopening member lookup.
-    pub(super) fn enclosing_capture_type(
-        &self,
-        scope: crate::fir::SignatureScope,
-        spelling: &str,
-    ) -> Option<Ty> {
-        let mut current = Some(scope.owner);
-        while let Some(declaration) = current {
-            let anchor = self.headers.declarations.anchor(declaration)?;
-            if anchor.kind == crate::fir::DeclarationKind::Classifier {
-                if let Some(capture) = self
-                    .classifier_signature(declaration)
-                    .and_then(|classifier| classifier.declared_props.get(spelling))
-                    .filter(|property| !property.source_visible)
-                {
-                    return Some(capture.ty);
-                }
-            }
-            current = anchor.owner;
-        }
-        None
-    }
-
     /// Resolve a dotted expression's first segment through the value namespace only.
     ///
     /// Pass 2 classifies a qualified expression exactly once, left-to-right: a lexical value,
@@ -828,7 +802,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         // A qualified read's member selections record their alias at this origin; nothing from an
         // earlier visit may stand in for them.
-        self.selected_aliases.record(origin, None);
+        self.selected_aliases.begin_value_read(origin);
         let selected = self.select_value_candidate(scope, spelling, origin, expected, demand)?;
         self.selected_aliases.record(origin, selected.result_alias);
         Ok(selected.result)
@@ -3984,6 +3958,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
     ) -> bool {
         self.selected_calls
             .proves_argument_non_null(origin, argument, condition)
+    }
+
+    fn value_read_is_stable(&self, origin: crate::fir::OriginId) -> bool {
+        self.selected_aliases.is_stable_read(origin)
     }
 
     fn type_result_abbreviation(

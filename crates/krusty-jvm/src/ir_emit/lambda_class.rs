@@ -39,12 +39,7 @@ pub(super) fn emit_lambda_class(
     let formatter = JvmSignatureFormatter::new(ir, env);
     // Outside `-Xlambdas=class`, a function type wider than `Function22` is a `FunctionN`:
     // kotlinc's lambda class for it extends `Object`, not `Lambda`, and writes no reflection record.
-    let extends_lambda = crate::lambda_classes::extends_kotlin_lambda(
-        lambda.lambda_origin.is_some(),
-        lambda.sam.is_some(),
-        usize::from(arity),
-        opts.lambda_modes.lambdas == crate::ir_emit::LambdaMode::Class,
-    );
+    let extends_lambda = c.superclass == krusty::types::type_name(LAMBDA);
     // A source lambda class carries kotlinc's reflection record. It extends `Lambda` only for
     // `-Xlambdas=class`; a SAM class uses the source record while extending `Object`.
     let wide_function_lambda = lambda.sam.is_none() && !extends_lambda;
