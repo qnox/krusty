@@ -1334,7 +1334,16 @@ impl<'a> BodyLowering<'a> {
         // as a value of the parameter, as an atomicfu helper initializes a `T` from the `Any?` its
         // field intrinsic reads. kotlinc's backends represent both by the parameter's erasure; the
         // value crosses with the coercion a generic declaration's boundary places.
-        if expected.is_ty_param() && expected.ty_param_bound() == Some(actual) {
+        // The parameter may be used nullable (`T?`): its erasure is its bound, made nullable.
+        let parameter = expected.non_null();
+        let erasure = parameter.ty_param_bound().map(|bound| {
+            if expected.is_nullable() {
+                Ty::nullable(bound)
+            } else {
+                bound
+            }
+        });
+        if parameter.is_ty_param() && erasure == Some(actual) {
             let coerced = self.coercion(lowered, expected);
             return Ok(self.typed(coerced, expected));
         }

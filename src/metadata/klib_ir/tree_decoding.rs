@@ -578,6 +578,14 @@ pub fn read_declaration_trees_where(
 fn read_declaration_trees_from(
     archive: &KlibArchive,
     inlinable: bool,
+    keep: impl FnMut(&KlibIrSignature) -> bool,
+) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
+    crate::wide_stack::on_wide_stack(|| decode_declaration_trees(archive, inlinable, keep))
+}
+
+fn decode_declaration_trees(
+    archive: &KlibArchive,
+    inlinable: bool,
     mut keep: impl FnMut(&KlibIrSignature) -> bool,
 ) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
     let super::wire::DeclarationTreeTables {
@@ -660,7 +668,7 @@ fn read_declaration_trees_from(
                 prepared_roots.push((tree, *function, identity));
             }
             module.trees.push(KlibIrDeclarationTree {
-                arena: decoder.arena,
+                arena: decoder.into_arena(),
                 declaration,
             });
             module
@@ -679,6 +687,8 @@ fn read_declaration_trees_from(
         module.remap_prepared_root(tree, function, identity)?;
     }
     module.classes = super::class_index::KlibIrClassIndex::of(&module.trees);
+    module.trees.shrink_to_fit();
+    module.files.shrink_to_fit();
     Ok(module)
 }
 
@@ -860,6 +870,19 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         }
     }
 
+    /// The finished arena, without the spare capacity growing it left. A decoded tree stays
+    /// resident for as long as its archive's trees are shared, so slack would outlive the decode.
+    fn into_arena(self) -> KlibIrArena {
+        let mut arena = self.arena;
+        arena.exprs.shrink_to_fit();
+        arena.types.shrink_to_fit();
+        arena.functions.shrink_to_fit();
+        arena.classes.shrink_to_fit();
+        arena.variables.shrink_to_fit();
+        arena.abbreviations.shrink_to_fit();
+        arena
+    }
+
     /// Run `decode` one nesting level deeper. The level is released on every exit, error or not.
     fn nested<T>(
         &mut self,
@@ -870,7 +893,8 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             return Err(at.error(format!("nesting exceeds {MAX_DEPTH} levels")));
         }
         self.depth += 1;
-        let result = decode(self);
+        // The serialized nesting limit applies even on an embedder's small initial stack.
+        let result = crate::wide_stack::on_wide_stack(|| decode(self));
         self.depth -= 1;
         result
     }
@@ -2185,7 +2209,7 @@ mod tests {
         let id = decoder
             .expression(&Msg::parse(expression, 0, BODIES).unwrap())
             .unwrap();
-        (decoder.arena, id)
+        (decoder.into_arena(), id)
     }
 
     fn plus() -> KlibIrSymbol {
@@ -2195,6 +2219,26 @@ mod tests {
         SignatureTable::new(0, &signatures, &strings)
             .symbol(symbol(0, FUNCTION))
             .unwrap()
+    }
+
+    /// A decoded tree stays resident while its archive is shared, so it keeps no spare capacity
+    /// from growing its arena one node at a time.
+    #[test]
+    fn a_finished_arena_keeps_no_spare_capacity() {
+        let mut call = varint_field(1, symbol(0, FUNCTION));
+        call.extend(bytes_field(5, &get_value(1)));
+        call.extend(bytes_field(5, &get_value(1)));
+        let (arena, _) = decode(&bytes_field(8, &call));
+        assert_eq!(
+            (arena.exprs.len(), arena.exprs.capacity()),
+            (3, 3),
+            "a call and its two reads, with no slack"
+        );
+        assert_eq!(arena.types.capacity(), arena.types.len());
+        assert_eq!(arena.functions.capacity(), arena.functions.len());
+        assert_eq!(arena.classes.capacity(), arena.classes.len());
+        assert_eq!(arena.variables.capacity(), arena.variables.len());
+        assert_eq!(arena.abbreviations.capacity(), arena.abbreviations.len());
     }
 
     #[test]
@@ -2330,6 +2374,33 @@ mod tests {
         ));
         assert_eq!(decoder.depth, 0);
         assert_eq!(decoder.arena.types.len(), MAX_DEPTH);
+    }
+
+    #[test]
+    fn tree_decoding_reaches_its_depth_limit_on_a_small_caller_stack() {
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let strings = strings();
+                let signatures = [public_signature(0, 1)];
+                let signatures = signatures.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                let types = definitely_not_null_chain(MAX_DEPTH);
+                let mut file = FileTables {
+                    strings: &strings,
+                    signatures: SignatureTable::new(0, &signatures, &strings),
+                    types: types.iter().map(Vec::as_slice).collect(),
+                    bodies: Vec::new(),
+                    file_entries: FileEntryTable::default(),
+                };
+                let mut decoder = TreeDecoder::new(&mut file);
+                decoder
+                    .ty(0)
+                    .expect("a type within the nesting limit decodes");
+                assert_eq!(decoder.arena.types.len(), MAX_DEPTH);
+            })
+            .expect("start the small-stack decoder")
+            .join()
+            .expect("decode on an embedded caller stack");
     }
 
     /// `BinaryLattice.encode(even, odd)`.

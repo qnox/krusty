@@ -4,8 +4,8 @@
 //! crosses into the vararg's own array type: `IntSpreadBuilder.addSpread` and `Arrays.copyOf` read
 //! the carrier (`int[]` for `UIntArray`), and a spread that arrives as the box (a smart cast to
 //! `UIntArray`, a nullable `UIntArray?` local) is unboxed first. A string-template part flows into
-//! `StringBuilder.append(Object)` and boxes, unless it is a non-null unboxed value, which
-//! kotlinc renders through the static `toString-impl` over its carrier.
+//! `StringBuilder.append(Object)` and boxes, unless it is an unboxed value, which kotlinc renders
+//! through `"null"` on `null` or static `toString-impl` over its carrier.
 
 use super::value_boundaries::record_value_boundary;
 use super::{BoxOp, Repr, ReprCtx, Under};
@@ -61,6 +61,20 @@ pub(super) fn record(
             }
             let op = match repr_ctx.box_op(element, value_class) {
                 BoxOp::Box(value_class) if template => BoxOp::StringOf(value_class),
+                BoxOp::BoxNull(value_class)
+                    if template && !super::nullable_is_boxed(value_class, under) =>
+                {
+                    BoxOp::StringOfNull(value_class)
+                }
+                BoxOp::BoxNull(value_class)
+                    if template
+                        && !repr_ctx
+                            .physical
+                            .physical(element)
+                            .is_some_and(krusty::types::Ty::is_nullable) =>
+                {
+                    BoxOp::StringOf(value_class)
+                }
                 op => op,
             };
             ops.push((element, op));
