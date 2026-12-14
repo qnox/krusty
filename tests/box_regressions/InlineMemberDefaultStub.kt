@@ -9,6 +9,10 @@ class C {
 
     inline fun twice(value: Int, factor: Int = 2): Int = value * factor
 
+    inline fun withLaterDefault(x: Int = later()): Int = x + 1
+
+    inline fun later(): Int = 40
+
     fun skip(step: Long): Long = take(step)
 
     fun give(step: Long): Long = take(step, 3L)
@@ -21,5 +25,6 @@ fun box(): String {
     if (c.skip(2L) != 7L) return "FAIL skip"
     if (c.give(2L) != 11L) return "FAIL give"
     if (c.both(4) != 20) return "FAIL both"
+    if (c.withLaterDefault() != 41) return "FAIL later"
     return "OK"
 }

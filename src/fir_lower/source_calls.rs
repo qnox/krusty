@@ -1973,6 +1973,7 @@ impl BodyLowering<'_> {
         // arguments, as kotlinc does; every other omission expands the template.
         let inlines_default_stub = has_defaults
             && dispatch_receiver.is_some()
+            && declared_extension_receiver.is_none()
             && self
                 .index
                 .enclosing_classifier(callable.declaration)
@@ -2187,7 +2188,9 @@ impl BodyLowering<'_> {
         // carrier, while a generic `T` merely specialized to `X` yields a boxed value across erasure.
         // External/library calls publish the same fact in their respective constructors.
         self.ir.call_declared_ret.insert(call, declaration_result);
-        if !has_defaults {
+        // A call inlined from the compiled `$default` stub names each declared parameter, omitted
+        // ones included, as the stub's operands do.
+        if !has_defaults || route == Some(inline_route::InlineCallRoute::CompiledBody) {
             self.ir.call_declared_params.insert(
                 call,
                 selected_declaration_parameter_types.into_boxed_slice(),

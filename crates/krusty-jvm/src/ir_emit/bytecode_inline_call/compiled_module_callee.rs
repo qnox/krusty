@@ -143,6 +143,14 @@ fn visit_callee(
     let mut pending = std::iter::once(function)
         .chain(declared_methods)
         .filter_map(|function| ir.functions.get(function as usize)?.body)
+        // The default expressions its `$default` stub evaluates inline their own callees too.
+        .chain(
+            ir.declared_param_defaults(function)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .copied(),
+        )
         .collect::<Vec<_>>();
     let mut seen = std::collections::HashSet::new();
     while let Some(expression) = pending.pop() {
