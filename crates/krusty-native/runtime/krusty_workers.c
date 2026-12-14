@@ -115,6 +115,8 @@ typedef struct KWorker {
     KThread *thread;
     /* The termination job is queued: whether delayed jobs are awaited before it takes effect. */
     bool terminating;
+    /* The thread of a started worker, joined once after the worker has ended. */
+    KThreadHandle *handle;
     KWorkerJob *queue_head;
     KWorkerJob *queue_tail;
     /* Delayed jobs by due time, earliest first. */
@@ -396,6 +398,17 @@ static void kt_worker_thread(KRef unused) {
     }
 }
 
+/* Join the thread of a started worker that has ended, exactly once, whoever gets here first. */
+static void kt_worker_reap(KWorker *worker) {
+    if (!worker->terminated || worker->handle == NULL) {
+        return;
+    }
+    KThreadHandle *handle = __atomic_exchange_n(&worker->handle, NULL, __ATOMIC_ACQ_REL);
+    if (handle != NULL) {
+        kt_thread_join(handle);
+    }
+}
+
 int32_t Kotlin_Worker_startInternal(bool error_reporting, void *name) {
     (void)error_reporting;
     (void)name;
@@ -404,7 +417,11 @@ int32_t Kotlin_Worker_startInternal(bool error_reporting, void *name) {
     worker->started = true;
     worker->next = kt_workers;
     kt_workers = worker;
-    kt_thread_start(kt_worker_thread, NULL);
+    /* Workers that ended earlier have only their thread left to reclaim. */
+    for (KWorker *ended = kt_workers; ended != NULL; ended = ended->next) {
+        kt_worker_reap(ended);
+    }
+    worker->handle = kt_thread_start(kt_worker_thread, NULL);
     return worker->id;
 }
 
@@ -449,14 +466,23 @@ int32_t Kotlin_Worker_requestTerminationWorkerInternal(int32_t id, bool process_
 /* `Worker.waitTermination`: block until the worker has ended. A worker that is not there, or is
    already over, has ended. */
 void Kotlin_Worker_waitTermination(int32_t id) {
-    for (;;) {
-        KWorker *worker = kt_worker_by_id(id);
-        if (worker == NULL) {
-            return;
+    KWorker *worker = NULL;
+    for (KWorker *candidate = kt_workers; candidate != NULL; candidate = candidate->next) {
+        if (candidate->id == id) {
+            worker = candidate;
         }
+    }
+    if (worker == NULL) {
+        return;
+    }
+    while (!worker->terminated) {
         uint32_t seen = __atomic_load_n(&kt_worker_exits, __ATOMIC_ACQUIRE);
+        if (worker->terminated) {
+            break;
+        }
         KThread *released = kt_native_enter();
         kt_sys_futex_wait(&kt_worker_exits, seen);
         kt_native_leave(released);
     }
+    kt_worker_reap(worker);
 }
