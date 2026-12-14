@@ -5,6 +5,7 @@ use crate::{Arch, Os};
 
 const X86_64: NativeTarget = NativeTarget::new(Arch::X86_64, Os::Linux);
 const AARCH64: NativeTarget = NativeTarget::new(Arch::Aarch64, Os::Linux);
+const RISCV64: NativeTarget = NativeTarget::new(Arch::Riscv64, Os::Linux);
 
 fn try_parse(target: NativeTarget, source: &str) -> Result<Header, ParseError> {
     let mut preprocessor = preprocessor_for(target, Vec::new(), Vec::new()).expect("predefines");
@@ -456,6 +457,35 @@ fn a_floating_builtin_call_is_an_expression_of_its_result_type() {
             "NAND = expression: double",
         ]
     );
+}
+
+#[test]
+fn the_function_name_variables_are_char_pointer_expressions() {
+    let source = "#define PRETTY __PRETTY_FUNCTION__\n\
+                  #define FUNC __func__\n\
+                  #define FUNCTION __FUNCTION__\n\
+                  #define OTHER __function__\n";
+    assert_eq!(
+        macro_values(X86_64, source),
+        [
+            "PRETTY = expression: char [1]",
+            "FUNC = expression: char [1]",
+            "FUNCTION = expression: char [1]",
+        ]
+    );
+}
+
+#[test]
+fn every_target_is_optimized_with_exceptions_as_kotlin_natives_cinterop_is() {
+    let source = "#ifdef __OPTIMIZE__\n#define OPTIMIZED __OPTIMIZE__\n#endif\n\
+                  #ifdef __EXCEPTIONS\n#define EXCEPTIONS __EXCEPTIONS\n#endif\n\
+                  #ifdef __NO_INLINE__\n#define NO_INLINE 1\n#endif\n";
+    for target in [X86_64, AARCH64, RISCV64] {
+        assert_eq!(
+            macro_values(target, source),
+            ["OPTIMIZED = 1: int", "EXCEPTIONS = 1: int"]
+        );
+    }
 }
 
 #[test]
