@@ -212,15 +212,14 @@ fn kotlinc_native_runs_a_program_against_krusty_written_class_member_references(
     kotlinc_native_runs(CLASS_MEMBER_REFERENCES, "class-member-references");
 }
 
-/// A class member's lambda, and its reference with no parameter on the star-projected generic
-/// class, are written as kotlinc writes them. The references with a parameter differ in the
-/// `@ParameterName` of that parameter, which is not written yet.
+/// A class member's lambda and its references, to a member of the class and to one of the
+/// star-projected generic class, are written as kotlinc writes them, `@ParameterName` included.
 #[test]
 fn kotlinc_reads_krusty_written_class_member_lambdas_as_it_writes_them() {
     kotlinc_reads_as_it_writes(
         CLASS_MEMBER_REFERENCES,
         "class-member-lambdas",
-        &["adder", "totaler"],
+        &["adder", "bumper", "scaler", "totaler"],
     );
 }
 
