@@ -907,6 +907,7 @@ fn intrinsic_remember(
                 .collect();
         }
     }
+    // Keep the checked application result of remember with the rebound cache substitutions.
     ir.copy_types(site.call, cache);
     // kotlinc builds the expansion and its markers at the call's offsets.
     ir.copy_position(site.call, cache);
@@ -1981,6 +1982,7 @@ fn recompose_lambda(
             args,
         }),
     };
+    ir.set_logical_type(restart, ir.functions[function as usize].ret);
     let unit = ir.add_expr(IrExpr::UnitInstance);
     let result = ir.add_expr(IrExpr::Return(Some(unit)));
     let body = ir.add_expr(IrExpr::Block {
@@ -2049,6 +2051,8 @@ fn recompose_lambda(
         sam: None,
         inline_body: None,
     });
+    // The function value has updateScope's logical signature; its implementation returns boxed Unit.
+    ir.set_logical_type(lambda, runtime.update_scope.params[0]);
     ir.note_synthesized_lambda(lambda);
     let (sequence, source_order) = facts.lifting.clone();
     ir.place_generated_lambda(
@@ -2112,4 +2116,83 @@ pub(super) fn mark_line(ir: &mut IrFile, expression: ExprId, line: u32) {
 /// `$changed` mask. A lambda's arity is a byte in the IR, as the JVM's parameter limit bounds it.
 fn composer_arity(values: usize) -> u8 {
     u8::try_from(values + 2).expect("a composable lambda's arity fits the JVM parameter limit")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::IrLiftingSequence;
+    use crate::plugins::runtime_declarations::record_requirements;
+
+    #[test]
+    fn recompose_lambda_publishes_its_function_type_and_restart_result() {
+        let mut ir = IrFile::default();
+        let function = ir.add_fun(IrFunction {
+            name: "Content".into(),
+            params: vec![Ty::nullable(runtime::composer()), Ty::Int],
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None; 2],
+        });
+        let facts = RestartableFunction {
+            function,
+            restartable: true,
+            key: 0,
+            offsets: (0, 0),
+            source_information: None,
+            trace: None,
+            key_meta: false,
+            inferred_target: None,
+            applier_target: None,
+            opening_line: 0,
+            declaration_line: 0,
+            closing_line: 0,
+            parameters: Vec::new(),
+            receiver: false,
+            dispatch: false,
+            calls: Vec::new(),
+            branches: Vec::new(),
+            lifting: (
+                IrLiftingSequence {
+                    source: crate::fir::SourceFileId::from_raw(0),
+                    owner: "FixtureKt".into(),
+                    container: "Content".into(),
+                },
+                0,
+            ),
+        };
+
+        record_requirements(|runtime| {
+            let runtime = ComposeRuntime::bind(runtime)?;
+            let lambda = recompose_lambda(&mut ir, &runtime, &facts);
+            assert_eq!(ir.checked_type(lambda), Some(runtime::composable_lambda()));
+            let IrExpr::Lambda {
+                impl_fn, arity: 2, ..
+            } = ir.expr(lambda)
+            else {
+                panic!("a two-argument recomposition lambda");
+            };
+            let implementation = &ir.functions[*impl_fn as usize];
+            assert_eq!(
+                implementation.params,
+                [Ty::Int, runtime::composer(), Ty::Int]
+            );
+            assert_eq!(implementation.ret, Ty::obj("kotlin/Unit"));
+            let IrExpr::Block { stmts, .. } = ir.expr(implementation.body.expect("lambda body"))
+            else {
+                panic!("a recomposition body");
+            };
+            let [restart, _] = stmts.as_slice() else {
+                panic!("the restart call and the boxed Unit return");
+            };
+            assert!(matches!(
+                ir.expr(*restart),
+                IrExpr::Call { callee, .. } if matches!(&**callee, Callee::Local(id) if *id == function)
+            ));
+            assert_eq!(ir.checked_type(*restart), Some(Ty::Unit));
+            Ok(())
+        });
+    }
 }

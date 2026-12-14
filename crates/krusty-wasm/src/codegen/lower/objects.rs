@@ -1277,6 +1277,16 @@ impl Body<'_> {
         operation: u32,
         receiver: u32,
     ) -> Result<(), Unsupported> {
+        let generated = match self.ir.expr(operation) {
+            IrExpr::PropertyRead {
+                operation: Some(stable),
+                ..
+            } => self.ir.generated_member_property(*stable),
+            _ => None,
+        };
+        if let Some((class, property)) = generated {
+            return self.read_member_property(class, property as usize, receiver);
+        }
         let target = self.realized_property(operation)?;
         self.property_read(Some(operation), target, Some(receiver))
     }
@@ -1349,9 +1359,22 @@ impl Body<'_> {
             }
         }
         let (class, index) = self.member_property(operation, target)?;
+        let receiver = receiver.ok_or_else(|| {
+            format!(
+                "a receiver-less read of `{}`",
+                self.ir.classes[class as usize].properties[index].name
+            )
+        })?;
+        self.read_member_property(class, index, receiver)
+    }
+
+    fn read_member_property(
+        &mut self,
+        class: ClassId,
+        index: usize,
+        receiver: u32,
+    ) -> Result<(), Unsupported> {
         let property = self.ir.classes[class as usize].properties[index].clone();
-        let receiver =
-            receiver.ok_or_else(|| format!("a receiver-less read of `{}`", property.name))?;
         match self.member_access(class, index, AccessorRole::Getter) {
             Some(MemberPropertyAccess::Dispatch(slot)) => {
                 self.dispatch(class, slot, receiver, &[], &[], None)

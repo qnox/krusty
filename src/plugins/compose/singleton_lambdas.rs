@@ -77,10 +77,7 @@ pub(super) fn memoize(
     if lambdas.is_empty() {
         return;
     }
-    let mut class = crate::plugins::synthetic_class_name(singletons);
-    class.is_object = true;
-    class.is_compiler_generated = true;
-    let class_id = ir.add_class(class);
+    let class_id = ir.add_class(singletons_class(singletons));
     ir.ctor_visibilities.insert(singletons, Visibility::Public);
     ir.mark_declarationless_class(singletons, crate::ir::IrDeclarationlessVisibility::Internal);
     let owner: Box<str> = format!("class:{}", singletons.nested_segment_ref()).into();
@@ -119,6 +116,7 @@ pub(super) fn memoize(
                 Ty::nullable(ty)
             },
         ));
+        let property_ordinal = declaration.properties.len() as u32;
         declaration.properties.push(property(
             &name,
             index,
@@ -136,7 +134,7 @@ pub(super) fn memoize(
                     .retain(|&method| method != lambda.implementation);
             }
         }
-        read_from_singletons(ir, lambda, singletons, &name);
+        read_from_singletons(ir, lambda, class_id, property_ordinal);
         let (written, _) = &ir.lifted_functions[&lambda.implementation];
         let sequence = IrLiftingSequence {
             source: written.source,
@@ -162,6 +160,18 @@ pub(super) fn memoize(
         });
         ir.classes[class_id as usize].init_body = Some(init);
     }
+}
+
+/// The file's generated singleton object has a named top-level declaration.
+fn singletons_class(singletons: TypeName) -> crate::ir::IrClass {
+    let mut class = crate::plugins::synthetic_class_name(singletons);
+    class.is_object = true;
+    class.is_compiler_generated = true;
+    class.site_name = Some(crate::ir::IrSiteClassName {
+        container: crate::ir::IrSiteClassContainer::Package(singletons.namespace()),
+        name: singletons.segment_ref().into(),
+    });
+    class
 }
 
 /// `this.<fields[index]> = value`.
@@ -287,23 +297,10 @@ fn property(
 }
 
 /// Pass the singleton's property in the lambda's place. kotlinc builds the read without offsets.
-fn read_from_singletons(
-    ir: &mut IrFile,
-    lambda: &ComposableLambda,
-    singletons: TypeName,
-    name: &str,
-) {
-    let instance = ir.add_expr(IrExpr::SingletonValue {
-        classifier: singletons,
-    });
-    let read = ir.add_expr(IrExpr::PropertyRead {
-        receiver: Some(instance),
-        owner: singletons,
-        name: name.to_string(),
-        ty: runtime::composable_function(&lambda.parameter_types()),
-        interface: false,
-        operation: None,
-    });
+fn read_from_singletons(ir: &mut IrFile, lambda: &ComposableLambda, class: ClassId, property: u32) {
+    let classifier = ir.classes[class as usize].fq_name_id();
+    let instance = ir.add_expr(IrExpr::SingletonValue { classifier });
+    let read = ir.add_generated_member_property_read(class, property, instance);
     ir.mark_positionless(instance);
     ir.mark_positionless(read);
     let IrExpr::Call { args, .. } = &mut ir.exprs[lambda.call as usize] else {
@@ -318,7 +315,26 @@ fn read_from_singletons(
 
 #[cfg(test)]
 mod tests {
-    use super::SingletonCreation;
+    use super::*;
+
+    #[test]
+    fn generated_singletons_have_their_declared_class_name() {
+        for (internal, qualified) in [
+            ("ComposableSingletons$MainKt", "ComposableSingletons$MainKt"),
+            (
+                "demo/ui/ComposableSingletons$MainKt",
+                "demo.ui.ComposableSingletons$MainKt",
+            ),
+        ] {
+            let mut ir = IrFile::default();
+            let class = ir.add_class(singletons_class(crate::types::type_name(internal)));
+            assert!(ir.classes[class as usize].is_compiler_generated);
+            let names = crate::backend::class_names::source_class_names(&ir, class)
+                .expect("a singleton declaration has its own Kotlin IR class name");
+            assert_eq!(names.simple, "ComposableSingletons$MainKt");
+            assert_eq!(names.qualified, qualified);
+        }
+    }
 
     #[test]
     fn the_bundled_plugin_decides_where_singletons_are_created() {

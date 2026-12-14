@@ -12,6 +12,22 @@ use std::hash::BuildHasher;
 
 use super::{ExprId, IrExpr, IrFile};
 
+impl IrFile {
+    pub fn add_expr(&mut self, mut e: IrExpr) -> ExprId {
+        let id = self.exprs.len() as u32;
+        match &mut e {
+            IrExpr::PropertyRead { operation, .. } | IrExpr::PropertyWrite { operation, .. } => {
+                // Preserve an identity already assigned to a moved/cloned property operation. Fresh
+                // lowering constructors pass `None` and receive their original arena index here.
+                operation.get_or_insert(id);
+            }
+            _ => {}
+        }
+        self.exprs.push(e);
+        id
+    }
+}
+
 /// Facts recorded about expressions that a copy of an expression inherits.
 pub(super) trait InheritedFacts {
     /// Give `target`, a copy of `source`, the facts this table records about `source`.
@@ -206,6 +222,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         // Keyed by the property operation identity, which a copy keeps (`IrFile::add_expr`), not
         // by the expression.
         property_declaration_types: _,
+        generated_member_properties,
         property_selected_accessors: _,
         property_external_accessors: _,
         property_accessor_jvm_realizations: _,
@@ -492,7 +509,8 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         ExpressionFactAction::Truncate(first) => {
             declaration_argument_boundaries.retain(|expression, boundaries| {
                 *expression < first && boundaries.iter().all(|boundary| boundary.argument < first)
-            })
+            });
+            generated_member_properties.retain(|operation, _| *operation < first);
         }
     }
     let operation_facts: &mut [(&mut dyn InheritedFacts, bool)] = &mut [

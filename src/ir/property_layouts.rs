@@ -69,6 +69,33 @@ impl IrLocalPropertyLayout {
 }
 
 impl super::IrFile {
+    /// Read a generated member property whose declaration already exists in this file's IR.
+    pub(crate) fn add_generated_member_property_read(
+        &mut self,
+        class: ClassId,
+        property: u32,
+        receiver: super::ExprId,
+    ) -> super::ExprId {
+        let declaration = &self.classes[class as usize];
+        let member = &declaration.properties[property as usize];
+        let read = self.add_expr(super::IrExpr::PropertyRead {
+            receiver: Some(receiver),
+            owner: declaration.fq_name_id(),
+            name: member.name.clone(),
+            ty: member.ty,
+            interface: declaration.is_interface,
+            operation: None,
+        });
+        self.generated_member_properties
+            .insert(read, (class, property));
+        read
+    }
+
+    /// The exact declaration coordinate of a generated read, keyed by its stable operation.
+    pub fn generated_member_property(&self, operation: u32) -> Option<(ClassId, u32)> {
+        self.generated_member_properties.get(&operation).copied()
+    }
+
     /// The selected declaration's layout at this operation's recorded dispatch classifier.
     /// An anonymous-class specialization preserves property order and clones its accessors;
     /// its source chain authenticates that projection without resolving a property by spelling.
