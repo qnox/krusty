@@ -56,8 +56,35 @@ impl CheckedModule {
     pub(super) fn transform(
         &mut self,
         transform: &mut dyn super::CheckedModuleTransform,
+        index: &crate::fir::ResolvedModuleIndex,
+        dispatched_classes: &[crate::types::TypeName],
+        same_module_inlining: crate::ir::SameModuleInlining,
+        expands_dependency_inline_calls: bool,
         diags: &mut DiagSink,
     ) {
+        let dependency_templates: Option<
+            std::rc::Rc<dyn crate::fir_lower::DependencyInlineTemplates>,
+        > = if same_module_inlining == crate::ir::SameModuleInlining::ExpandInIr {
+            super::dependency_inline_templates::KlibInlineTemplates::of(
+                self.state.symbols.shared_semantic_platform(),
+                self.state
+                    .symbols
+                    .native_plugins()
+                    .host(&self.state.module_name),
+                expands_dependency_inline_calls,
+            )
+            .map(|templates| {
+                std::rc::Rc::new(templates)
+                    as std::rc::Rc<dyn crate::fir_lower::DependencyInlineTemplates>
+            })
+        } else {
+            None
+        };
+        let context = super::ModuleTransformContext {
+            symbols: &self.state.symbols,
+            index,
+            dependency_templates,
+        };
         let mut files = self
             .files
             .iter_mut()
@@ -67,7 +94,31 @@ impl CheckedModule {
                 callables: &mut file.callables,
             })
             .collect::<Vec<_>>();
-        transform.transform(&mut files, diags);
+        transform.transform(&mut files, &context, diags);
+        drop(files);
+        if diags.has_errors() {
+            return;
+        }
+        let represented = crate::resolve::RepresentedOverrides::new(
+            self.state.symbols.semantic_platform(),
+            dispatched_classes,
+        );
+        for file in &mut self.files {
+            if let Err(identity) = super::builtin_implementations::record_checked(
+                &mut file.callables,
+                &file.ir,
+                represented,
+            ) {
+                diags.set_file(file.raw_source as u32);
+                diags.error(
+                    Span::new(0, 0),
+                    format!(
+                        "internal error: transformed IR has no builtin implementation facts for external member {identity:?}"
+                    ),
+                );
+                return;
+            }
+        }
     }
 }
 

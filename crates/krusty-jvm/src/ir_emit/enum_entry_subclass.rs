@@ -6,6 +6,7 @@
 
 use super::bridge_emission::emit_bridges;
 use super::frame_map::FrameKey;
+use super::synth_debug_tables::{attach_synth_debug_tables, PrimaryConstructorDebug};
 use super::*;
 
 #[cfg(test)]
@@ -44,12 +45,20 @@ pub(super) fn emit_enum_entry_subclass(
                 field_visibility::backs_var_property(c, field_index),
             )
             .filter(|_| !field.is_property_delegate());
-        cw.add_field_sig(
+        let field_ann = field_visibility::publishes_field_nullability(c, field_index)
+            .then(|| declared_field_annotation(c, field_index))
+            .flatten();
+        cw.add_field_late_sig(
             acc,
             &field.name,
             &ir_type_desc(&field.ty),
             signature.as_deref(),
+            None,
+            field_ann,
         );
+        if let Some(annotations) = c.field_annotations.iter().find(|a| a.field == field.name) {
+            cw.set_last_late_field_annotations(&annotations.annotations);
+        }
     }
 
     // Constructor: `(String, int)V` → `super(name, ordinal, <the constant's arguments>)`, then the
@@ -161,14 +170,16 @@ pub(super) fn emit_enum_entry_subclass(
             e.render_initializer_boundaries = true;
             e.emit(init_body, &mut ctor);
             e.render_initializer_boundaries = false;
+            mark_entry(&mut ctor);
         }
         e.frame.max()
     };
-    let ctor_lines: Vec<(u16, u32)> = ctor
+    let mut ctor_lines: Vec<(u16, u32)> = ctor
         .line_marks()
         .iter()
         .map(|&(pc, line)| (pc, u32::from(line)))
         .collect();
+    ctor_lines.dedup_by(|next, prev| next.1 == prev.1);
     ctor.ret_void();
     ctor.ensure_locals(ctor_max);
     ctor.link();
@@ -204,7 +215,7 @@ pub(super) fn emit_enum_entry_subclass(
         param_assertions: opts.param_assertions,
         env,
         markers: &markers,
-        byte_parity: false,
+        byte_parity: true,
         owner_prefix: &OwnerConstructorPrefix::none(),
     };
     for member in source_ordered_members(ir, c, None) {
@@ -214,6 +225,15 @@ pub(super) fn emit_enum_entry_subclass(
     // Their anonymous subclass still needs the JVM descriptor adapters derived from those edges
     // (for example `apply(Object)` forwarding to `apply(String)`).
     emit_bridges(ir, c, &mut cw, env);
+    attach_synth_debug_tables(
+        ir,
+        env.override_results,
+        c,
+        &mut cw,
+        opts.param_assertions,
+        PrimaryConstructorDebug::default(),
+    );
+    function_debug::attach_declared_method_debug(ir, env.override_results, c, &mut cw);
     if let Some(m) = opts
         .emit_class_metadata
         .then(|| build_class_metadata(ir, c, opts, env))
