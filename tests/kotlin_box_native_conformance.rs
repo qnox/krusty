@@ -14,6 +14,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use super::common::expect_native_exit_report;
 use krusty::conformance::TestTarget;
 use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 
@@ -650,6 +651,91 @@ fn expect_native_klib_box(source: &str, stem: &str) {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.processUnhandledException` exists only on Native, so there is
+/// no JVM oracle. It is `external`, bound to the runtime by `@GCUnsafeCall`; with no hook
+/// installed it reports the exception, causes included, and ends the program as
+/// `terminateWithUnhandledException` does, which is how kotlinx.coroutines' last-resort handler
+/// uses it.
+#[test]
+fn native_processing_an_unhandled_exception_reports_it_and_terminates() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.processUnhandledException
+
+fun box(): String {
+    processUnhandledException(IllegalStateException("outer", RuntimeException("inner")))
+    return "returned"
+}
+"#;
+    expect_native_exit_report(
+        SOURCE,
+        "nativeProcessUnhandledException",
+        134,
+        "Uncaught Kotlin exception: kotlin.IllegalStateException: outer\nCaused by: kotlin.RuntimeException: inner\n",
+    );
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.setUnhandledExceptionHook` exists only on Native, so there is
+/// no JVM oracle; kotlinc-native 2.4.21 runs the hook on the exception and returns from
+/// `processUnhandledException` when the hook does. The hook is a Kotlin function the library
+/// exports to the runtime, which no Kotlin body calls.
+#[test]
+fn native_processing_an_unhandled_exception_runs_the_installed_hook_and_carries_on() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.processUnhandledException
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    var seen = ""
+    setUnhandledExceptionHook { seen += it.message + ";" }
+    processUnhandledException(IllegalStateException("first"))
+    processUnhandledException(IllegalStateException("second"))
+    return if (seen == "first;second;") "OK" else "seen=" + seen
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeUnhandledExceptionHook",
+        &[(
+            "nativeUnhandledExceptionHook.kt".to_string(),
+            SOURCE.to_string(),
+        )],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeUnhandledExceptionHook");
+}
+
+/// PLATFORM-SPECIFIC: as above. kotlinc-native 2.4.21 reports the exception a hook raises, in place
+/// of the one it was given, and ends the program.
+#[test]
+fn native_an_unhandled_exception_hook_that_throws_is_reported_and_terminates() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.processUnhandledException
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    setUnhandledExceptionHook { throw RuntimeException("hook throws") }
+    processUnhandledException(IllegalStateException("given"))
+    return "returned"
+}
+"#;
+    expect_native_exit_report(
+        SOURCE,
+        "nativeThrowingUnhandledExceptionHook",
+        134,
+        "Uncaught Kotlin exception: kotlin.RuntimeException: hook throws\n",
+    );
+}
+
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
 /// `GC.collect` is `external`, bound to the runtime by `@GCUnsafeCall`; every object reachable
 /// from the program must survive the collection it requests.
@@ -1196,6 +1282,42 @@ fun box(): String {
         Some(NativeModulesOutcome::Answer("OK".into())),
     );
     compile_native_against_official_producer(&source, "integerConversionsFromOfficialKlib");
+}
+
+// PLATFORM-SPECIFIC: `kotlin.native.processUnhandledException` and its hook are Kotlin/Native
+// only. A library body, not the program, calls the runtime entry: the library's exported hook runner
+// must be emitted with it, and the program's own hook runs.
+#[test]
+fn native_a_library_body_processing_an_unhandled_exception_runs_the_programs_hook() {
+    let producer = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+import kotlin.native.processUnhandledException
+
+fun report(message: String) {
+    processUnhandledException(IllegalStateException(message))
+}
+"#;
+    let consumer = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    var seen = ""
+    setUnhandledExceptionHook { seen += it.message + ";" }
+    report("first")
+    report("second")
+    return if (seen == "first;second;") "OK" else "seen=" + seen
+}
+"#;
+    let source = format!("// MODULE: lib\n{producer}// MODULE: main(lib)\n{consumer}");
+    use super::kotlin_native_multimodule_support::{
+        kotlin_native_multimodule_outcome, NativeModulesOutcome,
+    };
+    assert_eq!(
+        kotlin_native_multimodule_outcome(&source),
+        Some(NativeModulesOutcome::Answer("OK".into())),
+    );
+    compile_native_against_official_producer(&source, "libraryProcessesUnhandledException");
 }
 
 fn compile_native_against_official_producer(source: &str, stem: &str) {

@@ -1105,6 +1105,20 @@ static void kt_write_uncaught_exception(KRef thrown, const char *thread, size_t 
     kt_sys_write(2, "\n", 1);
 }
 
+/* Report `thrown` and its causes on stderr, under `header` (the text before the exception), and end
+   the process with status 134. `thread` is the name of the thread that reports it, which the
+   report names where a `toString` raises. The one reporter of an exception nothing handled. */
+static void kt_report_and_terminate(KRef thrown, const char *header, size_t header_length,
+                                    const char *thread, size_t thread_length) {
+    kt_sys_write(2, header, header_length);
+    kt_write_uncaught_exception(thrown, thread, thread_length);
+    for (KRef cause = kt_throwable_cause(thrown); cause != NULL; cause = kt_throwable_cause(cause)) {
+        kt_sys_write(2, "Caused by: ", 11);
+        kt_write_uncaught_exception(cause, thread, thread_length);
+    }
+    kt_sys_exit(134);
+}
+
 void kt_report_uncaught(const char *thread, size_t thread_length) {
     if (kt_pending == NULL) {
         return;
@@ -1114,13 +1128,31 @@ void kt_report_uncaught(const char *thread, size_t thread_length) {
     kt_sys_write(2, "Exception in thread \"", 21);
     kt_sys_write(2, thread, thread_length);
     kt_sys_write(2, "\" ", 2);
-    kt_write_uncaught_exception(uncaught, thread, thread_length);
-    for (KRef cause = kt_throwable_cause(uncaught); cause != NULL;
-         cause = kt_throwable_cause(cause)) {
-        kt_sys_write(2, "Caused by: ", 11);
-        kt_write_uncaught_exception(cause, thread, thread_length);
+    kt_report_and_terminate(uncaught, "", 0, thread, thread_length);
+}
+
+/* The standard library's `@ExportForCppRuntime("Kotlin_runUnhandledExceptionHook")`: it runs the
+   hook `setUnhandledExceptionHook` installed on the exception, and raises the exception itself
+   when no hook is installed. A program that never reaches the library's export has no hook to
+   run, so this default does what the library's does with none. */
+__attribute__((weak)) void Kotlin_runUnhandledExceptionHook(KRef thrown) { kt_throw(thrown); }
+
+/* `kotlin.native.processUnhandledException(throwable)`, which the standard library binds to
+   `@GCUnsafeCall("Kotlin_processUnhandledException")`. Kotlin/Native's runtime runs the program's
+   unhandled exception hook on `thrown`; an exception the hook raises, which is `thrown` itself when
+   there is no hook, is reported on stderr as Kotlin/Native's default does, and ends the program as
+   `terminateWithUnhandledException` does. A hook that returns has processed the exception, and the
+   program carries on. */
+void Kotlin_processUnhandledException(KRef thrown) {
+    Kotlin_runUnhandledExceptionHook(thrown);
+    if (kt_pending == NULL) {
+        return;
     }
-    kt_sys_exit(134);
+    KRef raised = kt_pending;
+    kt_clear_pending();
+    char name[20];
+    size_t length = kt_current_thread_name(name);
+    kt_report_and_terminate(raised, "Uncaught Kotlin exception: ", 27, name, length);
 }
 
 /* ---- kotlin.io ----------------------------------------------------------------------------- */
