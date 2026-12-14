@@ -259,6 +259,166 @@ fn a_compiled_dependency_function_authenticates_the_provider_paired_parameter_ty
     }
 }
 
+fn compiled_inline_fixture() -> crate::klib_libraries::KlibLibraries {
+    // Kotlin/Wasm 2.5.0 with the Compose plugin, from Inline.kt beside the archive.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_compiled_inline/compileInline.klib");
+    crate::klib_libraries::KlibLibraries::open(&[
+        crate::klib_libraries::KlibLibraryInput::dependency(path),
+    ])
+    .expect("open the Kotlin/Wasm fixture")
+}
+
+fn select_compiled_inline_fixture(
+    libraries: &crate::klib_libraries::KlibLibraries,
+    name: &str,
+) -> crate::libraries::ExternalCallableRealization {
+    use crate::symbol_source::{SymbolNamespace, SymbolSource};
+
+    let symbols = libraries.symbols(
+        SymbolNamespace::Package(crate::types::type_name("fixture/compiledinline")),
+        name,
+    );
+    let [function] = symbols.callables.functions() else {
+        panic!("the fixture declares one {name} function");
+    };
+    libraries
+        .external_callable(function.callable.external_identity.unwrap())
+        .expect("the selected provider realization")
+}
+
+#[test]
+fn a_prepared_compiled_inline_copy_preserves_source_modes_and_generated_slots() {
+    use super::super::function_lowering::prepared_inline_header;
+    use crate::types::InlineExpansionMode;
+
+    let libraries = compiled_inline_fixture();
+    let selected = select_compiled_inline_fixture(&libraries, "labeled");
+    let callable = selected.klib_body_callable().expect("a KLIB function");
+    let (arena, copy) = libraries
+        .inline_declaration_bodies()
+        .function(callable.identity())
+        .expect("the archive publishes a prepared copy for the exact compiled entry");
+    let declarations = libraries.declaration_bodies();
+    let header = prepared_inline_header(callable, &[], &libraries, declarations, arena, copy)
+        .expect("the prepared copy preserves the authenticated compiled parameters");
+    let [callback, composer, changed] = header.params() else {
+        panic!("the compiled body takes a callback and two generated values");
+    };
+    assert!(matches!(callback.kind(), TyKind::Fun(callback) if callback.params.len() == 2));
+    assert_eq!(
+        [*composer, *changed],
+        [
+            Ty::nullable(Ty::obj("androidx/compose/runtime/Composer")),
+            Ty::Int
+        ]
+    );
+    let (_, modes) = super::super::inline_templates::compiled_expansion_modes(
+        &header,
+        callable.inline_modifiers(),
+        Some(callable),
+    )
+    .expect("align the source modifiers with the compiled header");
+    assert_eq!(
+        modes,
+        [
+            InlineExpansionMode::Splice,
+            InlineExpansionMode::Materialize,
+            InlineExpansionMode::Materialize
+        ]
+    );
+
+    let mut renamed = copy.clone();
+    renamed.regular_parameters[2].name = "other".to_owned();
+    assert_eq!(
+        prepared_inline_header(callable, &[], &libraries, declarations, arena, &renamed)
+            .err()
+            .expect("the compiled suffix has the producer's exact identities"),
+        KlibBodyDeclineReason::SignatureMismatch(
+            "a prepared copy changes an appended parameter's identity".to_owned()
+        )
+    );
+}
+
+#[test]
+fn the_nullable_compiled_default_callback_keeps_its_source_inline_mode() {
+    use super::super::function_lowering::prepared_inline_header;
+    use crate::types::InlineExpansionMode;
+
+    let libraries = compiled_inline_fixture();
+    let selected = select_compiled_inline_fixture(&libraries, "defaulted");
+    let callable = selected.klib_body_callable().expect("a KLIB function");
+    let [source] = callable.params() else {
+        panic!("the source declares a callback");
+    };
+    assert!(source.is_fun());
+    let (arena, copy) = libraries
+        .inline_declaration_bodies()
+        .function(callable.identity())
+        .expect("the producer's exact prepared copy");
+    let header = prepared_inline_header(
+        callable,
+        &[],
+        &libraries,
+        libraries.declaration_bodies(),
+        arena,
+        copy,
+    )
+    .expect("authenticate the defaulted callback's compiled type");
+    let [callback, ..] = header.params() else {
+        panic!("the compiled body takes a callback");
+    };
+    assert!(matches!(callback.kind(), TyKind::Nullable(function) if function.is_fun()));
+    let (_, modes) = super::super::inline_templates::compiled_expansion_modes(
+        &header,
+        callable.inline_modifiers(),
+        Some(callable),
+    )
+    .expect("align the source modifiers with the compiled header");
+    assert_eq!(
+        modes,
+        [
+            InlineExpansionMode::Splice,
+            InlineExpansionMode::Materialize,
+            InlineExpansionMode::Materialize,
+            InlineExpansionMode::Materialize,
+        ]
+    );
+}
+
+#[test]
+fn an_appended_value_cannot_move_into_a_prepared_copys_extension_slot() {
+    use super::super::function_lowering::prepared_inline_header;
+
+    let libraries = compiled_inline_fixture();
+    let selected = select_compiled_inline_fixture(&libraries, "empty");
+    let callable = selected.klib_body_callable().expect("a KLIB function");
+    assert!(callable.params().is_empty());
+    let (arena, copy) = libraries
+        .inline_declaration_bodies()
+        .function(callable.identity())
+        .expect("the producer's exact prepared copy");
+    assert!(copy.extension_receiver.is_none());
+    let mut copy = copy.clone();
+    copy.extension_receiver = Some(copy.regular_parameters.remove(0));
+    assert_eq!(
+        prepared_inline_header(
+            callable,
+            &[],
+            &libraries,
+            libraries.declaration_bodies(),
+            arena,
+            &copy,
+        )
+        .err()
+        .expect("a generated slot stays a regular value"),
+        KlibBodyDeclineReason::SignatureMismatch(
+            "a prepared copy places an appended parameter outside its regular value slots"
+                .to_owned()
+        )
+    );
+}
+
 #[test]
 fn matching_function_modifiers_survive_the_provider_and_frozen_handoff() {
     use crate::metadata::semantic::{KotlinModality, KotlinPackage};
@@ -344,6 +504,7 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
         selected,
         &[],
         &crate::libraries::EmptySymbolSource,
+        &crate::klib_libraries::KlibDeclarationBodies::default(),
         &tree.arena,
         &function,
     )
@@ -371,6 +532,7 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
             selected,
             &[],
             &crate::libraries::EmptySymbolSource,
+            &crate::klib_libraries::KlibDeclarationBodies::default(),
             &tree.arena,
             &function
         )
@@ -386,6 +548,7 @@ fn dispatch_slots_cannot_carry_a_vararg_marker() {
             selected,
             &[],
             &crate::libraries::EmptySymbolSource,
+            &crate::klib_libraries::KlibDeclarationBodies::default(),
             &tree.arena,
             &flattened
         )
