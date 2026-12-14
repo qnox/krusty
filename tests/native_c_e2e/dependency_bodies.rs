@@ -458,7 +458,8 @@ fun box(): String {
 ";
 
 #[test]
-fn a_source_call_passes_a_carried_class_to_a_type_parameter_bounded_by_its_ancestor_as_its_address() {
+fn a_source_call_passes_a_carried_class_to_a_type_parameter_bounded_by_its_ancestor_as_its_address()
+{
     let Some(target) = host() else { return };
     let Some(stdlib) = stdlib() else {
         return require("the Native stdlib KLIB");
