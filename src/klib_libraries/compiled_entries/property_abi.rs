@@ -11,18 +11,18 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::KotlinProperty;
 use std::sync::Arc;
 
-pub(in crate::klib_libraries) struct CompiledPropertyAccessors {
-    pub(in crate::klib_libraries) getter: Arc<KlibCompiledFunctionParameters>,
-    pub(in crate::klib_libraries) setter: Option<CompiledPropertySetter>,
+pub(in super::super) struct CompiledPropertyAccessors {
+    pub(in super::super) getter: Arc<KlibCompiledFunctionParameters>,
+    pub(in super::super) setter: Option<CompiledPropertySetter>,
 }
 
-pub(in crate::klib_libraries) struct CompiledPropertySetter {
-    pub(in crate::klib_libraries) signature: KlibAccessorIdSignature,
-    pub(in crate::klib_libraries) parameters: Arc<KlibCompiledFunctionParameters>,
+pub(in super::super) struct CompiledPropertySetter {
+    pub(in super::super) signature: KlibAccessorIdSignature,
+    pub(in super::super) parameters: Arc<KlibCompiledFunctionParameters>,
 }
 
 impl CompiledEntries {
-    pub(in crate::klib_libraries) fn pair_property(
+    pub(in super::super) fn pair_property(
         &self,
         container: MetadataContainer<'_>,
         declaration: &KotlinProperty,
