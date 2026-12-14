@@ -429,8 +429,16 @@ int32_t Kotlin_Worker_startInternal(bool error_reporting, void *name) {
    stops naming a worker, as Kotlin/Native's termination job leaves it. The termination job
    queues behind the jobs already queued, and with `process_scheduled` behind the delayed ones
    too; without it the delayed ones are dropped when it runs. A started worker's own thread runs
-   it and ends. The answer is the id of the
-   future the termination completes, which no worker here consumes. */
+   it and ends. The answer is the id of the future the termination completes, which
+   `Kotlin_Worker_stateOfFuture` and `Kotlin_Worker_consumeFuture` answer for. */
+typedef struct KTerminationFuture {
+    struct KTerminationFuture *next;
+    int32_t id;
+    /* The worker the termination ends; the future is computed once that worker is gone. */
+    int32_t worker;
+} KTerminationFuture;
+
+static KTerminationFuture *kt_termination_futures;
 static int32_t kt_next_termination_future = 1;
 
 int32_t Kotlin_Worker_requestTerminationWorkerInternal(int32_t id, bool process_scheduled) {
@@ -459,19 +467,42 @@ int32_t Kotlin_Worker_requestTerminationWorkerInternal(int32_t id, bool process_
         }
         worker->queue_tail = job;
     }
+    KTerminationFuture *future = (KTerminationFuture *)kt_map(sizeof(KTerminationFuture));
+    future->id = kt_next_termination_future++;
+    future->worker = id;
+    future->next = kt_termination_futures;
+    kt_termination_futures = future;
     kt_worker_wake(worker);
-    return kt_next_termination_future++;
+    return future->id;
+}
+
+/* The worker `id` named, whether or not it has ended. */
+static KWorker *kt_worker_ever_by_id(int32_t id) {
+    for (KWorker *candidate = kt_workers; candidate != NULL; candidate = candidate->next) {
+        if (candidate->id == id) {
+            return candidate;
+        }
+    }
+    return NULL;
+}
+
+/* `Future.state` of a termination future: `FutureState.INVALID` (0) for an id no termination made
+   or one already consumed, `SCHEDULED` (1) while its worker is still running and `COMPUTED` (2)
+   once it has ended. */
+int32_t Kotlin_Worker_stateOfFuture(int32_t id) {
+    for (KTerminationFuture *future = kt_termination_futures; future != NULL; future = future->next) {
+        if (future->id == id) {
+            KWorker *worker = kt_worker_ever_by_id(future->worker);
+            return worker != NULL && worker->terminated ? 2 : 1;
+        }
+    }
+    return 0;
 }
 
 /* `Worker.waitTermination`: block until the worker has ended. A worker that is not there, or is
    already over, has ended. */
 void Kotlin_Worker_waitTermination(int32_t id) {
-    KWorker *worker = NULL;
-    for (KWorker *candidate = kt_workers; candidate != NULL; candidate = candidate->next) {
-        if (candidate->id == id) {
-            worker = candidate;
-        }
-    }
+    KWorker *worker = kt_worker_ever_by_id(id);
     if (worker == NULL) {
         return;
     }
@@ -485,4 +516,22 @@ void Kotlin_Worker_waitTermination(int32_t id) {
         kt_native_leave(released);
     }
     kt_worker_reap(worker);
+}
+
+/* `Future.consume` of a termination future: wait until its worker has ended, forget the future
+   (its state is `INVALID` from then on) and answer the retained reference of its result. A
+   termination computes no value, so the reference holds `null`, which the generic consumer reads
+   back as the future's `Unit`. */
+void *Kotlin_Worker_consumeFuture(int32_t id) {
+    for (KTerminationFuture **link = &kt_termination_futures; *link != NULL; link = &(*link)->next) {
+        KTerminationFuture *future = *link;
+        if (future->id != id) {
+            continue;
+        }
+        Kotlin_Worker_waitTermination(future->worker);
+        *link = future->next;
+        return Kotlin_native_internal_ref_createRetainedExternalRCRef(NULL);
+    }
+    KT_WORKER_FAIL("Future is invalid");
+    return NULL;
 }
