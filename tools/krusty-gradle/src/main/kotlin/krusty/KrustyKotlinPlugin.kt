@@ -10,12 +10,9 @@ import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileCollection
 import org.gradle.api.file.FileSystemOperations
-import org.gradle.api.file.RegularFile
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
-import org.gradle.api.provider.Provider
-import org.gradle.api.provider.ProviderFactory
 import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.api.tasks.Classpath
 import org.gradle.api.tasks.CacheableTask
@@ -24,7 +21,6 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
-import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
@@ -311,15 +307,12 @@ private fun replaceKotlinJvmCompiles(
         // Both krusty compiles of this Kotlin task, the replacement and the verify compile beside
         // kotlinc, receive the same request.
         val configureCompilation: KrustyCompilation.() -> Unit = {
-            dependsOn(classpathFingerprint)
             sourceFiles.from(
                 kotlinTask.sources.asFileTree.matching { include("**/*.kt") },
             )
             libraries.from(kotlinTask.libraries)
             friendPaths.from(kotlinTask.friendPaths)
-            this.classpathFingerprint.set(
-                classpathFingerprint.flatMap { it.fingerprint }.onlyExistingFile(project.providers),
-            )
+            this.classpathFingerprint.from(classpathFingerprint.flatMap { it.fingerprint })
             val jvmCompilation = compilation
             if (jvmCompilation != null) {
                 val fragments = project.provider { fragmentStructure(jvmCompilation, project.projectDir) }
@@ -477,10 +470,9 @@ abstract class KrustyCompilation : DefaultTask() {
     abstract val friendPaths: ConfigurableFileCollection
 
     /** `krusty classpath-fingerprint` of [libraries] and [friendPaths]. */
-    @get:InputFile
-    @get:Optional
+    @get:InputFiles
     @get:PathSensitive(PathSensitivity.NONE)
-    abstract val classpathFingerprint: RegularFileProperty
+    abstract val classpathFingerprint: ConfigurableFileCollection
 
     @get:Input
     abstract val compilerArguments: ListProperty<String>
@@ -645,7 +637,7 @@ abstract class KrustyCompileTask @Inject constructor(
         destination.mkdirs()
         handoff.get().asFile.writeText("")
 
-        classpathFingerprintFailure(classpathFingerprint.get().asFile)?.let { reason ->
+        classpathFingerprintFailure(classpathFingerprint.singleFile)?.let { reason ->
             handOff(internalErrorHandoff("$FINGERPRINT_FAILURE\n$reason"))
             return
         }
@@ -932,18 +924,6 @@ abstract class KrustySupportCheckTask @Inject constructor(
 }
 
 private fun File.refuses(): Boolean = length() > 0
-
-/**
- * Returns this file provider when the file exists on disk, or an absent provider otherwise, using
- * Gradle 4+ [Provider.flatMap] and [ProviderFactory.provider] instead of Gradle 8.5+ [Provider.filter].
- * Note: tasks consuming this via `@InputFile @Optional` must still declare `dependsOn` on the
- * producer task because [ProviderFactory.provider] does not carry the upstream producer task dependency.
- */
-internal fun Provider<RegularFile>.onlyExistingFile(
-    providers: ProviderFactory,
-): Provider<RegularFile> = flatMap { file ->
-    providers.provider { file.takeIf { it.asFile.isFile } }
-}
 
 private fun errorLines(errors: ByteArrayOutputStream): List<String> =
     errors.toString(Charsets.UTF_8).lines().map(String::trimEnd).filter(String::isNotBlank)

@@ -6,10 +6,12 @@ import java.io.PrintWriter
 import java.nio.file.Files
 import java.util.spi.ToolProvider
 import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.RegularFileProperty
-import org.gradle.api.tasks.InputFile
-import org.gradle.api.tasks.Optional
+import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.testfixtures.ProjectBuilder
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,45 +24,20 @@ abstract class DummyFingerprintProducerTask : DefaultTask() {
 }
 
 abstract class DummyFingerprintConsumerTask : DefaultTask() {
-    @get:InputFile
-    @get:Optional
-    abstract val classpathFingerprint: RegularFileProperty
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val classpathFingerprint: ConfigurableFileCollection
 }
 
 /**
  * Guards compatibility with older Gradle versions in the OSS corpus (for example Gradle 8.2.1):
  * the plugin is compiled against a newer Gradle API wrapper, so avoiding post-8.2 APIs like
- * `Provider.filter(Spec)` prevents runtime `NoSuchMethodError`s.
+ * `Provider.filter(Spec)` prevents runtime `NoSuchMethodError`s while preserving configuration
+ * cache compatibility and inferred task dependencies.
  */
 class GradleApiCompatTest {
     @Test
-    fun onlyExistingFileMapsMissingFilesToAbsentAndUpdatesWhenCreatedWithoutProviderFilter() {
-        val projectDir = Files.createTempDirectory("krusty-provider-compat").toFile()
-        try {
-            val project = ProjectBuilder.builder().withProjectDir(projectDir).build()
-            val presentFile = File(projectDir, "present.txt").apply { writeText("ok") }
-            val missingFile = File(projectDir, "missing.txt")
-
-            val source = project.objects.fileProperty()
-            val filtered = source.onlyExistingFile(project.providers)
-
-            source.set(presentFile)
-            assertTrue(filtered.isPresent)
-            assertEquals(presentFile, filtered.get().asFile)
-
-            source.set(missingFile)
-            assertFalse(filtered.isPresent)
-
-            missingFile.writeText("created")
-            assertTrue(filtered.isPresent)
-            assertEquals(missingFile, filtered.get().asFile)
-        } finally {
-            projectDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun producerDependencyAndFingerprintPresenceSurviveOnlyExistingFile() {
+    fun classpathFingerprintFileCollectionPreservesProducerDependencyAndMissingFileTolerance() {
         val projectDir = Files.createTempDirectory("krusty-fingerprint-wiring").toFile()
         try {
             val project = ProjectBuilder.builder().withProjectDir(projectDir).build()
@@ -69,10 +46,7 @@ class GradleApiCompatTest {
                 fingerprint.set(outFile)
             }
             val consumer = project.tasks.register("testWithKrusty", DummyFingerprintConsumerTask::class.java) {
-                dependsOn(producer)
-                classpathFingerprint.set(
-                    producer.flatMap { it.fingerprint }.onlyExistingFile(project.providers),
-                )
+                classpathFingerprint.from(producer.flatMap { it.fingerprint })
             }
 
             val consumerTask = consumer.get()
@@ -80,16 +54,14 @@ class GradleApiCompatTest {
             val deps = consumerTask.taskDependencies.getDependencies(consumerTask)
             assertTrue(
                 deps.contains(producerTask),
-                "expected consumer to depend on producer task, got: $deps",
+                "expected consumer to infer dependency on producer task, got: $deps",
             )
-            assertFalse(consumerTask.classpathFingerprint.isPresent)
+            val expectedFile = producerTask.fingerprint.get().asFile
+            assertEquals(expectedFile, consumerTask.classpathFingerprint.singleFile)
 
-            producerTask.fingerprint.get().asFile.apply {
-                parentFile.mkdirs()
-                writeText("fp-hash\n")
-            }
-            assertTrue(consumerTask.classpathFingerprint.isPresent)
-            assertEquals(producerTask.fingerprint.get().asFile, consumerTask.classpathFingerprint.get().asFile)
+            expectedFile.parentFile.mkdirs()
+            expectedFile.writeText("fp-hash\n")
+            assertEquals(expectedFile, consumerTask.classpathFingerprint.singleFile)
         } finally {
             projectDir.deleteRecursively()
         }
