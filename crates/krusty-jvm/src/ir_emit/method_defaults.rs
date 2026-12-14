@@ -773,6 +773,10 @@ fn release_default_stub_suffix(
             .frame
             .leave(FrameKey::Parameter((parameter_count + mask) as u16));
     }
+    // The body starts in the first mask slot, so the leases over the mask and marker slots no
+    // longer bound where it is laid out.
+    let first = emitter.frame.size();
+    emitter.temporaries.hand_back_from(first);
 }
 
 /// Expression roots emitted inside a `$default` stub: the default-parameter initializers,
