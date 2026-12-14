@@ -1789,12 +1789,6 @@ impl Body<'_> {
                 .i32_const(i32::from(is == matches!(op, IrTypeOp::InstanceOf)));
             return Ok(());
         }
-        if !matches!(self.carrier_of(arg)?, Some(ValType::Ref { .. }) | None) {
-            return Err(format!(
-                "a type test of a `{}` value",
-                super::describe(self.type_of(arg)?.unwrap_or(Ty::Unit))
-            ));
-        }
         let nullable = matches!(target.kind(), TyKind::Nullable(_)) && op != IrTypeOp::SafeCast;
         let tested = target.non_null();
         // A primitive's or an unsigned number's instances are its boxes, one box type per
@@ -1805,6 +1799,7 @@ impl Body<'_> {
             None
         };
         let value = self.local(REFERENCE);
+        // Box scalar operands to `any` and test their box struct, matching `cast`.
         self.value(arg, any())?;
         self.code.local_tee(value);
         if let Some(form) = scalar_box {

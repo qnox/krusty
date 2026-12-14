@@ -1200,6 +1200,37 @@ mod tests {
         assert_eq!(parsed.sources, vec!["x.kt".to_string()]);
     }
 
+    /// `-Xcollection-literals`, `-Xcontext-sensitive-resolution`, and
+    /// `-Xexplicit-context-arguments` name modeled features; each defaults off here and enables its
+    /// feature without leaving an ignored or refused flag.
+    #[test]
+    fn modeled_25_language_flags_enable_their_features() {
+        for (flag, feature) in [
+            ("-Xcollection-literals", "CollectionLiterals"),
+            (
+                "-Xcontext-sensitive-resolution",
+                "ContextSensitiveResolutionUsingExpectedType",
+            ),
+            ("-Xexplicit-context-arguments", "ExplicitContextArguments"),
+        ] {
+            assert!(
+                !parse_args(&["x.kt"])
+                    .language_settings
+                    .features
+                    .has(feature),
+                "{feature} must default off"
+            );
+            let parsed = parse_args(&[flag, "x.kt"]);
+            assert!(parsed.ignored.is_empty(), "{flag}: {:?}", parsed.ignored);
+            assert!(parsed.errors.is_empty(), "{flag}: {:?}", parsed.errors);
+            assert!(
+                parsed.language_settings.features.has(feature),
+                "{flag} must enable {feature}"
+            );
+            assert_eq!(parsed.sources, vec!["x.kt".to_string()]);
+        }
+    }
+
     #[test]
     fn name_based_destructuring_only_syntax_is_modeled_not_ignored() {
         let parsed = parse_args(&["-Xname-based-destructuring=only-syntax", "x.kt"]);

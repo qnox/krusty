@@ -328,322 +328,362 @@ impl Checker<'_> {
         &self,
         owner: TypeName,
     ) -> Vec<UnimplementedMember> {
-        let resolver = self.resolver();
-        let root = resolver.classifier(owner).map_or_else(
-            || Ty::obj_name(owner),
-            |classifier| classifier.declared_self_type(owner),
-        );
         let source = self.fed_source();
-        let hierarchy = crate::symbol_resolver::applied_hierarchy(&source, root);
-        let hierarchy_classifiers = hierarchy
-            .iter()
-            .map(|(owner, _, _)| *owner)
-            .collect::<Vec<_>>();
-        // Nearest first, and at each depth the class chain before interfaces: the classifier
-        // that declares an unimplemented member is the first of these that declares it.
-        let mut classifiers = hierarchy
-            .iter()
-            .filter_map(|(owner, _, depth)| Some((*depth, source.classifier(*owner)?)))
-            .collect::<Vec<_>>();
-        classifiers.sort_by_key(|(depth, classifier)| (*depth, classifier.is_interface()));
-        let classifiers = classifiers
-            .into_iter()
-            .map(|(_, classifier)| classifier)
-            .collect::<Vec<_>>();
-        let names = classifiers
-            .iter()
-            .flat_map(|classifier| {
-                classifier.declared_callables.keys().chain(
-                    classifier
-                        .members
+        unimplemented_abstract_members_in_source(
+            &source,
+            self.libraries,
+            self.resolved_index,
+            owner,
+            |root, family_names| {
+                if self.checked_local_methods.contains_key(&owner) {
+                    family_names
                         .iter()
-                        .filter(|member| member.is_member_extension())
-                        .map(|member| &member.name),
-                )
-            })
-            .collect::<crate::fx_hash::HashSet<_>>();
-        let families = names
-            .iter()
-            .map(|name| {
-                (
-                    (*name).clone(),
-                    crate::symbol_resolver::member_declarations_in_hierarchy(&source, root, name),
-                )
-            })
-            .collect::<Vec<_>>();
-        // Preserve normalized declaration views across callable spellings. A provider may expose
-        // one declaration as both a function and a property; its recorded override edge, not either
-        // spelling, joins those views.
-        let normalized_functions = families
-            .iter()
-            .flat_map(|(_, callables)| callables.functions())
-            .collect::<Vec<_>>();
-        let normalized_properties = families
-            .iter()
-            .flat_map(|(_, callables)| callables.properties())
-            .collect::<Vec<_>>();
+                        .map(|name| {
+                            let (candidates, _) =
+                                self.body_local_declared_member_candidates_at(root, name);
+                            let candidates = candidates
+                                .into_iter()
+                                .filter_map(|mut candidate| {
+                                    let generic_pending = candidate
+                                        .generic_sig
+                                        .as_ref()
+                                        .is_some_and(|generic| generic.ret == Ty::Pending);
+                                    if candidate.callable.ret == Ty::Pending || generic_pending {
+                                        let result = self.checked_source_member_result(
+                                            candidate.source_member,
+                                            candidate.stable_declaration,
+                                        )?;
+                                        if candidate.callable.ret == Ty::Pending {
+                                            candidate.callable.ret = result;
+                                        }
+                                        if let Some(generic) = candidate
+                                            .generic_sig
+                                            .as_mut()
+                                            .filter(|generic| generic.ret == Ty::Pending)
+                                        {
+                                            generic.ret = result;
+                                        }
+                                    }
+                                    Some(candidate)
+                                })
+                                .collect::<Vec<_>>();
+                            (name.clone(), candidates)
+                        })
+                        .collect::<crate::fx_hash::HashMap<_, _>>()
+                } else {
+                    crate::fx_hash::HashMap::default()
+                }
+            },
+        )
+    }
+}
 
-        // A dependency property accessor can also have a function facet. It is one semantic
-        // declaration and therefore one obligation: validate the selected property below and do
-        // not count its duplicate function facet independently.
-        let property_accessor_targets = families
-            .iter()
-            .flat_map(|(_, callables)| callables.properties())
-            .flat_map(|property| {
-                std::iter::once(property.getter.external_identity).chain(std::iter::once(
-                    property
-                        .setter
-                        .as_ref()
-                        .and_then(|setter| setter.external_identity),
-                ))
-            })
-            .flatten()
-            .collect::<crate::fx_hash::HashSet<_>>();
+/// Whether `owner` leaves any inherited abstract member unimplemented in `source`.
+pub(super) fn has_unimplemented_abstract_members(
+    source: &dyn SymbolSource,
+    libraries: &dyn crate::libraries::SemanticPlatform,
+    resolved_index: Option<&crate::fir::ResolvedModuleIndex>,
+    owner: TypeName,
+) -> bool {
+    !unimplemented_abstract_members_in_source(source, libraries, resolved_index, owner, |_, _| {
+        crate::fx_hash::HashMap::default()
+    })
+    .is_empty()
+}
 
-        // Interface delegation is a concrete source declaration even though it has no handwritten
-        // member AST. Pass 1 has already selected every forwarded declaration and published its
-        // exact semantic signature; consume those stable plans while checking subclasses. A member
-        // whose signature mentions an error type has no forwarder (`ResolvedTy` rejects it) but is
-        // still implemented: the unresolved type is its own diagnostic. Its stable declaration,
-        // not a signature key, is the identity, because a failed signature is re-projected with
-        // error types in every position and would not match the declaration's real parameters.
-        let mut delegated_functions = crate::fx_hash::HashSet::<FunctionKey>::default();
-        let mut delegated_properties = crate::fx_hash::HashSet::<PropertyKey>::default();
-        let mut error_signature_delegations =
-            crate::fx_hash::HashSet::<crate::fir::DeclarationId>::default();
-        if let Some(index) = self.resolved_index {
-            for (classifier, _, _) in &hierarchy {
-                let Some(declaration) = index.classifier_declaration(*classifier) else {
-                    continue;
-                };
-                let Some(header) = index.classifier_header(declaration) else {
-                    continue;
-                };
-                for delegation in &header.interface_delegations {
-                    error_signature_delegations
-                        .extend(delegation.error_signature_declarations.iter().copied());
-                    for member in &delegation.members {
-                        match member {
-                            crate::fir::ResolvedDelegatedMember::Function(function) => {
-                                for overridden in &function.overridden {
-                                    delegated_functions
-                                        .insert(delegated_function_key(function, overridden));
-                                }
+fn unimplemented_abstract_members_in_source(
+    source: &dyn SymbolSource,
+    libraries: &dyn crate::libraries::SemanticPlatform,
+    resolved_index: Option<&crate::fir::ResolvedModuleIndex>,
+    owner: TypeName,
+    collect_local_implementations: impl FnOnce(
+        Ty,
+        &[String],
+    )
+        -> crate::fx_hash::HashMap<String, Vec<FunctionInfo>>,
+) -> Vec<UnimplementedMember> {
+    let root = source.classifier(owner).map_or_else(
+        || Ty::obj_name(owner),
+        |classifier| classifier.declared_self_type(owner),
+    );
+    let hierarchy = crate::symbol_resolver::applied_hierarchy(source, root);
+    let hierarchy_classifiers = hierarchy
+        .iter()
+        .map(|(owner, _, _)| *owner)
+        .collect::<Vec<_>>();
+    // Nearest first, and at each depth the class chain before interfaces: the classifier
+    // that declares an unimplemented member is the first of these that declares it.
+    let mut classifiers = hierarchy
+        .iter()
+        .filter_map(|(owner, _, depth)| Some((*depth, source.classifier(*owner)?)))
+        .collect::<Vec<_>>();
+    classifiers.sort_by_key(|(depth, classifier)| (*depth, classifier.is_interface()));
+    let classifiers = classifiers
+        .into_iter()
+        .map(|(_, classifier)| classifier)
+        .collect::<Vec<_>>();
+    let names = classifiers
+        .iter()
+        .flat_map(|classifier| {
+            classifier.declared_callables.keys().chain(
+                classifier
+                    .members
+                    .iter()
+                    .filter(|member| member.is_member_extension())
+                    .map(|member| &member.name),
+            )
+        })
+        .collect::<crate::fx_hash::HashSet<_>>();
+    let families = names
+        .iter()
+        .map(|name| {
+            (
+                (*name).clone(),
+                crate::symbol_resolver::member_declarations_in_hierarchy(source, root, name),
+            )
+        })
+        .collect::<Vec<_>>();
+    // Preserve normalized declaration views across callable spellings. A provider may expose
+    // one declaration as both a function and a property; its recorded override edge, not either
+    // spelling, joins those views.
+    let normalized_functions = families
+        .iter()
+        .flat_map(|(_, callables)| callables.functions())
+        .collect::<Vec<_>>();
+    let normalized_properties = families
+        .iter()
+        .flat_map(|(_, callables)| callables.properties())
+        .collect::<Vec<_>>();
+
+    // A dependency property accessor can also have a function facet. It is one semantic
+    // declaration and therefore one obligation: validate the selected property below and do
+    // not count its duplicate function facet independently.
+    let property_accessor_targets = families
+        .iter()
+        .flat_map(|(_, callables)| callables.properties())
+        .flat_map(|property| {
+            std::iter::once(property.getter.external_identity).chain(std::iter::once(
+                property
+                    .setter
+                    .as_ref()
+                    .and_then(|setter| setter.external_identity),
+            ))
+        })
+        .flatten()
+        .collect::<crate::fx_hash::HashSet<_>>();
+
+    // Interface delegation is a concrete source declaration even though it has no handwritten
+    // member AST. Pass 1 has already selected every forwarded declaration and published its
+    // exact semantic signature; consume those stable plans while checking subclasses. A member
+    // whose signature mentions an error type has no forwarder (`ResolvedTy` rejects it) but is
+    // still implemented: the unresolved type is its own diagnostic. Its stable declaration,
+    // not a signature key, is the identity, because a failed signature is re-projected with
+    // error types in every position and would not match the declaration's real parameters.
+    let mut delegated_functions = crate::fx_hash::HashSet::<FunctionKey>::default();
+    let mut delegated_properties = crate::fx_hash::HashSet::<PropertyKey>::default();
+    let mut error_signature_delegations =
+        crate::fx_hash::HashSet::<crate::fir::DeclarationId>::default();
+    if let Some(index) = resolved_index {
+        for (classifier, _, _) in &hierarchy {
+            let Some(declaration) = index.classifier_declaration(*classifier) else {
+                continue;
+            };
+            let Some(header) = index.classifier_header(declaration) else {
+                continue;
+            };
+            for delegation in &header.interface_delegations {
+                error_signature_delegations
+                    .extend(delegation.error_signature_declarations.iter().copied());
+                for member in &delegation.members {
+                    match member {
+                        crate::fir::ResolvedDelegatedMember::Function(function) => {
+                            for overridden in &function.overridden {
+                                delegated_functions
+                                    .insert(delegated_function_key(function, overridden));
                             }
-                            crate::fir::ResolvedDelegatedMember::Property(property) => {
-                                delegated_properties.insert(delegated_property_key(property));
-                            }
+                        }
+                        crate::fir::ResolvedDelegatedMember::Property(property) => {
+                            delegated_properties.insert(delegated_property_key(property));
                         }
                     }
                 }
             }
         }
+    }
 
-        // A body-local class's methods are an overlay its walk publishes, not part of the stable
-        // providers: union its own methods as implementations. A method whose result its body
-        // infers implements an obligation with the result its checked body recorded; the walk
-        // checks every method before it asks.
-        let local_implementations = if self.checked_local_methods.contains_key(&owner) {
-            families
-                .iter()
-                .map(|(name, _)| {
-                    let (candidates, _) = self.body_local_declared_member_candidates_at(root, name);
-                    let candidates = candidates
-                        .into_iter()
-                        .filter_map(|mut candidate| {
-                            let generic_pending = candidate
-                                .generic_sig
-                                .as_ref()
-                                .is_some_and(|generic| generic.ret == Ty::Pending);
-                            if candidate.callable.ret == Ty::Pending || generic_pending {
-                                let result = self.checked_source_member_result(
-                                    candidate.source_member,
-                                    candidate.stable_declaration,
-                                )?;
-                                if candidate.callable.ret == Ty::Pending {
-                                    candidate.callable.ret = result;
-                                }
-                                if let Some(generic) = candidate
-                                    .generic_sig
-                                    .as_mut()
-                                    .filter(|generic| generic.ret == Ty::Pending)
-                                {
-                                    generic.ret = result;
-                                }
-                            }
-                            Some(candidate)
-                        })
-                        .collect::<Vec<_>>();
-                    (name.clone(), candidates)
-                })
-                .collect::<crate::fx_hash::HashMap<_, _>>()
-        } else {
-            crate::fx_hash::HashMap::default()
-        };
+    // A body-local class's methods are an overlay its walk publishes, not part of the stable
+    // providers: union its own methods as implementations. A method whose result its body
+    // infers implements an obligation with the result its checked body recorded; the walk
+    // checks every method before it asks.
+    let family_names = families
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    let local_implementations = collect_local_implementations(root, &family_names);
 
-        let mut unresolved = Vec::<UnimplementedMember>::new();
-        let mut unresolved_functions = Vec::<(&FunctionInfo, FunctionKey)>::new();
-        for (name, callables) in &families {
-            let functions = callables.functions();
-            let local = local_implementations
-                .get(name)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            for function in functions.iter().filter(|function| {
-                function.flags.is_abstract
-                    && function
-                        .callable
-                        .external_identity
-                        .is_none_or(|identity| !property_accessor_targets.contains(&identity))
+    let mut unresolved = Vec::<UnimplementedMember>::new();
+    let mut unresolved_functions = Vec::<(&FunctionInfo, FunctionKey)>::new();
+    for (name, callables) in &families {
+        let functions = callables.functions();
+        let local = local_implementations
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for function in functions.iter().filter(|function| {
+            function.flags.is_abstract
+                && function
+                    .callable
+                    .external_identity
+                    .is_none_or(|identity| !property_accessor_targets.contains(&identity))
+        }) {
+            if functions.iter().chain(local).any(|implementation| {
+                !implementation.flags.is_abstract
+                    && implements_abstract_function(
+                        source,
+                        libraries,
+                        &hierarchy_classifiers,
+                        implementation,
+                        function,
+                    )
             }) {
-                if functions.iter().chain(local).any(|implementation| {
-                    !implementation.flags.is_abstract
-                        && implements_abstract_function(
-                            &source,
-                            self.libraries,
-                            &hierarchy_classifiers,
-                            implementation,
-                            function,
-                        )
-                }) {
-                    continue;
-                }
-                let key = function_key(function);
-                if delegated_functions.contains(&key)
-                    || function.stable_declaration.is_some_and(|declaration| {
-                        error_signature_delegations.contains(&declaration)
-                    })
-                    || unresolved_functions.iter().any(|(existing, existing_key)| {
-                        existing_key == &key
-                            || (existing.callable.name == function.callable.name
-                                && existing.flags.suspend == function.flags.suspend
-                                && existing.context_count == function.context_count
-                                && existing.is_extension() == function.is_extension()
-                                && provider_slot_implements(
-                                    &source,
-                                    self.libraries,
-                                    &hierarchy_classifiers,
-                                    existing,
-                                    function,
-                                ))
-                    })
-                {
-                    continue;
-                }
-                unresolved_functions.push((function, key));
-                let member = declared_function(&classifiers, function);
-                unresolved.push(member);
+                continue;
             }
-            // Abstract-property obligations are accessor capabilities over the complete applied
-            // hierarchy. Selecting one property is order-sensitive when an interface contributes
-            // an abstract accessor and a superclass contributes its concrete implementation (for
-            // example `CoroutineContext.Element.key` via
-            // `AbstractCoroutineContextElement`). A concrete getter discharges a getter
-            // obligation; a mutable property's setter is tracked independently.
-            let mut property_slots = Vec::<(PropertyKey, Vec<&PropertyInfo>)>::new();
-            for property in callables.properties() {
-                let key = property_key(property);
-                if let Some((_, declarations)) = property_slots
-                    .iter_mut()
-                    .find(|(candidate, _)| *candidate == key)
-                {
-                    declarations.push(property);
-                } else {
-                    property_slots.push((key, vec![property]));
-                }
+            let key = function_key(function);
+            if delegated_functions.contains(&key)
+                || function
+                    .stable_declaration
+                    .is_some_and(|declaration| error_signature_delegations.contains(&declaration))
+                || unresolved_functions.iter().any(|(existing, existing_key)| {
+                    existing_key == &key
+                        || (existing.callable.name == function.callable.name
+                            && existing.flags.suspend == function.flags.suspend
+                            && existing.context_count == function.context_count
+                            && existing.is_extension() == function.is_extension()
+                            && provider_slot_implements(
+                                source,
+                                libraries,
+                                &hierarchy_classifiers,
+                                existing,
+                                function,
+                            ))
+                })
+            {
+                continue;
             }
-            for (key, declarations) in property_slots {
-                let requires_getter = declarations
-                    .iter()
-                    .any(|property| property.getter.is_abstract);
-                let has_concrete_getter = declarations
-                    .iter()
-                    .any(|property| !property.getter.is_abstract);
-                let requires_setter = declarations.iter().any(|property| {
+            unresolved_functions.push((function, key));
+            let member = declared_function(&classifiers, function);
+            unresolved.push(member);
+        }
+        // Abstract-property obligations are accessor capabilities over the complete applied
+        // hierarchy. Selecting one property is order-sensitive when an interface contributes
+        // an abstract accessor and a superclass contributes its concrete implementation (for
+        // example `CoroutineContext.Element.key` via
+        // `AbstractCoroutineContextElement`). A concrete getter discharges a getter
+        // obligation; a mutable property's setter is tracked independently.
+        let mut property_slots = Vec::<(PropertyKey, Vec<&PropertyInfo>)>::new();
+        for property in callables.properties() {
+            let key = property_key(property);
+            if let Some((_, declarations)) = property_slots
+                .iter_mut()
+                .find(|(candidate, _)| *candidate == key)
+            {
+                declarations.push(property);
+            } else {
+                property_slots.push((key, vec![property]));
+            }
+        }
+        for (key, declarations) in property_slots {
+            let requires_getter = declarations
+                .iter()
+                .any(|property| property.getter.is_abstract);
+            let has_concrete_getter = declarations
+                .iter()
+                .any(|property| !property.getter.is_abstract);
+            let requires_setter = declarations.iter().any(|property| {
+                property
+                    .setter
+                    .as_ref()
+                    .is_some_and(|setter| setter.is_abstract)
+            });
+            let has_concrete_setter = declarations.iter().any(|property| {
+                property
+                    .setter
+                    .as_ref()
+                    .is_some_and(|setter| !setter.is_abstract)
+            });
+            let missing_getter = requires_getter && !has_concrete_getter;
+            let missing_setter = requires_setter && !has_concrete_setter;
+            if (!missing_getter && !missing_setter) || delegated_properties.contains(&key) {
+                continue;
+            }
+            let obligation = if !missing_getter {
+                declarations.iter().copied().find(|property| {
                     property
                         .setter
                         .as_ref()
                         .is_some_and(|setter| setter.is_abstract)
-                });
-                let has_concrete_setter = declarations.iter().any(|property| {
-                    property
-                        .setter
-                        .as_ref()
-                        .is_some_and(|setter| !setter.is_abstract)
-                });
-                let missing_getter = requires_getter && !has_concrete_getter;
-                let missing_setter = requires_setter && !has_concrete_setter;
-                if (!missing_getter && !missing_setter) || delegated_properties.contains(&key) {
+                })
+            } else {
+                let abstract_getters = declarations
+                    .iter()
+                    .copied()
+                    .filter(|property| property.getter.is_abstract)
+                    .collect::<Vec<_>>();
+                // A covariant fake override denotes the uniquely most-specific result, not
+                // whichever supertype happened to be traversed first. Equal results remain one
+                // slot and retain hierarchy order; incomparable results are diagnosed as an
+                // inheritance conflict before a concrete-class obligation is rendered.
+                let most_specific = crate::assignable::most_specific_results(
+                    &abstract_getters,
+                    |candidate, other| {
+                        crate::symbol_resolver::resolution_subtype(
+                            source,
+                            normalized_property_result_type(candidate),
+                            normalized_property_result_type(other),
+                        )
+                    },
+                );
+                // When equally specific declarations contribute `val` and `var`, the
+                // combined fake override needs both accessors. Render the declaration that
+                // owns the missing setter; hierarchy order decides only after accessor shape.
+                most_specific
+                    .iter()
+                    .copied()
+                    .find(|property| {
+                        missing_setter
+                            && property
+                                .setter
+                                .as_ref()
+                                .is_some_and(|setter| setter.is_abstract)
+                    })
+                    .or_else(|| most_specific.first().copied())
+            };
+            if let Some(obligation) = obligation {
+                if obligation
+                    .stable_declaration
+                    .is_some_and(|declaration| error_signature_delegations.contains(&declaration))
+                {
                     continue;
                 }
-                let obligation = if !missing_getter {
-                    declarations.iter().copied().find(|property| {
-                        property
-                            .setter
-                            .as_ref()
-                            .is_some_and(|setter| setter.is_abstract)
-                    })
-                } else {
-                    let abstract_getters = declarations
-                        .iter()
-                        .copied()
-                        .filter(|property| property.getter.is_abstract)
-                        .collect::<Vec<_>>();
-                    // A covariant fake override denotes the uniquely most-specific result, not
-                    // whichever supertype happened to be traversed first. Equal results remain one
-                    // slot and retain hierarchy order; incomparable results are diagnosed as an
-                    // inheritance conflict before a concrete-class obligation is rendered.
-                    let most_specific = crate::assignable::most_specific_results(
-                        &abstract_getters,
-                        |candidate, other| {
-                            crate::symbol_resolver::resolution_subtype(
-                                &source,
-                                normalized_property_result_type(candidate),
-                                normalized_property_result_type(other),
-                            )
-                        },
-                    );
-                    // When equally specific declarations contribute `val` and `var`, the
-                    // combined fake override needs both accessors. Render the declaration that
-                    // owns the missing setter; hierarchy order decides only after accessor shape.
-                    most_specific
-                        .iter()
-                        .copied()
-                        .find(|property| {
-                            missing_setter
-                                && property
-                                    .setter
-                                    .as_ref()
-                                    .is_some_and(|setter| setter.is_abstract)
-                        })
-                        .or_else(|| most_specific.first().copied())
-                };
-                if let Some(obligation) = obligation {
-                    if obligation.stable_declaration.is_some_and(|declaration| {
-                        error_signature_delegations.contains(&declaration)
-                    }) {
-                        continue;
-                    }
-                    unresolved.push(declared_property(
-                        &classifiers,
-                        &normalized_functions,
-                        &normalized_properties,
-                        obligation,
-                        missing_setter,
-                    ));
-                }
+                unresolved.push(declared_property(
+                    &classifiers,
+                    &normalized_functions,
+                    &normalized_properties,
+                    obligation,
+                    missing_setter,
+                ));
             }
         }
-        crate::trace_compiler!(
-            "resolve",
-            "abstract obligations owner={} unresolved={:?}",
-            owner.render(),
-            unresolved.len(),
-        );
-        let mut members = unresolved;
-        members.sort_by_key(|member| member.order);
-        members
     }
+    crate::trace_compiler!(
+        "resolve",
+        "abstract obligations owner={} unresolved={:?}",
+        owner.render(),
+        unresolved.len(),
+    );
+    let mut members = unresolved;
+    members.sort_by_key(|member| member.order);
+    members
 }
 
 /// The declaration an unimplemented, hierarchy-specialized `function` was specialized from: the

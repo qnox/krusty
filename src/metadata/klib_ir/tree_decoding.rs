@@ -686,7 +686,7 @@ fn decode_declaration_trees(
                 prepared_roots.push((tree, *function, identity));
             }
             module.trees.push(KlibIrDeclarationTree {
-                arena: decoder.arena,
+                arena: decoder.into_arena(),
                 declaration,
             });
             module
@@ -705,6 +705,8 @@ fn decode_declaration_trees(
         module.remap_prepared_root(tree, function, identity)?;
     }
     module.classes = super::class_index::KlibIrClassIndex::of(&module.trees);
+    module.trees.shrink_to_fit();
+    module.files.shrink_to_fit();
     Ok(module)
 }
 
@@ -884,6 +886,19 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             types: HashMap::default(),
             depth: 0,
         }
+    }
+
+    /// The finished arena, without the spare capacity growing it left. A decoded tree stays
+    /// resident for as long as its archive's trees are shared, so slack would outlive the decode.
+    fn into_arena(self) -> KlibIrArena {
+        let mut arena = self.arena;
+        arena.exprs.shrink_to_fit();
+        arena.types.shrink_to_fit();
+        arena.functions.shrink_to_fit();
+        arena.classes.shrink_to_fit();
+        arena.variables.shrink_to_fit();
+        arena.abbreviations.shrink_to_fit();
+        arena
     }
 
     /// Run `decode` one nesting level deeper. The level is released on every exit, error or not.
@@ -2212,7 +2227,7 @@ mod tests {
         let id = decoder
             .expression(&Msg::parse(expression, 0, BODIES).unwrap())
             .unwrap();
-        (decoder.arena, id)
+        (decoder.into_arena(), id)
     }
 
     fn plus() -> KlibIrSymbol {
@@ -2222,6 +2237,26 @@ mod tests {
         SignatureTable::new(0, &signatures, &strings)
             .symbol(symbol(0, FUNCTION))
             .unwrap()
+    }
+
+    /// A decoded tree stays resident while its archive is shared, so it keeps no spare capacity
+    /// from growing its arena one node at a time.
+    #[test]
+    fn a_finished_arena_keeps_no_spare_capacity() {
+        let mut call = varint_field(1, symbol(0, FUNCTION));
+        call.extend(bytes_field(5, &get_value(1)));
+        call.extend(bytes_field(5, &get_value(1)));
+        let (arena, _) = decode(&bytes_field(8, &call));
+        assert_eq!(
+            (arena.exprs.len(), arena.exprs.capacity()),
+            (3, 3),
+            "a call and its two reads, with no slack"
+        );
+        assert_eq!(arena.types.capacity(), arena.types.len());
+        assert_eq!(arena.functions.capacity(), arena.functions.len());
+        assert_eq!(arena.classes.capacity(), arena.classes.len());
+        assert_eq!(arena.variables.capacity(), arena.variables.len());
+        assert_eq!(arena.abbreviations.capacity(), arena.abbreviations.len());
     }
 
     #[test]

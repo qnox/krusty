@@ -18,7 +18,7 @@
 //! `Any?`, as the operand of a `CHECK_NOT_NULL` whose type argument is the atomic's declared type.
 //!
 //! The programs are the shared `multimodule/atomicfuDependencyFields.kt`,
-//! `multimodule/atomicfuDependencyLoop.kt` and `multimodule/atomicfuDependencyNotNull.kt` and `multimodule/atomicfuDependencyGenericReceiver.kt` regressions, which every lane runs from krusty's own
+//! `multimodule/atomicfuDependencyLoop.kt` and `multimodule/atomicfuDependencyNotNull.kt` and `multimodule/atomicfuDependencyGenericReceiver.kt` and `multimodule/atomicfuDependencyArrayElementsAsTypeParameter.kt` regressions, which every lane runs from krusty's own
 //! library. This leaf builds each library with kotlinc-native instead, under each producer
 //! configuration, and runs the consumer against the bodies it serialized; the JVM oracle runs the
 //! program against the atomicfu runtime first.
@@ -34,6 +34,8 @@ const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependency
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 const GENERIC_RECEIVER: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyGenericReceiver.kt");
+const ARRAY_ELEMENTS: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyArrayElementsAsTypeParameter.kt");
 
 /// The program's library and consumer sources, by file stem.
 fn modules(program: &str) -> [(String, String); 2] {
@@ -130,6 +132,31 @@ fn a_dependency_calls_a_generic_member_on_its_reference_atomic_read() {
 #[test]
 fn a_dependency_calls_a_generic_member_on_its_reference_atomic_read_in_an_uninlined_producer() {
     atomicfu_consumer_runs(GENERIC_RECEIVER, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// The elements of a generic class's atomic array are mapped to the class's own type parameter,
+/// nullable: each read is the `Any?` the array's accessor returns where the lambda declares `T?`.
+#[test]
+fn a_dependency_maps_its_atomic_array_elements_to_its_nullable_type_parameter() {
+    atomicfu_consumer_runs(ARRAY_ELEMENTS, &[]);
+}
+
+#[test]
+fn a_dependency_maps_its_atomic_array_elements_to_its_nullable_type_parameter_in_an_uninlined_producer(
+) {
+    atomicfu_consumer_runs(ARRAY_ELEMENTS, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_maps_its_atomic_array_elements_to_its_nullable_type_parameter_in_a_plain_reference_producer(
+) {
+    atomicfu_consumer_runs(
+        ARRAY_ELEMENTS,
+        &[
+            "-Xklib-ir-inliner=disabled",
+            "-XXLanguage:-IrRichCallableReferencesInKlibs",
+        ],
+    );
 }
 
 /// Produce `program`'s atomicfu library with `producer_arguments`, then compile and run its
