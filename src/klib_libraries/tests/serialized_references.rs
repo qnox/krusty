@@ -347,6 +347,11 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
         std::sync::Arc::new(prepared),
         None,
     );
+    assert_eq!(
+        libraries.reference_bindings().bound_count(),
+        0,
+        "opening binds no reference"
+    );
     for declaration in [&constructor, &getter] {
         assert!(libraries.bodies.function(declaration).is_some());
         assert_eq!(
@@ -363,6 +368,11 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
             .expect("binding retains a real provider declaration, not only an archive index entry");
         assert_eq!(realization.dependency_callable.as_ref(), Some(declaration));
     }
+    assert_eq!(
+        libraries.reference_bindings().bound_count(),
+        2,
+        "each named reference is bound once, when first asked for"
+    );
     assert!(
         libraries
             .bodies

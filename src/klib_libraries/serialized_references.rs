@@ -33,36 +33,32 @@ pub enum KlibReferenceOrigin {
 
 /// Identity bindings shared by compilations over the same archive generation.
 ///
-/// The references of the prepared-inline copies are bound when the libraries open. The references
-/// of the ordinary bodies a call expands from are bound the first time one is asked for: such a
-/// reference is named by a tree a body is being lowered from, which is decoded by then, so no
-/// tree is decoded to bind it.
+/// A reference is bound the first time it is asked for, against the libraries as they opened, and
+/// the binding is kept for every compilation sharing the generation. Opening binds nothing: it
+/// records which references the prepared-inline copies name, because only those and the ones a
+/// call expands from an ordinary body are bound at all. An ordinary body's reference is named by
+/// a tree that is decoded by the time the body is lowered, so asking binds without decoding one.
 #[derive(Default)]
 pub struct KlibReferenceBindings {
-    references: HashMap<(String, KlibDeclarationSignature), KlibReferenceOrigin>,
+    inline: HashSet<(String, KlibDeclarationSignature)>,
     expanded: Option<ExpandedBindings>,
 }
 
-/// The ordinary bodies' references, bound on demand against the libraries as they opened.
+/// The bindings made so far, against the libraries as they opened.
 struct ExpandedBindings {
     libraries: std::sync::Arc<KlibLibraries>,
     bound: Mutex<HashMap<(String, KlibDeclarationSignature), KlibReferenceOrigin>>,
 }
 
 impl KlibReferenceBindings {
-    /// Bind the references of the prepared-inline copies of `libraries` now, and those of the
-    /// ordinary bodies it holds when asked for. `opened` is `libraries` as it opened, which is
-    /// the state the bindings are made against.
+    /// Record the references of the prepared-inline copies of `libraries`. `opened` is
+    /// `libraries` as it opened, which is the state every binding is made against.
     pub(super) fn freeze(libraries: &KlibLibraries, opened: std::sync::Arc<KlibLibraries>) -> Self {
         Self {
-            references: libraries
+            inline: libraries
                 .inline_bodies
                 .callable_references()
                 .into_iter()
-                .map(|(module, reference)| {
-                    let binding = normalize_reference(libraries, &module, &reference);
-                    ((module, reference), binding)
-                })
                 .collect(),
             expanded: Some(ExpandedBindings {
                 libraries: opened,
@@ -71,12 +67,10 @@ impl KlibReferenceBindings {
         }
     }
 
-    /// Lookup only: hierarchy selection and signature projection finished before publication.
+    /// The binding of `reference`, made on first use. The same reference is always answered with
+    /// the same binding, and a reference no body names is missing.
     pub fn get(&self, module: &str, reference: &KlibDeclarationSignature) -> KlibReferenceOrigin {
         let key = (module.to_owned(), reference.clone());
-        if let Some(origin) = self.references.get(&key) {
-            return origin.clone();
-        }
         let Some(expanded) = &self.expanded else {
             return KlibReferenceOrigin::Missing;
         };
@@ -87,16 +81,29 @@ impl KlibReferenceBindings {
         if let Some(origin) = bound.get(&key) {
             return origin.clone();
         }
-        if !expanded
-            .libraries
-            .bodies
-            .expansion_names(module, &ir_signature(reference))
+        if !self.inline.contains(&key)
+            && !expanded
+                .libraries
+                .bodies
+                .expansion_names(module, &ir_signature(reference))
         {
             return KlibReferenceOrigin::Missing;
         }
         let origin = normalize_reference(&expanded.libraries, module, reference);
         bound.insert(key, origin.clone());
         origin
+    }
+
+    /// How many references have been bound.
+    #[cfg(test)]
+    pub(crate) fn bound_count(&self) -> usize {
+        self.expanded.as_ref().map_or(0, |expanded| {
+            expanded
+                .bound
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+        })
     }
 }
 
