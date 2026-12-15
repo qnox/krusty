@@ -342,6 +342,14 @@ pub(super) trait CallLinker {
         self.link(ir, callee)
     }
 
+    /// Whether `callee`, a member no library serializes, is the invocation at `arity` of a
+    /// builtin function classifier its class inherits: `ComposableLambda.invoke` inherits the
+    /// invocation of the `Function2` its class declares. Common lowering realizes it as a
+    /// function-value invocation.
+    fn inherits_function_invocation(&self, _callee: &KlibPublicIdSignature, _arity: usize) -> bool {
+        false
+    }
+
     fn link_reference(
         &mut self,
         _ir: &mut IrFile,
