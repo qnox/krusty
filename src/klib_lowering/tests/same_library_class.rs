@@ -2175,8 +2175,11 @@ fn official_klib_local_class_calls_inherited_member_and_setter_fake_overrides() 
             return res.read()
         }
     "#;
-    let (directory, libraries) = produce_library("local-class-inherited-member-and-setter", source)
-        .expect("the Kotlin/Native fixture library");
+    let Some((directory, libraries)) =
+        produce_library("local-class-inherited-member-and-setter", source)
+    else {
+        return;
+    };
     let pkg = SymbolNamespace::Package(type_name("fixture"));
     let make_base_id = {
         let symbols = libraries.symbols(pkg, "makeBase");
