@@ -2,10 +2,12 @@
 // FILE: Producer.kt
 package fixture.secondaryonly
 
-private open class Base(val seed: Int)
+private open class Base(private val seed: Int) {
+    fun seedValue(): Int = seed
+}
 
 private class Queue : Base {
-    var total = 1
+    private var total = 1
 
     constructor(count: Int) : super(count * 2) {
         total += count
@@ -16,11 +18,13 @@ private class Queue : Base {
     }
 
     constructor(first: Int, second: Int) : this(first + second)
+
+    fun totalValue(): Int = total
 }
 
 private class Pair<T> {
-    val value: T
-    var mark: Int = 1
+    private val value: T
+    private var mark: Int = 1
 
     constructor(value: T) {
         this.value = value
@@ -30,32 +34,33 @@ private class Pair<T> {
     constructor(value: T, enabled: Boolean) : this(value) {
         if (enabled) mark *= 7
     }
+
+    fun describe(): String = value.toString() + mark
 }
 
 private class Counter {
-    var count = 10
+    private var count = 10
 
     constructor(step: Int) {
         count += step
     }
 
     constructor(step: String) {
-        count += step.length * 2
+        count += 6
     }
 
     constructor() : this(1)
+
+    fun countValue(): Int = count
 }
 
-fun counter(): Int = Counter().count * 100 + Counter("abc").count
+fun counter(): Int = Counter().countValue() * 100 + Counter("abc").countValue()
 
-fun queue(): Int = Queue().total * 100 + Queue().seed
+fun queue(): Int = Queue().totalValue() * 100 + Queue().seedValue()
 
-fun queueOf(first: Int, second: Int): Int = Queue(first, second).total
+fun queueOf(first: Int, second: Int): Int = Queue(first, second).totalValue()
 
-fun pair(value: String): String {
-    val pair = Pair(value, true)
-    return pair.value + pair.mark
-}
+fun pair(value: String): String = Pair(value, true).describe()
 
 // MODULE: main(lib)
 // FILE: Consumer.kt

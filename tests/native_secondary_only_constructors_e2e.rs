@@ -35,7 +35,7 @@ fn a_private_class_of_secondary_constructors_only_is_lowered() {
     assert_eq!(
         common::kotlinc_box_files_result_with_classpath(
             &[("Main.kt", consumer)],
-            "MainKt",
+            "fixture.secondaryonly.MainKt",
             &[reference_library],
         ),
         "OK"
