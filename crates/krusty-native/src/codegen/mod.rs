@@ -478,8 +478,10 @@ impl Backend for CraneliftBackend {
             &file.dependency_exports,
             &file.callables,
         );
-        let mut dependency_exports: krusty::fx_hash::HashMap<_, DependencyExportDefinition> =
-            krusty::fx_hash::HashMap::default();
+        // Ordered by function: the object defines the exports in this order, and a hashed
+        // collection's order differs from one compilation to the next.
+        let mut dependency_exports: std::collections::BTreeMap<_, DependencyExportDefinition> =
+            std::collections::BTreeMap::new();
         let mut exports = file.dependency_exports.callables().collect::<Vec<_>>();
         // `DependencyExportSignatures` is a lookup map; target symbol allocation must not inherit
         // its randomized iteration order or identical inputs would produce different objects.
@@ -655,12 +657,12 @@ impl Backend for CraneliftBackend {
                 }
             };
             match dependency_exports.entry(entry) {
-                std::collections::hash_map::Entry::Occupied(mut exported) => {
+                std::collections::btree_map::Entry::Occupied(mut exported) => {
                     let exported = exported.get_mut();
                     exported.aliases.push(symbol);
                     exported.initializes_file = false;
                 }
-                std::collections::hash_map::Entry::Vacant(vacant) => {
+                std::collections::btree_map::Entry::Vacant(vacant) => {
                     vacant.insert(DependencyExportDefinition {
                         symbol,
                         signature,

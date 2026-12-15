@@ -31,6 +31,7 @@ mod instance_storage;
 pub(super) use instance_storage::EnclosingStorage;
 mod local_functions;
 mod loops;
+mod null_proofs;
 mod object_literals;
 mod property_references;
 mod safe_calls;
@@ -42,7 +43,9 @@ pub(super) mod termination;
 mod try_catch;
 mod type_operators;
 
-pub(super) use blocks::{lower_parameter_defaults, publish_parameter_defaults};
+pub(super) use blocks::{
+    lower_parameter_defaults, publish_parameter_defaults, DefaultMemberFields,
+};
 pub(super) use enum_members::ImplicitEnumMember;
 
 use super::decline::KlibBodyDeclineReason;
@@ -437,9 +440,9 @@ pub(super) trait CallLinker {
 
     /// The function a file-local call invokes: a top-level function private to the lowered
     /// body's file, or a member of a file-local class. Template linkers keep the refusal.
-    /// The getter of an inherited property that a call of the fake override `callee` of a local
-    /// class stands for. `None` when `callee` is no such fake override.
-    fn inherited_getter(
+    /// The member function or property accessor that a call of the fake override `callee` of a
+    /// local class stands for. `None` when `callee` is no such fake override.
+    fn inherited_local_member(
         &self,
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<Option<crate::metadata::klib_ir::KlibIrSignature>> {
@@ -471,6 +474,17 @@ pub(super) trait CallLinker {
         _callee: &KlibAccessorIdSignature,
     ) -> Lowered<LinkedAccessor> {
         unsupported("a property reference without an exact provider property")
+    }
+
+    /// The read-only property of a dependency class that the unit emits the getter of, which a
+    /// property reference names through its getter `callee`: the delegate handle of such a
+    /// property's own getter. `None` for a property the provider declares.
+    fn link_emitted_property(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &KlibAccessorIdSignature,
+    ) -> Lowered<Option<EmittedProperty>> {
+        Ok(None)
     }
 
     /// The static storage of the top-level property whose backing field is `field`, which a body
@@ -584,6 +598,16 @@ pub(super) struct LinkedConstructor {
     /// constructor runs statements of its own after its delegation: the target's class has no
     /// place for them, as kotlinc's has.
     pub(super) body: Option<crate::ir::FunId>,
+}
+
+/// A read-only property of a dependency class whose getter the unit emits.
+pub(super) struct EmittedProperty {
+    /// The property's declared spelling.
+    pub(super) name: Box<str>,
+    /// The emitted getter, a member of `owner`.
+    pub(super) getter: crate::ir::FunId,
+    pub(super) owner: Ty,
+    pub(super) ret: Ty,
 }
 
 /// Where a linked constructor call constructs.
@@ -1300,10 +1324,7 @@ impl<'a> BodyLowering<'a> {
         if let Some(widened) = self.nullable_widening(lowered, actual, expected) {
             return Ok(widened);
         }
-        if let Some(narrowed) = self.null_proven_field(id, lowered, actual, expected) {
-            return Ok(narrowed);
-        }
-        if let Some(narrowed) = self.type_parameter_smart_cast(lowered, actual, expected) {
+        if let Some(narrowed) = self.null_proven_read(id, lowered, actual, expected)? {
             return Ok(narrowed);
         }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
@@ -1313,7 +1334,16 @@ impl<'a> BodyLowering<'a> {
         // as a value of the parameter, as an atomicfu helper initializes a `T` from the `Any?` its
         // field intrinsic reads. kotlinc's backends represent both by the parameter's erasure; the
         // value crosses with the coercion a generic declaration's boundary places.
-        if expected.is_ty_param() && expected.ty_param_bound() == Some(actual) {
+        // The parameter may be used nullable (`T?`): its erasure is its bound, made nullable.
+        let parameter = expected.non_null();
+        let erasure = parameter.ty_param_bound().map(|bound| {
+            if expected.is_nullable() {
+                Ty::nullable(bound)
+            } else {
+                bound
+            }
+        });
+        if parameter.is_ty_param() && erasure == Some(actual) {
             let coerced = self.coercion(lowered, expected);
             return Ok(self.typed(coerced, expected));
         }
@@ -1659,6 +1689,19 @@ impl<'a> BodyLowering<'a> {
             return self.non_local_return(target, value);
         }
         let expected = self.member_result.unwrap_or(self.header.body_result());
+        // A compiler plugin may return the call of an inline function it generated, typed `Unit`,
+        // whose expansion never ends (an atomicfu `loop` whose action returns from the caller).
+        // kotlinc inlines the call before it emits the return, which the expansion never
+        // reaches, so the call stands in the return's place and no value converts. A call
+        // already typed as the result returns as any value does.
+        if matches!(self.arena.expr(value).kind, KlibIrExprKind::Call { .. })
+            && self.terminates(value)
+            && self
+                .ty(self.arena.expr(value), "`return` value")
+                .is_ok_and(|ty| !is_value_of(ty, expected))
+        {
+            return self.expression(value);
+        }
         let mut value = if !member && self.header.erases_result() {
             // An erased body leaves the smart cast of its result to a type parameter out with the
             // parameter (`checkNotNull` returns its `value: T?` as `T` after its `null` test), and

@@ -36,12 +36,7 @@ impl Body<'_> {
         if matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) || null_guard {
             let (lhs, left) = self.smart_cast_ref_operand(lhs)?.unwrap_or((lhs, left));
             let (rhs, right) = self.smart_cast_ref_operand(rhs)?.unwrap_or((rhs, right));
-            let identity = if matches!(op, IrBinOp::RefEq | IrBinOp::RefNe) {
-                identity_operand(left)? || identity_operand(right)?
-            } else {
-                identity_operand(left)? && identity_operand(right)?
-            };
-            if identity {
+            if identity_operand(left)? || identity_operand(right)? {
                 for (operand, ty) in [(lhs, left), (rhs, right)] {
                     if ty == Ty::Unit {
                         self.expression(operand)?;

@@ -217,7 +217,7 @@ fn range_loop_commits_a_platform_integer_bound_to_its_checked_lower_bound() {
 }
 
 #[test]
-fn unsigned_down_to_keeps_the_selected_infix_range_declaration() {
+fn unsigned_down_to_forms_a_checked_uint_range_loop() {
     let (body, _) = checked_function_body_with_platform(
         "fun run(first: UByte, last: UByte) {\n\
              for (value in first downTo last) { value }\n\
@@ -231,26 +231,18 @@ fn unsigned_down_to_keeps_the_selected_infix_range_declaration() {
     };
     let FirStatementKind::Loop {
         header:
-            FirLoopHeader::Iterator {
-                variable_ty,
-                iterable,
+            FirLoopHeader::Range {
+                counter,
+                operation,
+                unsigned_compare,
                 ..
             },
         ..
     } = &body.statement(statements[0]).unwrap().kind
     else {
-        panic!("UByte.downTo must retain its checked progression and iterator protocol")
+        panic!("UByte.downTo must form a checked unsigned range loop")
     };
-    let range = body.expr(*iterable).expect("checked downTo call");
-    assert_eq!(
-        range.ty.get(),
-        crate::types::Ty::obj("kotlin/ranges/UIntProgression")
-    );
-    assert_eq!(variable_ty.get(), crate::types::Ty::UInt);
-    let FirExprKind::Call(call) = &range.kind else {
-        panic!("downTo must be a selected semantic call")
-    };
-    assert!(matches!(call.target, FirCallTarget::External { .. }));
-    assert!(call.extension_receiver.is_some());
-    assert_eq!(call.arguments.len(), 1);
+    assert_eq!(*counter, FirRangeCounterKind::UInt);
+    assert_eq!(*operation, crate::fir::FirRangeOperation::DownTo);
+    assert!(unsigned_compare.is_some());
 }

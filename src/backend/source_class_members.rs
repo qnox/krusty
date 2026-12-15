@@ -15,6 +15,8 @@ use crate::types::{Ty, TypeName, Visibility};
 pub struct SourceClassMembers {
     /// The declared superclass, `None` for an interface or a class extending `kotlin.Any`.
     pub superclass: Option<TypeName>,
+    /// Ordered non-interface superclass chain, nearest superclass first.
+    pub superclass_chain: Box<[TypeName]>,
     /// Semantic names of every type parameter an application of the classifier binds, in order:
     /// its own, then those it captures from enclosing declarations. `None` when a header did not
     /// complete (a module that recovered from a frontend error).
@@ -26,6 +28,14 @@ pub struct SourceClassMembers {
     /// Every classifier the classifier reaches, applied in its own type parameters, itself first
     /// at depth 0. `None` when its header did not complete.
     pub hierarchy: Option<Box<[crate::ir::IrAppliedClassifier]>>,
+    /// Function override edges selected for this classifier in Pass 1.
+    pub function_overrides: Box<[crate::fir::ResolvedFunctionOverride]>,
+    /// Property override edges selected for this classifier in Pass 1.
+    pub property_overrides: Box<[crate::fir::ResolvedPropertyOverride]>,
+    /// Interface delegations declared by this classifier in Pass 1.
+    pub interface_delegations: Box<[crate::fir::ResolvedInterfaceDelegation]>,
+    /// Inherited interface defaults for this classifier selected in Pass 1.
+    pub inherited_defaults: Box<[crate::fir::ResolvedInheritedDefault]>,
 }
 
 /// One instance property a source classifier declares.
@@ -102,6 +112,10 @@ pub(super) fn from_resolved_index(
         .collect();
     SourceClassMembers {
         superclass: superclass.filter(|&superclass| superclass != crate::types::wk::any()),
+        superclass_chain: index
+            .superclass_chain(declaration)
+            .unwrap_or_default()
+            .into(),
         type_parameters,
         functions,
         properties: properties(index, declaration),
@@ -115,6 +129,22 @@ pub(super) fn from_resolved_index(
                 })
                 .collect()
         }),
+        function_overrides: index
+            .function_overrides(declaration)
+            .to_vec()
+            .into_boxed_slice(),
+        property_overrides: index
+            .property_overrides(declaration)
+            .to_vec()
+            .into_boxed_slice(),
+        interface_delegations: index
+            .classifier_header(declaration)
+            .map(|header| header.interface_delegations.clone())
+            .unwrap_or_default(),
+        inherited_defaults: index
+            .inherited_defaults(declaration)
+            .map(|defaults| defaults.to_vec().into_boxed_slice())
+            .unwrap_or_default(),
     }
 }
 

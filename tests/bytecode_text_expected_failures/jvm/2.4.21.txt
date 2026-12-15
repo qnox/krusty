@@ -25,8 +25,6 @@ deadCodeElimination/unusedPrimitiveAndObjectEquals.kt
 enum/enumEntriesIntrinsicForJava.kt
 fieldsForCapturedValues/innerAndOuterThis.kt
 fieldsForCapturedValues/multipleExtensionReceivers.kt
-forLoop/forInCharSequenceWithIndex/forInStringWithIndexWithExplicitlyTypedIndexVariable.kt
-forLoop/forInIterableWithIndex/forInListWithIndexWithExplicitlyTypedIndexVariable.kt
 forLoop/forInRangeSpecializedToUntil.kt
 forLoop/forInRangeWithUpperBoundMinus1/booleanArray.kt
 forLoop/forInRangeWithUpperBoundMinus1/byteArray.kt
@@ -47,13 +45,7 @@ forLoop/forInRangeWithUpperBoundMinus1/mutableSet.kt
 forLoop/forInRangeWithUpperBoundMinus1/set.kt
 forLoop/forInRangeWithUpperBoundMinus1/shortArray.kt
 forLoop/forInRangeWithUpperBoundMinus1/string.kt
-forLoop/forInSequenceWithIndex/forInSequenceWithIndexWithExplicitlyTypedIndexVariable.kt
-forLoop/iincGeneration.kt
-forLoop/stepped/stepNonConst.kt
-forLoop/stepped/stepThenStepNonConst.kt
 forLoop/unsigned/forInConstBoundUnsignedRange.kt
-forLoop/unsigned/forInRangeToUByteMaxValue.kt
-forLoop/unsigned/forInRangeToUShortMaxValue.kt
 forLoop/unsigned/forInUnsignedArrayWithIndex.kt
 ieee754/smartCastsForDouble.kt
 ieee754/smartCastsForFloat.kt
@@ -66,12 +58,9 @@ inlineClasses/passInlineClassesWithSpreadOperatorToVarargs.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
 inlineClasses/toStringOfReferenceInlineClassValue.kt
 innerClasses/kt27936.kt
-interfaces/addedInterfaceBridge.kt
 interfaces/noPrivateMemberInJavaInterface.kt
 intrinsics/javaObjectType.kt
 intrinsics/javaPrimitiveType.kt
-intrinsicsCompare/intSmartCast.kt
-intrinsicsCompare/longSmartCast.kt
 intrinsicsTrim/trimIndentPositive.kt
 intrinsicsTrim/trimMarginPositive.kt
 invokedynamic/streamApi.kt
@@ -83,10 +72,7 @@ kt82651_before.kt
 localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
 mapGetOrDefault.kt
-nullCheckOptimization/localLateinit/checkedOnce.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
-optimizedDelegatedProperties/definedInSources.kt
-optimizedDelegatedProperties/withNonNullMetadataParameter.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt

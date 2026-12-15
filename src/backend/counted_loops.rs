@@ -99,6 +99,7 @@ pub fn realize(
         let IrCheckedOperation::RangeLoop {
             variable,
             variable_name,
+            destructuring_container,
             counter,
             source,
             unsigned_compare,
@@ -124,6 +125,7 @@ pub fn realize(
         let replacement = realizer.progression_loop(CountedLoop {
             variable,
             variable_name,
+            destructuring_container,
             counter,
             source,
             body,
@@ -162,12 +164,23 @@ pub(crate) fn membership_dependencies(
     classifiers: &dyn super::BackendClassifierSource,
 ) -> MembershipDependencies {
     let mut dependencies = MembershipDependencies::default();
-    let calls = crate::ir::emitted_body_roots(ir)
+    let expressions: Vec<_> = crate::ir::emitted_body_roots(ir)
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
-        .filter_map(|expression| {
-            membership_calls::recognize(ir, callables, classifiers, expression)
-        });
+        .collect();
+    for &expression in &expressions {
+        if let IrExpr::Checked(checked_op) = ir.expr(expression) {
+            if let IrCheckedOperation::RangeLoop {
+                counter, source, ..
+            } = &**checked_op
+            {
+                range_loop_unsigned_widenings(ir, source, *counter, &mut dependencies.conversions);
+            }
+        }
+    }
+    let calls = expressions.into_iter().filter_map(|expression| {
+        membership_calls::recognize(ir, callables, classifiers, expression)
+    });
     for call in calls {
         match call.test {
             membership_calls::MembershipTest::Scalar(membership) => {
@@ -291,6 +304,7 @@ fn finish_membership(
 struct CountedLoop {
     variable: u32,
     variable_name: Option<Box<str>>,
+    destructuring_container: bool,
     counter: Ty,
     source: IrProgressionSource,
     body: ExprId,
@@ -415,24 +429,39 @@ impl Realizer<'_> {
             named: false,
         });
         statements.push(declaration);
-        let read = self.add(IrExpr::GetValue(slot));
+        let read = self.add_checked(IrExpr::GetValue(slot), ty);
         self.keep_representation(operand.value, read);
         (Some(slot), read)
     }
 
-    /// The loop variable's declaration, carrying its source name.
+    /// The type a temporary holds a loop bound in: its own operand type (`UByte`, `UShort`,
+    /// `Byte`, `Short`, `Int` for a `Long` progression), or the `Int` carrier a `Char` step last
+    /// already lives in.
+    fn bound_storage_type(&self, value: ExprId, fallback: Ty) -> Ty {
+        if fallback == Ty::Char && self.is_in_step_type(value) {
+            return Ty::Int;
+        }
+        self.ir
+            .checked_type(value)
+            .map(Ty::range_operand_bound)
+            .filter(|ty| ty.is_numeric_or_char() || ty.is_unsigned())
+            .unwrap_or(fallback)
+    }
+
+    /// The loop variable's declaration, carrying its source name when it is named.
     fn loop_variable_declaration(
         &mut self,
         variable: u32,
         name: Option<&str>,
         ty: Ty,
         initializer: ExprId,
+        named: bool,
     ) -> ExprId {
         let declaration = self.add(IrExpr::Variable {
             index: variable,
             ty,
             init: Some(initializer),
-            named: true,
+            named,
         });
         if let Some(name) = name {
             self.ir.value_names.insert(declaration, name.to_owned());
@@ -440,33 +469,104 @@ impl Realizer<'_> {
         declaration
     }
 
-    /// A header operand read from a checked bound: a constant or a stable read of a local of the
-    /// operand's own type cannot change (a widened bound such as `0L..n` is a conversion).
+    /// A header operand read from a checked bound: a constant converts to `ty` at once; a non-constant
+    /// keeps its own operand type so any temporary declared by `StepHandler` holds the narrower bound
+    /// (`UByte`, `UShort`, `Byte`, `Short`, `Int` for `Long`) and widens only where consumed. A stable
+    /// read of a local cannot change while the loop runs.
     fn bound_operand(&mut self, bound: ExprId, ty: Ty) -> Operand {
-        let stable = constant_bound(self.ir, bound).is_some()
-            || (self.ir.binding_read_stability.get(&bound) == Some(&IrBindingStability::Stable)
-                && self.ir.logical_type(bound) == Some(ty)
-                && matches!(self.ir.expr(bound), IrExpr::GetValue(_)));
+        if constant_bound(self.ir, bound).is_some() {
+            return Operand::stable(self.range_bound(bound, ty));
+        }
+        let stable = self.ir.binding_read_stability.get(&bound)
+            == Some(&IrBindingStability::Stable)
+            && matches!(self.ir.expr(bound), IrExpr::GetValue(_));
         Operand {
-            value: self.range_bound(bound, ty),
+            value: bound,
+            can_change: !stable,
+        }
+    }
+
+    /// The step operand passed to `.step(...)`: always normalized to `step_ty`.
+    pub(super) fn step_operand(&mut self, step: ExprId, step_ty: Ty) -> Operand {
+        let stable = constant_bound(self.ir, step).is_some()
+            || (self.ir.binding_read_stability.get(&step) == Some(&IrBindingStability::Stable)
+                && self.ir.logical_type(step) == Some(step_ty)
+                && matches!(self.ir.expr(step), IrExpr::GetValue(_)));
+        Operand {
+            value: self.range_bound(step, step_ty),
             can_change: !stable,
         }
     }
 
     fn range_bound(&mut self, expression: ExprId, target: Ty) -> ExprId {
-        // A constant already of the target type needs no coercion (`ifeq` against `0u`).
+        // A constant already of the target type needs no conversion (`ifeq` against `0u`, and
+        // `element_value` must preserve identity on constants already converted by the header).
         if matches!(
-            (self.ir.expr(expression), target),
-            (IrExpr::Const(IrConst::UInt(_)), Ty::UInt)
-                | (IrExpr::Const(IrConst::ULong(_)), Ty::ULong)
+            self.ir.expr(expression),
+            IrExpr::Const(constant) if constant.checked_type() == target
         ) {
             return expression;
         }
-        self.add(IrExpr::type_op(
-            IrTypeOp::ImplicitCoercion,
-            expression,
+        if let Some(written) = constant_node(self.ir, expression) {
+            if let Some(constant) = constant_bound(self.ir, written) {
+                let converted = if !is_unsigned(target) {
+                    Some(&constant)
+                        .filter(|c| !matches!(c, IrConst::UInt(_) | IrConst::ULong(_)))
+                        .and_then(|c| converted_constant(c, target))
+                } else if target == Ty::UInt {
+                    match constant {
+                        IrConst::UByte(value) => Some(IrConst::UInt(u32::from(value))),
+                        IrConst::UShort(value) => Some(IrConst::UInt(u32::from(value))),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(converted) = converted {
+                    let converted = self.add_checked(IrExpr::Const(converted), target);
+                    return self.derived_constant(written, converted);
+                }
+            }
+        }
+        if self.ir.checked_type(expression) == Some(target)
+            && !(target == Ty::Char && self.is_in_step_type(expression))
+        {
+            return expression;
+        }
+        if self.inlining == HeaderInlining::Kotlinc {
+            if let Some((widening, widened_ty)) =
+                unsigned_loop_bound_widening(self.ir, expression, target)
+                    .map(|(widening, ty)| (widening.clone(), ty))
+            {
+                let widened = self.widen_unsigned_operand(expression, &widening);
+                if widened_ty == target {
+                    return widened;
+                }
+                let coerced = self.add_checked(
+                    IrExpr::type_op(IrTypeOp::ImplicitCoercion, widened, target),
+                    target,
+                );
+                self.represented.push(coerced);
+                return coerced;
+            }
+        }
+        self.add_checked(
+            IrExpr::type_op(IrTypeOp::ImplicitCoercion, expression, target),
             target,
-        ))
+        )
+    }
+
+    pub(super) fn widen_unsigned_operand(
+        &mut self,
+        operand: ExprId,
+        widening: &IrRuntimeFunction,
+    ) -> ExprId {
+        // The selected member's receiver is the unsigned class itself, so a `T : UInt`
+        // operand is the member's receiver as that bound.
+        if let Some(bound) = self.ir.checked_type(operand).map(Ty::range_operand_bound) {
+            self.ir.set_logical_type(operand, bound);
+        }
+        self.runtime_member_call(widening, operand)
     }
 
     /// `asElementType` of an unsigned bound: kotlinc converts a `UInt`/`ULong` value to its
@@ -487,13 +587,23 @@ impl Realizer<'_> {
         converted
     }
 
+    /// Converts a stored bound value into the counter's type (widening narrower bounds first) and
+    /// then into its JVM signed representation when unsigned.
+    pub(super) fn bound_as_counter(&mut self, value: ExprId, ty: Ty) -> ExprId {
+        if ty == Ty::Char && self.is_in_step_type(value) {
+            return value;
+        }
+        let value = self.range_bound(value, ty);
+        self.element_representation(value, ty)
+    }
+
     /// A `Char` bound the header holds as the `Int` it was computed in (`asElementType`): the
     /// loop's own variables narrow it where they are declared.
     fn element_value(&mut self, value: ExprId, ty: Ty) -> ExprId {
         if ty == Ty::Char && self.is_in_step_type(value) {
             self.range_bound(value, ty)
         } else {
-            self.element_representation(value, ty)
+            self.bound_as_counter(value, ty)
         }
     }
 
@@ -615,6 +725,87 @@ fn constant_bound(ir: &IrFile, expression: ExprId) -> Option<IrConst> {
     match ir.expr(constant_node(ir, expression)?) {
         IrExpr::Const(constant) => Some(constant.clone()),
         _ => None,
+    }
+}
+
+/// A numeric constant as the same value of `target`.
+pub(super) fn converted_constant(constant: &IrConst, target: Ty) -> Option<IrConst> {
+    let floating = match *constant {
+        IrConst::Float(value) => Some(f64::from(value)),
+        IrConst::Double(value) => Some(value),
+        _ => None,
+    };
+    let integral = integral_value(constant);
+    Some(match target {
+        Ty::Int => IrConst::Int(integral? as i32),
+        Ty::Long => IrConst::Long(integral?),
+        Ty::Char => IrConst::Char(integral? as u16),
+        Ty::Float => IrConst::Float(match floating {
+            Some(value) => value as f32,
+            None => integral? as f32,
+        }),
+        Ty::Double => IrConst::Double(floating.or_else(|| integral.map(|v| v as f64))?),
+        _ => return None,
+    })
+}
+
+/// The member conversion `operand` takes to the wider unsigned `target`, as kotlinc's
+/// `castIfNecessary` converts it (`UByte.toUInt()`, `UInt.toULong()`).
+pub(super) fn unsigned_widening(
+    ir: &IrFile,
+    operand: ExprId,
+    target: Ty,
+) -> Option<&IrRuntimeFunction> {
+    let ty = ir.checked_type(operand)?.range_operand_bound();
+    if ty == target || !ty.is_unsigned() || !target.is_unsigned() {
+        return None;
+    }
+    ir.range_runtime.unsigned_widening(ty, target)
+}
+
+/// The widening a counted-loop bound takes: kotlinc widens `UByte`/`UShort` directly to the
+/// `UInt` counter's `Int` carrier (`toInt()`) so `asElementType` carries no `UInt.constructor-impl`.
+fn unsigned_loop_bound_widening(
+    ir: &IrFile,
+    operand: ExprId,
+    counter: Ty,
+) -> Option<(&IrRuntimeFunction, Ty)> {
+    let ty = ir.checked_type(operand)?.range_operand_bound();
+    if ty == counter || !ty.is_unsigned() || !counter.is_unsigned() {
+        return None;
+    }
+    if counter == Ty::UInt && matches!(ty, Ty::UByte | Ty::UShort) {
+        return ir
+            .range_runtime
+            .unsigned_widening(ty, Ty::Int)
+            .map(|widening| (widening, Ty::Int));
+    }
+    ir.range_runtime
+        .unsigned_widening(ty, counter)
+        .map(|widening| (widening, counter))
+}
+
+fn range_loop_unsigned_widenings(
+    ir: &IrFile,
+    source: &IrProgressionSource,
+    counter: Ty,
+    conversions: &mut Vec<crate::fir::ExternalCallableId>,
+) {
+    match source {
+        IrProgressionSource::Literal { start, end, .. } => {
+            for operand in [*start, *end] {
+                if constant_bound(ir, operand).is_none() {
+                    if let Some((widening, _)) = unsigned_loop_bound_widening(ir, operand, counter)
+                    {
+                        conversions.push(widening.function);
+                    }
+                }
+            }
+        }
+        IrProgressionSource::Step { nested, .. } | IrProgressionSource::Reversed(nested) => {
+            range_loop_unsigned_widenings(ir, nested, counter, conversions);
+        }
+        IrProgressionSource::Value { .. } | IrProgressionSource::Indices { .. } => {}
     }
 }
 

@@ -76,6 +76,7 @@ impl BodyFirChecker<'_> {
             body.set_lifting_site(crate::fir::FirLiftingSite::from_source(site, true));
         }
         body.set_declaration_span(function.span);
+        body.set_local_annotations(local_function_annotations(self.info, function));
         let context_count = info.sig.context_count.min(info.sig.params.len());
         if let Some(vararg) = info.sig.vararg_index {
             body.set_vararg_parameter(crate::fir::FirVarargParameter {
@@ -115,32 +116,9 @@ impl BodyFirChecker<'_> {
         // local body. Ordinary reads still add captures on demand; the wider transient view also
         // lets a checked local-class constructor operand publish a capture dependency that the
         // legacy name-based resolver inventory could not see through the constructor boundary.
-        let mut visible = self.outer_values.nested(&self.scopes);
-        let mut visible_delegates = self
-            .outer_delegates
-            .iter()
-            .map(|(name, (depth, binding))| {
-                (
-                    name.clone(),
-                    (
-                        depth.checked_add(1).expect("too many nested bodies"),
-                        binding.clone(),
-                    ),
-                )
-            })
-            .collect::<HashMap<_, _>>();
-        for scope in &self.delegate_scopes {
-            visible_delegates.extend(
-                scope
-                    .iter()
-                    .map(|(name, binding)| (name.clone(), (0, binding.clone()))),
-            );
-        }
-        for (name, (depth, binding)) in &visible_delegates {
-            if let Some(storage) = binding.storage.local() {
-                visible.replace_nearest(name.clone(), (*depth, storage));
-            }
-        }
+        let visible = self
+            .outer_values
+            .nested(&self.scopes, &self.delegate_scopes);
         let outer_callables = self.nested_outer_callables();
         let receiver_frame = self.receiver_frame();
         let class_values = self.nested_class_values()?;
@@ -164,7 +142,6 @@ impl BodyFirChecker<'_> {
             scopes: vec![HashMap::default()],
             delegate_scopes: vec![HashMap::default()],
             outer_values: visible,
-            outer_delegates: visible_delegates,
             class_values,
             class_capture_values,
             class_delegates,
@@ -194,7 +171,7 @@ impl BodyFirChecker<'_> {
             constructor_prefix_capture_access: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: self.construction_site_receiver_frames.clone(),
-            range_builder_expression: None,
+            operator_selection: None,
         };
         for (ordinal, (parameter, ty)) in function
             .params
@@ -239,9 +216,8 @@ impl BodyFirChecker<'_> {
         for capture in &info.captures {
             if let Some((depth, binding)) = nested
                 .outer_values
-                .shadowed(&capture.name)
+                .shadowed_values(&capture.name)
                 .nth(capture.lexical_shadow_depth as usize)
-                .copied()
             {
                 nested.body.add_capture(FirCapture {
                     origin,
@@ -650,5 +626,39 @@ impl BodyFirChecker<'_> {
                 })
             }))
             .collect()
+    }
+}
+
+fn checked_declaration_annotations(
+    info: &crate::resolve::TypeInfo,
+    annotations: &[crate::ast::AnnotationRef],
+) -> crate::ir::DeclarationAnnotations {
+    crate::ir::DeclarationAnnotations::from_checked_applications(
+        annotations
+            .iter()
+            .filter_map(|annotation| info.applied_annotation(annotation)),
+    )
+}
+
+fn local_function_annotations(
+    info: &crate::resolve::TypeInfo,
+    function: &FunDecl,
+) -> crate::fir::FirLocalFunctionAnnotations {
+    let parameters = function
+        .params
+        .iter()
+        .map(|parameter| checked_declaration_annotations(info, &parameter.annotations))
+        .collect::<Vec<_>>();
+    let parameters = if parameters
+        .iter()
+        .any(crate::ir::DeclarationAnnotations::declares_annotations)
+    {
+        parameters.into_boxed_slice()
+    } else {
+        Box::default()
+    };
+    crate::fir::FirLocalFunctionAnnotations {
+        function: checked_declaration_annotations(info, &function.annotations),
+        parameters,
     }
 }

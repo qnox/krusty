@@ -16,6 +16,25 @@ use super::scope::{ImplyingQuestion, NarrowPath, PathRoot, PropertyPathStability
 use super::{Checker, CheckerScope, DeclinedFlowNarrowing, Local, StablePathRead};
 
 impl Checker<'_> {
+    pub(super) fn nullable_receiver_call_span(&self, call: ExprId) -> Span {
+        if let Expr::Call { callee, .. } = self.file.expr(call) {
+            if let Some((_, span)) = self
+                .file
+                .non_adjacent_member_dot_spans
+                .iter()
+                .find(|(member, _)| *member == callee.0)
+            {
+                return *span;
+            }
+        }
+        let name = self.call_callee_name_span(call);
+        Span::new(name.lo.saturating_sub(1), name.lo)
+    }
+
+    pub(super) fn report_nullable_receiver_call(&mut self, call: ExprId, receiver: Ty) {
+        self.report_nullable_receiver(self.nullable_receiver_call_span(call), receiver);
+    }
+
     /// The facts recorded for the stable value at `path` that its being non-null (`non_null`) or
     /// null proves, each passing the stability gate at this proof.
     fn implied_null_check_facts(
@@ -325,6 +344,14 @@ impl Checker<'_> {
                             });
                         }
                     }
+                } else if let Some(proven) = self
+                    .unstable_property_read_ty(scope, path, site)
+                    .and_then(proven_non_null)
+                {
+                    declined.push(DeclinedFlowNarrowing::Property {
+                        path: path.clone(),
+                        target: proven,
+                    });
                 }
             }
         }

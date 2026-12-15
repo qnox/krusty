@@ -1,7 +1,9 @@
 //! A call of an inline function in a dependency body is expanded from the function's lowered
 //! body, as kotlinc expands it when it links a library compiled before Kotlin 2.4.20.
 
-use super::demo_package::{demo_inlining, demo_suspend_inlining, operator, Body, Demo, T};
+use super::demo_package::{
+    demo_file_private_inlining, demo_inlining, demo_suspend_inlining, operator, Body, Demo, T,
+};
 use super::{base, local_symbol, validated, DependencyBodyUnit};
 use crate::ir::{Callee, FunId, IrConst, IrExpr, IrFile};
 use crate::metadata::klib_ir::tree::{
@@ -435,8 +437,10 @@ fn a_call_of_a_suspend_inline_function_without_a_prepared_copy_expands_its_seria
     assert_eq!(callers(ir, suspends), Vec::<FunId>::new());
 }
 
+/// kotlinc's `inline fun g(a: Int, b: Int = a): Int = b` and `fun caller(x: Int): Int = g(x)`: the
+/// call expands, and the omitted `b` is a local its default initializes from the supplied `a`.
 #[test]
-fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_declines() {
+fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_is_expanded() {
     let demo = demo_inlining(
         &[
             ("g", &[T::Int, T::Int], T::Int),
@@ -458,17 +462,65 @@ fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_declines() {
         },
     );
     let mut unit = DependencyBodyUnit::default();
-    let decline = demo
+    let caller = demo
         .lower(&mut unit, "caller", &["caller", "g"])
-        .expect_err("the defaulted call would escape expansion");
-    assert_eq!(
-        decline.reason(),
-        &crate::klib_lowering::KlibBodyDeclineReason::UnsupportedOperation(
-            "a call of an inline function that leaves arguments to its defaults"
+        .expect("the defaulted call expands");
+    let ir = unit.ir();
+    validated(ir);
+    let g = function_named(ir, "g");
+    assert!(ir.inline_only_fns.contains(&g));
+    let calls_g = reached(ir, caller).into_iter().any(|expression| {
+        matches!(
+            expression,
+            IrExpr::Call { callee, .. }
+                if matches!(**callee, Callee::Local(f) | Callee::LocalWithDefaults { function: f, .. } if f == g)
         )
+    });
+    assert!(!calls_g, "no call of the inline function remains");
+    let declarations = reached(ir, caller)
+        .into_iter()
+        .filter(|expression| matches!(expression, IrExpr::Variable { .. }))
+        .count();
+    assert_eq!(
+        declarations, 2,
+        "the supplied argument and the omitted parameter"
     );
-    assert!(unit.ir().inline_fns.is_empty());
-    assert!(unit.ir().inline_only_fns.is_empty());
+}
+
+/// kotlinc's `inline fun g(f: () -> Int = { 7 }): Int = f()` and `fun caller(): Int = g()`: an
+/// omitted spliced parameter whose default is a lambda literal is expanded like a literal argument.
+#[test]
+fn an_omitted_lambda_parameter_with_a_lambda_default_is_expanded_at_its_invocation() {
+    let demo = demo_inlining(
+        &[("g", &[T::Function0Int], T::Int), ("caller", &[], T::Int)],
+        &["g"],
+        |name, body| match name {
+            "g" => {
+                let seven = lambda(body, |body, target| {
+                    let value = body.int(7);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, value,
+                    ))]
+                });
+                body.default(0, seven);
+                let invocation = invoke(body, 0);
+                Some(vec![body.ret(invocation)])
+            }
+            _ => {
+                let call = body.call_omitting("g", vec![None], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let caller = demo
+        .lower(&mut unit, "caller", &["caller", "g"])
+        .expect("the defaulted call expands");
+    let ir = unit.ir();
+    validated(ir);
+    assert_no_function_value(ir, caller);
+    let g = function_named(ir, "g");
+    assert!(ir.inline_only_fns.contains(&g));
 }
 
 #[test]
@@ -713,6 +765,98 @@ fn a_valued_body_ending_in_a_call_of_an_inline_function_that_never_completes_low
     assert!(ir.inline_only_fns.contains(&forever));
     assert_eq!(callers(ir, forever), Vec::<FunId>::new());
     assert!(!ir.inline_only_fns.contains(&caller));
+}
+
+/// `caller(a: Int): Int`, whose body returns the call of `forever(a: Int)` (declared inline), whose
+/// body is a `while (true)` loop. atomicfu's generated `moveForward` returns the call of its
+/// `Unit`-typed `loop` helper so, as a `Boolean`; `forever` is typed `result`.
+fn returning_a_call_of_a_loop(result: T) -> Demo {
+    demo_inlining(
+        &[
+            ("forever", &[T::Int], result),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["forever"],
+        move |name, body| match name {
+            "forever" => {
+                let loop_body = body.block(Vec::new(), T::Unit);
+                let condition = body.boolean(true);
+                Some(vec![body.loop_(1, condition, loop_body, false)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.call("forever", vec![argument], result);
+                Some(vec![body.ret(call)])
+            }
+        },
+    )
+}
+
+fn returns_in(ir: &IrFile) -> usize {
+    ir.exprs
+        .iter()
+        .filter(|expression| matches!(expression, IrExpr::Return(_)))
+        .count()
+}
+
+#[test]
+fn a_return_of_a_call_of_an_inline_function_that_never_completes_lowers() {
+    let demo = returning_a_call_of_a_loop(T::Unit);
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "forever"])
+        .expect("the expansion never reaches the return's value");
+    let ir = unit.ir();
+    validated(ir);
+    let forever = function_named(ir, "forever");
+    let caller = function_named(ir, "caller");
+    assert!(ir.inline_only_fns.contains(&forever));
+    assert!(!ir.inline_only_fns.contains(&caller));
+    // The call stands in the return's place: no `Unit` converts to `Int`, and no return carries it.
+    assert_eq!(returns_in(ir), 0);
+    assert_eq!(callers(ir, forever), Vec::<FunId>::new());
+}
+
+/// [`returning_a_call_of_a_loop`] with `forever` a top-level function private to its file, as
+/// atomicfu's generated `loop` helper of a top-level `inline` function is.
+#[test]
+fn a_return_of_a_call_of_a_file_private_inline_function_that_never_completes_lowers() {
+    let demo = demo_file_private_inlining(
+        &[
+            ("forever", &[T::Int], T::Unit),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["forever"],
+        &["forever"],
+        |name, body| match name {
+            "forever" => {
+                let loop_body = body.block(Vec::new(), T::Unit);
+                let condition = body.boolean(true);
+                Some(vec![body.loop_(1, condition, loop_body, false)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.call("forever", vec![argument], T::Unit);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller"])
+        .expect("the file-private expansion never reaches the return's value");
+    let ir = unit.ir();
+    validated(ir);
+    assert_eq!(returns_in(ir), 0);
+}
+
+#[test]
+fn a_return_of_a_call_typed_as_the_result_stays_a_return() {
+    let demo = returning_a_call_of_a_loop(T::Int);
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "forever"])
+        .expect("a call of the result's type returns as any value does");
+    let ir = unit.ir();
+    validated(ir);
+    assert_eq!(returns_in(ir), 1);
 }
 
 #[test]
