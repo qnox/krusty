@@ -79,6 +79,7 @@ impl BodyLowering<'_> {
             ));
         }
         let symbol = variable.base.symbol.clone();
+        let initializer = variable.initializer;
         let input = self.semantic(variable.ty)?;
         if !input.is_nullable() || !ty.is_nullable() {
             return Err(mismatch("a safe call is not over and of nullable types"));
@@ -138,7 +139,15 @@ impl BodyLowering<'_> {
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
         let proof = NullProvenRead::SafeCallTemporary(symbol.clone());
         self.null_proven.insert(proof.clone());
+        // A receiver that is itself a stable value stays non-null for the whole selector, as
+        // `x?.let { x… }` smart-casts `x` there.
+        let receiver_proof = initializer
+            .and_then(|receiver| self.stable_value_proof(receiver))
+            .into_iter()
+            .collect();
+        let entered = self.enter_null_proofs(receiver_proof);
         let selector = self.expression(present.result);
+        self.leave_null_proofs(entered);
         self.null_proven.remove(&proof);
         let selector = self.coercion(selector?, ty);
         let guarded = self.ir.add_expr(IrExpr::When {
