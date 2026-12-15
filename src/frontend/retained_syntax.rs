@@ -1081,11 +1081,21 @@ pub(super) fn compact(file: &mut File) {
         .collect();
 
     remap_declarations(file, &expressions);
+    file.script_result = file
+        .script_result
+        .and_then(|old| expressions.get(&old).copied());
+    file.script_last_statement = file
+        .script_last_statement
+        .and_then(|old| statements.get(&old).copied());
     file.retained_expr_spans.clear();
     file.forget_span_index();
     file.return_label_spans.remap(&statements, &expressions);
     file.value_operator_spans =
         remap_u32_map(std::mem::take(&mut file.value_operator_spans), &expressions);
+    file.when_subject_variables = remap_u32_set(
+        std::mem::take(&mut file.when_subject_variables),
+        &expressions,
+    );
     file.annotation_arg_names =
         remap_u32_map(std::mem::take(&mut file.annotation_arg_names), &expressions);
     file.call_arg_names = remap_u32_map(std::mem::take(&mut file.call_arg_names), &expressions);
@@ -1107,6 +1117,10 @@ pub(super) fn compact(file: &mut File) {
         remap_u32_map(std::mem::take(&mut file.operator_token_spans), &expressions);
     file.nullable_callable_ref_receivers = remap_u32_set(
         std::mem::take(&mut file.nullable_callable_ref_receivers),
+        &expressions,
+    );
+    file.class_literal_references = remap_u32_set(
+        std::mem::take(&mut file.class_literal_references),
         &expressions,
     );
     file.non_adjacent_member_dot_spans = std::mem::take(&mut file.non_adjacent_member_dot_spans)
@@ -1135,6 +1149,10 @@ pub(super) fn compact(file: &mut File) {
         remap_u32_map(std::mem::take(&mut file.lambda_param_types), &expressions);
     file.lambda_param_spans =
         remap_u32_map(std::mem::take(&mut file.lambda_param_spans), &expressions);
+    file.lambda_parameter_roles = remap_u32_map(
+        std::mem::take(&mut file.lambda_parameter_roles),
+        &expressions,
+    );
     file.lambda_explicit_arrows = remap_u32_set(
         std::mem::take(&mut file.lambda_explicit_arrows),
         &expressions,
@@ -1295,6 +1313,12 @@ pub(super) fn compact(file: &mut File) {
                 statements.get(&StmtId(old)).map(|new| (new.0, properties))
             })
             .collect();
+    file.destructuring.entry_types = std::mem::take(&mut file.destructuring.entry_types)
+        .into_iter()
+        .filter_map(|(old, entry_types)| {
+            statements.get(&StmtId(old)).map(|new| (new.0, entry_types))
+        })
+        .collect();
     file.local_property_context_params = std::mem::take(&mut file.local_property_context_params)
         .into_iter()
         .filter_map(|(old, mut parameters)| {
@@ -1533,5 +1557,91 @@ var subject: Int = 0
         assert!((owner as usize) < file.expr_arena.len());
         assert!(matches!(file.expr(ExprId(owner)), Expr::Name(name) if name == "Unit"));
         assert_eq!(file.call_type_args[&owner].arguments[0].name, "Int");
+    }
+
+    #[test]
+    fn lambda_parameter_roles_and_destructuring_entry_types_remap_across_compaction() {
+        let source = "fun discarded() {\n\
+            \x20 val f: (Pair<Int, String>, Int) -> Int = { (a: Int, _), _ -> a }\n\
+            }\n\
+            fun kept(f: (Pair<Int, String>, Int) -> String = { (a: Int, b: String), _ -> \"$a:$b\" }): String =\n\
+            \x20 f(Pair(1, \"ok\"), 0)\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+        assert_eq!(file.lambda_parameter_roles.len(), 2);
+        assert_eq!(file.destructuring.entry_types.len(), 2);
+
+        compact(&mut file);
+
+        assert_eq!(file.lambda_parameter_roles.len(), 1);
+        let (&lambda_id, roles) = file
+            .lambda_parameter_roles
+            .iter()
+            .next()
+            .expect("retained lambda parameter roles");
+        assert!((lambda_id as usize) < file.expr_arena.len());
+        assert!(matches!(file.expr(ExprId(lambda_id)), Expr::Lambda { .. }));
+        assert_eq!(
+            roles,
+            &vec![
+                crate::ast::LambdaParameterRole::Destructured,
+                crate::ast::LambdaParameterRole::Unused,
+            ],
+        );
+
+        assert_eq!(file.destructuring.entry_types.len(), 1);
+        let (&destructure_id, entry_types) = file
+            .destructuring
+            .entry_types
+            .iter()
+            .next()
+            .expect("retained destructuring entry types");
+        assert!((destructure_id as usize) < file.stmt_arena.len());
+        assert!(matches!(
+            file.stmt(StmtId(destructure_id)),
+            Stmt::Destructure { .. }
+        ));
+        let names: Vec<Option<&str>> = entry_types
+            .iter()
+            .map(|ty| ty.as_ref().map(|ty| ty.name.as_str()))
+            .collect();
+        assert_eq!(names, vec![Some("Int"), Some("String")]);
+    }
+
+    #[test]
+    fn when_subject_variables_and_class_literal_references_remap_across_compaction() {
+        let source = "fun discarded(): Any = when (val x = 1) { else -> String::class }\n\
+            inline fun kept(v: Int): String = when (val y = v) { else -> Int::class.simpleName ?: \"\" }\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+        assert_eq!(file.when_subject_variables.len(), 2);
+        assert_eq!(file.class_literal_references.len(), 2);
+
+        compact(&mut file);
+
+        assert_eq!(file.when_subject_variables.len(), 1);
+        let &when_id = file
+            .when_subject_variables
+            .iter()
+            .next()
+            .expect("retained when subject variable");
+        assert!((when_id as usize) < file.expr_arena.len());
+        assert!(matches!(file.expr(ExprId(when_id)), Expr::When { .. }));
+
+        assert_eq!(file.class_literal_references.len(), 1);
+        let &class_ref_id = file
+            .class_literal_references
+            .iter()
+            .next()
+            .expect("retained class literal reference");
+        assert!((class_ref_id as usize) < file.expr_arena.len());
+        assert!(matches!(
+            file.expr(ExprId(class_ref_id)),
+            Expr::CallableRef { name, .. } if name == "class"
+        ));
     }
 }

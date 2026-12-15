@@ -563,7 +563,6 @@ defaultArguments/implementedByFake.kt
 defaultArguments/implementedByFake2.kt
 defaultArguments/implementedByFake3.kt
 defaultArguments/kt36853.kt
-defaultArguments/kt36853_fibonacci.kt
 defaultArguments/kt36853_nestedObject.kt
 defaultArguments/kt36853a.kt
 defaultArguments/kt46189.kt
