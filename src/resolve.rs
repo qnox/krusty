@@ -13351,7 +13351,7 @@ impl<'a> Checker<'a> {
         }
         let stable_reference_val = !is_var
             && bind.is_nullable()
-            && !it.is_nullable()
+            && !it.upper_bound_admits_null()
             && !matches!(it, Ty::Null | Ty::Error)
             && it != Ty::Nothing
             && bind.non_null().is_reference();
@@ -14775,6 +14775,7 @@ mod tests {
 
     mod annotation_identity;
     mod explicit_backing_fields;
+    mod local_initializer_nullability;
     mod range_membership;
     mod unknown_named_argument;
 
