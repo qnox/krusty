@@ -35,19 +35,53 @@ impl Clone for SuperclassAdmissions {
     }
 }
 
+/// The constructors which materialize an ordinary class, by classifier, derived once per class.
+///
+/// Whether a class is materialized is a fact about the class, read by each of its members, so the
+/// derivation reads only the frozen facts: [`KlibCalleeFacts::frozen`], without the declarations a
+/// caller layered for one member. Which member asks first then never decides the answer, and every
+/// copy that layers declarations over the frozen facts shares the memo. It is filled only once
+/// emission has begun, when the frozen facts are complete.
+#[derive(Clone, Default)]
+pub(crate) struct ClassMaterializations(Rc<std::cell::RefCell<MaterializedConstructors>>);
+
+/// The constructors that materialize each derived class, or why its derivation failed.
+type MaterializedConstructors =
+    HashMap<crate::types::TypeName, Result<Vec<KlibDependencyCallable>, String>>;
+
+impl ClassMaterializations {
+    pub(crate) fn get_or_derive<'a>(
+        &self,
+        classifier: crate::types::TypeName,
+        facts: &KlibCalleeFacts<'a>,
+        derive: impl FnOnce(&KlibCalleeFacts<'a>) -> Result<Vec<KlibDependencyCallable>, String>,
+    ) -> Result<Vec<KlibDependencyCallable>, String> {
+        if let Some(derived) = self.0.borrow().get(&classifier) {
+            return derived.clone();
+        }
+        let derived = derive(&facts.frozen());
+        self.0.borrow_mut().insert(classifier, derived.clone());
+        derived
+    }
+}
+
 /// Frozen dependency declarations by their exact module-qualified KLIB identity.
 #[derive(Clone, Default)]
 pub struct KlibCalleeFacts<'a> {
-    callables: HashMap<&'a KlibDependencyCallable, IndexedKlibCallee<'a>>,
+    callables: Rc<HashMap<&'a KlibDependencyCallable, IndexedKlibCallee<'a>>>,
+    /// The declarations recorded over `callables` since the table was frozen. A copy that adds a
+    /// declaration or two layers them here and shares the frozen table instead of cloning it.
+    layer: HashMap<&'a KlibDependencyCallable, IndexedKlibCallee<'a>>,
     superclass_admissions: SuperclassAdmissions,
+    class_materializations: ClassMaterializations,
     /// Builtin dispatch facts derived for each exact member identity before common-IR lowering.
     builtin_implementation_facts:
         Rc<HashMap<crate::fir::ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>>,
     /// Header evidence is not a checked source call which requires an executable export.
-    selected: HashSet<&'a KlibDependencyCallable>,
+    selected: Rc<HashSet<&'a KlibDependencyCallable>>,
     /// Same-compilation declaration identities for reference equality. These do not grant an
     /// executable external export or turn header evidence into a checked source selection.
-    reference_targets: HashMap<&'a KlibDependencyCallable, crate::fir::ExternalCallableId>,
+    reference_targets: Rc<HashMap<&'a KlibDependencyCallable, crate::fir::ExternalCallableId>>,
     /// Explicit same-compilation hierarchy evidence for authenticated dependency types.
     class_type_oracle: Option<&'a dyn crate::assignable::TypeOracle>,
     /// The classifiers whose representation the target owns, and so their singleton values too.
@@ -276,17 +310,16 @@ impl<'a> KlibCalleeFacts<'a> {
         let mut facts = Self::new(selected);
         for (target, declaration) in declarations {
             facts.record(declaration, false);
-            if facts
-                .reference_targets
+            if Rc::make_mut(&mut facts.reference_targets)
                 .insert(declaration.identity(), target)
                 .is_some_and(|previous| previous != target)
             {
                 facts
-                    .callables
+                    .layer
                     .insert(declaration.identity(), IndexedKlibCallee::Ambiguous);
             }
         }
-        facts
+        facts.freeze()
     }
 
     /// The same-compilation declaration `identity` names, when the unit's closure froze one.
@@ -645,9 +678,8 @@ impl<'a> KlibCalleeFacts<'a> {
         };
         let reachable = bodies.body_provider_modules(module);
         let mut known = self
-            .callables
-            .keys()
-            .copied()
+            .identities()
+            .into_iter()
             .filter(|identity| {
                 identity.declaration == declaration
                     && reachable.contains(&identity.module)
@@ -750,6 +782,18 @@ impl<'a> KlibCalleeFacts<'a> {
             Some(bodies),
         )?;
         Ok(true)
+    }
+
+    /// These facts without the declarations layered over the frozen table.
+    pub(crate) fn frozen(&self) -> Self {
+        Self {
+            layer: HashMap::default(),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn class_materializations(&self) -> &ClassMaterializations {
+        &self.class_materializations
     }
 
     pub(crate) fn with_declaration(&self, declaration: KlibBodyCallable<'a>) -> Self {
@@ -980,10 +1024,17 @@ impl<'a> KlibCalleeFacts<'a> {
     pub fn new(callables: impl IntoIterator<Item = KlibBodyCallable<'a>>) -> Self {
         let mut facts = Self::default();
         for callable in callables {
-            facts.selected.insert(callable.identity());
+            Rc::make_mut(&mut facts.selected).insert(callable.identity());
             facts.record(callable, true);
         }
-        facts
+        facts.freeze()
+    }
+
+    /// Move the layered declarations into the shared table, so copies of these facts share them.
+    fn freeze(mut self) -> Self {
+        let layer = std::mem::take(&mut self.layer);
+        Rc::make_mut(&mut self.callables).extend(layer);
+        self
     }
 
     /// Add exact provider header contracts without inventing source-call/export obligations.
@@ -996,7 +1047,17 @@ impl<'a> KlibCalleeFacts<'a> {
         for declaration in declarations {
             facts.record(declaration, false);
         }
-        facts
+        facts.freeze()
+    }
+
+    /// Every identity the table holds, a layered one once.
+    fn identities(&self) -> Vec<&'a KlibDependencyCallable> {
+        self.callables
+            .keys()
+            .filter(|identity| !self.layer.contains_key(**identity))
+            .chain(self.layer.keys())
+            .copied()
+            .collect()
     }
 
     pub(super) fn is_selected(&self, identity: &KlibDependencyCallable) -> bool {
@@ -1004,34 +1065,180 @@ impl<'a> KlibCalleeFacts<'a> {
     }
 
     fn record(&mut self, callable: KlibBodyCallable<'a>, call_edge: bool) {
-        self.callables
-            .entry(callable.identity())
-            .and_modify(|fact| match fact {
-                IndexedKlibCallee::Selected(selected)
-                    if selected[0].same_declaration_contract(callable) =>
+        let identity = callable.identity();
+        let current = match self.layer.get(identity) {
+            Some(fact) => Some(fact.clone()),
+            None => self.callables.get(identity).cloned(),
+        };
+        let fact = match current {
+            Some(IndexedKlibCallee::Selected(mut selected))
+                if selected[0].same_declaration_contract(callable) =>
+            {
+                if call_edge
+                    && !selected.iter().any(|selected| {
+                        selected.singleton_dispatch() == callable.singleton_dispatch()
+                    })
                 {
-                    if call_edge
-                        && !selected.iter().any(|selected| {
-                            selected.singleton_dispatch() == callable.singleton_dispatch()
-                        })
-                    {
-                        selected.push(callable);
-                    }
+                    selected.push(callable);
                 }
-                fact => *fact = IndexedKlibCallee::Ambiguous,
-            })
-            .or_insert_with(|| IndexedKlibCallee::Selected(vec![callable]));
+                IndexedKlibCallee::Selected(selected)
+            }
+            Some(_) => IndexedKlibCallee::Ambiguous,
+            None => IndexedKlibCallee::Selected(vec![callable]),
+        };
+        self.layer.insert(identity, fact);
     }
 
     pub(super) fn get<'facts>(
         &'facts self,
         identity: &KlibDependencyCallable,
     ) -> Option<KlibCalleeFact<'facts, 'a>> {
-        match self.callables.get(identity)? {
+        match self
+            .layer
+            .get(identity)
+            .or_else(|| self.callables.get(identity))?
+        {
             IndexedKlibCallee::Selected(selected) => {
                 Some(KlibCalleeFact::Selected(selected.as_slice()))
             }
             IndexedKlibCallee::Ambiguous => Some(KlibCalleeFact::Ambiguous),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::libraries::{
+        ExternalCallableKind, KlibBodyCallable, KlibBodyCallableShape, KlibDeclarationSignature,
+    };
+    use crate::types::{Ty, Visibility};
+
+    fn identity(slot: u32) -> KlibDependencyCallable {
+        KlibDependencyCallable {
+            module: "m".to_string(),
+            declaration: KlibDeclarationSignature::FileLocal { file: 0, slot },
+        }
+    }
+
+    fn callable<'a>(name: &'a str, identity: &'a KlibDependencyCallable) -> KlibBodyCallable<'a> {
+        KlibBodyCallable::new(
+            KlibBodyCallableShape {
+                name,
+                kind: ExternalCallableKind::TopLevel,
+                visibility: Visibility::Public,
+                semantic_role: None,
+                params: &[],
+                ret: Ty::Int,
+                parameter_identities: &[],
+                context_count: 0,
+                vararg_index: None,
+                parameter_defaults: None,
+                generic_signature: None,
+                type_parameters: &[],
+                reified_type_parameter_ordinals: &[],
+                inline_modifiers: &[],
+                compiler_intrinsic: None,
+                range_construction: None,
+                declaration_modifiers: None,
+                class_contract: None,
+                accessor: None,
+            },
+            None,
+            None,
+            None,
+            Some(identity),
+        )
+        .expect("a callable with an identity")
+    }
+
+    fn is_selected(facts: &KlibCalleeFacts<'_>, identity: &KlibDependencyCallable) -> bool {
+        matches!(facts.get(identity), Some(KlibCalleeFact::Selected(_)))
+    }
+
+    #[test]
+    fn a_copy_layers_a_declaration_without_copying_the_frozen_table() {
+        let (first, second) = (identity(1), identity(2));
+        let facts = KlibCalleeFacts::new([callable("first", &first)]);
+        let copy = facts.with_declaration(callable("second", &second));
+
+        assert!(Rc::ptr_eq(&facts.callables, &copy.callables));
+        assert!(is_selected(&copy, &first));
+        assert!(is_selected(&copy, &second));
+        assert!(facts.get(&second).is_none(), "the original is unchanged");
+        assert!(is_selected(&facts, &first));
+        assert!(facts.is_selected(&first) && !copy.is_selected(&second));
+    }
+
+    #[test]
+    fn a_layered_declaration_conflicting_with_a_frozen_one_is_ambiguous_only_in_the_copy() {
+        let first = identity(1);
+        let facts = KlibCalleeFacts::new([callable("first", &first)]);
+        let copy = facts.with_declaration(callable("other", &first));
+
+        assert!(matches!(copy.get(&first), Some(KlibCalleeFact::Ambiguous)));
+        assert!(is_selected(&facts, &first));
+    }
+
+    #[test]
+    fn a_re_added_declaration_is_one_identity_of_the_table() {
+        let first = identity(1);
+        let declaration = callable("first", &first);
+        let facts = KlibCalleeFacts::new([declaration]);
+        assert_eq!(facts.identities(), vec![&first]);
+        assert_eq!(
+            facts.with_declaration(declaration).identities(),
+            vec![&first]
+        );
+    }
+
+    #[test]
+    fn a_class_memo_derives_from_the_frozen_facts_whichever_copy_asks_first() {
+        let (first, second, third) = (identity(1), identity(2), identity(3));
+        let facts = KlibCalleeFacts::new([callable("first", &first)]);
+        let with_first_member = facts.with_declaration(callable("second", &second));
+        let with_other_member = facts.with_declaration(callable("third", &third));
+        let classifier = crate::types::type_name("p/C");
+        let sees_second = |view: &KlibCalleeFacts<'_>| {
+            Ok(vec![view.get(&second).is_some().to_string()]
+                .into_iter()
+                .map(|_| first.clone())
+                .collect::<Vec<_>>())
+        };
+        let early = with_first_member.class_materializations().get_or_derive(
+            classifier,
+            &with_first_member,
+            sees_second,
+        );
+        let late = with_other_member.class_materializations().get_or_derive(
+            classifier,
+            &with_other_member,
+            |_| Err("rederived".to_owned()),
+        );
+        assert_eq!(early, late, "the memo is shared and derived once");
+        let probe = std::cell::Cell::new(None);
+        let other = crate::types::type_name("p/D");
+        let _ = with_first_member.class_materializations().get_or_derive(
+            other,
+            &with_first_member,
+            |view| {
+                probe.set(Some(view.get(&second).is_some()));
+                Ok(Vec::new())
+            },
+        );
+        assert_eq!(
+            probe.get(),
+            Some(false),
+            "a layered declaration is not read"
+        );
+    }
+
+    #[test]
+    fn re_adding_the_same_declaration_keeps_it_selected() {
+        let first = identity(1);
+        let declaration = callable("first", &first);
+        let copy = KlibCalleeFacts::new([declaration]).with_declaration(declaration);
+
+        assert!(is_selected(&copy, &first));
     }
 }
