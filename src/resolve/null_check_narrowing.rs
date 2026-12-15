@@ -1,6 +1,7 @@
 //! Narrowings proven by a null check on an expression.
 
 use crate::ast::{Expr, ExprId};
+use crate::diag::Span;
 use crate::types::Ty;
 
 use super::scope::NarrowPath;
@@ -21,7 +22,21 @@ impl Checker<'_> {
         out: &mut Vec<(NarrowPath, Ty)>,
         declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
-        let _ = self.collect_non_null_narrowings(scope, operand, out, declined);
+        let _ =
+            self.collect_non_null_narrowings_at(scope, operand, out, declined, self.span(operand));
+    }
+
+    /// Variant of [`Self::null_check_narrowings`] whose stability check uses an explicit proof
+    /// site (for example, the end of a `when` arm's conditions when evaluating a subject read).
+    pub(super) fn null_check_narrowings_at(
+        &self,
+        scope: &CheckerScope<'_>,
+        operand: ExprId,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
+        site: Span,
+    ) {
+        let _ = self.collect_non_null_narrowings_at(scope, operand, out, declined, site);
     }
 
     /// Collect the proof and return the already selected root of a chain ending in a call.
@@ -31,6 +46,17 @@ impl Checker<'_> {
         operand: ExprId,
         out: &mut Vec<(NarrowPath, Ty)>,
         declined: &mut Vec<DeclinedFlowNarrowing>,
+    ) -> Option<NarrowPath> {
+        self.collect_non_null_narrowings_at(scope, operand, out, declined, self.span(operand))
+    }
+
+    fn collect_non_null_narrowings_at(
+        &self,
+        scope: &CheckerScope<'_>,
+        operand: ExprId,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
+        site: Span,
     ) -> Option<NarrowPath> {
         let Some(path) = self.expr_access_path(operand) else {
             // A call's non-null result proves its contract's `returnsNotNull() implies …`.
@@ -53,18 +79,18 @@ impl Checker<'_> {
             // the operand and the safe-call receiver it holds. An ordinary `is T` does not.
             if let Some(test) = self.safe_cast_type_test(root) {
                 let operand = test.operand;
-                let site = test.site;
+                let test_site = test.site;
                 self.type_test_narrowings(scope, test, out, declined);
                 if let Some(path) = self.expr_access_path(operand) {
-                    self.implied_non_null_narrowings(scope, &path, out, declined, site);
+                    self.implied_non_null_narrowings(scope, &path, out, declined, test_site);
                 }
                 if matches!(self.file.expr(operand), Expr::SafeCall { .. }) {
-                    self.null_check_narrowings(scope, operand, out, declined);
+                    self.null_check_narrowings_at(scope, operand, out, declined, site);
                 }
                 return None;
             }
             let root_path = self.expr_access_path(root)?;
-            self.null_proof_or_decline(scope, &root_path, out, declined, self.span(operand));
+            self.null_proof_or_decline(scope, &root_path, out, declined, site);
             return (root != operand).then_some(root_path);
         };
         // A plain chain's proof covers only the full path; a safe-call chain's covers every prefix.
@@ -78,7 +104,7 @@ impl Checker<'_> {
                 root: path.root.clone(),
                 segments: path.segments[..len].to_vec(),
             };
-            self.null_proof_or_decline(scope, &prefix, out, declined, self.span(operand));
+            self.null_proof_or_decline(scope, &prefix, out, declined, site);
         }
         None
     }

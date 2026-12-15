@@ -36,6 +36,7 @@ pub(super) use stock_only::parse as parse_stock_only;
 pub struct KlibDeclarationBodies {
     /// Decoded trees are immutable and may be shared with other compilations over the same archive.
     libraries: Vec<std::sync::Arc<KlibIrModuleTrees>>,
+    wasm_js_libraries: HashSet<usize>,
     modules: HashMap<String, usize>,
     /// Which library defines each linkable identity.
     owners: HashMap<(String, KlibIrSignature), usize>,
@@ -111,17 +112,14 @@ pub struct KlibBodyLibrary {
     trees: std::sync::Arc<KlibIrModuleTrees>,
     /// Functions the library declares in its metadata alone, which its trees do not serialize.
     metadata_functions: Vec<KlibIrSignature>,
+    is_wasm_js: bool,
 }
 
 impl KlibBodyLibrary {
     /// Pair decoded trees with the identity and producer edges recorded by their archive.
     /// A manifest without `unique_name` cannot provide stable cross-archive identity.
     pub fn from_manifest(manifest: &KlibManifest, trees: KlibIrModuleTrees) -> Option<Self> {
-        Some(Self::over(
-            manifest.unique_name()?.to_owned(),
-            manifest.depends().into_iter().map(str::to_owned),
-            trees,
-        ))
+        Self::from_manifest_shared(manifest, std::sync::Arc::new(trees))
     }
 
     /// As [`Self::from_manifest`], over trees another compilation of the same archive decoded.
@@ -134,6 +132,8 @@ impl KlibBodyLibrary {
             dependencies: manifest.depends().into_iter().map(str::to_owned).collect(),
             trees,
             metadata_functions: Vec::new(),
+            is_wasm_js: manifest.builtins_platform() == Some("WASM")
+                && manifest.targets().contains(&"wasm-js"),
         })
     }
 
@@ -164,19 +164,12 @@ impl KlibBodyLibrary {
         dependencies: impl IntoIterator<Item = String>,
         trees: KlibIrModuleTrees,
     ) -> Self {
-        Self::over(module, dependencies, trees)
-    }
-
-    fn over(
-        module: String,
-        dependencies: impl IntoIterator<Item = String>,
-        trees: KlibIrModuleTrees,
-    ) -> Self {
         Self {
             module,
             dependencies: dependencies.into_iter().collect(),
             trees: std::sync::Arc::new(trees),
             metadata_functions: Vec::new(),
+            is_wasm_js: false,
         }
     }
 }
@@ -493,7 +486,7 @@ impl KlibDeclarationBodies {
         Self::from_body_libraries(
             libraries
                 .into_iter()
-                .map(|(module, trees)| KlibBodyLibrary::over(module, Vec::new(), trees))
+                .map(|(module, trees)| KlibBodyLibrary::new(module, [], trees))
                 .collect(),
         )
     }
@@ -546,6 +539,11 @@ impl KlibDeclarationBodies {
         );
         let input_order = libraries.iter().map(|input| input.module.clone()).collect();
         Ok(Self {
+            wasm_js_libraries: libraries
+                .iter()
+                .enumerate()
+                .filter_map(|(index, library)| library.is_wasm_js.then_some(index))
+                .collect(),
             libraries: libraries.into_iter().map(|input| input.trees).collect(),
             modules,
             input_order,
@@ -931,6 +929,37 @@ impl KlibDeclarationBodies {
         });
         let selected = matches.next()?;
         matches.next().is_none().then_some(selected)
+    }
+
+    /// Whether this module declared a Wasm JS producer target.
+    pub(crate) fn is_wasm_js_module(&self, module: &str) -> bool {
+        self.modules
+            .get(module)
+            .is_some_and(|library| self.wasm_js_libraries.contains(library))
+    }
+
+    /// The producer's top-level function declared directly at this file-local slot.
+    pub(crate) fn file_private_function_root(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        if !matches!(
+            identity.declaration,
+            KlibDeclarationSignature::FileLocal { .. }
+        ) {
+            return None;
+        }
+        let library = *self.modules.get(&identity.module)?;
+        self.libraries[library].file_private_function_root(&ir_signature(&identity.declaration))
+    }
+
+    /// Annotation constructors of the ordinary file that owns the exact function.
+    pub(crate) fn function_file_annotations(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Option<&[KlibIrSymbol]> {
+        let (trees, _, _) = self.function_with_trees(identity)?;
+        trees.function_file_annotations(&ir_signature(&identity.declaration))
     }
 
     /// The original source entry of a function joined by its exact dependency identity.
@@ -2609,11 +2638,11 @@ mod tests {
     fn duplicated_enum(link: KlibSignatureLink) -> KlibDeclarationBodies {
         // `m2` was compiled against `m1`; the program links `m12`, `m2` and the transitive `m1`.
         KlibDeclarationBodies::from_body_libraries(vec![
-            KlibBodyLibrary::over("m1".to_owned(), Vec::new(), enum_tree()),
-            KlibBodyLibrary::over("m12".to_owned(), Vec::new(), enum_tree()),
-            KlibBodyLibrary::over(
+            KlibBodyLibrary::new("m1".to_owned(), [], enum_tree()),
+            KlibBodyLibrary::new("m12".to_owned(), [], enum_tree()),
+            KlibBodyLibrary::new(
                 "m2".to_owned(),
-                vec!["m1".to_owned()],
+                ["m1".to_owned()],
                 KlibIrModuleTrees::default(),
             ),
         ])

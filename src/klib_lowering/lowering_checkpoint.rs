@@ -46,6 +46,7 @@ impl LoweringCheckpoint {
             .map(|class| class.fq_name_id())
             .collect::<Vec<_>>();
         ir.functions.truncate(self.functions);
+        ir.js_externals.retain(|function, _| *function < first);
         ir.classes.truncate(self.classes);
         for (class, (methods, secondaries)) in ir.classes.iter_mut().zip(self.class_members) {
             class.methods.truncate(methods);
@@ -96,8 +97,13 @@ mod tests {
         let checkpoint = LoweringCheckpoint::of(&ir);
         let appended = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
         ir.suspend_calls.insert(appended, Ty::String);
-        ir.intrinsic_suspension_points
-            .insert(appended, IrIntrinsicSuspensionPoint { result: Ty::String });
+        ir.intrinsic_suspension_points.insert(
+            appended,
+            IrIntrinsicSuspensionPoint {
+                result: Ty::String,
+                kept_call: None,
+            },
+        );
 
         checkpoint.restore(&mut ir);
 

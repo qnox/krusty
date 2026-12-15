@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Remove the footer an integration appends to the comments it posts, as check-attribution.sh
-# --strip-footer removes it from a pull request body; a sweep also cleans pull request bodies. An
-# integration that appends a footer also appends it again when its own account edits the comment,
-# so the footer is removed here with the workflow's token instead.
+# --strip-footer removes it from a pull request body; a sweep also cleans pull request bodies.
+# Single-comment checks (--comment) also fail when non-bot comment text still matches
+# check-attribution.sh --text after footer removal. An integration that appends a footer also
+# appends it again when its own account edits the comment, so the footer is removed here with the
+# workflow's token instead.
 #
 #   scripts/strip-comment-footers.sh --comment <api-path>  one issue comment, review comment or
 #                                                          review, by its REST API path
@@ -20,34 +22,41 @@ trap 'rm -rf "$work"' EXIT
 cleaned=0
 failed=0
 
-# <api-url> <author login> <body file>
+# <api-url> <author login> <body file> [check_remaining]
 clean() {
-  local url=${1#https://api.github.com/} author=$2 body=$3 method=PATCH
+  local url=${1#https://api.github.com/} author=$2 body=$3 check_remaining=${4:-0} method=PATCH
   [[ $author == 'dependabot[bot]' ]] && return 0
   "$strip" --strip-footer "$body" > "$work/clean"
-  cmp -s "$body" "$work/clean" && return 0
-  # GitHub refuses an empty body, so a comment that is only a footer stays as it is.
-  if ! grep -q '[^[:space:]]' "$work/clean"; then
-    echo "left $url: it is only a footer"
-    return 0
+  if ! cmp -s "$body" "$work/clean"; then
+    # GitHub refuses an empty body, so a comment that is only a footer stays as it is.
+    if ! grep -q '[^[:space:]]' "$work/clean"; then
+      echo "left $url: it is only a footer"
+      return 0
+    fi
+    # A review's body is replaced with PUT; a comment's with PATCH.
+    [[ $url == */reviews/* ]] && method=PUT
+    # One refused write does not stop a sweep; the run still fails at the end.
+    if ! gh api -X "$method" "$url" -F "body=@$work/clean" > /dev/null; then
+      echo "::error title=attribution::could not remove the footer from $url"
+      failed=$((failed + 1))
+      return 0
+    fi
+    echo "removed the footer from $url"
+    cleaned=$((cleaned + 1))
   fi
-  # A review's body is replaced with PUT; a comment's with PATCH.
-  [[ $url == */reviews/* ]] && method=PUT
-  # One refused write does not stop a sweep; the run still fails at the end.
-  if ! gh api -X "$method" "$url" -F "body=@$work/clean" > /dev/null; then
-    echo "::error title=attribution::could not remove the footer from $url"
-    failed=$((failed + 1))
-    return 0
+  if ((check_remaining)) && [[ $author != *'[bot]' ]]; then
+    if ! "$strip" --text "$work/clean" "comment $url"; then
+      echo "::error title=attribution::$url mentions an AI tool; edit the comment to remove it"
+      failed=$((failed + 1))
+    fi
   fi
-  echo "removed the footer from $url"
-  cleaned=$((cleaned + 1))
 }
 
 case "${1:-}" in
   --comment)
     gh api "${2#https://api.github.com/}" > "$work/item.json"
     jq -r '.body // ""' "$work/item.json" > "$work/body"
-    clean "$2" "$(jq -r '.user.login // ""' "$work/item.json")" "$work/body"
+    clean "$2" "$(jq -r '.user.login // ""' "$work/item.json")" "$work/body" 1
     ;;
   --since)
     # One JSON object per line: the URL, the author and the body (newlines kept inside JSON).

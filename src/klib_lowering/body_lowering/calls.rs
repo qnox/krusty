@@ -1040,7 +1040,13 @@ impl BodyLowering<'_> {
                 _ => unreachable!("only a unit function or a dependency declares defaults"),
             }
         }
-        let (dispatch_receiver, args) = (operands.receiver, operands.args);
+        let (mut dispatch_receiver, mut args) = (operands.receiver, operands.args);
+        if matches!(&callee, Callee::Local(function) if self.ir.js_externals.contains_key(function))
+        {
+            if let Some(receiver) = dispatch_receiver.take() {
+                args.insert(0, receiver);
+            }
+        }
         // The dependency declaration keeps what it overrides, also when a `super` call runs it.
         let external = match &callee {
             Callee::External { target, .. } => Some(*target),
@@ -1268,7 +1274,7 @@ impl BodyLowering<'_> {
             ),
         )?;
         self.ir
-            .mark_unintercepted_suspension(invocation, logical_result);
+            .mark_unintercepted_suspension(invocation, logical_result, None);
         Ok(invocation)
     }
 
@@ -1318,7 +1324,8 @@ impl BodyLowering<'_> {
                 Ok(self.typed(continuation, operands.ret))
             }
             (ContinuationIntrinsic::ReturnIfSuspended, &[outcome]) => {
-                self.ir.mark_unintercepted_suspension(outcome, operands.ret);
+                self.ir
+                    .mark_unintercepted_suspension(outcome, operands.ret, None);
                 Ok(outcome)
             }
             _ => Err(mismatch(

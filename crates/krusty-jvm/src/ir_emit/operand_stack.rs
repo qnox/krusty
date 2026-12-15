@@ -105,14 +105,22 @@ impl Emitter<'_> {
     /// receiver of the call that creates the closure. An inline call that splices the template
     /// does, because the handler is then in this method.
     pub(super) fn must_spill_across(&self, e: u32) -> bool {
+        let mut visited_finalizers = HashSet::default();
+        self.must_spill_across_with(e, &mut visited_finalizers)
+    }
+
+    fn must_spill_across_with(&self, e: u32, visited_finalizers: &mut HashSet<u32>) -> bool {
         if self.machine_suspensions.contains_key(&e) {
             return true;
         }
         match self.ir.expr(e) {
-            IrExpr::Try { .. } | IrExpr::Break { .. } | IrExpr::Continue { .. } => true,
+            IrExpr::Try { .. } => true,
+            IrExpr::Break { label } | IrExpr::Continue { label } => {
+                self.loop_transfer_must_spill(label, visited_finalizers)
+            }
             IrExpr::Lambda { captures, .. } => captures
                 .iter()
-                .any(|&capture| self.must_spill_across(capture)),
+                .any(|&capture| self.must_spill_across_with(capture, visited_finalizers)),
             IrExpr::Call {
                 callee: call_callee,
                 dispatch_receiver,
@@ -128,30 +136,64 @@ impl Emitter<'_> {
                 self.bodies
                     .body(&owner.render(), name, descriptor)
                     .is_some_and(|body| !body.handlers.is_empty())
-                    || dispatch_receiver.is_some_and(|receiver| self.must_spill_across(receiver))
+                    || dispatch_receiver.is_some_and(|receiver| {
+                        self.must_spill_across_with(receiver, visited_finalizers)
+                    })
                     || args.iter().any(|&argument| {
-                        self.spills_operand_prefix(argument)
-                            || self.spliced_closure_must_spill(argument)
+                        self.spills_operand_prefix_with(argument, visited_finalizers)
+                            || self.spliced_closure_must_spill(argument, visited_finalizers)
                     })
             }
             _ => {
                 let mut spill = false;
                 krusty::ir::for_each_child(&self.ir.exprs, e, &mut |c| {
-                    spill = spill || self.must_spill_across(c);
+                    spill = spill || self.must_spill_across_with(c, visited_finalizers);
                 });
                 spill
             }
         }
     }
 
+    /// Whether a `break`/`continue` must spill the live operand prefix below it.
+    ///
+    /// A transfer to an open loop in the current frame pops live operands before jumping instead
+    /// of spilling, unless an enclosing `finally` it crosses itself clears the stack (e.g. contains
+    /// a `try`). Transfers leaving a lambda node or targeting an unopened inner loop still spill.
+    fn loop_transfer_must_spill(
+        &self,
+        label: &Option<String>,
+        visited_finalizers: &mut HashSet<u32>,
+    ) -> bool {
+        match self.loop_transfer_target(label) {
+            Some(super::non_local_jumps::LoopTransferTarget::Own(open)) => {
+                for &finalizer in &self.return_finalizers[open.finalizer_depth..] {
+                    if !visited_finalizers.insert(finalizer) {
+                        continue;
+                    }
+                    let spills = self.must_spill_across_with(finalizer, visited_finalizers);
+                    visited_finalizers.remove(&finalizer);
+                    if spills {
+                        return true;
+                    }
+                }
+                false
+            }
+            Some(super::non_local_jumps::LoopTransferTarget::Outer(_)) | None => true,
+        }
+    }
+
     /// The template of a lambda argument an inline call splices into this method. Creating the
     /// lambda does not emit that template; the splice does.
-    fn spliced_closure_must_spill(&self, argument: u32) -> bool {
+    fn spliced_closure_must_spill(
+        &self,
+        argument: u32,
+        visited_finalizers: &mut HashSet<u32>,
+    ) -> bool {
         match self.ir.expr(argument) {
             IrExpr::Lambda {
                 inline_body: Some(body),
                 ..
-            } => self.must_spill_across(*body),
+            } => self.must_spill_across_with(*body, visited_finalizers),
             _ => false,
         }
     }
@@ -165,7 +207,12 @@ impl Emitter<'_> {
     /// an inlined lambda and branches keeps the reference compiler's temporary layout, which
     /// spills the prefix.
     pub(super) fn spills_operand_prefix(&self, e: u32) -> bool {
-        self.must_spill_across(e) || self.splices_branching_inline(e)
+        let mut visited_finalizers = HashSet::default();
+        self.spills_operand_prefix_with(e, &mut visited_finalizers)
+    }
+
+    fn spills_operand_prefix_with(&self, e: u32, visited_finalizers: &mut HashSet<u32>) -> bool {
+        self.must_spill_across_with(e, visited_finalizers) || self.splices_branching_inline(e)
     }
 
     /// A spliced inline call that takes an inlined lambda and branches. kotlinc's inliner moves the

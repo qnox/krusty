@@ -75,6 +75,8 @@ mod enums;
 mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
+mod js_externals;
+pub use js_externals::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
 mod expect_actualization;
 pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
@@ -102,7 +104,7 @@ mod specialized_copies;
 pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
-pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
+pub use suspension_points::*;
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
@@ -131,6 +133,7 @@ pub mod module_records;
 mod negations;
 mod node_positions;
 mod node_types;
+pub mod reflected_type_parameters;
 pub use node_positions::IrNodePosition;
 pub use node_types::IrNodeTypeColumn;
 pub use node_types::IrNodeTypes;
@@ -211,7 +214,10 @@ pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
 pub use intrinsic::IrIntrinsic;
-pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
+pub use lambda_classes::{
+    DelegateBoundValueClass, IrFunctionDelegate, IrInvokeBridge, IrLambdaCapture, IrLambdaClass,
+    IrSamWrapperClass,
+};
 pub(crate) use lifting_sequences::IrLiftingEntry;
 pub use lifting_sequences::{IrLiftingRoot, IrLiftingSequence};
 pub use local_class_names::{
@@ -2030,6 +2036,8 @@ pub struct IrFile {
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
+    /// JavaScript host implementations of dependency declarations.
+    pub js_externals: crate::fx_hash::HashMap<FunId, IrJsExternal>,
     /// Compiler-generated functions that guard and run dependency files' top-level initialization.
     pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,
     /// The same, for a CLASS HEADER (supertypes, primary-constructor parameters, type-parameter

@@ -40,6 +40,7 @@ use generated_members::Operand;
 mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
+mod js_externals;
 pub(super) mod library_members;
 mod linear_memory;
 mod local_delegates;
@@ -206,7 +207,10 @@ pub(super) fn lower_file(
             signatures.push(Some(super::classes::method_type(module, ir, id as FunId)?));
             continue;
         }
-        if function.body.is_none() && !ir.host_imports.contains_key(&(id as FunId)) {
+        if function.body.is_none()
+            && !ir.host_imports.contains_key(&(id as FunId))
+            && !ir.js_externals.contains_key(&(id as FunId))
+        {
             return Err(format!("the bodiless function `{}`", function.name));
         }
         let params = function
@@ -327,6 +331,13 @@ pub(super) fn lower_file(
             }
             continue;
         };
+        if let Some(external) = ir.js_externals.get(&(id as FunId)) {
+            if ir.host_imports.contains_key(&(id as FunId)) {
+                return Err("a JavaScript external with a second host declaration".into());
+            }
+            js_externals::define(module, runtime, index, signature, function, external)?;
+            continue;
+        }
         if let Some(import) = ir.host_imports.get(&(id as FunId)) {
             host_imports::host_import(module, ir, id as FunId, index, signature, import)?;
             continue;
@@ -1127,13 +1138,19 @@ impl<'a> Body<'a> {
 
     /// Evaluate `id` and convert its value to the carrier of `target`.
     fn value(&mut self, id: u32, target: Ty) -> Result<(), Unsupported> {
+        let reference = |ty: Ty| matches!(carrier(ty), Ok(Some(ValType::Ref { .. })));
+        let id = if target.non_null().is_ty_param() {
+            self.smart_cast_ref_operand(id)?
+                .map_or(id, |(operand, _)| operand)
+        } else {
+            id
+        };
         let stored = match *self.ir.expr(id) {
             IrExpr::GetValue(slot) if !self.cells.contains_key(&slot) => {
                 self.values.get(&slot).copied()
             }
             _ => None,
         };
-        let reference = |ty: Ty| matches!(carrier(ty), Ok(Some(ValType::Ref { .. })));
         if let Some((local, declared)) =
             stored.filter(|&(_, declared)| reference(declared) && reference(target))
         {
@@ -1166,6 +1183,54 @@ impl<'a> Body<'a> {
             );
         }
         self.coerce_emitted_value(source, target)
+    }
+
+    /// Unwrap scalar smart-cast coercions over a reference operand so identity checks and erased
+    /// reference reads see the original object reference instead of unboxing and re-boxing.
+    pub(super) fn smart_cast_ref_operand(
+        &self,
+        mut operand: u32,
+    ) -> Result<Option<(u32, Ty)>, Unsupported> {
+        let scalar = |ty: Ty| {
+            matches!(
+                carrier(ty),
+                Ok(Some(
+                    ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64
+                ))
+            )
+        };
+        let mut primitive = None;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.ir.expr(operand)
+        {
+            if self.ir.declaration_result_coercions.contains(&operand)
+                || type_operand.is_nullable()
+                || !scalar(*type_operand)
+                || primitive.is_some_and(|primitive| primitive != *type_operand)
+            {
+                return Ok(None);
+            }
+            primitive = Some(*type_operand);
+            operand = *inner;
+        }
+        let Some(primitive) = primitive else {
+            return Ok(None);
+        };
+        let Some(inner_ty) = self.type_of(operand)? else {
+            return Ok(None);
+        };
+        if !matches!(carrier(inner_ty)?, Some(ValType::Ref { .. })) {
+            return Ok(None);
+        }
+        let narrowed = self.ir.checked_type(operand).unwrap_or(inner_ty);
+        let same_primitive = narrowed.non_null() == primitive;
+        let plain_reference = narrowed.non_null().boxed_ref().is_none()
+            && matches!(carrier(narrowed)?, Some(ValType::Ref { .. }));
+        Ok((same_primitive || plain_reference).then_some((operand, inner_ty)))
     }
 
     /// The type `id` completes with. An inline body spliced at its call keeps the `Nothing` (or no
