@@ -26,7 +26,7 @@ pub(super) enum NullProvenRead {
 
 impl NullProvenRead {
     /// The proof a `read` names, when it is a field read on a value or a read of a value.
-    fn from_read(
+    pub(super) fn from_read(
         arena: &crate::metadata::klib_ir::tree::KlibIrArena,
         read: KlibIrExprId,
     ) -> Option<Self> {
