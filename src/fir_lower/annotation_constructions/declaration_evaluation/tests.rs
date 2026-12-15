@@ -238,6 +238,7 @@ fn shared_delegate_template(is_getter: bool) {
         reference: IrLocalPropertyReference {
             name: "p".into(),
             property_type: fixture.ty,
+            type_parameters: Box::new([]),
             declaration: LocalDelegatedPropertyId::new(BodyOwnerId::from_raw(0), 0),
             mutable: true,
             class: None,

@@ -417,6 +417,7 @@ fn run_backend_passes_after_plugins(
     if !crate::value_classes::lower_value_classes(
         ir,
         classifiers,
+        callables,
         crate::value_classes::ModuleValueClasses {
             underlying: module_value_classes,
             readable: module_readable_value_classes,
@@ -443,10 +444,9 @@ fn run_backend_passes_after_plugins(
         ir,
         &mut facts.property_reference_realizations,
     );
-    crate::default_parameter_representation::record_defaulted_primitive_bounds(ir);
     // A concatenation appends a `toString()` call's receiver itself, as kotlinc does once its
     // value-class lowering has turned a value class's `toString()` into a static call.
-    crate::concatenated_to_string::flatten_to_string_operands(ir);
+    crate::concatenated_to_string::flatten_to_string_operands(ir, callables);
     // Every body of the file is lowered, so each lifting sequence is whole, and the value-class
     // pass has named the functions kotlinc names their lifted callables after: name those callables
     // before any pass renders a debug name from them.

@@ -840,6 +840,176 @@ fn a_condition_proven_local_under_an_implicit_cast_narrows_as_source_does() {
 }
 
 #[test]
+fn a_negation_with_the_origin_older_producers_serialize_lowers_as_the_bare_negation() {
+    // A producer before the K2 front end marks a source `!` with the `EXCL` origin.
+    let lowered = |origin: Option<&'static str>| {
+        let demo = demo(&[("f", &[T::Boolean], T::Boolean)], move |_, body| {
+            let a = body.param(0);
+            let negated = body.builtin(not(), vec![a], origin);
+            Some(vec![body.ret(negated)])
+        });
+        lowered_f(&demo)
+    };
+    assert_eq!(lowered(Some("EXCL")), lowered(None));
+    assert_eq!(
+        lowered(Some("EXCL")),
+        source_body("fun f(a: Boolean): Boolean {\n return !a\n}\n", "f", 1)
+    );
+}
+
+#[test]
+fn a_nullable_function_value_without_a_null_proof_is_not_invoked() {
+    // `Function.invoke` is declared on the non-null function class, so a bare read of a nullable
+    // function value is invoked only under the null proof every smart-cast read needs.
+    let demo = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
+        let function = body.param(0);
+        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
+        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
+        Some(vec![body.ret(invocation)])
+    });
+    assert_eq!(
+        demo.declined("f", &[]),
+        "the KLIB body of `demo.f` (it uses an invocation of a nullable function value)"
+    );
+}
+
+#[test]
+fn a_nullable_function_value_under_a_null_proof_invokes_as_source_does() {
+    let parameter = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
+        let checked = body.param(0);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let function = body.param(0);
+        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
+        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
+        let fallback = body.int(0);
+        let guarded = body.when_("IF", vec![(condition, invocation)], fallback, T::Int);
+        Some(vec![body.ret(guarded)])
+    });
+    assert_eq!(
+        lowered_f(&parameter),
+        source_body(
+            "fun f(a: (() -> Int)?): Int {\n return if (a != null) a() else 0\n}\n",
+            "f",
+            1
+        )
+    );
+
+    let local = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
+        let initial = body.param(0);
+        let (variable, symbol) = body.val(T::NullableFunction0Int, initial);
+        let checked = body.get(&symbol, T::NullableFunction0Int);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let function = body.get(&symbol, T::NullableFunction0Int);
+        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
+        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
+        let fallback = body.int(0);
+        let guarded = body.when_("IF", vec![(condition, invocation)], fallback, T::Int);
+        Some(vec![variable, body.ret(guarded)])
+    });
+    assert_eq!(
+        lowered_f(&local),
+        source_body(
+            "fun f(a: (() -> Int)?): Int {\n val g = a\n return if (g != null) g() else 0\n}\n",
+            "f",
+            1
+        )
+    );
+}
+
+#[test]
+fn a_nullable_type_parameter_under_a_null_proof_narrows_as_source_does() {
+    let demo = demo(
+        &[
+            ("accept", &[T::Any], T::Int),
+            ("f", &[T::NullableP], T::Int),
+        ],
+        |name, body| {
+            if name == "accept" {
+                let result = body.int(1);
+                return Some(vec![body.ret(result)]);
+            }
+            let checked = body.param(0);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+            let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+            let argument = body.param(0);
+            let call = body.call("accept", vec![argument], T::Int);
+            let fallback = body.int(0);
+            let guarded = body.when_("IF", vec![(condition, call)], fallback, T::Int);
+            Some(vec![body.ret(guarded)])
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let f = demo
+        .lower(&mut unit, "f", &["f", "accept"])
+        .expect("lowers");
+    validated(unit.ir());
+    assert!(unit.ir().exprs.iter().any(|expr| {
+        matches!(
+            expr,
+            crate::ir::IrExpr::TypeOp {
+                op: crate::ir::IrTypeOp::Cast,
+                same_erased_upper_bound: true,
+                ..
+            }
+        )
+    }));
+    let lowered = lowered_body(&unit, f);
+    let (_, metadata_tail) = lowered
+        .split_once("metadata-tp:")
+        .expect("the KLIB body names its formal");
+    let metadata_id = &metadata_tail[..metadata_tail
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .count()];
+    let source = source_body(
+        "fun accept(a: Any): Int {\n return 1\n}\nfun <P> f(a: P?): Int {\n return if (a != null) accept(a) else 0\n}\n",
+        "f",
+        1,
+    );
+    let (_, source_tail) = source
+        .split_once("tp:")
+        .expect("the source body names its formal");
+    let source_id = &source_tail[..source_tail
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ':')
+        .count()];
+    assert_eq!(
+        lowered.replace(&format!("metadata-tp:{metadata_id}"), "P"),
+        source.replace(&format!("tp:{source_id}"), "P"),
+    );
+}
+
+#[test]
+fn a_condition_proven_local_under_an_implicit_cast_narrows_as_source_does() {
+    let demo = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+        let initial = body.param(0);
+        let (variable, symbol) = body.val(T::NullableString, initial);
+        let checked = body.get(&symbol, T::NullableString);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let proven = body.get(&symbol, T::NullableString);
+        let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, proven, T::String);
+        let fallback = body.string("");
+        let guarded = body.when_("IF", vec![(condition, cast)], fallback, T::String);
+        Some(vec![variable, body.ret(guarded)])
+    });
+    assert_eq!(
+        lowered_f(&demo),
+        source_body(
+            "fun f(a: String?): String {\n val g = a\n return if (g != null) g else \"\"\n}\n",
+            "f",
+            1
+        )
+    );
+}
+
+#[test]
 fn an_equality_the_checker_would_classify_otherwise_declines() {
     let ints = binary(&[T::Int, T::Int], |body, a, b| {
         body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"))
@@ -1526,6 +1696,47 @@ fn an_implicit_cast_of_null_to_a_nullable_type_adds_nothing() {
         lowered_f(&demo),
         source_body("fun f(): String? {\n return null\n}\n", "f", 0)
     );
+}
+
+#[test]
+fn an_implicit_cast_of_a_reference_to_a_type_parameter_is_a_coercion() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    let demo = demo(&[("f", &[T::Any], T::P)], |_, body| {
+        let value = body.param(0);
+        let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::P);
+        Some(vec![body.ret(cast)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function(
+        demo.callable("f"),
+        &demo.bodies,
+        &KlibCalleeFacts::default(),
+    )
+    .expect("a reference smart-cast narrows to the function's type parameter");
+    let ir = unit.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns its narrowed parameter");
+    let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        type_operand,
+        ..
+    } = ir.expr(returned)
+    else {
+        panic!(
+            "expected a coercion to the type parameter, got {:?}",
+            ir.expr(returned)
+        );
+    };
+    assert!(type_operand.is_ty_param());
+    assert_eq!(ir.checked_type(returned), Some(*type_operand));
 }
 
 #[test]
