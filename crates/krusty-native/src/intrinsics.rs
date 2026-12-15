@@ -11,6 +11,8 @@
 use krusty::types::any_member::AnyMember;
 use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
+mod regex_decomposition;
+
 /// Exact selected declaration owner as the native runtime tables see it.
 ///
 /// `physical` remains the provider-interned emission identity. `semantic` is the exact source
@@ -441,35 +443,7 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
         };
     }
     if signature.owner.package_matches("kotlin/text/regex") {
-        return match (
-            signature.name,
-            signature.params,
-            signature.ret.canonical_semantic(),
-        ) {
-            ("getCanonicalClassInternal", [Ty::Int], Ty::Int) => {
-                Some("kt_regex_canonical_class".to_string())
-            }
-            ("hasSingleCodepointDecompositionInternal", [Ty::Int], Ty::Boolean) => {
-                Some("kt_regex_has_single_codepoint_decomposition".to_string())
-            }
-            ("getDecompositionInternal", [Ty::Int], ret)
-                if ret.is_nullable() && classifier_is(ret, "kotlin/IntArray") =>
-            {
-                Some("kt_regex_decomposition".to_string())
-            }
-            ("decomposeString", [input, Ty::Int, output], Ty::Int)
-                if classifier_is(*input, "kotlin/IntArray")
-                    && classifier_is(*output, "kotlin/IntArray") =>
-            {
-                Some("kt_regex_decompose_string".to_string())
-            }
-            ("decomposeCodePoint", [Ty::Int, output, Ty::Int], Ty::Int)
-                if classifier_is(*output, "kotlin/IntArray") =>
-            {
-                Some("kt_regex_decompose_code_point".to_string())
-            }
-            _ => None,
-        };
+        return regex_decomposition::runtime_function(signature);
     }
     if signature.owner.package_matches("kotlin/math") {
         return match (
@@ -2716,65 +2690,6 @@ mod tests {
         );
         assert_eq!(
             copy(&[Ty::String, chars, Ty::Int, Ty::Int, Ty::Int], Ty::String),
-            None
-        );
-    }
-
-    #[test]
-    fn regex_decomposition_seams_match_by_whole_declaration() {
-        let int_array = Ty::obj("kotlin/IntArray");
-        let nullable_int_array = Ty::nullable(int_array);
-        let seam = |name: &str, params: &[Ty], ret| {
-            runtime_function(function(package("kotlin/text/regex"), name, params, ret))
-        };
-        assert_eq!(
-            seam("getCanonicalClassInternal", &[Ty::Int], Ty::Int).as_deref(),
-            Some("kt_regex_canonical_class")
-        );
-        assert_eq!(
-            seam(
-                "hasSingleCodepointDecompositionInternal",
-                &[Ty::Int],
-                Ty::Boolean
-            )
-            .as_deref(),
-            Some("kt_regex_has_single_codepoint_decomposition")
-        );
-        assert_eq!(
-            seam("getDecompositionInternal", &[Ty::Int], nullable_int_array).as_deref(),
-            Some("kt_regex_decomposition")
-        );
-        assert_eq!(
-            seam("decomposeString", &[int_array, Ty::Int, int_array], Ty::Int).as_deref(),
-            Some("kt_regex_decompose_string")
-        );
-        assert_eq!(
-            seam(
-                "decomposeCodePoint",
-                &[Ty::Int, int_array, Ty::Int],
-                Ty::Int
-            )
-            .as_deref(),
-            Some("kt_regex_decompose_code_point")
-        );
-        assert_eq!(
-            seam("getDecompositionInternal", &[Ty::Int], int_array),
-            None
-        );
-        assert_eq!(
-            seam(
-                "decomposeString",
-                &[Ty::String, Ty::Int, int_array],
-                Ty::Int
-            ),
-            None
-        );
-        assert_eq!(
-            seam(
-                "decomposeCodePoint",
-                &[Ty::Int, int_array, Ty::Int],
-                Ty::Long
-            ),
             None
         );
     }
