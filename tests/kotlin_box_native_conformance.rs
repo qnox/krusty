@@ -395,6 +395,22 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_library_class_calls_super_of_a_method_of_its_own_library() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt");
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodySuperCallsMethodOfLibraryClass",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodySuperCallsMethodOfLibraryClass"),
+        Outcome::Pass,
+        "a library class must call the base method of its own library through super"
+    );
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"

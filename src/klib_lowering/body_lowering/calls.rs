@@ -858,11 +858,14 @@ impl BodyLowering<'_> {
             .iter()
             .filter(|(_, &method)| method == function)
             .map(|(&declaration, _)| declaration);
-        let (Some(declaration), None) = (implemented.next(), implemented.next()) else {
+        // A method of a class the unit declares itself implements no dependency member, so its
+        // call without dispatch has no overridden declaration to name.
+        let declaration = implemented.next();
+        if implemented.next().is_some() {
             return Err(mismatch(
-                "a `super` call's member is not exactly one method of its class",
+                "a `super` call's member implements more than one dependency member",
             ));
-        };
+        }
         let dispatch_owner = self
             .lowered_type(receiver)
             .kotlin_class_internal()
@@ -880,9 +883,7 @@ impl BodyLowering<'_> {
             interface: false,
             realization: crate::libraries::MemberRealization::Dispatch,
             descriptor: String::new(),
-            declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::External(
-                declaration,
-            )),
+            declaration: declaration.map(crate::fir::ResolvedFunctionOverrideTarget::External),
             defaults: Vec::new(),
             source_member: None,
         })
