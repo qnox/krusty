@@ -43,6 +43,13 @@ fun Mixed(label: String, tags: List<Int> = listOf(compute()), pair: Pair<String,
     Show(label + pair, tags.size)
 }
 
+class Tracker(var count: Int)
+
+@Composable
+fun Tracked(label: String, trackers: List<Tracker> = listOf(Tracker(1)), pair: Pair<String, Tracker> = "k" to Tracker(2)) {
+    Show(label + pair.first, trackers.size)
+}
+
 @Composable
 fun Unused(label: String, size: Int = compute()) {
     Show(label, 1)
@@ -55,6 +62,7 @@ fun Idle(size: Int = compute()) {}
 fun Callers(label: String) {
     Unused(label)
     Idle()
+    Tracked(label)
     Called(label)
     Called(label, 9)
     Listed(label)

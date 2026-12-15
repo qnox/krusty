@@ -74,30 +74,33 @@ const KNOWN_STABLE_TYPES: &[(&str, u32)] = &[
     ("java/util/Locale", 0),
 ];
 
-/// The functions kotlinc's `KnownStableConstructs` treats as returning a stable value: the package
-/// that declares each and its name.
-const KNOWN_STABLE_FUNCTIONS: &[(&str, &str)] = &[
-    ("kotlin/collections", "emptyList"),
-    ("kotlin/collections", "listOf"),
-    ("kotlin/collections", "listOfNotNull"),
-    ("kotlin/collections", "mapOf"),
-    ("kotlin/collections", "emptyMap"),
-    ("kotlin/collections", "setOf"),
-    ("kotlin/collections", "emptySet"),
-    ("kotlin", "to"),
-    ("kotlinx/collections/immutable", "immutableListOf"),
-    ("kotlinx/collections/immutable", "immutableSetOf"),
-    ("kotlinx/collections/immutable", "immutableMapOf"),
-    ("kotlinx/collections/immutable", "persistentListOf"),
-    ("kotlinx/collections/immutable", "persistentSetOf"),
-    ("kotlinx/collections/immutable", "persistentMapOf"),
+/// The functions kotlinc's `KnownStableConstructs` treats as returning a stable value when the
+/// type arguments its mask selects are stable: the package that declares each, its name and the
+/// mask (bit `n` selects type argument `n`).
+const KNOWN_STABLE_FUNCTIONS: &[(&str, &str, u32)] = &[
+    ("kotlin/collections", "emptyList", 0b1),
+    ("kotlin/collections", "listOf", 0b1),
+    ("kotlin/collections", "listOfNotNull", 0b1),
+    ("kotlin/collections", "mapOf", 0b11),
+    ("kotlin/collections", "emptyMap", 0b11),
+    ("kotlin/collections", "setOf", 0b1),
+    ("kotlin/collections", "emptySet", 0b1),
+    ("kotlin", "to", 0b11),
+    ("kotlinx/collections/immutable", "immutableListOf", 0b1),
+    ("kotlinx/collections/immutable", "immutableSetOf", 0b1),
+    ("kotlinx/collections/immutable", "immutableMapOf", 0b11),
+    ("kotlinx/collections/immutable", "persistentListOf", 0b1),
+    ("kotlinx/collections/immutable", "persistentSetOf", 0b1),
+    ("kotlinx/collections/immutable", "persistentMapOf", 0b11),
 ];
 
-/// Whether the function `name` declared by `owner` is one of [`KNOWN_STABLE_FUNCTIONS`].
-pub(super) fn is_known_stable_function(owner: TypeName, name: &str) -> bool {
+/// The mask of the type arguments that must be stable for the function `name` declared by `owner`
+/// to return a stable value, when it is one of [`KNOWN_STABLE_FUNCTIONS`].
+pub(super) fn known_stable_function_mask(owner: TypeName, name: &str) -> Option<u32> {
     KNOWN_STABLE_FUNCTIONS
         .iter()
-        .any(|&(package, known)| known == name && owner == type_name(package))
+        .find(|&&(package, known, _)| known == name && owner == type_name(package))
+        .map(|&(_, _, mask)| mask)
 }
 
 /// The annotations kotlinc's `KnownStableConstructs` treats as stable markers besides those the
