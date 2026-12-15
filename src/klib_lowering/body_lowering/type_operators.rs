@@ -202,16 +202,12 @@ impl BodyLowering<'_> {
             && !target.is_nullable()
             && (actual.non_null() == target || self.is_supertype_of(target, actual.non_null()));
         let op = if to_non_null {
-            if target.is_reference() && actual.is_reference() {
-                IrTypeOp::Cast
-            } else {
-                IrTypeOp::ImplicitCoercion
-            }
+            IrTypeOp::smart_cast(target)
         } else if actual.is_reference() && self.narrows(actual, target) {
             // A type parameter is no classifier to check: an inline expansion keeps the
             // declaration's parameter here while the call's substitution types the result, which a
             // coercion reads the value at and a checked cast to the parameter would leave erased.
-            if target.is_reference() && !target.is_nullable() && !target.is_ty_param() {
+            if target.is_reference() && !target.is_nullable() && !Self::is_type_parameter(target) {
                 IrTypeOp::Cast
             } else {
                 IrTypeOp::ImplicitCoercion
@@ -262,11 +258,21 @@ impl BodyLowering<'_> {
         self.types.binds_erasure(classifier)
     }
 
+    /// Whether `ty` names a type parameter, including `T & Any`.
+    fn is_type_parameter(ty: Ty) -> bool {
+        match ty.non_null().kind() {
+            TyKind::TyParam(..) => true,
+            TyKind::DefinitelyNotNull(inner) => inner.is_ty_param(),
+            _ => false,
+        }
+    }
+
     /// Whether a smart cast of a value of `actual` to `target` narrows it: `target` is a subtype
     /// of `actual`, of `actual`'s classifier at any type arguments (`Collection<*>` after
     /// `this is Collection<*>` on an `Iterable<T>`), or names the same classifier at other type
-    /// arguments. A value of a type parameter narrows to any type: its argument can be any
-    /// subtype of its bounds. So does a value of a function type, an interface any class can
+    /// arguments. A value of a type parameter narrows to any type, and a reference also narrows to
+    /// a type parameter: its instantiation can be any subtype of its bounds (as in
+    /// `if (value is T) value`). So does a value of a function type, an interface any class can
     /// implement besides its own supertypes (`this is BaseContinuationImpl` on a
     /// `suspend () -> T`), and a value of a class type cast to an interface. A value of an
     /// anonymous or local class this body lowered narrows as a value of one of its supertypes
@@ -274,10 +280,10 @@ impl BodyLowering<'_> {
     /// inline function's type parameters (`Sequence<Any?>` for `Sequence { }`), which the
     /// call's result then casts back to its declared type (`Sequence<T>`).
     fn narrows(&self, actual: Ty, target: Ty) -> bool {
-        if matches!(
-            actual.non_null().kind(),
-            TyKind::TyParam(..) | TyKind::Fun(..)
-        ) {
+        if Self::is_type_parameter(actual)
+            || Self::is_type_parameter(target)
+            || matches!(actual.non_null().kind(), TyKind::Fun(..))
+        {
             return true;
         }
         let classifier = |ty: Ty| match ty.non_null().kind() {

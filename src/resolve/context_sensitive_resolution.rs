@@ -183,11 +183,10 @@ impl Checker<'_> {
         classifier: TypeName,
         through_alias: bool,
     ) -> Option<Ty> {
-        let try_contextual = expected.is_some()
-            && self
-                .file
-                .language
-                .context_sensitive_resolution_using_expected_type
+        let hidden_yields_to_contextual = self
+            .file
+            .language
+            .context_sensitive_resolution_using_expected_type
             && !self.file.language.reference.has(
                 crate::kotlin_version::Quirk::ContextSensitiveResolutionStopsAtHiddenQualifier,
             )
@@ -201,7 +200,14 @@ impl Checker<'_> {
                             })
                     })
                 });
-        try_contextual
+        if hidden_yields_to_contextual
+            && expected.is_none()
+            && self.defer_context_sensitive_name == Some(expression)
+        {
+            self.postponed_context_sensitive_names.insert(expression);
+            return Some(Ty::Error);
+        }
+        (expected.is_some() && hidden_yields_to_contextual)
             .then(|| self.context_sensitive_name_ty(scope, expression, name, expected))
             .flatten()
             .or_else(|| self.classifier_value_ty(expression, classifier, through_alias))
@@ -328,37 +334,62 @@ impl Checker<'_> {
         }
     }
 
-    /// A classifier-scope value under `ContextSensitiveResolutionUsingExpectedType` is not an
-    /// ordinary unqualified value until a candidate parameter supplies its owner. Preserve the
-    /// normal scope tower: lexical values and top-level properties with the same spelling are never
-    /// postponed. Candidate applicability still requires a declaration on the exact expected-type
-    /// classifier rung, so homonymous enum entries, objects, and associated properties do not create
-    /// a match merely from their spelling.
-    pub(super) fn postponed_context_sensitive_name(
+    /// Whether `expression` is a bare name that could fall through to context-sensitive resolution
+    /// under `+ContextSensitiveResolutionUsingExpectedType` if ordinary lexical/scope lookup finds
+    /// nothing. Receiver keywords (`this`, `this@…`, accessor `field`) and local/lexical bindings are
+    /// always resolved eagerly and never postponed.
+    pub(super) fn may_postpone_context_sensitive_name(
         &self,
         scope: &CheckerScope<'_>,
         expression: ExprId,
-    ) -> Option<&str> {
+    ) -> bool {
         if !self
             .file
             .language
             .context_sensitive_resolution_using_expected_type
         {
-            return None;
+            return false;
         }
         let Expr::Name(name) = self.file.expr(expression) else {
-            return None;
+            return false;
         };
-        let lexical = self.lookup(scope, name).is_some();
-        let top_level = !self.resolver().top_level_properties(name).is_empty();
-        crate::trace_compiler!(
-            "expected_call",
-            "context-sensitive name probe expression={expression:?} name={name} lexical={lexical} top_level={top_level}",
-        );
-        if lexical || top_level {
+        if name == "this"
+            || name.starts_with("this@")
+            || (name == "field" && self.field_ty.is_some())
+        {
+            return false;
+        }
+        self.lookup(scope, name).is_none()
+    }
+
+    /// Type-check `argument` through the ordinary scope tower while postponing unresolved bare names
+    /// when `+ContextSensitiveResolutionUsingExpectedType` is enabled. Returns `Some(ty)` if an
+    /// ordinary non-hidden rung resolved the expression, or `None` if resolution was postponed
+    /// until the enclosing call supplies a parameter expectation.
+    pub(super) fn check_call_argument_or_postpone_context_sensitive_name(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+    ) -> Option<Ty> {
+        if !self.may_postpone_context_sensitive_name(scope, argument) {
+            return Some(self.expr(scope, argument));
+        }
+        self.postponed_context_sensitive_names.remove(&argument);
+        let saved = self.defer_context_sensitive_name.replace(argument);
+        let ty = self.expr(scope, argument);
+        self.defer_context_sensitive_name = saved;
+        (!self.postponed_context_sensitive_names.contains(&argument)).then_some(ty)
+    }
+
+    /// Returns the bare name if `expression` was deferred for context-sensitive resolution.
+    pub(super) fn postponed_context_sensitive_name(&self, expression: ExprId) -> Option<&str> {
+        if !self.postponed_context_sensitive_names.contains(&expression) {
             return None;
         }
-        Some(name)
+        match self.file.expr(expression) {
+            Expr::Name(name) => Some(name.as_str()),
+            _ => None,
+        }
     }
 
     /// A declared single bound can supply a classifier scope even while the call's
@@ -369,8 +400,55 @@ impl Checker<'_> {
         argument: ExprId,
         expected: Ty,
     ) -> bool {
-        self.postponed_context_sensitive_name(scope, argument)
+        self.postponed_context_sensitive_name(argument)
             .is_some_and(|name| self.context_sensitive_name_matches(scope, name, expected))
+    }
+
+    /// Commit a postponed context-sensitive bare name once a candidate supplies `expected`: if the
+    /// expected classifier provides a matching member, check against `expected`; otherwise check it
+    /// normally without deferral so ordinary fallback selection or diagnostics run.
+    pub(super) fn commit_postponed_context_sensitive_name(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        expected: Ty,
+    ) -> Option<Ty> {
+        if !self.postponed_context_sensitive_names.contains(&argument) {
+            return None;
+        }
+        Some(
+            if self.context_sensitive_argument_matches(scope, argument, expected) {
+                self.expr_expected(scope, argument, expected)
+            } else {
+                self.expr(scope, argument)
+            },
+        )
+    }
+
+    /// Ensure any postponed context-sensitive bare-name arguments of `call` are finalized before the
+    /// call returns, even if overload selection failed or exited early.
+    pub(super) fn finalize_postponed_context_sensitive_call_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+    ) {
+        if self.postponed_context_sensitive_names.is_empty() {
+            return;
+        }
+        let postponed: Vec<ExprId> = match self.file.expr(call) {
+            Expr::Call { args, .. }
+            | Expr::SafeCall {
+                args: Some(args), ..
+            } => args
+                .iter()
+                .copied()
+                .filter(|arg| self.postponed_context_sensitive_names.contains(arg))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for arg in postponed {
+            let _ = self.expr(scope, arg);
+        }
     }
 
     fn context_sensitive_name_matches(
@@ -480,5 +558,77 @@ impl Checker<'_> {
         (self.hidden_property_read(&selected, receiver.ty).is_none()
             && self.receiver_is_assignable(selected.ty(), expected))
         .then_some((receiver, selected))
+    }
+
+    pub(super) fn classifier_property_for_owner(
+        &self,
+        owner: TypeName,
+        name: &str,
+    ) -> Option<(TypeName, crate::libraries::ClassifierProperty)> {
+        let classifier = self.resolved_type_name(owner)?;
+        if name == "entries" {
+            crate::trace_compiler!(
+                "resolve",
+                "classifier entries owner={owner} enum={} enabled={} prioritized={}",
+                classifier.is_enum(),
+                self.file.language.enum_entries_enabled,
+                self.file.language.prioritized_enum_entries,
+            );
+        }
+        if classifier.is_enum_entry(name) {
+            return None;
+        }
+        if name == "entries" && classifier.is_enum() && !self.file.language.enum_entries_enabled {
+            return None;
+        }
+        Some((owner, classifier.classifier_property(owner, name)?))
+    }
+
+    /// Compile-time constant contributed by a classifier's companion declaration. The provider
+    /// publishes the semantic constant payload on that companion; explicit qualification and the
+    /// expected-type classifier rung both consume this same operation and record the selected value.
+    pub(super) fn classifier_companion_constant(
+        &self,
+        owner: TypeName,
+        name: &str,
+    ) -> Option<crate::libraries::LibraryConst> {
+        let source = self.fed_source();
+        let companion = source.classifier(owner)?.companion_object.as_ref()?.1;
+        source.classifier(companion)?.constants.get(name).cloned()
+    }
+
+    /// Read a property through a classifier's companion singleton. Source qualification makes the
+    /// receiver implicit (`Owner.member`), while the committed access retains its exact singleton
+    /// dispatch for checked FIR.
+    pub(super) fn read_classifier_companion_member(
+        &mut self,
+        scope: &super::CheckerScope<'_>,
+        expression: ExprId,
+        owner: TypeName,
+        name: &str,
+    ) -> Option<Ty> {
+        let receiver = self.classifier_companion_receiver(owner)?;
+        let ty = self.read_implicit_receiver_name(scope, expression, name, receiver)?;
+        self.mark_implicit_receiver_selection(expression, receiver);
+        Some(ty)
+    }
+
+    pub(super) fn classifier_companion_receiver(
+        &self,
+        owner: TypeName,
+    ) -> Option<ImplicitReceiver> {
+        let companion = self.resolved_type_name(owner)?.companion_object.as_ref()?.1;
+        let singleton = self.classifier_singleton_value(companion)?;
+        Some(ImplicitReceiver {
+            receiver_role: None,
+            ty: Ty::obj_name(singleton.classifier),
+            declared_ty: Ty::obj_name(singleton.classifier),
+            identity: (0, 0),
+            extension_receiver: None,
+            class_receiver: false,
+            current: false,
+            receiver_depth: 0,
+            dsl_shadowed: false,
+        })
     }
 }
