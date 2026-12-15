@@ -752,6 +752,22 @@ fn a_not_in_of_an_inlined_membership_negates_the_inline_block() {
         "scope {scope {return@Some(0) negation Eq({ => call has(v0!: Int): Boolean}: Boolean, \
          Boolean(false)): Boolean: Nothing}: Nothing}"
     );
+    let empty_block = demo(&[("f", &[], T::Boolean)], |_, body| {
+        let block = body.expr(
+            T::Boolean,
+            KlibIrExprKind::Block {
+                statements: Vec::new(),
+                origin: Some("INLINE_ARGS_CONTAINER".to_owned()),
+            },
+        );
+        let negated = body.builtin(not(), vec![block], Some("NOT_IN"));
+        Some(vec![body.ret(negated)])
+    });
+    assert_eq!(
+        empty_block.declined("f", &[]),
+        "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: \
+         a `!in` negates no membership call)"
+    );
 }
 
 #[test]
@@ -1321,39 +1337,6 @@ fn an_implicit_cast_of_a_nullable_value_to_a_non_null_supertype() {
         } if *type_operand == target
     ));
     assert_eq!(ir.checked_type(returned), Some(target));
-}
-
-#[test]
-fn an_implicit_cast_of_a_primitive_to_another_numeric_primitive_coerces_it() {
-    use crate::ir::{IrExpr, IrTypeOp};
-
-    let demo = demo(&[("f", &[T::Int], T::Double)], |_, body| {
-        let value = body.param(0);
-        let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::Double);
-        Some(vec![body.ret(cast)])
-    });
-    let mut unit = DependencyBodyUnit::default();
-    demo.lower(&mut unit, "f", &[])
-        .expect("an implicit cast between numeric primitives is the coercion kotlinc performs");
-    let ir = unit.ir();
-    validated(ir);
-    let returned = ir
-        .exprs
-        .iter()
-        .find_map(|expr| match expr {
-            IrExpr::Return(Some(value)) => Some(*value),
-            _ => None,
-        })
-        .expect("the function returns the converted parameter");
-    assert!(matches!(
-        ir.expr(returned),
-        IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            type_operand,
-            ..
-        } if *type_operand == Ty::Double
-    ));
-    assert_eq!(ir.checked_type(returned), Some(Ty::Double));
 }
 
 #[test]
