@@ -236,12 +236,16 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
 /// that does not decode is found while the module is lowered or emitted. It is reported once, as
 /// soon as it is known to a check, whichever of the checks that is.
 #[derive(Default)]
-struct DependencyDecodeFailures {
+pub(crate) struct DependencyDecodeFailures {
     reported: bool,
 }
 
 impl DependencyDecodeFailures {
-    fn report(&mut self, platform: &dyn crate::frontend::FrontendPlatform, diags: &mut DiagSink) {
+    pub(crate) fn report(
+        &mut self,
+        platform: &dyn crate::frontend::FrontendPlatform,
+        diags: &mut DiagSink,
+    ) {
         if self.reported {
             return;
         }
