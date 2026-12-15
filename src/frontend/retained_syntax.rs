@@ -13,6 +13,11 @@ use crate::ast::{
 
 const MISSING_EXPR: ExprId = ExprId(u32::MAX);
 
+/// Whether compaction replaced `expression` after dropping its owning ordinary body.
+pub(super) fn is_missing_expr(expression: ExprId) -> bool {
+    expression == MISSING_EXPR
+}
+
 #[derive(Default)]
 struct Reachable {
     expressions: HashSet<ExprId>,

@@ -121,18 +121,11 @@ pub(crate) struct ResolvedNamingFacts {
     pub converted: crate::fx_hash::HashSet<ExprId>,
     /// The calls that selected the contract intrinsic `kotlin.contracts.contract`.
     pub contract_descriptions: crate::fx_hash::HashSet<ExprId>,
-    /// The `KCallable.name` reads kotlinc replaces by the name they read.
-    pub name_reads: ReferenceNameReads,
-}
-
-/// The `KCallable.name` reads kotlinc replaces by the name they read.
-#[derive(Default)]
-pub(crate) struct ReferenceNameReads {
-    /// Each read, with the reference it reads the name of and what replaces it. The reference is
-    /// never created, so it takes no position.
-    pub reads: HashMap<ExprId, (ExprId, ReferenceNameRead)>,
-    /// Whether the checked fragment released other declarations' syntax. Such a file cannot be
-    /// walked again, so its reads are folded without renumbering the classes around them.
+    /// Each `KCallable.name` read that replaces its reference receiver without creating a class.
+    pub name_reads: HashMap<ExprId, (ExprId, ReferenceNameRead)>,
+    /// Whether the checked fragment released other declarations' syntax. Such a file still walks
+    /// its retained declarations when conversions or contracts renumber them, skipping compacted
+    /// siblings whose bodies were dropped.
     pub released_syntax: bool,
 }
 
@@ -162,13 +155,12 @@ pub(crate) fn settle_generated_class_names(
 ) -> SettledGeneratedClassNames {
     let name_reads = resolved
         .name_reads
-        .reads
         .iter()
         .map(|(read, (_, replacement))| (*read, replacement.clone()))
         .collect();
     if resolved.converted.is_empty()
         && resolved.contract_descriptions.is_empty()
-        && (resolved.name_reads.reads.is_empty() || resolved.name_reads.released_syntax)
+        && (resolved.name_reads.is_empty() || resolved.released_syntax)
     {
         return SettledGeneratedClassNames {
             name_reads,
@@ -325,7 +317,14 @@ fn walk<'a>(
         }
     }
     for &declaration in &file.decls {
-        if anonymous.contains(&declaration) || file.is_local_declaration(declaration) {
+        // Compaction prunes stripped anonymous objects from `anonymous_object_classes` while keeping
+        // their `DeclId`s in `file.decls` and `local_class_name_provenance`; skip them when
+        // re-walking a compacted fragment.
+        if anonymous.contains(&declaration)
+            || file.is_local_declaration(declaration)
+            || (resolved.is_some_and(|resolved| resolved.released_syntax)
+                && file.local_class_name_provenance.contains_key(&declaration))
+        {
             continue;
         }
         let chain = block_chains.get(&declaration).unwrap_or(&file_chain);
@@ -572,6 +571,13 @@ impl Inventor<'_> {
         for step in &class.init_order {
             match step {
                 ClassInit::Block(block) => {
+                    if super::retained_syntax::is_missing_expr(*block)
+                        && self
+                            .resolved
+                            .is_some_and(|resolved| resolved.released_syntax)
+                    {
+                        continue;
+                    }
                     let start = self.file.expr_spans[block.0 as usize].lo;
                     while let Some(constructor) =
                         constructors.next_if(|constructor| constructor.span.lo < start)
@@ -645,6 +651,13 @@ impl Inventor<'_> {
     }
 
     fn expr(&mut self, expression: ExprId, chain: &Chain) {
+        if super::retained_syntax::is_missing_expr(expression)
+            && self
+                .resolved
+                .is_some_and(|resolved| resolved.released_syntax)
+        {
+            return;
+        }
         if self
             .resolved
             .is_some_and(|resolved| resolved.contract_descriptions.contains(&expression))
@@ -699,7 +712,6 @@ impl Inventor<'_> {
         self.resolved.is_some_and(|resolved| {
             resolved
                 .name_reads
-                .reads
                 .values()
                 .any(|(reference, _)| *reference == expression)
         })

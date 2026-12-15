@@ -536,8 +536,8 @@ use capture_storage::{
 };
 use class_literal_receiver::class_literal_type;
 use collection_literals::{default_factory, standard_factory};
+use constant_evaluation::source_literal_constant;
 pub(crate) use constant_evaluation::{checked_constant_expression, CheckedConstantExpression};
-use constant_evaluation::{reference_name_reads, source_literal_constant};
 pub(crate) use context_capture::{selected_context_values, SelectedContextSources};
 use context_sensitive_resolution::expected_nested_classifier;
 use delegated_properties::{
@@ -24183,12 +24183,12 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_sam_conversions.keys().collect::<Vec<_>>(),
         resolved_constructors.keys().collect::<Vec<_>>(),
     );
-    let naming = crate::frontend::ResolvedNamingFacts {
-        converted: HashSet::from_iter(selected_function_value_conversions.keys().copied()),
+    let generated_class_names = fragment.settle_generated_class_names(
+        file,
+        &selected_function_value_conversions,
         contract_descriptions,
-        name_reads: reference_name_reads(file, fragment, &expr_lowers),
-    };
-    let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
+        &expr_lowers,
+    );
     let mut info = TypeInfo {
         expr_types: captured_call_results::approximate_expression_types(file, expr_types),
         callable_reference_types: captured_call_results::approximate_reference_types(
