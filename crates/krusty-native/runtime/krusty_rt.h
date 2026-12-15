@@ -357,6 +357,15 @@ void Kotlin_ByteArray_fillImpl(KRef array, kt_int from, kt_int to, kt_byte value
 void Kotlin_CharArray_fillImpl(KRef array, kt_int from, kt_int to, kt_char value);
 void Kotlin_ShortArray_fillImpl(KRef array, kt_int from, kt_int to, kt_short value);
 void Kotlin_IntArray_fillImpl(KRef array, kt_int from, kt_int to, kt_int value);
+
+/* The regex engine's canonical-decomposition seams (`kotlin.text.regex`), defined in
+   `krusty_regex_decomposition.c`. The decomposition is the full canonical one of the code point;
+   Hangul syllables have none here, the engine decomposes them itself. */
+kt_int kt_regex_canonical_class(kt_int code_point);
+kt_boolean kt_regex_has_single_codepoint_decomposition(kt_int code_point);
+KRef kt_regex_decomposition(kt_int code_point);
+kt_int kt_regex_decompose_string(KRef input, kt_int input_length, KRef output);
+kt_int kt_regex_decompose_code_point(kt_int code_point, KRef output, kt_int from_index);
 void Kotlin_LongArray_fillImpl(KRef array, kt_int from, kt_int to, kt_long value);
 void Kotlin_FloatArray_fillImpl(KRef array, kt_int from, kt_int to, kt_float value);
 void Kotlin_DoubleArray_fillImpl(KRef array, kt_int from, kt_int to, kt_double value);

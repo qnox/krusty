@@ -242,4 +242,22 @@ kt_int kt_render_ulong(uint64_t value, char *buffer);
 KRef kt_bounds_text(const char *a, kt_int first, const char *b, kt_int second, const char *c,
                     kt_int third);
 
+/* Unicode tables behind the regex engine's canonical decomposition (`krusty_regex_decomposition.c`),
+   generated into `krusty_regex_decomposition_data.c`. Both arrays are sorted by code point. */
+typedef struct KtCombiningClassRange {
+    kt_int first;
+    kt_int last;
+    kt_int combining_class;
+} KtCombiningClassRange;
+typedef struct KtDecompositionEntry {
+    kt_int code_point;
+    kt_int pool_offset;
+    kt_int length;
+} KtDecompositionEntry;
+extern const KtCombiningClassRange kt_combining_class_ranges[];
+extern const kt_int kt_combining_class_range_count;
+extern const KtDecompositionEntry kt_decomposition_entries[];
+extern const kt_int kt_decomposition_entry_count;
+extern const kt_int kt_decomposition_pool[];
+
 #endif /* KRUSTY_INTERNAL_H */

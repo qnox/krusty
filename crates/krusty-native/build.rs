@@ -56,6 +56,8 @@ const SOURCES: &[&str] = &[
     "krusty_lang.c",
     "krusty_appendable.c",
     "krusty_fp.c",
+    "krusty_regex_decomposition.c",
+    "krusty_regex_decomposition_data.c",
     "krusty_math_data.c",
     "krusty_math_exp.c",
     "krusty_math_expf.c",
