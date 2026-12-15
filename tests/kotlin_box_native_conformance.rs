@@ -395,6 +395,18 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_reified_suspend_inline_extension_from_a_library_runs() {
+    let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
+    super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "reifiedSuspendInlineExtension"),
+        Outcome::Pass,
+        "a reified suspend inline extension of a library must expand in the consumer"
+    );
+}
+
+#[test]
 fn native_lambdas_converted_to_a_dependency_fun_interface_answer_by_identity() {
     let source = include_str!("box_regressions/multimodule/dependencyFunInterfaceLambda.kt");
     super::box_reference_classes::checked_box(source, "dependencyFunInterfaceLambda")
@@ -636,6 +648,91 @@ fn expect_native_klib_box(source: &str, stem: &str) {
         source,
     );
     assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+/// The program of the worker termination tests: a worker queues a job, requests its termination,
+/// queues another, parks on its own queue and observes the future, the worker and the job log.
+/// The answers are the ones kotlinc-native's runtime gives (2.4.21).
+fn worker_termination_program(process_scheduled: bool, expected: &str) -> String {
+    format!(
+        r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {{
+    val worker = Worker.current
+    val log = StringBuilder()
+    worker.executeAfter(0L) {{ log.append("a") }}
+    val future = worker.requestTermination({process_scheduled})
+    log.append(future.state.toString() + ";")
+    worker.executeAfter(0L) {{ log.append("x") }}
+    for (i in 1..4) {{ log.append(if (worker.park(20000L, true)) "T" else "F") }}
+    log.append(";" + future.state)
+    try {{
+        worker.executeAfter(0L) {{ }}
+        log.append(";accepted")
+    }} catch (e: Throwable) {{
+        log.append(";" + e.message)
+    }}
+    log.append(";" + future.result)
+    log.append(";" + future.state)
+    return if (log.toString() == "{expected}") "OK" else log.toString()
+}}
+"#
+    )
+}
+
+fn expect_worker_termination(stem: &str, process_scheduled: bool, expected: &str) {
+    let source = worker_termination_program(process_scheduled, expected);
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        stem,
+        &[(format!("{stem}.kt"), source.clone())],
+        &source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected log is kotlinc-native's. `requestTermination` is `external`, bound to the
+/// runtime by `@GCUnsafeCall("Kotlin_Worker_requestTerminationWorkerInternal")`. With
+/// `processScheduledJobs` the termination job queues behind the queued jobs: the first runs, the one
+/// queued after the request lands behind the termination job and is dropped with it. The worker
+/// takes jobs until the termination job runs, then refuses them, and its future is computed.
+#[test]
+fn native_a_worker_requests_its_termination() {
+    expect_worker_termination(
+        "native_a_worker_requests_its_termination",
+        true,
+        "SCHEDULED;aTFFF;COMPUTED;Worker is already terminated;kotlin.Unit;INVALID",
+    );
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected log is kotlinc-native's. Without `processScheduledJobs` the termination job
+/// goes in front of the queue, so the job queued before the request never runs.
+#[test]
+fn native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue() {
+    expect_worker_termination(
+        "native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue",
+        false,
+        "SCHEDULED;FFFF;COMPUTED;Worker is already terminated;kotlin.Unit;INVALID",
+    );
+}
+
+/// `StringBuilder.deleteAt` removes one UTF-16 unit and answers the builder; the program is the
+/// portable regression every backend runs, which the JVM oracle checks first.
+#[test]
+fn native_string_builder_delete_at_removes_one_unit() {
+    expect_native_klib_box(
+        include_str!("box_regressions/StringBuilderDeleteAt.kt"),
+        "nativeStringBuilderDeleteAt",
+    );
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
@@ -1938,6 +2035,14 @@ fn native_links_a_library_with_annotated_declarations_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryAnnotatedDeclarations.kt"),
         "nativeLibraryAnnotatedDeclarations",
+    );
+}
+
+#[test]
+fn native_links_a_library_with_constant_member_properties_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryConstantMemberProperties.kt"),
+        "nativeLibraryConstantMemberProperties",
     );
 }
 

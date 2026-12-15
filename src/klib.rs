@@ -448,6 +448,16 @@ impl KlibArchive {
         Ok(*self.fingerprint.get_or_init(|| fingerprint))
     }
 
+    /// The bytes of the selected channels this snapshot has read so far: all of them once the
+    /// content fingerprint is known. This is what a decode of the archive scales with.
+    pub(crate) fn frozen_bytes(&self) -> usize {
+        self.semantic_entries
+            .values()
+            .filter_map(|bytes| bytes.get())
+            .map(|bytes| bytes.len())
+            .sum()
+    }
+
     /// SHA-256 over one record per entry: the name and the length-delimited digest of its bytes.
     /// Each entry is inflated once and kept as shared bytes; the entries digest in one request, and the small record
     /// stream digests last.

@@ -44,6 +44,7 @@ pub(super) fn realize(
             end,
             end_type,
             result,
+            declaration,
             ..
         } = *checked_op
         else {
@@ -55,9 +56,38 @@ pub(super) fn realize(
             start: start_type,
             end: end_type,
         });
-        let construction = runtime
-            .range_construction(start_type, end_type)
-            .ok_or_else(|| failure.clone())?;
+        let Some(construction) = runtime.range_construction(start_type, end_type) else {
+            let Some(target) = declaration else {
+                return Err(failure);
+            };
+            let Some(callable) = callables.callable(target) else {
+                return Err(failure);
+            };
+            if callable.kind == krusty::libraries::ExternalCallableKind::Member
+                && callable.inline.can_inline()
+            {
+                ir.exprs[expression] = IrExpr::Call {
+                    callee: Box::new(Callee::External {
+                        target,
+                        default_provider: None,
+                        params: vec![end_type],
+                        ret: result,
+                        substitutions: Vec::new(),
+                        defaults: Vec::new(),
+                        extension_receiver_parameter: None,
+                        operator: None,
+                    }),
+                    dispatch_receiver: Some(start),
+                    args: vec![end],
+                };
+                ir.ext_call_source_receiver
+                    .insert(expression as ExprId, start_type);
+                ir.external_inline_expansions
+                    .remove(&(expression as ExprId));
+                continue;
+            }
+            return Err(failure);
+        };
         let start = coerce(
             ir,
             expression as ExprId,

@@ -61,6 +61,7 @@ pub struct KlibIrModuleTrees {
     packages: Vec<Vec<String>>,
     /// The ordinary file entry of each serialized file, by file index.
     source_files: Vec<Option<Arc<KlibIrFileEntry>>>,
+    file_annotations: Vec<Vec<KlibIrSymbol>>,
     functions: HashMap<KlibIrSignature, (usize, KlibIrFunctionId)>,
     /// File-local functions, meaningful only inside this library.
     local_functions: HashMap<KlibIrSignature, (usize, KlibIrFunctionId)>,
@@ -92,6 +93,17 @@ impl KlibIrModuleTrees {
         let (tree, function) = *self.functions.get(signature)?;
         let arena = &self.trees[tree].arena;
         Some((arena, arena.function(function)))
+    }
+
+    /// Annotation constructors of the ordinary serialized file owning this function.
+    pub(crate) fn function_file_annotations(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<&[KlibIrSymbol]> {
+        let (tree, _) = *self.functions.get(signature)?;
+        self.file_annotations
+            .get(self.files[tree] as usize)
+            .map(Vec::as_slice)
     }
 
     /// The original source file of a function indexed under `signature`, including a prepared
@@ -620,6 +632,7 @@ fn decode_declaration_trees(
         };
         let ir_file = ir_file_header(&mut file, &files[index])?;
         module.packages.push(ir_file.package);
+        module.file_annotations.push(ir_file.annotations);
         module
             .source_files
             .push(if inlinable { None } else { ir_file.source });
@@ -655,7 +668,7 @@ fn decode_declaration_trees(
                 prepared_roots.push((tree, *function, identity));
             }
             module.trees.push(KlibIrDeclarationTree {
-                arena: decoder.arena,
+                arena: decoder.into_arena(),
                 declaration,
             });
             module
@@ -674,6 +687,8 @@ fn decode_declaration_trees(
         module.remap_prepared_root(tree, function, identity)?;
     }
     module.classes = super::class_index::KlibIrClassIndex::of(&module.trees);
+    module.trees.shrink_to_fit();
+    module.files.shrink_to_fit();
     Ok(module)
 }
 
@@ -682,6 +697,7 @@ struct IrFileHeader {
     declarations: Vec<u64>,
     package: Vec<String>,
     source: Option<Arc<KlibIrFileEntry>>,
+    annotations: Vec<KlibIrSymbol>,
 }
 
 /// The declaration ids, package and provenance of an `IrFile`. Older inputs can omit the source
@@ -698,7 +714,13 @@ fn ir_file_header(
         .into_iter()
         .map(|segment| decoder.string(segment, "file package"))
         .collect::<Result<_, _>>()?;
+    let annotations = ir_file
+        .messages(4, "file annotation")?
+        .iter()
+        .map(|annotation| decoder.required_symbol(annotation, 1, "file annotation constructor"))
+        .collect::<Result<_, _>>()?;
     Ok(IrFileHeader {
+        annotations,
         declarations: ir_file.packed(1, "declaration ids")?,
         package,
         source,
@@ -846,6 +868,19 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             types: HashMap::default(),
             depth: 0,
         }
+    }
+
+    /// The finished arena, without the spare capacity growing it left. A decoded tree stays
+    /// resident for as long as its archive's trees are shared, so slack would outlive the decode.
+    fn into_arena(self) -> KlibIrArena {
+        let mut arena = self.arena;
+        arena.exprs.shrink_to_fit();
+        arena.types.shrink_to_fit();
+        arena.functions.shrink_to_fit();
+        arena.classes.shrink_to_fit();
+        arena.variables.shrink_to_fit();
+        arena.abbreviations.shrink_to_fit();
+        arena
     }
 
     /// Run `decode` one nesting level deeper. The level is released on every exit, error or not.
@@ -2174,7 +2209,7 @@ mod tests {
         let id = decoder
             .expression(&Msg::parse(expression, 0, BODIES).unwrap())
             .unwrap();
-        (decoder.arena, id)
+        (decoder.into_arena(), id)
     }
 
     fn plus() -> KlibIrSymbol {
@@ -2184,6 +2219,26 @@ mod tests {
         SignatureTable::new(0, &signatures, &strings)
             .symbol(symbol(0, FUNCTION))
             .unwrap()
+    }
+
+    /// A decoded tree stays resident while its archive is shared, so it keeps no spare capacity
+    /// from growing its arena one node at a time.
+    #[test]
+    fn a_finished_arena_keeps_no_spare_capacity() {
+        let mut call = varint_field(1, symbol(0, FUNCTION));
+        call.extend(bytes_field(5, &get_value(1)));
+        call.extend(bytes_field(5, &get_value(1)));
+        let (arena, _) = decode(&bytes_field(8, &call));
+        assert_eq!(
+            (arena.exprs.len(), arena.exprs.capacity()),
+            (3, 3),
+            "a call and its two reads, with no slack"
+        );
+        assert_eq!(arena.types.capacity(), arena.types.len());
+        assert_eq!(arena.functions.capacity(), arena.functions.len());
+        assert_eq!(arena.classes.capacity(), arena.classes.len());
+        assert_eq!(arena.variables.capacity(), arena.variables.len());
+        assert_eq!(arena.abbreviations.capacity(), arena.abbreviations.len());
     }
 
     #[test]

@@ -38,7 +38,8 @@ pub(crate) use call_constraints::{
     infer_generic_call_constraints_with_argument_ordinals,
     infer_generic_call_constraints_with_receiver_from_symbols,
     integer_literal_adapts_to_existing_bindings, publish_denotable_upper_bindings,
-    seed_denotable_upper_placeholders, AssignabilityConstraints, GenericBoundViolation,
+    seed_denotable_upper_placeholders, update_preliminary_argument_bindings,
+    AssignabilityConstraints, GenericBoundViolation,
 };
 pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
 pub(crate) use conditional_result::{
@@ -575,10 +576,11 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             }
         }
         TyKind::Fun(fsig) => {
-            // A function parameter (`Function1<T, R>`) unifies against a lambda argument (`Ty::Fun`):
-            // the parameter nodes bind the lambda's parameters and the return node binds its return, so
-            // `map`'s `R` binds from the lambda body's type (`{ it * 2 }` → `Int`).
-            if let TyKind::Fun(afsig) = actual.non_null().kind() {
+            // A function parameter (`Function1<T, R>`) unifies against a lambda argument (`Ty::Fun`)
+            // or nominal function classifier (`kotlin/Function1<T, R>`): the parameter nodes bind
+            // the lambda's parameters and the return node binds its return, so `map`'s `R` binds
+            // from the lambda body's type (`{ it * 2 }` → `Int`).
+            if let TyKind::Fun(afsig) = normalized_function_actual(source, actual).kind() {
                 // A SUSPEND SAM parameter (`suspend CoroutineScope.() -> T`) erases to
                 // `Function2<CoroutineScope, Continuation<T>, Object>` — the RESULT type parameter `T`
                 // lives inside the trailing `Continuation<T>`, and the JVM return node is `Object`. The
@@ -1509,7 +1511,7 @@ pub(super) fn unify_inferred_ty_impl(
             }
         }
         TyKind::Fun(signature) => {
-            if let TyKind::Fun(actual) = actual.non_null().kind() {
+            if let TyKind::Fun(actual) = normalized_function_actual(source, actual).kind() {
                 for (parameter, actual) in signature.params.iter().zip(actual.params.iter()) {
                     unify_inferred_ty_impl(source, *parameter, *actual, binds);
                 }
@@ -1574,6 +1576,16 @@ pub(super) fn unify_inferred_ty_impl(
         }
         _ => {}
     }
+}
+
+fn normalized_function_actual(source: Option<&dyn SymbolSource>, actual: Ty) -> Ty {
+    let actual = actual.non_null();
+    if actual.is_fun() {
+        return actual;
+    }
+    source
+        .and_then(|source| super::declared_function_type(source, actual))
+        .unwrap_or(actual)
 }
 
 pub(crate) fn merge_inferred_ty_from_symbols(
@@ -2201,6 +2213,56 @@ pub(crate) fn infer_generic_return_bindings(
     infer_generic_return_bindings_impl(None, generic_sig, expected.written_face(), admits)
 }
 
+/// `expected` with every star- or `out`-projected argument made unknown.
+fn without_projected_arguments(expected: Ty) -> Ty {
+    let projected = |argument: &Ty| {
+        matches!(
+            argument.kind(),
+            TyKind::StarProjection(_) | TyKind::OutProjection(_)
+        )
+    };
+    match expected.kind() {
+        TyKind::Nullable(inner) => Ty::nullable(without_projected_arguments(inner)),
+        TyKind::Obj(owner, arguments) if arguments.iter().any(projected) => {
+            let unknown = arguments
+                .iter()
+                .map(|argument| {
+                    if projected(argument) {
+                        Ty::Error
+                    } else {
+                        *argument
+                    }
+                })
+                .collect::<Vec<_>>();
+            Ty::obj_args_name(owner, &unknown)
+        }
+        _ => expected,
+    }
+}
+
+/// Whether a function-typed value parameter returns something mentioning `formal` and none takes
+/// it as a parameter: its evidence arrives only once the lambda body is analyzed, and nothing in
+/// the lambda needs it beforehand.
+fn formal_is_lambda_result(signature: &GenericSig, formal: &str) -> bool {
+    let formal = [crate::types::TyParamName::new(formal)];
+    let functions = || {
+        signature
+            .params
+            .iter()
+            .filter_map(|ty| match ty.non_null().kind() {
+                TyKind::Fun(function) => Some(function),
+                _ => None,
+            })
+    };
+    functions().any(|function| crate::types::ty_mentions_param(function.ret, &formal))
+        && !functions().any(|function| {
+            function
+                .params
+                .iter()
+                .any(|ty| crate::types::ty_mentions_param(*ty, &formal))
+        })
+}
+
 fn infer_generic_return_bindings_impl(
     source: Option<&dyn SymbolSource>,
     generic_sig: &GenericSig,
@@ -2209,6 +2271,19 @@ fn infer_generic_return_bindings_impl(
 ) -> Option<GSigBinds> {
     let mut bindings = GSigBinds::default();
     unify_inferred_ty_impl(source, generic_sig.ret, expected, &mut bindings);
+    // A star or `out` in the expected result bounds a variable from above only. A variable a
+    // lambda returns (`() -> FC<T>` given `FC<*>`) is left to that evidence; any other variable
+    // keeps the projection's bound as its solution.
+    let mut known = GSigBinds::default();
+    unify_inferred_ty_impl(
+        source,
+        generic_sig.ret,
+        without_projected_arguments(expected),
+        &mut known,
+    );
+    bindings.retain(|formal, _| {
+        known.contains_key(formal) || !formal_is_lambda_result(generic_sig, formal)
+    });
     if bindings.is_empty() {
         return None;
     }

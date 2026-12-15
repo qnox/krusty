@@ -35,7 +35,9 @@ impl IrFile {
                     if self.reaches_exit(statement, label, unlabeled) {
                         return true;
                     }
-                    if self.expr_discarding_diverges_by(statement, &|_, _| false) {
+                    if self.expr_discarding_diverges_by(statement, &|leaf, _| {
+                        self.loop_never_exits(leaf)
+                    }) {
                         return false;
                     }
                 }
@@ -99,6 +101,17 @@ mod tests {
             value: None,
         });
         assert!(ir.expr_diverges_by(outer, &|leaf, _| ir.loop_never_exits(leaf)));
+    }
+
+    #[test]
+    fn a_frame_whose_exit_follows_a_loop_that_never_exits_never_exits() {
+        let mut ir = IrFile::default();
+        // The frame's body is `while (true) { }` and then the frame's own exit.
+        let inner = frame(&mut ir, Vec::new());
+        let exit = exit(&mut ir, Some("frame"));
+        let outer = frame(&mut ir, vec![inner, exit]);
+        assert!(ir.loop_never_exits(inner));
+        assert!(ir.loop_never_exits(outer));
     }
 
     #[test]
