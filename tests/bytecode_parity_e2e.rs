@@ -2164,6 +2164,16 @@ fun make(): KClassAnn = KClassAnn(String::class, arrayOf(Int::class), arrayOf(Lo
 }
 
 #[test]
+fn delegated_member_skips_private_function() {
+    let source = include_str!("box_regressions/delegatedPrivateMemberIgnored.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("DelegatedPrivateMemberIgnored.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "DelegatedPrivateMemberIgnored");
+}
+
+#[test]
 fn stepped_narrow_bounds_are_byte_identical_to_kotlinc() {
     let source = include_str!("box_regressions/steppedNarrowBoundsByteParity.kt");
     let classes =
