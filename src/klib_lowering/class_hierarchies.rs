@@ -13,7 +13,7 @@ use super::decline::KlibBodyDeclineReason;
 /// classifier is above the supertypes of the hierarchy the checker froze for the selected bodies,
 /// `classes`. Without that evidence, only a class of the file is known above its own.
 ///
-/// A value class records no supertypes on its class, so it publishes no hierarchy.
+/// A value class without recorded supertypes publishes no hierarchy.
 pub(super) fn publish(
     ir: &mut IrFile,
     first: usize,
@@ -21,7 +21,9 @@ pub(super) fn publish(
 ) -> Result<(), KlibBodyDeclineReason> {
     for class in first..ir.classes.len() {
         let name = ir.classes[class].fq_name_id();
-        if ir.classes[class].is_value || ir.classifier_hierarchies.contains_key(&name) {
+        if (ir.classes[class].is_value && ir.classes[class].supertypes.is_empty())
+            || ir.classifier_hierarchies.contains_key(&name)
+        {
             continue;
         }
         let root = match ir.declared_class_self_type(name) {

@@ -195,6 +195,7 @@ impl<'a> InstanceStorageFrame<'a> {
         receiver: Ty,
         fields: &[super::super::same_library_class::LocalStoredField<'a>],
         properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
+        is_value: bool,
     ) -> Self {
         Self::local(
             class,
@@ -202,7 +203,11 @@ impl<'a> InstanceStorageFrame<'a> {
             receiver,
             fields,
             properties,
-            Access::Member,
+            if is_value {
+                Access::ValueReadOnly
+            } else {
+                Access::Member
+            },
         )
     }
 

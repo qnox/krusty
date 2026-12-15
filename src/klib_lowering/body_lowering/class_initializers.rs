@@ -254,7 +254,8 @@ impl<'a> BodyLowering<'a> {
         Ok(body)
     }
 
-    /// A member of a same-library file-local class, reading and writing that class's fields.
+    /// A member of a same-library file-local class, reading (and, for an ordinary class, writing)
+    /// that class's fields.
     pub(in super::super) fn reading_local_fields(
         mut self,
         member: &super::super::same_library_class::LocalMemberFields<'a>,
@@ -265,6 +266,7 @@ impl<'a> BodyLowering<'a> {
             member.receiver,
             &member.fields,
             member.properties.clone(),
+            member.is_value,
         ));
         self.reading_outer_instance(member.class, member.outer)
             .designating_within(member.enclosing.clone())

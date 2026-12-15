@@ -17,6 +17,10 @@ impl IrFile {
         self.external_value_classes.insert(internal, underlying);
     }
 
+    pub(crate) fn remove_external_value_class_name(&mut self, internal: TypeName) {
+        self.external_value_classes.remove(&internal);
+    }
+
     pub fn insert_external_value_class_declaration(
         &mut self,
         internal: TypeName,

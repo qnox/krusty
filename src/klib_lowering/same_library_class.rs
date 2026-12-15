@@ -35,7 +35,7 @@ use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrClass, KlibIrExprId, KlibIrExprKind,
     KlibIrFunction, KlibIrMember, KlibIrMemberAccess, KlibIrStatement, KlibIrType,
-    KlibIrTypeParameter, KlibIrVariance,
+    KlibIrTypeParameter, KlibIrValueClassRepresentation, KlibIrVariance,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::metadata::semantic::{
@@ -114,6 +114,7 @@ pub(super) struct LocalMemberFields<'a> {
     pub(super) outer: Option<OuterInstance<'a>>,
     /// The storage of the class holding an inner class's instance, once it is materialized.
     pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
+    pub(super) is_value: bool,
 }
 
 /// Work a file-local class adds to the body queue.
@@ -472,6 +473,8 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) object: bool,
     /// The annotations that decide where an object keeps its instance.
     pub(super) instance_annotations: crate::ir::DeclarationAnnotations,
+    /// The declared underlying type when the class is a non-public single-field value class.
+    pub(super) value_underlying: Option<Ty>,
 }
 
 /// A same-library superclass constructor a class's constructor delegates to, and the serialized
@@ -538,8 +541,26 @@ pub(super) fn classifier(
     {
         return Ok(None);
     }
-    if class_is_value(class.base.flags) || class.value_class_representation.is_some() {
-        return Err(unsupported("a non-public value class"));
+    match (
+        class_is_value(class.base.flags),
+        &class.value_class_representation,
+    ) {
+        (false, None) => {}
+        (true, Some(KlibIrValueClassRepresentation::Inline { .. })) => {
+            if class_kind(class.base.flags) != TypeKind::Class {
+                return Err(mismatch(
+                    "a non-public value classifier is not a class declaration",
+                ));
+            }
+        }
+        (_, Some(KlibIrValueClassRepresentation::MultiField { .. })) => {
+            return Err(unsupported("a non-public multi-field value class"));
+        }
+        _ => {
+            return Err(mismatch(
+                "a non-public value class without a single inline representation",
+            ));
+        }
     }
     match class_kind(class.base.flags) {
         TypeKind::Class | TypeKind::Object | TypeKind::Interface => Ok(Some(name)),
@@ -1357,6 +1378,23 @@ fn prepare_class<'a>(
             superclass,
         },
     )?;
+    let value_underlying = value_class_underlying(
+        arena,
+        class,
+        function,
+        &types,
+        &resolve,
+        ValueClassContext {
+            object,
+            has_outer: outer_instance.is_some(),
+            has_superclass: superclass.is_some(),
+            fields: &fields,
+            stored: &stored,
+            params: &params,
+            ctor_args: &mut ctor_args,
+            steps: &steps,
+        },
+    )?;
     let class_type_parameters = formals
         .iter()
         .map(|formal| match formal.kind() {
@@ -1427,7 +1465,101 @@ fn prepare_class<'a>(
         naming,
         object,
         instance_annotations,
+        value_underlying,
     })
+}
+
+struct ValueClassContext<'a, 'b> {
+    object: bool,
+    has_outer: bool,
+    has_superclass: bool,
+    fields: &'b [IrField],
+    stored: &'b [LocalStoredField<'a>],
+    params: &'b [Ty],
+    ctor_args: &'b mut [IrCtorArg],
+    steps: &'b [InitializationStep<'a>],
+}
+
+fn value_class_underlying<'a>(
+    arena: &'a KlibIrArena,
+    class: &'a KlibIrClass,
+    function: &'a KlibIrFunction,
+    types: &KlibTypeParameters,
+    resolve: &dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, KlibBodyDeclineReason>,
+    context: ValueClassContext<'a, '_>,
+) -> Result<Option<Ty>, KlibBodyDeclineReason> {
+    let representation = match (
+        class_is_value(class.base.flags),
+        &class.value_class_representation,
+    ) {
+        (false, None) => return Ok(None),
+        (
+            true,
+            Some(KlibIrValueClassRepresentation::Inline {
+                underlying_property,
+                underlying_type,
+            }),
+        ) => (underlying_property, *underlying_type),
+        (_, Some(KlibIrValueClassRepresentation::MultiField { .. })) => {
+            return Err(unsupported("a non-public multi-field value class"));
+        }
+        _ => {
+            return Err(mismatch(
+                "a non-public value class without a single inline representation",
+            ));
+        }
+    };
+    if context.object
+        || context.has_outer
+        || context.has_superclass
+        || declaration_modality(class.base.flags) != KotlinModality::Final
+    {
+        return Err(mismatch(
+            "a non-public value class declaration shape is invalid",
+        ));
+    }
+    let (underlying_property, underlying_type) = representation;
+    let ([field], [_stored]) = (context.fields, context.stored) else {
+        return Err(mismatch(
+            "a non-public value class without one matching backing field",
+        ));
+    };
+    if !field.is_final() || field.name != *underlying_property {
+        return Err(mismatch(
+            "a non-public value class without one matching backing field",
+        ));
+    }
+    let ([parameter], [param_ty], [ctor_arg]) = (
+        function.regular_parameters.as_slice(),
+        context.params,
+        context.ctor_args,
+    ) else {
+        return Err(mismatch(
+            "a non-public value class constructor disagrees with its backing field",
+        ));
+    };
+    if *param_ty != field.ty {
+        return Err(mismatch(
+            "a non-public value class constructor disagrees with its backing field",
+        ));
+    }
+    let [InitializationStep::Field { index: 0, value }] = context.steps else {
+        return Err(unsupported(
+            "a non-public value class with an initializer body",
+        ));
+    };
+    match &arena.expr(*value).kind {
+        KlibIrExprKind::GetValue { symbol, .. } if *symbol == parameter.base.symbol => {}
+        _ => {
+            return Err(unsupported(
+                "a non-public value class with an initializer body",
+            ));
+        }
+    }
+    ctor_arg.is_field = true;
+    ctor_arg.field_index = Some(0);
+    let underlying = semantic_type_in(arena, types, underlying_type, resolve)?;
+    Ok(Some(underlying))
 }
 
 /// The naming provenance of the class `key` names when it is a class private to its file:
@@ -2394,8 +2526,19 @@ pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
     }
     class.fields = prepared.fields.clone();
     class.ctor_args = prepared.ctor_args.clone();
-    class.ctor_param_count = 0;
-    class.explicit_param_stores = true;
+    if prepared.value_underlying.is_some() {
+        class.is_value = true;
+        class.properties = vec![crate::ir::IrProperty::stored_value(
+            prepared.fields[0].name.clone(),
+            prepared.fields[0].ty,
+            0,
+        )];
+        class.ctor_param_count = 1;
+        class.explicit_param_stores = false;
+    } else {
+        class.ctor_param_count = 0;
+        class.explicit_param_stores = true;
+    }
     class.is_open = prepared.open;
     class.is_abstract = prepared.is_abstract;
     if let Some(outer) = &prepared.outer {

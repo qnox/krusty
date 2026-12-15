@@ -62,6 +62,7 @@ impl LoweringCheckpoint {
             ir.superclass_chains.remove(&class);
             ir.function_overrides.remove(&class);
             ir.property_overrides.remove(&class);
+            ir.remove_external_value_class_name(class);
         }
         ir.restore_declared_class_self_type_owners(&self.class_self_types);
         ir.class_method_owners

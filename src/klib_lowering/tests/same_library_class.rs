@@ -1920,7 +1920,7 @@ fun feed(target: Any?, value: String): String =
 fun <V> labeled(items: Iterable<V>): Boolean = items is Labeled<V>
 "#;
 
-fn lower_fixture_function(
+pub(super) fn lower_fixture_function(
     name: &str,
     source_text: &str,
     function_name: &str,
@@ -2048,6 +2048,7 @@ fn official_klib_private_interface_is_installed_for_a_type_test_and_a_member_cal
 }
 
 mod hierarchy_publication;
+mod value_classes;
 
 const PRIVATE_COMPANION: &str = "\
 package fixture
