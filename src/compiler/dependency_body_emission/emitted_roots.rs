@@ -314,6 +314,12 @@ pub(super) fn declarations(
                     .cloned()
                     .map(|callee| (callee, None)),
             );
+            // A private class's constructor delegates to a public superclass constructor, which
+            // no call of its body names.
+            state.pending.extend(
+                crate::klib_lowering::delegated_superclass_constructor(bodies, &identity)
+                    .map(|superclass| (superclass, None)),
+            );
             read_values(
                 platform,
                 bodies,
