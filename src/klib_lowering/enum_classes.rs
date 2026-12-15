@@ -21,13 +21,14 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::{Ty, TypeName};
 
 /// One constant of an admitted enum class, in declaration order: its name, and the arguments its
-/// declaration passes to the enum's constructor, in that constructor's parameter order.
+/// declaration passes to the enum's constructor, in that constructor's parameter order (`None` for
+/// a parameter left to its default).
 #[derive(Clone)]
 pub(super) struct EnumEntryInitialization {
     pub(super) name: String,
     /// A secondary constructor of this enum. `None` uses the primary initialization's constructor.
     pub(super) secondary: Option<KlibDependencyCallable>,
-    pub(super) arguments: Vec<KlibIrExprId>,
+    pub(super) arguments: Vec<Option<KlibIrExprId>>,
 }
 
 fn mismatch(detail: &str) -> KlibBodyDeclineReason {
@@ -71,9 +72,9 @@ pub(super) fn authenticate_entry(
     Ok((super::klib_types::classifier_name(signature)?, name))
 }
 
-/// The entries of the enum class `header` initializes, in declaration order. Each must call the
-/// one of the constructors declared by `header`'s enum, with a value for every parameter. An
-/// entry cannot declare a body of its own.
+/// The entries of the enum class `header` initializes, in declaration order. Each must call one
+/// of the constructors declared by `header`'s enum, supplying a value for each parameter without
+/// a default. An entry cannot declare a body of its own.
 pub(super) fn entries(
     header: &ClassMemberHeader<'_, '_>,
 ) -> Result<Vec<EnumEntryInitialization>, KlibBodyDeclineReason> {
@@ -123,18 +124,23 @@ pub(super) fn entries(
                 declaration: KlibDeclarationSignature::Public(signature.clone()),
             })
         };
-        let arguments = value_operands(access)?
-            .iter()
-            .copied()
-            .collect::<Option<Vec<_>>>()
-            .filter(|arguments| arguments.len() == constructor.regular_parameters.len())
-            .ok_or_else(|| {
-                mismatch("an enum entry does not pass a value for each constructor parameter")
-            })?;
+        let arguments = value_operands(access)?;
+        if arguments.len() != constructor.regular_parameters.len()
+            || arguments
+                .iter()
+                .zip(&constructor.regular_parameters)
+                .any(|(argument, parameter)| {
+                    argument.is_none() && parameter.default_value.is_none()
+                })
+        {
+            return Err(mismatch(
+                "an enum entry omits a parameter without a declared default",
+            ));
+        }
         entries.push(EnumEntryInitialization {
             name: entry.name.clone(),
             secondary,
-            arguments,
+            arguments: arguments.to_vec(),
         });
     }
     Ok(entries)

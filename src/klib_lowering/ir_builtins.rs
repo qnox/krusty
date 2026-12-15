@@ -285,6 +285,7 @@ impl IrBuiltinOperators {
             name: "T0".to_owned(),
             id: KotlinTypeParameterId(0),
             nullable: true,
+            type_annotations: Box::default(),
         };
         let shape = CallableShape {
             name: "CHECK_NOT_NULL",

@@ -183,7 +183,8 @@ pub struct FileInput<'a> {
     /// object-local and never enter the source module's C ABI.
     pub unit_kind: krusty::backend::CheckedIrUnitKind,
     /// Stable dependency symbols this file must export, keyed by its common-IR callable identity.
-    pub dependency_exports: &'a HashMap<FunId, super::DependencyExportDefinition>,
+    pub dependency_exports:
+        &'a std::collections::BTreeMap<FunId, super::DependencyExportDefinition>,
     /// The KLIB identities this file publishes, among them those of its interface members.
     pub dependency_signatures: &'a krusty::backend::DependencyExportSignatures,
     /// Stable dependency exports already published by preceding source modules, keyed by the exact

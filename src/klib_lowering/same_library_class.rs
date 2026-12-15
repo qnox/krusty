@@ -35,7 +35,7 @@ use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrClass, KlibIrExprId, KlibIrExprKind,
     KlibIrFunction, KlibIrMember, KlibIrMemberAccess, KlibIrStatement, KlibIrType,
-    KlibIrTypeParameter, KlibIrVariance,
+    KlibIrTypeParameter, KlibIrValueClassRepresentation, KlibIrVariance,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::metadata::semantic::{
@@ -114,6 +114,8 @@ pub(super) struct LocalMemberFields<'a> {
     pub(super) outer: Option<OuterInstance<'a>>,
     /// The storage of the class holding an inner class's instance, once it is materialized.
     pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
+    /// Whether the receiver is a value class instance, whose one field is only ever read.
+    pub(super) value: bool,
 }
 
 /// Work a file-local class adds to the body queue.
@@ -179,6 +181,7 @@ pub(super) struct MemberOverride {
     pub(super) identity: KlibDependencyCallable,
     pub(super) owner: TypeName,
     pub(super) declared_parameters: Vec<Ty>,
+    pub(super) declared_parameter_identities: Vec<crate::fir::ResolvedParameterIdentity>,
     pub(super) declared_result: Ty,
     pub(super) applied_parameters: Vec<Ty>,
     pub(super) applied_result: Ty,
@@ -236,6 +239,7 @@ pub(super) fn substitute_applied_signature(
 pub(super) fn declared_override(
     identity: KlibDependencyCallable,
     declarations: &dyn crate::symbol_source::SymbolSource,
+    bodies: &KlibDeclarationBodies,
     supertypes: &[Ty],
     property: bool,
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
@@ -258,6 +262,7 @@ pub(super) fn declared_override(
     realized_member_override(
         identity,
         &realization,
+        bodies,
         property,
         supertypes,
         applied_supertype,
@@ -271,9 +276,10 @@ pub(super) fn declared_override(
 /// own type parameters with the arguments of the supertype whose hierarchy reaches it. A
 /// supertype is never selected by its position. `property` declines a getter whose declaration
 /// still has value parameters.
-pub(super) fn realized_member_override(
+fn realized_member_override(
     identity: KlibDependencyCallable,
     realization: &crate::libraries::ExternalCallableRealization,
+    bodies: &KlibDeclarationBodies,
     property: bool,
     supertypes: &[Ty],
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
@@ -292,7 +298,17 @@ pub(super) fn realized_member_override(
     {
         return Err(mismatch("an override's class contract names another owner"));
     }
-    let (declared_parameters, declared_result) = declared_member_signature(realization);
+    let compiled = match realization.klib_body_callable() {
+        Some(selected) => super::member_override_abi::MemberSignature::compiled(selected, bodies)?,
+        None => None,
+    };
+    let (declared_parameters, declared_result, declared_parameter_identities) = match compiled {
+        Some(signature) => (signature.params, signature.ret, signature.identities),
+        None => {
+            let (params, ret) = declared_member_signature(realization);
+            (params, ret, Vec::new())
+        }
+    };
     if property && !declared_parameters.is_empty() {
         return Err(mismatch(
             "an object literal overrides a property with parameters",
@@ -310,6 +326,7 @@ pub(super) fn realized_member_override(
         identity,
         owner,
         declared_parameters,
+        declared_parameter_identities,
         declared_result,
         applied_parameters,
         applied_result,
@@ -392,8 +409,11 @@ fn supertype_application(
         if view.non_null().kotlin_class_internal() != Some(owner) {
             return Err(mismatch("an applied supertype names another classifier"));
         }
-        if found.replace(view.non_null()).is_some() {
-            return Err(mismatch("an object repeats one overridden supertype"));
+        let view = view.non_null();
+        match found {
+            None => found = Some(view),
+            Some(existing) if existing == view => {}
+            Some(_) => return Err(mismatch("an object repeats one overridden supertype")),
         }
     }
     found.ok_or_else(|| mismatch("an override's declaring type is not a supertype of the object"))
@@ -469,6 +489,9 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) object: bool,
     /// The annotations that decide where an object keeps its instance.
     pub(super) instance_annotations: crate::ir::DeclarationAnnotations,
+    /// Whether the class is a value class: its one stored field is the value itself, which the
+    /// target carries unboxed wherever it can, so the class has no initialization of its own.
+    pub(super) value: bool,
 }
 
 /// A same-library superclass constructor a class's constructor delegates to, and the serialized
@@ -535,8 +558,11 @@ pub(super) fn classifier(
     {
         return Ok(None);
     }
-    if class_is_value(class.base.flags) || class.value_class_representation.is_some() {
-        return Err(unsupported("a non-public value class"));
+    // A value class serializes its representation; the two never come apart.
+    if class_is_value(class.base.flags) != class.value_class_representation.is_some() {
+        return Err(mismatch(
+            "a class's value flag disagrees with its value class representation",
+        ));
     }
     match class_kind(class.base.flags) {
         TypeKind::Class | TypeKind::Object | TypeKind::Interface => Ok(Some(name)),
@@ -1297,6 +1323,10 @@ fn prepare_class<'a>(
         mut defaults,
         arguments: mut ctor_args,
     } = constructor_parameters(arena, function, &types, &resolve)?;
+    let value = value_class_storage(class, function, object, &fields, &params)?;
+    if value {
+        ctor_args = vec![value_ctor_arg(fields[0].name.clone(), params[0])];
+    }
     // An inner class stores the outer instance its constructor receives first in a field after
     // its own, before the superclass constructor runs, and its members read the outer class's
     // `this` from there.
@@ -1424,7 +1454,58 @@ fn prepare_class<'a>(
         naming,
         object,
         instance_annotations,
+        value,
     })
+}
+
+/// Whether `class` is a value class, after checking that its storage is exactly one value
+/// field the primary constructor takes. A value class with several fields, or one that is
+/// an object or inner, is not one the unit can lay out.
+fn value_class_storage(
+    class: &KlibIrClass,
+    constructor: &KlibIrFunction,
+    object: bool,
+    fields: &[IrField],
+    parameters: &[Ty],
+) -> Result<bool, KlibBodyDeclineReason> {
+    if !class_is_value(class.base.flags) {
+        return Ok(false);
+    }
+    if !matches!(
+        class.value_class_representation,
+        Some(KlibIrValueClassRepresentation::Inline { .. })
+    ) {
+        return Err(unsupported("a non-public multi-field value class"));
+    }
+    if object || constructor.dispatch_receiver.is_some() {
+        return Err(mismatch("a value class is an object or an inner class"));
+    }
+    match (fields, parameters) {
+        ([field], [parameter]) if field.ty == *parameter => Ok(true),
+        _ => Err(unsupported(
+            "a non-public value class without exactly one backing field its constructor takes",
+        )),
+    }
+}
+
+/// The constructor parameter of a value class: its value, stored as the class's one field.
+fn value_ctor_arg(name: String, ty: Ty) -> IrCtorArg {
+    IrCtorArg {
+        name: Some(name),
+        context_kind: crate::types::ContextParameterKind::None,
+        ty,
+        declared_ty: Some(ty),
+        is_field: true,
+        field_index: Some(0),
+        has_default: false,
+        is_vararg: false,
+        type_param: None,
+        check: None,
+        anonymous_super_forward: None,
+        capture: None,
+        provenance: IrCtorParameterProvenance::Value,
+        capture_identity: None,
+    }
 }
 
 /// The naming provenance of the class `key` names when it is a class private to its file:
@@ -2004,10 +2085,18 @@ fn member_overrides(
             &formals,
             arguments,
         )?;
+        let declared_parameter_identities = match realization.klib_body_callable() {
+            Some(selected) => {
+                super::member_override_abi::MemberSignature::compiled(selected, scope.bodies)?
+                    .map_or_else(Vec::new, |signature| signature.identities)
+            }
+            None => Vec::new(),
+        };
         overrides.push(MemberOverride {
             identity,
             owner: owner_name,
             declared_parameters: declared_signature.parameters,
+            declared_parameter_identities,
             declared_result: declared_signature.result,
             applied_parameters,
             applied_result,
@@ -2391,8 +2480,26 @@ pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
     }
     class.fields = prepared.fields.clone();
     class.ctor_args = prepared.ctor_args.clone();
-    class.ctor_param_count = 0;
-    class.explicit_param_stores = true;
+    if prepared.value {
+        // A box stores the value its construction receives; the class runs no initialization.
+        class.is_value = true;
+        class.ctor_param_count = 1;
+        class.properties = prepared
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                crate::ir::IrProperty::stored_value(
+                    field.name.clone(),
+                    field.ty,
+                    u32::try_from(index).expect("a field list fits u32"),
+                )
+            })
+            .collect();
+    } else {
+        class.ctor_param_count = 0;
+        class.explicit_param_stores = true;
+    }
     class.is_open = prepared.open;
     class.is_abstract = prepared.is_abstract;
     if let Some(outer) = &prepared.outer {
@@ -2426,4 +2533,47 @@ pub(super) fn installed_interface(prepared: &PreparedLocalInterface<'_>) -> IrCl
             .extend(bounds.iter().map(|bound| (identity.clone(), *bound)));
     }
     class
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::type_name;
+
+    #[test]
+    fn supertype_application_allows_matching_diamond_and_rejects_conflict() {
+        let iface = type_name("fixture/Tag");
+        let left = type_name("fixture/Left");
+        let right_same = type_name("fixture/RightSame");
+        let right_conflict = type_name("fixture/RightConflict");
+        let tag_string = Ty::obj_args_name(iface, &[Ty::String]);
+        let tag_int = Ty::obj_args_name(iface, &[Ty::Int]);
+        let lookup = |candidate: Ty, owner: TypeName| {
+            if owner != iface {
+                return None;
+            }
+            match candidate.kotlin_class_internal() {
+                Some(name) if name == left || name == right_same => Some(tag_string),
+                Some(name) if name == right_conflict => Some(tag_int),
+                _ => None,
+            }
+        };
+
+        assert_eq!(
+            supertype_application(
+                &[Ty::obj_name(left), Ty::obj_name(right_same)],
+                iface,
+                &lookup
+            ),
+            Ok(tag_string),
+        );
+        assert_eq!(
+            supertype_application(
+                &[Ty::obj_name(left), Ty::obj_name(right_conflict)],
+                iface,
+                &lookup
+            ),
+            Err(mismatch("an object repeats one overridden supertype")),
+        );
+    }
 }
