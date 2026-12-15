@@ -98,42 +98,6 @@ fn read_zip_entry_with(
     verified(root, entry, stored, inflated)
 }
 
-/// Every entry of `entries` in one request to the host: the deflated ones inflate together, so a
-/// host whose inflater is asynchronous suspends once for the archive rather than once per entry.
-/// The first entry in `entries` order that fails is the error.
-pub(super) fn read_zip_entries(
-    host: &dyn ArchiveHost,
-    root: &Path,
-    archive: &Mutex<zip::ZipArchive<impl Read + Seek>>,
-    entries: &[&str],
-) -> Result<Vec<Vec<u8>>, KlibError> {
-    let stored = entries
-        .iter()
-        .map(|entry| stored_entry(root, archive, entry))
-        .collect::<Result<Vec<_>, _>>()?;
-    let deflated = stored
-        .iter()
-        .filter(|entry| entry.method == zip::CompressionMethod::Deflated)
-        .map(|entry| (entry.bytes.as_slice(), entry.size))
-        .collect::<Vec<_>>();
-    let mut inflated = host.inflate_many(&deflated).into_iter();
-    entries
-        .iter()
-        .zip(stored)
-        .map(|(entry, stored)| {
-            let inflated = if stored.method == zip::CompressionMethod::Deflated {
-                let result = inflated
-                    .next()
-                    .expect("the host answers every inflate request");
-                Some(result.map_err(|source| read_error(root, entry, source))?)
-            } else {
-                None
-            };
-            verified(root, entry, stored, inflated)
-        })
-        .collect()
-}
-
 /// One entry as the zip stores it, with what its directory record promises about the bytes.
 struct StoredEntry {
     method: zip::CompressionMethod,
@@ -441,7 +405,7 @@ mod tests {
 
     /// The native implementation, counting what the container reader asks of it.
     #[derive(Default)]
-    struct CountingHost(AtomicUsize, AtomicUsize);
+    struct CountingHost(AtomicUsize);
 
     impl ArchiveHost for CountingHost {
         fn inflate(&self, deflated: &[u8], size: usize) -> std::io::Result<Vec<u8>> {
@@ -451,14 +415,6 @@ mod tests {
 
         fn sha256(&self, bytes: &[u8]) -> [u8; 32] {
             NativeArchiveHost.sha256(bytes)
-        }
-
-        fn inflate_many(&self, streams: &[(&[u8], usize)]) -> Vec<std::io::Result<Vec<u8>>> {
-            self.1.fetch_add(1, Ordering::SeqCst);
-            streams
-                .iter()
-                .map(|(deflated, size)| NativeArchiveHost.inflate(deflated, *size))
-                .collect()
         }
     }
 
@@ -492,32 +448,5 @@ mod tests {
         let bytes = read_zip_entry_with(&host, root, &stored, "default/manifest").expect("read");
         assert_eq!(bytes, expected);
         assert_eq!(host.0.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn several_entries_inflate_in_one_request_to_the_host() {
-        let root = Path::new("fixture.klib");
-        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, contents) in [
-            ("default/a", "a".repeat(200)),
-            ("default/b", "b".repeat(300)),
-        ] {
-            writer
-                .start_file(
-                    name,
-                    zip::write::SimpleFileOptions::default()
-                        .compression_method(zip::CompressionMethod::Deflated),
-                )
-                .expect("start entry");
-            writer.write_all(contents.as_bytes()).expect("write entry");
-        }
-        let archive =
-            Mutex::new(zip::ZipArchive::new(writer.finish().expect("finish")).expect("reopen"));
-        let host = CountingHost::default();
-        let bytes = read_zip_entries(&host, root, &archive, &["default/a", "default/b"])
-            .expect("read both");
-        assert_eq!(bytes, [b"a".repeat(200), b"b".repeat(300)]);
-        assert_eq!(host.1.load(Ordering::SeqCst), 1, "one request for both");
-        assert_eq!(host.0.load(Ordering::SeqCst), 0, "none one by one");
     }
 }
