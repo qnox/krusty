@@ -1338,6 +1338,25 @@ impl KlibDeclarationBodies {
         library.file_private_function_signature(&identity).cloned()
     }
 
+    /// Whether `identity` is an abstract member of a class private to its library file. Such a
+    /// class is lowered whole by the unit, so the member is a slot of its own dispatch table, which
+    /// every call of it dispatches through; no provider declares it.
+    pub(crate) fn is_abstract_member_of_local_class(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> bool {
+        matches!(
+            identity.declaration,
+            KlibDeclarationSignature::FileLocal { .. }
+        ) && self.function(identity).is_some_and(|(_, function)| {
+            function.body.is_none()
+                && crate::metadata::semantic::declaration_modality(function.base.flags)
+                    == crate::metadata::semantic::KotlinModality::Abstract
+        }) && self
+            .module_class_declaring(&identity.module, &ir_signature(&identity.declaration))
+            .is_some()
+    }
+
     /// The class in `module` that declares the file-local function `signature` directly.
     pub(crate) fn module_class_declaring<'a>(
         &'a self,

@@ -1784,6 +1784,11 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
+        // An abstract member of a class private to its library file is a slot of the dispatch
+        // table of the class the unit lowers whole, which no provider declares.
+        if self.bodies.is_abstract_member_of_local_class(&callee) {
+            return true;
+        }
         // An abstract member has no body on any target: a call of it dispatches through its
         // receiver to the override the receiver's class supplies, as a source call does.
         if dispatches_to_an_override(self.platform, &callee) {
