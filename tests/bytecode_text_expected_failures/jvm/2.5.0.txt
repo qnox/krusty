@@ -63,8 +63,6 @@ innerClasses/kt27936.kt
 interfaces/noPrivateMemberInJavaInterface.kt
 intrinsics/javaObjectType.kt
 intrinsics/javaPrimitiveType.kt
-intrinsicsCompare/intSmartCast.kt
-intrinsicsCompare/longSmartCast.kt
 intrinsicsTrim/trimIndentPositive.kt
 intrinsicsTrim/trimMarginPositive.kt
 invokedynamic/streamApi.kt
