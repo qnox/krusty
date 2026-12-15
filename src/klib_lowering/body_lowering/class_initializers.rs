@@ -220,6 +220,7 @@ impl<'a> BodyLowering<'a> {
                 plan.declaring,
                 plan.receiver_ty,
                 &plan.fields,
+                plan.value,
             ),
         );
         self = self.reading_outer_instance(plan.class, plan.outer);
@@ -236,6 +237,9 @@ impl<'a> BodyLowering<'a> {
         let mut stmts = Vec::new();
         for step in &plan.steps {
             let statement = match step {
+                // A value class's box stores the value its construction receives: only its
+                // initializer blocks run.
+                InitializationStep::Field { .. } if plan.value => continue,
                 InitializationStep::Field { index, value } => {
                     let receiver = self.read(plan.receiver_symbol)?;
                     self.initializer_store(plan.fields[*index as usize].symbol, receiver, *value)?
