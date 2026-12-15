@@ -217,7 +217,7 @@ fn primitive_unary_operation(
 }
 
 /// Whether the declaration is `Boolean.not()`.
-fn is_boolean_not(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+pub(crate) fn is_boolean_not(facts: &BuiltinMemberDeclaration<'_>) -> bool {
     facts.owner.matches("kotlin/Boolean")
         && facts.name == "not"
         && facts.is_operator
@@ -261,7 +261,7 @@ fn primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerInt
 
 /// Whether the declaration is a builtin scalar `compareTo` operator over two numeric, two `Char`
 /// or two `Boolean` values.
-fn is_primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+pub(crate) fn is_primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> bool {
     if facts.name != "compareTo"
         || !facts.is_operator
         || facts.params.len() != 1
@@ -648,6 +648,15 @@ fn array_access(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntrinsi
     }
 }
 
+/// Whether the declaration is a scalar primitive conversion (`toByte`..`toChar`) or unsigned
+/// carrier conversion (`UInt.toInt`, `ULong.toLong`).
+pub(crate) fn is_numeric_conversion(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+    let scalar_conversion = facts.params.is_empty()
+        && owner_scalar(facts.owner).is_some_and(|scalar| scalar != Scalar::Boolean)
+        && conversion_result(facts.name) == Some(facts.ret);
+    scalar_conversion || unsigned_carrier_conversion(facts)
+}
+
 /// Attach a compiler realization only to an exact normalized builtin declaration.
 pub(crate) fn realization(facts: BuiltinMemberDeclaration<'_>) -> MemberRealization {
     if let Some(intrinsic) = array_access(&facts) {
@@ -672,13 +681,7 @@ pub(crate) fn realization(facts: BuiltinMemberDeclaration<'_>) -> MemberRealizat
         return MemberRealization::Intrinsic(CompilerIntrinsic::PrimitiveUnary(operation));
     }
 
-    if facts.params.is_empty()
-        && receiver.is_some_and(|scalar| scalar != Scalar::Boolean)
-        && conversion_result(facts.name) == Some(facts.ret)
-    {
-        return MemberRealization::Intrinsic(CompilerIntrinsic::NumericConversion);
-    }
-    if unsigned_carrier_conversion(&facts) {
+    if is_numeric_conversion(&facts) {
         return MemberRealization::Intrinsic(CompilerIntrinsic::NumericConversion);
     }
 

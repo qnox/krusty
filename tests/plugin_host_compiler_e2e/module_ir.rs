@@ -44,6 +44,14 @@ const POWER_ASSERT_SOURCE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssert.kt"
 );
+const CLASS_AND_OBJECT_SOURCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/module_ir/ClassAndObject.kt"
+);
+const POWER_ASSERT_CLASS_SOURCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertClass.kt"
+);
 
 fn stdlib(runtime: &HostRuntime) -> PathBuf {
     runtime
@@ -338,6 +346,7 @@ fn sample() -> ModuleIr {
             package: "sample".into(),
             text: std::fs::read_to_string(SAMPLE).unwrap(),
             functions: vec![twice, add, greet],
+            classes: Vec::new(),
         }],
     }
 }
@@ -994,6 +1003,86 @@ fn krusty_encodes_power_assert_ir_as_kotlinc_does() {
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
 fn the_real_power_assert_plugin_matches_kotlinc_on_jvm_and_wasm() {
+    verify_real_power_assert_on_jvm_and_wasm(
+        POWER_ASSERT_SOURCE,
+        "PowerAssert",
+        "powerassert.PowerAssertKt",
+        &["\nrequire(a == b)\n", "\nmyAssert(a == b)\n"],
+        str::to_string,
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_classes_and_objects_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let expected = kotlinc_dump(&runtime, CLASS_AND_OBJECT_SOURCE);
+    let (module, diags) = krusty_ir_at(
+        &runtime,
+        CLASS_AND_OBJECT_SOURCE,
+        &[CLASS_AND_OBJECT_SOURCE.to_string()],
+        &[],
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let module = module.expect("encoded ClassAndObject module IR");
+    let out = temporary("class-object-host-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    host.generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn the_real_power_assert_plugin_rewrites_class_and_object_members_on_jvm_and_wasm() {
+    verify_real_power_assert_on_jvm_and_wasm(
+        POWER_ASSERT_CLASS_SOURCE,
+        "PowerAssertClass",
+        "powerassert.PowerAssertClassKt",
+        &[
+            "\nmyAssert(helper(a) == b)\n",
+            "\nrequire(this.helper(a) == b)\n",
+        ],
+        normalize_suite_identity,
+    );
+}
+
+fn normalize_suite_identity(output: &str) -> String {
+    assert!(
+        output.contains("Suite@"),
+        "expected object identity toString output in PowerAssert diagram, got: {output:?}"
+    );
+    let mut normalized = String::with_capacity(output.len());
+    let mut rest = output;
+    while let Some(pos) = rest
+        .find("powerassert.Suite@")
+        .or_else(|| rest.find("Suite@"))
+    {
+        let prefix_len = if rest[pos..].starts_with("powerassert.Suite@") {
+            "powerassert.Suite@".len()
+        } else {
+            "Suite@".len()
+        };
+        normalized.push_str(&rest[..pos]);
+        normalized.push_str("<Suite>");
+        let after = &rest[pos + prefix_len..];
+        let hash_len = after
+            .bytes()
+            .take_while(|byte| byte.is_ascii_hexdigit())
+            .count();
+        rest = &after[hash_len..];
+    }
+    normalized.push_str(rest);
+    normalized
+}
+
+fn verify_real_power_assert_on_jvm_and_wasm(
+    source_path: &str,
+    stem: &str,
+    entry_fqn: &str,
+    expected_snippets: &[&str],
+    normalize: fn(&str) -> String,
+) {
     let (runtime, env) = runtime();
     let power_assert_jar = PathBuf::from(power_assert_support::power_assert(&env));
     let options = vec![
@@ -1002,7 +1091,7 @@ fn the_real_power_assert_plugin_matches_kotlinc_on_jvm_and_wasm() {
         "plugin:org.jetbrains.kotlin.powerassert:function=powerassert.myAssert".to_string(),
     ];
 
-    let kotlinc_classes_dir = temporary("power-assert-kotlinc");
+    let kotlinc_classes_dir = temporary(&format!("power-assert-kotlinc-{stem}"));
     let _ = std::fs::remove_dir_all(&kotlinc_classes_dir);
     std::fs::create_dir_all(&kotlinc_classes_dir).unwrap();
     let plugin_flag = format!("-Xplugin={}", power_assert_jar.display());
@@ -1015,25 +1104,22 @@ fn the_real_power_assert_plugin_matches_kotlinc_on_jvm_and_wasm() {
         &runtime,
         &[stdlib(&runtime)],
         &kotlinc_classes_dir,
-        &[Path::new(POWER_ASSERT_SOURCE)],
+        &[Path::new(source_path)],
         &args,
     );
     let kotlinc_classes = collect_class_bytes(&kotlinc_classes_dir);
-    let expected = crate::common::run_box(
-        &kotlinc_classes,
-        "powerassert.PowerAssertKt",
-        &[stdlib(&runtime)],
-    )
-    .expect("kotlinc PowerAssert box() result");
-    assert!(
-        expected.contains("\nrequire(a == b)\n") && expected.contains("\nmyAssert(a == b)\n"),
-        "expected transformed power-assert failure diagrams, got: {expected:?}"
-    );
+    let expected = crate::common::run_box(&kotlinc_classes, entry_fqn, &[stdlib(&runtime)])
+        .expect("kotlinc PowerAssert box() result");
+    for snippet in expected_snippets {
+        assert!(
+            expected.contains(snippet),
+            "expected transformed power-assert diagram containing {snippet:?}, got: {expected:?}"
+        );
+    }
 
-    let source_text = std::fs::read_to_string(POWER_ASSERT_SOURCE).unwrap();
-    let stem = "PowerAssert";
+    let source_text = std::fs::read_to_string(source_path).unwrap();
     let stems = vec![stem.to_string()];
-    let paths = vec![POWER_ASSERT_SOURCE.to_string()];
+    let paths = vec![source_path.to_string()];
 
     // Run real power-assert plugin via host on JVM backend.
     let jvm_stdlib = stdlib(&runtime);
@@ -1071,10 +1157,9 @@ fn the_real_power_assert_plugin_matches_kotlinc_on_jvm_and_wasm() {
         },
     );
     assert!(!jvm_diags.has_errors(), "{:#?}", jvm_diags.diags);
-    let jvm_actual =
-        crate::common::run_box(&jvm_classes, "powerassert.PowerAssertKt", &[jvm_stdlib])
-            .expect("krusty JVM PowerAssert box() result");
-    assert_eq!(jvm_actual, expected);
+    let jvm_actual = crate::common::run_box(&jvm_classes, entry_fqn, &[jvm_stdlib])
+        .expect("krusty JVM PowerAssert box() result");
+    assert_eq!(normalize(&jvm_actual), normalize(&expected));
 
     // Run real power-assert plugin via host on Wasm backend.
     let wasm_stdlib = krusty::toolchain::kotlin_stdlib_klib(
@@ -1115,7 +1200,7 @@ fn the_real_power_assert_plugin_matches_kotlinc_on_jvm_and_wasm() {
         &mut |_, artifact| wasm_artifacts.push(artifact),
     );
     assert!(!wasm_diags.has_errors(), "{:#?}", wasm_diags.diags);
-    let wasm_dir = temporary("power-assert-wasm-run");
+    let wasm_dir = temporary(&format!("power-assert-wasm-run-{stem}"));
     let _ = std::fs::remove_dir_all(&wasm_dir);
     std::fs::create_dir_all(&wasm_dir).unwrap();
     let mut loader = None;
@@ -1140,7 +1225,7 @@ fn the_real_power_assert_plugin_matches_kotlinc_on_jvm_and_wasm() {
         .split_once(krusty::backend::BOX_RESULT_FRAME)
         .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
         .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
-    assert_eq!(wasm_actual, expected);
+    assert_eq!(normalize(wasm_actual), normalize(&expected));
 }
 
 fn collect_class_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {

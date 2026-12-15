@@ -2515,6 +2515,115 @@ pub(crate) fn lower_plugin_external_call(
     })
 }
 
+/// Lowers a plugin-introduced unary builtin (`Boolean.not`, unary +/-, `inv`) through
+/// [`BodyLowering::lower_unary_op`] and records its `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_unary(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    operation: crate::fir::FirUnaryOperation,
+    operand: (ExprId, Ty),
+    result: Ty,
+) -> ExprId {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        let (operand_id, operand_ty) = operand;
+        let expr = lowering.lower_unary_op(operation, operand_id, result);
+        lowering.ir.set_logical_type(expr, result);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::Unary(operation),
+                result,
+                operands: vec![operand_ty],
+            },
+        );
+        expr
+    })
+}
+
+/// Lowers a plugin-introduced numeric conversion (`toInt`, `toLong`, etc.) through
+/// [`BodyLowering::lower_numeric_conversion`] and records its `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_numeric_conversion(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    operand: (ExprId, Ty),
+    to: Ty,
+) -> ExprId {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        let (operand_id, operand_ty) = operand;
+        let expr = lowering.lower_numeric_conversion(operand_id, to);
+        lowering.ir.set_logical_type(expr, to);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::NumericConversion,
+                result: to,
+                operands: vec![operand_ty],
+            },
+        );
+        expr
+    })
+}
+
+/// Lowers a plugin-introduced primitive `compareTo` call through [`BodyLowering::intrinsic_call`]
+/// with operand widening through [`BodyLowering::lower_numeric_conversion`], recording its
+/// `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_primitive_compare(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    operand_ty: Ty,
+    lhs: (ExprId, Ty),
+    rhs: (ExprId, Ty),
+) -> Option<ExprId> {
+    let resolved_operand = ResolvedTy::new(operand_ty).ok()?;
+    let resolved_int = ResolvedTy::new(Ty::Int).ok()?;
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        let widen = |lowering: &mut BodyLowering<'_>, (value, from): (ExprId, Ty)| {
+            if from == operand_ty {
+                return value;
+            }
+            let widened = lowering.lower_numeric_conversion(value, operand_ty);
+            lowering.ir.set_logical_type(widened, operand_ty);
+            widened
+        };
+        let lhs = widen(lowering, lhs);
+        let rhs = widen(lowering, rhs);
+        let fir_intrinsic = crate::fir::FirIntrinsic::PrimitiveCompare {
+            operand: resolved_operand,
+            direct_relational: false,
+        };
+        let args = [IrCheckedArgument::Expression {
+            parameter: 0,
+            value: rhs,
+            context: Default::default(),
+        }];
+        let expr = lowering.intrinsic_call(IntrinsicCall {
+            operation: super::checked::lower_fir_intrinsic(&fir_intrinsic),
+            receiver_ty: Some(resolved_operand),
+            parameters: &[resolved_operand],
+            result: resolved_int,
+            dispatch_receiver: Some(lhs),
+            extension_receiver: None,
+            arguments: &args,
+        })?;
+        lowering.ir.set_logical_type(expr, Ty::Int);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::Intrinsic,
+                result: Ty::Int,
+                operands: Vec::new(),
+            },
+        );
+        Some(expr)
+    })
+}
+
 /// Lowers one plugin-introduced dependency property read or write through
 /// [`BodyLowering::external_property_access`].
 pub(crate) fn lower_plugin_external_property_access(

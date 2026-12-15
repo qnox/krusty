@@ -74,7 +74,7 @@ mod loops;
 mod member_dispatch;
 mod metadata_constants;
 mod module_declarations;
-pub(crate) use module_declarations::module_callable_record;
+pub(crate) use module_declarations::{module_callable_record, publish_module_classifier};
 mod node_positions;
 mod package_declarations;
 mod properties;
@@ -104,6 +104,7 @@ pub use error::*;
 pub use sink::*;
 pub(crate) use source_calls::{
     lower_plugin_external_call, lower_plugin_external_property_access, lower_plugin_module_call,
+    lower_plugin_numeric_conversion, lower_plugin_primitive_compare, lower_plugin_unary,
     DispatchOperand, ExternalCallRequest, ExternalPropertyRequest, ModuleCallRequest,
 };
 

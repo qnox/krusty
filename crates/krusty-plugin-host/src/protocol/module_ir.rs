@@ -5,12 +5,13 @@
 use std::io;
 
 use super::{
-    malformed, put_callable, put_list, put_str, put_type, read_callable, read_type, Payload,
+    malformed, put_callable, put_class_name, put_list, put_str, put_type, read_callable,
+    read_class_name, read_type, Payload,
 };
 use krusty_plugin_api::ir::{
-    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, Constant, ExpressionIr,
-    ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr, ModuleIr, ParameterIr, Span,
-    StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind, Constant,
+    ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr,
+    ParameterIr, Span, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -22,16 +23,40 @@ fn put_file(payload: &mut Vec<u8>, file: &FileIr) {
     put_str(payload, &file.package);
     put_str(payload, &file.text);
     put_list(payload, &file.functions, put_function);
+    put_list(payload, &file.classes, put_class);
+}
+
+fn put_visibility(payload: &mut Vec<u8>, visibility: Visibility) {
+    payload.push(match visibility {
+        Visibility::Public => 0,
+        Visibility::Internal => 1,
+        Visibility::Private => 2,
+        Visibility::Protected => 3,
+    });
+}
+
+fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
+    put_span(payload, class.span);
+    put_str(payload, &class.name);
+    payload.push(match class.kind {
+        ClassKind::Class => 0,
+        ClassKind::Interface => 1,
+        ClassKind::Object => 2,
+    });
+    put_visibility(payload, class.visibility);
+    payload.push(match class.modality {
+        Modality::Final => 0,
+        Modality::Open => 1,
+        Modality::Abstract => 2,
+    });
+    put_list(payload, &class.super_types, put_type);
+    put_list(payload, &class.functions, put_function);
 }
 
 fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
     put_span(payload, function.span);
     put_str(payload, &function.name);
-    payload.push(match function.visibility {
-        Visibility::Public => 0,
-        Visibility::Internal => 1,
-        Visibility::Private => 2,
-    });
+    put_visibility(payload, function.visibility);
     put_list(payload, &function.parameters, put_parameter);
     put_type(payload, &function.return_type);
     put_body(payload, &function.body);
@@ -90,6 +115,10 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
             payload.push(1);
             put_u32(payload, value.0);
         }
+        ExpressionKind::GetImplicitArgument(value) => {
+            payload.push(12);
+            put_u32(payload, value.0);
+        }
         ExpressionKind::SetValue { value, to } => {
             payload.push(2);
             put_u32(payload, value.0);
@@ -110,6 +139,16 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                 Callee::External(identity) => {
                     payload.push(1);
                     put_callable(payload, identity);
+                }
+                Callee::ModuleMember {
+                    file,
+                    class,
+                    function,
+                } => {
+                    payload.push(2);
+                    put_u32(payload, *file);
+                    put_u32(payload, *class);
+                    put_u32(payload, *function);
                 }
             }
             payload.push(call_origin_tag(call.origin));
@@ -164,6 +203,10 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                 }
                 None => payload.push(0),
             }
+        }
+        ExpressionKind::GetObject(class) => {
+            payload.push(11);
+            put_class_name(payload, class);
         }
     }
 }
@@ -260,6 +303,39 @@ fn read_file(payload: &mut Payload) -> io::Result<FileIr> {
         package: payload.string()?,
         text: payload.string()?,
         functions: payload.list(read_function)?,
+        classes: payload.list(read_class)?,
+    })
+}
+
+fn read_visibility(payload: &mut Payload) -> io::Result<Visibility> {
+    Ok(match payload.byte()? {
+        0 => Visibility::Public,
+        1 => Visibility::Internal,
+        2 => Visibility::Private,
+        3 => Visibility::Protected,
+        tag => return Err(malformed(format!("unknown visibility {tag}"))),
+    })
+}
+
+fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
+    Ok(ClassIr {
+        span: read_span(payload)?,
+        name: payload.string()?,
+        kind: match payload.byte()? {
+            0 => ClassKind::Class,
+            1 => ClassKind::Interface,
+            2 => ClassKind::Object,
+            tag => return Err(malformed(format!("unknown class kind {tag}"))),
+        },
+        visibility: read_visibility(payload)?,
+        modality: match payload.byte()? {
+            0 => Modality::Final,
+            1 => Modality::Open,
+            2 => Modality::Abstract,
+            tag => return Err(malformed(format!("unknown modality {tag}"))),
+        },
+        super_types: payload.list(read_type)?,
+        functions: payload.list(read_function)?,
     })
 }
 
@@ -292,12 +368,7 @@ fn read_function(payload: &mut Payload) -> io::Result<FunctionIr> {
     Ok(FunctionIr {
         span: read_span(payload)?,
         name: payload.string()?,
-        visibility: match payload.byte()? {
-            0 => Visibility::Public,
-            1 => Visibility::Internal,
-            2 => Visibility::Private,
-            tag => return Err(malformed(format!("unknown visibility {tag}"))),
-        },
+        visibility: read_visibility(payload)?,
         parameters: payload.list(read_parameter)?,
         return_type: read_type(payload)?,
         body: read_body(payload)?,
@@ -336,6 +407,11 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
                     function: payload.u32()?,
                 },
                 1 => Callee::External(Box::new(read_callable(payload)?)),
+                2 => Callee::ModuleMember {
+                    file: payload.u32()?,
+                    class: payload.u32()?,
+                    function: payload.u32()?,
+                },
                 tag => return Err(malformed(format!("unknown callee kind {tag}"))),
             };
             ExpressionKind::Call(Box::new(CallIr {
@@ -382,6 +458,8 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
             })?,
             finally: read_optional_expression(payload)?.map(Box::new),
         })),
+        11 => ExpressionKind::GetObject(read_class_name(payload)?),
+        12 => ExpressionKind::GetImplicitArgument(ValueId(payload.u32()?)),
         tag => return Err(malformed(format!("unknown expression kind {tag}"))),
     };
     Ok(ExpressionIr { span, kind })
@@ -489,6 +567,7 @@ mod tests {
                         })],
                     },
                 }],
+                classes: Vec::new(),
             }],
         }
     }
@@ -511,6 +590,8 @@ mod tests {
         expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0, 1]);
         expected.extend_from_slice(&[1, 0, 0, 0, 11, 0, 0, 0, 11, 3]);
         expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 1, 0, 0, 0, 7]);
+        // No classes.
+        expected.extend_from_slice(&[0, 0, 0, 0]);
         assert_eq!(payload, expected);
     }
 
@@ -676,5 +757,70 @@ mod tests {
             assert_eq!(read_constant(&mut payload).unwrap(), constant);
             assert!(payload.0.is_empty());
         }
+    }
+
+    #[test]
+    fn classes_member_calls_and_get_object_round_trip() {
+        let int = int();
+        let mut module = module();
+        module.files[0].classes.push(ClassIr {
+            span: Span { start: 0, end: 20 },
+            name: "Boxer".into(),
+            kind: ClassKind::Class,
+            visibility: Visibility::Internal,
+            modality: Modality::Open,
+            super_types: vec![TypeIdentity {
+                classifier: Classifier::Class {
+                    class: ClassName {
+                        package: "kotlin".into(),
+                        classes: vec!["Any".into()],
+                    },
+                    arguments: Vec::new(),
+                },
+                nullable: false,
+                annotations: Vec::new(),
+            }],
+            functions: vec![FunctionIr {
+                span: Span { start: 2, end: 18 },
+                name: "helper".into(),
+                visibility: Visibility::Protected,
+                parameters: Vec::new(),
+                return_type: int.clone(),
+                body: BodyIr {
+                    span: Span { start: 10, end: 18 },
+                    statements: vec![
+                        StatementIr::Expression(ExpressionIr {
+                            span: Span::UNDEFINED,
+                            kind: ExpressionKind::GetObject(ClassName {
+                                package: "pkg".into(),
+                                classes: vec!["Obj".into()],
+                            }),
+                        }),
+                        StatementIr::Expression(ExpressionIr {
+                            span: Span::UNDEFINED,
+                            kind: ExpressionKind::Call(Box::new(CallIr {
+                                callee: Callee::ModuleMember {
+                                    file: 0,
+                                    class: 0,
+                                    function: 0,
+                                },
+                                origin: CallOrigin::None,
+                                ty: int,
+                                type_arguments: Vec::new(),
+                                arguments: vec![Some(ExpressionIr {
+                                    span: Span::UNDEFINED,
+                                    kind: ExpressionKind::GetImplicitArgument(ValueId(0)),
+                                })],
+                            })),
+                        }),
+                    ],
+                },
+            }],
+        });
+        let mut framed = Vec::new();
+        put_module(&mut framed, &module);
+        let mut payload = Payload(&framed);
+        assert_eq!(read_module(&mut payload).unwrap(), module);
+        assert!(payload.0.is_empty());
     }
 }
