@@ -18,3 +18,20 @@ globalThis.exports = {
         return this.value;
     },
 };
+
+let recordedPulse = 0;
+let registeredHandler;
+globalThis.registerPulse = (handler, tag) => {
+    if (tag !== 7 || typeof handler !== "function") throw new Error("invalid registration");
+    registeredHandler = handler;
+    return 40;
+};
+globalThis.recordPulse = () => {
+    recordedPulse += 1;
+};
+globalThis.completePulse = () => {
+    if (recordedPulse !== 0) throw new Error("the callback ran before completion");
+    registeredHandler();
+    registeredHandler();
+    return recordedPulse;
+};

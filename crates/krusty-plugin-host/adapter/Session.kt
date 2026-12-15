@@ -1,6 +1,8 @@
 package krusty.pluginhost
 
+import org.jetbrains.kotlin.backend.common.extensions.DeclarationFinder
 import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
+import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
 import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
 import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSourceLocation
@@ -22,11 +24,14 @@ import org.jetbrains.kotlin.fir.pipeline.Fir2IrActualizedResult
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithName
+import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrFunction
+import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
+import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrStarProjection
@@ -164,12 +169,41 @@ private fun <T : Any> finished(
 internal fun generate(input: DataInputStream, extensions: List<IrGenerationExtension>): ByteArray {
     val open = session ?: throw Refused("no session is open")
     if (open.generated) throw Refused("the session's module is already built; a session builds one module")
-    val files = ModuleBuilder(open.ir).read(input)
+    val builder = ModuleBuilder(open.ir)
+    val files = builder.read(input)
     open.generated = true
     val module = open.ir.irModuleFragment
     module.files += files.keys
-    for (extension in extensions) extension.generate(module, open.ir.pluginContext)
-    return ModuleWriter(files).write(module.files)
+    val context = ModulePluginContext(open.ir.pluginContext, module)
+    for (extension in extensions) extension.generate(module, context)
+    return ModuleWriter(files, builder.remappedClasses).write(module.files)
+}
+
+private class ModulePluginContext(
+    private val base: IrPluginContext,
+    private val module: IrModuleFragment,
+) : IrPluginContext by base {
+    private fun moduleFunctions(callableId: CallableId): List<IrSimpleFunctionSymbol> {
+        if (callableId.classId != null) return emptyList()
+        return module.files
+            .filter { it.packageFqName == callableId.packageName }
+            .flatMap { it.declarations }
+            .filterIsInstance<IrSimpleFunction>()
+            .filter { it.name == callableId.callableName }
+            .map { it.symbol }
+    }
+
+    private fun wrap(finder: DeclarationFinder): DeclarationFinder = object : DeclarationFinder by finder {
+        override fun findFunctions(callableId: CallableId): Collection<IrSimpleFunctionSymbol> {
+            val local = moduleFunctions(callableId)
+            if (local.isEmpty()) return finder.findFunctions(callableId)
+            return (finder.findFunctions(callableId) + local).distinct()
+        }
+    }
+
+    override fun finderForBuiltins(): DeclarationFinder = wrap(base.finderForBuiltins())
+
+    override fun finderForSource(fromFile: IrFile): DeclarationFinder = wrap(base.finderForSource(fromFile))
 }
 
 /** Ends the open session, if one is open. */
@@ -303,11 +337,36 @@ internal fun resolve(identities: List<CallableIdentity>): List<String> {
 }
 
 /** The function [identity] names on [ir]'s classpath, refusing it as [resolve] does. */
-internal fun resolveFunction(ir: Fir2IrActualizedResult, identity: CallableIdentity): IrSimpleFunction =
-    match(ir, identity).second as IrSimpleFunction
+internal fun resolveFunction(
+    ir: Fir2IrActualizedResult,
+    identity: CallableIdentity,
+    remappedClasses: MutableMap<ClassId, ClassId>? = null,
+): IrSimpleFunction = match(ir, identity, remappedClasses).second as IrSimpleFunction
+
+/**
+ * Records a round-trip mapping when kotlinc's JVM session resolves a KLIB/common class alias (such
+ * as `kotlin.IllegalArgumentException`) to a distinct JVM platform class (`java.lang.IllegalArgumentException`).
+ */
+internal fun recordRemappedClass(
+    remappedClasses: MutableMap<ClassId, ClassId>,
+    requested: ClassId,
+    resolved: ClassId?,
+) {
+    if (resolved == null || resolved == requested) return
+    val existing = remappedClasses.putIfAbsent(resolved, requested)
+    if (existing != null && existing != requested) {
+        throw Refused(
+            "the plugin host cannot round-trip both $existing and $requested through $resolved in one compilation",
+        )
+    }
+}
 
 /** The declaration [identity] names, with the function whose signature it was matched by. */
-private fun match(ir: Fir2IrActualizedResult, identity: CallableIdentity): Pair<IrElement, IrFunction> {
+private fun match(
+    ir: Fir2IrActualizedResult,
+    identity: CallableIdentity,
+    remappedClasses: MutableMap<ClassId, ClassId>? = null,
+): Pair<IrElement, IrFunction> {
     val context = ir.pluginContext
     val owner = identity.classes.takeIf { it.isNotEmpty() }?.let { ClassName(identity.packageName, it).classId }
     fun callableId() = CallableId(FqName(identity.packageName), Name.identifier(identity.name))
@@ -315,13 +374,21 @@ private fun match(ir: Fir2IrActualizedResult, identity: CallableIdentity): Pair<
     // overrides of what it inherits, which is what a call through that class names.
     val members = owner?.let {
         val symbol = context.referenceClass(it) ?: throw Refused("$identity names no class on the session's classpath")
+        if (remappedClasses != null) {
+            recordRemappedClass(remappedClasses, it, symbol.owner.classId)
+        }
         symbol.owner.declarations.filter { member -> (member as? IrDeclarationWithName)?.name?.asString() == identity.name }
     }
     val candidates: List<Pair<IrElement, IrFunction>> = when (identity.kind) {
         CallableKind.FUNCTION -> if (members != null) {
             members.filterIsInstance<IrSimpleFunction>().map { it to it }
         } else {
-            context.referenceFunctions(callableId()).map { it.owner to it.owner }
+            val found = context.referenceFunctions(callableId()).map { it.owner to it.owner }
+            if (found.isNotEmpty() || identity.packageName != "kotlin.internal.ir") {
+                found
+            } else {
+                builtInInternalFunctions(ir, identity.name).map { it to it }
+            }
         }
         CallableKind.CONSTRUCTOR -> context.referenceConstructors(
             owner ?: throw Refused("$identity: a constructor needs a class"),
@@ -339,11 +406,26 @@ private fun match(ir: Fir2IrActualizedResult, identity: CallableIdentity): Pair<
             }
         }
     }
-    val matches = candidates.filter { (_, function) -> signatureIs(function, identity) }
+    val matches = candidates.filter { (_, function) -> signatureIs(function, identity, context) }
     return when (matches.size) {
         1 -> matches.single()
         0 -> throw Refused("$identity names no declaration on the session's classpath")
         else -> throw Refused("$identity names ${matches.size} declarations on the session's classpath")
+    }
+}
+
+private fun builtInInternalFunctions(ir: Fir2IrActualizedResult, name: String): List<IrSimpleFunction> {
+    val builtIns = ir.irBuiltIns
+    return when (name) {
+        "EQEQ" -> listOf(builtIns.eqeqSymbol.owner)
+        "EQEQEQ" -> listOf(builtIns.eqeqeqSymbol.owner)
+        "less" -> builtIns.lessFunByOperandType.values.map { it.owner }
+        "lessOrEqual" -> builtIns.lessOrEqualFunByOperandType.values.map { it.owner }
+        "greater" -> builtIns.greaterFunByOperandType.values.map { it.owner }
+        "greaterOrEqual" -> builtIns.greaterOrEqualFunByOperandType.values.map { it.owner }
+        "ieee754equals" -> builtIns.ieee754equalsFunByOperandType.values.map { it.owner }
+        "checkNotNull" -> listOf(builtIns.checkNotNullSymbol.owner)
+        else -> emptyList()
     }
 }
 
@@ -353,47 +435,73 @@ private fun render(element: IrElement, identity: CallableIdentity): String = try
     throw IllegalStateException("could not render $identity", error)
 }
 
-private fun signatureIs(function: IrFunction, identity: CallableIdentity): Boolean {
+private fun signatureIs(
+    function: IrFunction,
+    identity: CallableIdentity,
+    context: IrPluginContext,
+): Boolean {
     if (function.typeParameters.size != identity.typeParameters) return false
     fun ofKind(kind: IrParameterKind) = function.parameters.filter { it.kind == kind }.map { it.type }
     if (identity.kind == CallableKind.PROPERTY && ofKind(IrParameterKind.Regular).isNotEmpty()) return false
-    return typesAre(ofKind(IrParameterKind.Context), identity.contextParameters, function) &&
-        typesAre(ofKind(IrParameterKind.ExtensionReceiver), listOfNotNull(identity.extensionReceiver), function) &&
-        typesAre(ofKind(IrParameterKind.Regular), identity.valueParameters, function)
+    return typesAre(ofKind(IrParameterKind.Context), identity.contextParameters, function, context) &&
+        typesAre(ofKind(IrParameterKind.ExtensionReceiver), listOfNotNull(identity.extensionReceiver), function, context) &&
+        typesAre(ofKind(IrParameterKind.Regular), identity.valueParameters, function, context)
 }
 
-private fun typesAre(types: List<IrType>, identities: List<TypeIdentity>, function: IrFunction): Boolean =
-    types.size == identities.size && types.zip(identities).all { (type, identity) -> typeIs(type, identity, function) }
+private fun typesAre(
+    types: List<IrType>,
+    identities: List<TypeIdentity>,
+    function: IrFunction,
+    context: IrPluginContext,
+): Boolean = types.size == identities.size && types.zip(identities).all { (type, identity) -> typeIs(type, identity, function, context) }
 
-private fun typeIs(type: IrType, identity: TypeIdentity, function: IrFunction): Boolean {
+private fun typeIs(
+    type: IrType,
+    identity: TypeIdentity,
+    function: IrFunction,
+    context: IrPluginContext,
+): Boolean {
     if (type !is IrSimpleType || type.isMarkedNullable() != identity.nullable) return false
     val annotations = type.annotations.map { it.symbol.owner.parentClassOrNull?.classId }
     if (annotations != identity.annotations.map { it.classId }) return false
     return when (identity) {
         is ClassType -> {
             val classifier = type.classifier as? IrClassSymbol ?: return false
-            classifier.owner.classId == identity.classifier.classId &&
+            val actualClassId = classifier.owner.classId
+            val matchesClass = actualClassId == identity.classifier.classId ||
+                (actualClassId != null && context.referenceClass(identity.classifier.classId)?.owner?.classId == actualClassId)
+            matchesClass &&
                 type.arguments.size == identity.arguments.size &&
-                type.arguments.zip(identity.arguments).all { (argument, expected) -> argumentIs(argument, expected, function) }
+                type.arguments.zip(identity.arguments).all { (argument, expected) ->
+                    argumentIs(argument, expected, function, context)
+                }
         }
         is TypeParameterType -> {
             val parameter = (type.classifier as? IrTypeParameterSymbol)?.owner ?: return false
             val ownedHere = when (val owner = identity.owner) {
                 null -> parameter.parent == function
-                else -> (parameter.parent as? IrClass)?.classId == owner.classId
+                else -> {
+                    val actualClassId = (parameter.parent as? IrClass)?.classId
+                    actualClassId == owner.classId ||
+                        (actualClassId != null && context.referenceClass(owner.classId)?.owner?.classId == actualClassId)
+                }
             }
             parameter.index == identity.index && ownedHere
         }
     }
 }
 
-private fun argumentIs(argument: IrTypeArgument, identity: ArgumentIdentity, function: IrFunction): Boolean =
-    when (identity) {
-        Star -> argument is IrStarProjection
-        is Projection -> argument is IrTypeProjection &&
-            argument.variance == identity.variance &&
-            typeIs(argument.type, identity.type, function)
-    }
+private fun argumentIs(
+    argument: IrTypeArgument,
+    identity: ArgumentIdentity,
+    function: IrFunction,
+    context: IrPluginContext,
+): Boolean = when (identity) {
+    Star -> argument is IrStarProjection
+    is Projection -> argument is IrTypeProjection &&
+        argument.variance == identity.variance &&
+        typeIs(argument.type, identity.type, function, context)
+}
 
 internal fun DataInputStream.readSessionRequest() = SessionRequest(
     classpath = readList { readString() },

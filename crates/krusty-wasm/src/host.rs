@@ -152,7 +152,7 @@ let exports;
 const console = Object.create(globalThis.console);
 console.log = (...values) => write(values.map(String).join(' ') + '\\n');
 {CAPTURE_STACK}
-{}\
+{}{}\
          const decoder = new TextDecoder();
 \
          const imports = {{ krusty: {{ write: (pointer, length) => {{
@@ -175,7 +175,8 @@ console.log = (...values) => write(values.map(String).join(' ') + '\\n');
 \
          }}
 ",
-        js.loader_globals(&globals) + &js.loader_imports("exports", &globals),
+        js.loader_globals(&globals),
+        js.loader_imports("exports", &globals),
         if js.is_empty() { "" } else { "js_code" },
     )
 }
