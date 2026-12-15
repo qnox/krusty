@@ -1207,8 +1207,6 @@ ranges/contains/inPrimitiveRange.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/contains/uintInUByteRangeWithPossibleOverflow.kt
 ranges/contains/uintInUShortRangeWithPossibleOverflow.kt
-ranges/expression/openRangeUntil.kt
-ranges/expression/overflowZeroToMinValue.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/forInDownTo/forNullableIntInDownTo.kt
 ranges/forInIndices/forInArrayListIndices.kt
@@ -1224,7 +1222,6 @@ ranges/kt37370a.kt
 ranges/kt47492.kt
 ranges/kt47492a.kt
 ranges/kt47492b.kt
-ranges/literal/overflowZeroToMinValue.kt
 ranges/nullableLoopParameter/progressionExpression.kt
 ranges/nullableLoopParameter/rangeExpression.kt
 ranges/nullableLoopParameter/rangeLiteral.kt

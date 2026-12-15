@@ -2222,3 +2222,13 @@ fn nullable_value_class_lambda_return_matches_kotlinc() {
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
     common::expect_box_ok_with_stdlib(&source, "NullableValueClassLambdaReturn");
 }
+
+#[test]
+fn open_end_range_uses_exact_until_overloads() {
+    let source = include_str!("box_regressions/openEndRangeNarrowOverloads.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("OpenEndRangeNarrowOverloads.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "OpenEndRangeNarrowOverloads");
+}
