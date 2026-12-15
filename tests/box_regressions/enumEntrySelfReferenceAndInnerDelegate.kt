@@ -30,12 +30,15 @@ enum class RefEnum : IFoo, IBar {
         val d = Delegated()
         val l = SuperLambda()
 
+        fun eqAny(x: Any?): Boolean = this == x
+
         override fun foo() = "OK"
 
         override fun selfRef(): RefEnum = FOO
 
         override fun bar(): String {
             if (selfRef() !== this) return "selfRef"
+            if (this != FOO || !(this == FOO) || !eqAny(FOO) || eqAny("other")) return "eq"
             if (a.x.foo() != "OK") return "superArg"
             if (p.implicitCall != "OK" || p.fromProp != "OK") return "propInit"
             if (p.anyRef !== this || p.ifooRef !== this) return "propRef"

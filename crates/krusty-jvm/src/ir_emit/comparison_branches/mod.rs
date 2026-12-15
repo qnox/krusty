@@ -267,13 +267,20 @@ impl Emitter<'_> {
         }
     }
 
-    /// Whether `operand`'s type names an enum class (kotlinc's `isEnumValue`), nullable or not.
+    /// Whether `operand`'s type names an enum class or an enum entry subclass (kotlinc's
+    /// `isEnumValue`), nullable or not.
     pub(super) fn is_enum_value(&self, operand: ExprId) -> bool {
-        self.value_ty(operand)
-            .non_null()
-            .obj_internal()
-            .and_then(|classifier| self.classifiers.classifier(classifier))
+        let Some(classifier) = self.value_ty(operand).non_null().obj_internal() else {
+            return false;
+        };
+        self.classifiers
+            .classifier(classifier)
             .is_some_and(|classifier| classifier.is_enum())
+            || self
+                .ir
+                .classes
+                .iter()
+                .any(|class| class.is_enum_entry && class.fq_name == classifier)
     }
 
     /// `==`/`!=` between two class literals (`a::class == b::class`, `x::class == String::class`):
