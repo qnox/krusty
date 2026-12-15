@@ -371,6 +371,7 @@ pub(super) fn record(
     let declarations = composable_declarations(ir, &composable_functions);
     let static_facts = default_static::StaticFacts {
         source,
+        runtime: &*runtime,
         composable_calls: &|call| calls.contains_key(&call),
     };
     for declaration in &declarations {
