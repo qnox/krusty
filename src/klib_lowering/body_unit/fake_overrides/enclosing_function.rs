@@ -144,6 +144,114 @@ pub(super) fn enclosing_function_mangle(
     })
 }
 
+/// The mangled signature of an inherited member function `function` as written inside the mangle
+/// of a fake override of a local class.
+pub(super) fn member_mangled(
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+) -> Result<String, KlibBodyDeclineReason> {
+    let types = TypeParameters(&function.type_parameters);
+    let convert = |ty: KlibIrTypeId| model(arena, ty, &types);
+    let contexts = function
+        .context_parameters
+        .iter()
+        .map(|parameter| convert(parameter.ty))
+        .collect::<Result<Vec<_>, _>>()?;
+    let receiver = function
+        .extension_receiver
+        .as_ref()
+        .map(|parameter| convert(parameter.ty))
+        .transpose()?;
+    let mut vararg = None;
+    let mut parameters = Vec::new();
+    for (index, parameter) in function.regular_parameters.iter().enumerate() {
+        if parameter.vararg_element_type.is_some() {
+            vararg = Some(index);
+        }
+        parameters.push(convert(parameter.ty)?);
+    }
+    let bounds = function
+        .type_parameters
+        .iter()
+        .map(|parameter| {
+            parameter
+                .supertypes
+                .iter()
+                .map(|&bound| convert(bound))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let shape = CallableShape {
+        name: &function.name,
+        contexts: contexts.iter().collect(),
+        receiver: receiver.as_ref(),
+        params: parameters.iter().collect(),
+        vararg,
+        type_parameters: bounds
+            .iter()
+            .enumerate()
+            .map(|(index, bounds)| TypeParameterShape {
+                id: index as u32,
+                bounds: bounds.iter().collect(),
+            })
+            .collect(),
+        expect: false,
+        placement: Placement::Ordinary,
+    };
+    let container = DeclarationContainer {
+        package: &[],
+        classes: &[],
+        native_interop_library: false,
+    };
+    callable_mangled(container, &shape).map_err(|_| {
+        unsupported("a fake override of a member function whose signature has no mangle")
+    })
+}
+
+/// The mangled signature of the setter of property `name` as written inside the mangle of a fake
+/// override of a local class.
+pub(super) fn setter_mangled(
+    arena: &KlibIrArena,
+    name: &str,
+    setter: &KlibIrFunction,
+) -> Result<String, KlibBodyDeclineReason> {
+    if setter.extension_receiver.is_some()
+        || !setter.context_parameters.is_empty()
+        || !setter.type_parameters.is_empty()
+    {
+        return Err(unsupported(
+            "a fake override of a property setter with a receiver or type parameters",
+        ));
+    }
+    let [parameter] = setter.regular_parameters.as_slice() else {
+        return Err(KlibBodyDeclineReason::SignatureMismatch(
+            "a property setter does not take one value parameter".to_owned(),
+        ));
+    };
+    let empty = TypeParameters(&[]);
+    let value = model(arena, parameter.ty, &empty)?;
+    let property = crate::metadata::id_signature::PropertyShape {
+        name,
+        contexts: Vec::new(),
+        receiver: None,
+        type_parameters: Vec::new(),
+        expect: false,
+        placement: Placement::Ordinary,
+    };
+    let container = DeclarationContainer {
+        package: &[],
+        classes: &[],
+        native_interop_library: false,
+    };
+    crate::metadata::id_signature::accessor_mangled(
+        container,
+        &property,
+        crate::metadata::id_signature::Accessor::Setter { value: &value },
+    )
+    .map(|(_, mangled)| mangled)
+    .map_err(|_| unsupported("a fake override of a setter whose value type has no mangle"))
+}
+
 struct TypeParameters<'a>(&'a [crate::metadata::klib_ir::tree::KlibIrTypeParameter]);
 
 impl TypeParameters<'_> {
@@ -231,4 +339,92 @@ fn model(
 
 fn unsupported(reason: &'static str) -> KlibBodyDeclineReason {
     KlibBodyDeclineReason::UnsupportedOperation(reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::id_signature::{class_signature, ClassScope, DeclarationContainer};
+    use crate::metadata::klib_ir::tree::{KlibIrDeclarationBase, KlibIrParameter};
+    use crate::metadata::klib_ir::KlibIrSymbol;
+    use crate::metadata::semantic::KotlinType;
+
+    fn boolean_type(arena: &mut KlibIrArena) -> KlibIrTypeId {
+        let container = DeclarationContainer::<KotlinType> {
+            package: &[String::from("kotlin")],
+            classes: &[],
+            native_interop_library: false,
+        };
+        let bool_sig = class_signature(
+            container,
+            &ClassScope {
+                name: "Boolean",
+                type_parameters: Vec::new(),
+                expect: false,
+            },
+        );
+        arena.push_type(KlibIrType::Simple {
+            classifier: KlibIrSymbol {
+                kind: KlibIrSymbolKind::Class,
+                signature: KlibIrSignature::Public(bool_sig),
+            },
+            nullability: KlibIrNullability::DefinitelyNotNull,
+            arguments: Vec::new(),
+            annotations: Vec::new(),
+            abbreviation: None,
+        })
+    }
+
+    fn one_bool_param_function(
+        arena: &mut KlibIrArena,
+        name: &str,
+        param_name: &str,
+    ) -> KlibIrFunction {
+        let bool_ty = boolean_type(arena);
+        let base = KlibIrDeclarationBase {
+            symbol: KlibIrSymbol {
+                kind: KlibIrSymbolKind::Function,
+                signature: KlibIrSignature::FileLocal { file: 0, slot: 1 },
+            },
+            origin: String::new(),
+            flags: 0,
+            annotations: Vec::new(),
+        };
+        KlibIrFunction {
+            base: base.clone(),
+            name: String::from(name),
+            constructor: false,
+            dispatch_receiver: None,
+            context_parameters: Vec::new(),
+            extension_receiver: None,
+            regular_parameters: vec![KlibIrParameter {
+                base,
+                name: String::from(param_name),
+                ty: bool_ty,
+                vararg_element_type: None,
+                default_value: None,
+            }],
+            type_parameters: Vec::new(),
+            return_type: bool_ty,
+            overridden: Vec::new(),
+            companion_extension_class: None,
+            prepared_inline_file: None,
+            body: None,
+        }
+    }
+
+    #[test]
+    fn member_and_setter_mangles_match_kotlinc_signatures() {
+        let mut arena = KlibIrArena::default();
+        let set_negative = one_bool_param_function(&mut arena, "setNegative", "value");
+        assert_eq!(
+            member_mangled(&arena, &set_negative).unwrap(),
+            "setNegative(kotlin.Boolean){}"
+        );
+        let setter = one_bool_param_function(&mut arena, "<set-alt>", "<set-?>");
+        assert_eq!(
+            setter_mangled(&arena, "alt", &setter).unwrap(),
+            "<set-alt>(kotlin.Boolean){}"
+        );
+    }
 }

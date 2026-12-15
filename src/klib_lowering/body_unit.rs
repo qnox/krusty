@@ -1365,8 +1365,8 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.link_constructor_of_local_class(ir, callee)
     }
 
-    fn inherited_getter(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
-        fake_overrides::inherited_getter(self, callee)
+    fn inherited_local_member(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
+        fake_overrides::inherited_local_member(self, callee)
     }
 
     fn inherited_member(&self, callee: &KlibIrSignature) -> Option<KlibIrSignature> {
