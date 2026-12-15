@@ -101,14 +101,58 @@ impl<'a> SymbolResolver<'a> {
         }
     }
 
+    /// Parameter expectations while the receiver call still has postponed references. Use the
+    /// selected call's inputs (including bare type-parameter bounds for nested generic calls), while
+    /// letting each unresolved covariant reference slot keep its own reopened expectation before the
+    /// call result is finalized.
+    pub(crate) fn receiver_parameter_expectations(
+        &self,
+        receiver: Ty,
+        name: &str,
+        arguments: FamilyArguments<'_>,
+        type_arguments: &[Ty],
+        callables: &Callables,
+        reference_slots: impl Iterator<Item = usize>,
+    ) -> CandidateSelection<Vec<Ty>> {
+        let reference_slots = reference_slots.collect::<Vec<_>>();
+        let mut reference_slot_iter = reference_slots.iter().copied();
+        let slots = (!reference_slots.is_empty())
+            .then_some(&mut reference_slot_iter as &mut dyn Iterator<Item = usize>);
+        match self.apply_receiver_function(
+            receiver,
+            name,
+            arguments,
+            type_arguments,
+            callables,
+            (None, slots),
+        ) {
+            ReceiverFunctionSelection::Selected(selected) => CandidateSelection::Selected(
+                self.nested_call_expectations_skipping(&selected, &reference_slots),
+            ),
+            ReceiverFunctionSelection::None => CandidateSelection::None,
+            ReceiverFunctionSelection::Ambiguous(_) => CandidateSelection::Ambiguous,
+        }
+    }
+
+    /// The parameter shapes a nested generic call is typed against.
+    #[cfg(test)]
+    pub(crate) fn nested_call_expectations(&self, selected: &SelectedReceiverFunction) -> Vec<Ty> {
+        self.nested_call_expectations_skipping(selected, &[])
+    }
+
     /// The parameter shapes a nested generic call is typed against. An unbound callee-owned bare
     /// type-parameter formal (`destination: C` with `C : MutableCollection<in T>`, possibly nullable
     /// or multi-hop bounded) shapes it through the formal's bound under the solved bindings
     /// (`MutableCollection<in String>` once the receiver fixed `T`); the formal is then solved to
     /// the nested call's result. Inspection walks the pre-substitution declaration signature with
     /// combined receiver and call bindings so caller-owned type parameters substituted into any slot
-    /// never collide with another unbound callee formal.
-    pub(crate) fn nested_call_expectations(&self, selected: &SelectedReceiverFunction) -> Vec<Ty> {
+    /// never collide with another unbound callee formal, while reopened reference slots keep their
+    /// unexpanded expectation.
+    fn nested_call_expectations_skipping(
+        &self,
+        selected: &SelectedReceiverFunction,
+        skipped_slots: &[usize],
+    ) -> Vec<Ty> {
         let semantic = selected.function.semantic_signature();
         let (declaration, bindings): (&GenericSig, std::borrow::Cow<'_, GSigBinds>) =
             match selected.function.source_inputs.as_deref() {
@@ -122,7 +166,6 @@ impl<'a> SymbolResolver<'a> {
                     std::borrow::Cow::Borrowed(&selected.bindings),
                 ),
             };
-        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
         let value_offset = selected
             .function
             .context_count
@@ -132,49 +175,17 @@ impl<'a> SymbolResolver<'a> {
             .iter()
             .enumerate()
             .map(|(index, &parameter)| {
+                if skipped_slots.contains(&index) {
+                    return parameter;
+                }
                 let Some(declared) = declaration.params.get(value_offset + index).copied() else {
                     return parameter;
                 };
-                let mut current = declared;
-                let mut unwrapped = false;
-                let mut seen = Vec::new();
-                for _ in 0..declaration.formals.len() {
-                    let TyKind::TyParam(name, inline_bound) = current.non_null().kind() else {
-                        break;
-                    };
-                    if bindings.contains_key(name.as_str()) || seen.contains(&name) {
-                        break;
-                    }
-                    let Some(formal_index) = declaration
-                        .formals
-                        .iter()
-                        .position(|formal| *formal == name)
-                    else {
-                        break;
-                    };
-                    let bound = (inline_bound != any_nullable)
-                        .then_some(inline_bound)
-                        .or_else(|| {
-                            declaration
-                                .formal_bounds
-                                .get(formal_index)
-                                .and_then(|bounds| bounds.first().copied())
-                                .filter(|&bound| bound != any_nullable)
-                        });
-                    let Some(bound) = bound else {
-                        break;
-                    };
-                    seen.push(name);
-                    let next = current.rewrap_nullability(bound);
-                    if next == current {
-                        break;
-                    }
-                    current = next;
-                    unwrapped = true;
-                }
-                if !unwrapped {
+                let Some(current) =
+                    unwrap_bare_formal_bound(declared, declaration, bindings.as_ref())
+                else {
                     return parameter;
-                }
+                };
                 let instantiated = instantiate_slot(
                     &self.src,
                     Some(declaration),
@@ -201,6 +212,25 @@ impl<'a> SymbolResolver<'a> {
         type_args: &[Ty],
         callables: &Callables,
         expected_result: Option<Ty>,
+    ) -> ReceiverFunctionSelection {
+        self.apply_receiver_function(
+            receiver,
+            name,
+            arguments,
+            type_args,
+            callables,
+            (expected_result, None),
+        )
+    }
+
+    fn apply_receiver_function(
+        &self,
+        receiver: Ty,
+        name: &str,
+        arguments: FamilyArguments<'_>,
+        type_args: &[Ty],
+        callables: &Callables,
+        (expected_result, reference_slots): (Option<Ty>, Option<&mut dyn Iterator<Item = usize>>),
     ) -> ReceiverFunctionSelection {
         // The selected declaration is applied to its own arguments, in its parameter order.
         let (selection, args) = match arguments {
@@ -356,7 +386,7 @@ impl<'a> SymbolResolver<'a> {
             "fir",
             "receiver call application receiver={receiver:?} name={name} semantic={semantic:?} bindings={bindings:?}",
         );
-        let params = value_params
+        let mut params = value_params
             .iter()
             .map(|parameter| {
                 instantiate_slot(
@@ -369,6 +399,32 @@ impl<'a> SymbolResolver<'a> {
                 )
             })
             .collect::<Vec<_>>();
+        if let Some(reference_slots) = reference_slots.filter(|_| selected.generic_sig.is_some()) {
+            // Bindings from the receiver and written type arguments are already fixed.
+            // Only the bounds collected from earlier arguments can be reopened in a reference.
+            let fixed = receiver_bindings.keys().copied().collect();
+            for slot in reference_slots {
+                let Some(&declared) = value_params.get(slot) else {
+                    continue;
+                };
+                let expected_bindings = callable_reference_expected_bindings(
+                    &self.src,
+                    &semantic,
+                    selected.context_count + slot,
+                    type_args,
+                    &bindings,
+                    &fixed,
+                );
+                params[slot] = instantiate_slot(
+                    &self.src,
+                    Some(&semantic),
+                    declared,
+                    &expected_bindings,
+                    TypePosition::In,
+                    UnboundSpecialization::Preserve,
+                );
+            }
+        }
         let applied_receiver = match receiver.non_null().kind() {
             TyKind::Obj(owner, arguments) => self
                 .src
@@ -430,6 +486,66 @@ impl<'a> SymbolResolver<'a> {
             bindings,
         })
     }
+}
+
+/// Whether some value parameter of `signature` is a bare type-parameter formal with a declared
+/// bound, which shapes a nested generic call argument.
+pub(crate) fn has_bare_bounded_formal_parameter(signature: &GenericSig) -> bool {
+    let unbound = GSigBinds::default();
+    signature
+        .params
+        .iter()
+        .any(|parameter| unwrap_bare_formal_bound(*parameter, signature, &unbound).is_some())
+}
+
+/// A callee-owned bare type-parameter formal (`destination: C` with `C : MutableCollection<in T>`,
+/// possibly nullable or multi-hop bounded) that `bindings` leave unbound is shaped by its bound; the
+/// formal is solved to the nested call's result. `None` when `declared` is not such a formal. The
+/// result still mentions the declaration's formals: instantiate it under `bindings`.
+pub(crate) fn unwrap_bare_formal_bound(
+    declared: Ty,
+    declaration: &GenericSig,
+    bindings: &GSigBinds,
+) -> Option<Ty> {
+    let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+    let mut current = declared;
+    let mut unwrapped = false;
+    let mut seen = Vec::new();
+    for _ in 0..declaration.formals.len() {
+        let TyKind::TyParam(name, inline_bound) = current.non_null().kind() else {
+            break;
+        };
+        if bindings.contains_key(name.as_str()) || seen.contains(&name) {
+            break;
+        }
+        let Some(formal_index) = declaration
+            .formals
+            .iter()
+            .position(|formal| *formal == name)
+        else {
+            break;
+        };
+        let bound = (inline_bound != any_nullable)
+            .then_some(inline_bound)
+            .or_else(|| {
+                declaration
+                    .formal_bounds
+                    .get(formal_index)
+                    .and_then(|bounds| bounds.first().copied())
+                    .filter(|&bound| bound != any_nullable)
+            });
+        let Some(bound) = bound else {
+            break;
+        };
+        seen.push(name);
+        let next = current.rewrap_nullability(bound);
+        if next == current {
+            break;
+        }
+        current = next;
+        unwrapped = true;
+    }
+    unwrapped.then_some(current)
 }
 
 #[cfg(test)]

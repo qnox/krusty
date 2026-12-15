@@ -469,8 +469,9 @@ pub(super) fn materialize_member_delegate(
         attach_accessor_type_parameters(ir, function, &type_params);
     }
     let property_index = ir.classes[class_id as usize].properties.len() as u32;
-    let dispatched = super::properties::member_property_modifiers(property.flags, false)
-        .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
+    let dispatched =
+        super::properties::member_property_modifiers(property.flags, property.visibility, false)
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: property.name.clone(),
@@ -493,7 +494,11 @@ pub(super) fn materialize_member_delegate(
         is_var: property.flags.has(DeclarationFlags::MUTABLE),
         is_open: property.flags.has(DeclarationFlags::OPEN),
         dispatched,
-        modifiers: super::properties::member_property_modifiers(property.flags, false),
+        modifiers: super::properties::member_property_modifiers(
+            property.flags,
+            property.visibility,
+            false,
+        ),
         delegate_field: Some(delegate_field),
         has_constant_initializer: false,
         is_private: property.visibility.is_private(),
@@ -772,7 +777,11 @@ pub(super) fn materialize_member_extension_delegate(
             context_params: Vec::new(),
             is_var: property.flags.has(DeclarationFlags::MUTABLE),
             is_abstract: false,
-            modifiers: super::properties::member_property_modifiers(property.flags, false),
+            modifiers: super::properties::member_property_modifiers(
+                property.flags,
+                property.visibility,
+                false,
+            ),
             delegate_field: Some(delegate_field),
             getter,
             setter,
@@ -801,8 +810,12 @@ pub(super) fn materialize_member_extension_delegate(
             receiver: extension_receiver,
             ty: property.ty,
             context_parameters,
-            dispatched: super::properties::member_property_modifiers(property.flags, false)
-                .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
+            dispatched: super::properties::member_property_modifiers(
+                property.flags,
+                property.visibility,
+                false,
+            )
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
         },
     );
     stamp_generated_property_nodes(ir, first_generated, cause);
@@ -989,6 +1002,44 @@ pub(super) fn delegated_call_with_dispatch(
             let signature = index.signature(callable.declaration).ok_or(
                 FirFileLoweringFailure::MissingCallable(callable.declaration),
             )?;
+            if callable.is_inline() {
+                let dispatch = convention_dispatch(ir, call, selected_dispatch, property)?;
+                let body =
+                    crate::fir::FirBody::new(crate::fir::BodyOwnerId::from_raw(property.raw()));
+                let next_temporary = crate::inline_expansion::fresh_value_base(ir);
+                let mut lowering = super::BodyLowering::new(
+                    &body,
+                    index,
+                    ir,
+                    false,
+                    super::BodyScopes {
+                        capture_slots: Default::default(),
+                        local_callable_scopes: vec![Default::default()],
+                        published_local_callables: Default::default(),
+                    },
+                    templates,
+                );
+                lowering.next_temporary = next_temporary;
+                let expression = lowering
+                    .inline_module_delegate_call(
+                        *target, call, receiver, dispatch, &arguments, None,
+                    )
+                    .map_err(|_| FirFileLoweringFailure::UnsupportedPropertyShape(property))?;
+                if lowering.ir.inline_regions.contains(&expression) {
+                    return Ok(lowering.declaration_result(
+                        expression,
+                        Some(signature.result.get()),
+                        call.result.get(),
+                        0,
+                    ));
+                }
+                return Ok(materialize_delegated_result(
+                    ir,
+                    expression,
+                    signature.result.get(),
+                    call.result.get(),
+                ));
+            }
             let arguments =
                 materialize_delegated_arguments(ir, arguments, &call.declared_parameters)?;
             let owner = index.enclosing_classifier(callable.declaration);
@@ -1373,7 +1424,9 @@ fn materialize_delegated_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fir_lower::tests::{lower_single_source, lower_source_from_set};
+    use crate::fir_lower::tests::{
+        lower_single_source, lower_source_from_set, lower_source_from_set_with_inlining,
+    };
     use crate::ir::IrTypeOp;
 
     #[test]
@@ -1539,7 +1592,7 @@ mod tests {
 
     #[test]
     fn sibling_extension_provide_delegate_keeps_receiver_in_module_call_shape() {
-        let ir = lower_source_from_set(
+        let ir = lower_source_from_set_with_inlining(
             &[
                 (
                     "inline operator fun String.provideDelegate(owner: Any?, property: Any): String = this",
@@ -1552,6 +1605,7 @@ mod tests {
                 ),
             ],
             1,
+            crate::ir::SameModuleInlining::CompiledBodies,
         );
 
         let (parameters, arguments) = ir
@@ -1579,6 +1633,45 @@ mod tests {
             ]
         );
         assert_eq!(arguments.len(), parameters.len());
+    }
+
+    #[test]
+    fn sibling_extension_inline_provide_delegate_expands_under_ir_inlining() {
+        let ir = lower_source_from_set(
+            &[
+                (
+                    "inline operator fun String.provideDelegate(owner: Any?, property: Any): String = this",
+                    "Delegate",
+                ),
+                (
+                    "operator fun String.getValue(owner: Any?, property: Any): String = this\n\
+                     val value by \"OK\"",
+                    "Consumer",
+                ),
+            ],
+            1,
+        );
+
+        assert!(
+            !ir.inline_regions.is_empty(),
+            "IR inlining expands sibling inline provideDelegate into the property initializer"
+        );
+    }
+
+    #[test]
+    fn inline_member_get_value_coerces_expanded_generic_result_under_ir_inlining() {
+        let ir = lower_single_source(
+            "class BoxDelegate<T>(val value: T) {\n\
+                 inline operator fun getValue(thisRef: Any?, prop: Any): T = value\n\
+             }\n\
+             val text by BoxDelegate(\"OK\")",
+            "InlineMemberGetValue",
+        );
+
+        assert!(
+            !ir.declaration_result_coercions.is_empty(),
+            "IR inlining wraps expanded generic getValue() result in a declaration result coercion"
+        );
     }
 
     fn resolved(ty: Ty) -> crate::fir::ResolvedTy {

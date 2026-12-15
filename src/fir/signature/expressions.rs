@@ -204,6 +204,14 @@ pub enum SigExpr {
         target: SigExprId,
         scope: SignatureScopeId,
     },
+    /// A read of a member property that a condition narrowed (`items != null && items.size`).
+    /// Evaluation selects `value`; the narrowed form `narrowed` holds only when that selection
+    /// chose a stable property (a `val` with a default getter that nothing can override), so a
+    /// `var`, custom getter or delegate keeps the declared type exactly as the body check does.
+    StableNarrowed {
+        value: SigExprId,
+        narrowed: SigExprId,
+    },
     /// A value that flows into a declared type no generic call owns (`val c: Chan<R> = this`).
     /// Evaluation yields `value`'s type and relates it to `expected` in any active builder
     /// inference frame; the declared type itself is checked by the body check.
@@ -353,6 +361,10 @@ impl SignatureGraph {
                 Some(SigExpr::CastNarrowed { value, target, .. }) => {
                     pending.push(value);
                     pending.push(target);
+                }
+                Some(SigExpr::StableNarrowed { value, narrowed }) => {
+                    pending.push(value);
+                    pending.push(narrowed);
                 }
                 Some(SigExpr::ExpectedValue { value, .. }) => pending.push(value),
                 Some(

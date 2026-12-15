@@ -135,7 +135,8 @@ pub(crate) use actualization_names::actualization_type_bindings;
 #[cfg(test)]
 pub(crate) use actualization_names::resolve_actualization_classifier_for_test;
 pub(crate) use builtin_implementation::{
-    published_override_facts, record_override_edges, RepresentedOverrides,
+    published_override_facts, record_default_provider as record_builtin_default_provider,
+    record_member as record_builtin_member, record_override_edges, RepresentedOverrides,
 };
 pub(crate) use checked_annotation_publication::publish_checked_declaration_annotations;
 pub(crate) use checked_constant_publication::publish_checked_compile_time_constants;
@@ -185,6 +186,8 @@ mod capture_storage;
 mod cast_erasure;
 mod cast_narrowing;
 mod catch_flow;
+mod checked_symbol_publication;
+pub(crate) use checked_symbol_publication::CheckedSource;
 mod checker_module_symbols;
 mod checker_symbol_environment;
 mod scope_type_parameter_bounds;
@@ -504,6 +507,7 @@ mod type_parameter_owners;
 use type_parameter_owners::ty_param_names_into;
 mod checked_source_results;
 mod cyclic_upper_bounds;
+mod equality_operand;
 mod resolved_bound_view;
 mod type_argument_arity;
 mod uninferred_call_results;
@@ -585,8 +589,8 @@ use streaming_signature_bridge::*;
 pub(crate) use streaming_signature_bridge::{
     extract_source_contract_candidates, finalize_streamed_top_level_conflicts,
     finalized_streamed_signature_index, install_streamed_anonymous_capture_declarations,
-    install_streamed_plugin_declarations, publish_checked_default_local_signatures,
-    publish_checked_inline_local_signatures, publish_checked_local_signatures_in_pass_two_root,
+    publish_checked_default_local_signatures, publish_checked_inline_local_signatures,
+    publish_checked_local_signatures_in_pass_two_root,
 };
 #[cfg(test)]
 pub(crate) use streaming_signature_bridge::{
@@ -1363,6 +1367,9 @@ pub struct TypeInfo {
     /// Pass 2. `SourceMember` embeds parser-arena coordinates, so a reparsed unit must never use it
     /// to join against a candidate collected in Pass 1.
     pub(crate) checked_declaration_results: HashMap<crate::fir::DeclarationId, Ty>,
+    /// What a check that only read the module's symbols found for them, until the module
+    /// publishes it.
+    unpublished_symbols: Option<checked_symbol_publication::CheckedSymbolPublication>,
     /// Provider-normalized metadata facts for inferred declaration results, keyed by their stable
     /// identities. The metadata handoff consumes this contract without reopening source bodies.
     inferred_declaration_publications: declaration_publication::InferredDeclarationPublications,
@@ -4747,6 +4754,11 @@ impl<'a> Checker<'a> {
                 }
                 return Ty::Error;
             }
+            if report_diagnostics
+                && self.report_declined_member_read(scope, declined_receiver, name)
+            {
+                return Ty::Error;
+            }
             if self.member_read_exists_on_non_null(scope, rt, name)
                 || narrowed_base
                     .is_some_and(|base| self.member_read_exists_on_non_null(scope, base, name))
@@ -5873,10 +5885,8 @@ impl<'a> Checker<'a> {
         let generic = member.as_ref().and_then(|member| {
             self.plan_generic_member(
                 member_receiver,
-                name,
+                member,
                 GenericMemberQuery {
-                    owner: member.owner,
-                    params: Some(&member.params),
                     partial_args: Some(partial_arg_tys),
                     partial_arg_names: argument_names.as_deref(),
                     explicit_type_args: &explicit_type_args,
@@ -6122,7 +6132,6 @@ impl<'a> Checker<'a> {
         // split. Keying by the call receiver here is wrong for `Derived().baseMethod()`: the checked
         // result belongs to the base declaration, not to `Derived`.
         self.apply_checked_source_callable_result(rt, &mut fi);
-        let physical_params = fi.params.clone();
         let receiver_bindings = self.member_receiver_type_bindings(rt, &fi);
         let expected_bindings = fi.generic_sig.as_ref().and_then(|signature| {
             // The generic signature can mention the declaring class's type parameters without
@@ -6289,37 +6298,12 @@ impl<'a> Checker<'a> {
                 crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings)
             }
             None => {
-                if let Some(plan) = &self.plan_generic_member(
-                    rt,
-                    name,
-                    GenericMemberQuery {
-                        owner: fi.owner,
-                        params: Some(&physical_params),
-                        partial_args: None,
-                        partial_arg_names: None,
-                        explicit_type_args: &type_arguments,
-                        expected_result: expected,
-                    },
-                ) {
-                    let inferred = self.generic_member_ret(
-                        &plan.method,
-                        &plan.class_bindings,
-                        &logical_arg_tys,
-                    );
-                    crate::trace_compiler!(
-                        "resolve",
-                        "generic member return {name} args={logical_arg_tys:?} shape={:?} -> {inferred:?}",
-                        plan.method.signature.ret,
-                    );
-                    inferred
+                if self.has_finalized_signature(fi.stable_declaration) {
+                    fi.ret
                 } else {
-                    if self.has_finalized_signature(fi.stable_declaration) {
-                        fi.ret
-                    } else {
-                        declaration_result
-                            .or_else(|| self.inferred_member_ret(rt, name, &params))
-                            .unwrap_or(fi.ret)
-                    }
+                    declaration_result
+                        .or_else(|| self.inferred_member_ret(rt, name, &params))
+                        .unwrap_or(fi.ret)
                 }
             }
         };
@@ -8398,7 +8382,9 @@ impl<'a> Checker<'a> {
                         {
                             None
                         } else {
-                            Some(self.expr(scope, *argument))
+                            self.check_call_argument_or_postpone_context_sensitive_name(
+                                scope, *argument,
+                            )
                         }
                     })
                     .collect::<Vec<_>>();
@@ -8488,6 +8474,7 @@ impl<'a> Checker<'a> {
                         .map(|member| (member, generic_member.as_ref())),
                 );
                 let CallLambdaShaping {
+                    references: member_reference_shape,
                     module: module_lambda_shape,
                     extension: ext_lambda_shape,
                     provider: provider_member_lambda_pts,
@@ -8549,6 +8536,7 @@ impl<'a> Checker<'a> {
                             .as_ref()
                             .and_then(|module| module.postponed.as_ref())
                             .or(argument_lambda_shape),
+                        member_reference_shape.as_ref(),
                         call_fn_name.as_deref(),
                     );
                 let mut arg_tys: Vec<Ty> = self.with_lambda_mutation(allow_lambda_mutation, |c| {
@@ -8567,6 +8555,17 @@ impl<'a> Checker<'a> {
                                 c.argument_lambda_inlining.insert(a, inlined);
                             }
                             if matches!(c.file.expr(a), Expr::CallableRef { .. }) {
+                                if let Some(checked) = explicit_receiver.check_member_reference(
+                                    c,
+                                    scope,
+                                    (a, i),
+                                    explicit_receiver_postponed::MemberReferenceContext {
+                                        explicit_type_args: &member_extension_type_args,
+                                        expected_result: expected,
+                                    },
+                                ) {
+                                    return checked;
+                                }
                                 let expected = module_lambda_shape
                                     .as_ref()
                                     .and_then(|shape| shape.expected_types.get(i))
@@ -9153,29 +9152,36 @@ impl<'a> Checker<'a> {
                     // whose declared receiver accepts it (`s.trim()` on `String?`). A narrowing
                     // shadow may have replaced the flow type with a memberless one (`Nothing?`
                     // after a `t = null` write); the DECLARED type still answers the probe.
-                    let extension_exists = |recv: Ty| {
+                    let extension_exists = |checker: &Self, recv: Ty| {
                         let context = crate::assignable::TyCtx::new();
                         receiver_callables.functions().iter().any(|function| {
                             function.is_extension()
                                 && function.semantic_receiver().is_some_and(|extension| {
-                                    crate::assignable::is_subtype(&context, self, recv, extension)
+                                    crate::assignable::is_subtype(
+                                        &context, checker, recv, extension,
+                                    )
                                 })
                         })
                     };
                     let exists_on_non_null = self.member_name_exists_on(scope, non_null, &name)
                         || callable_property_exists
-                        || extension_exists(non_null)
+                        || extension_exists(self, non_null)
                         || self.narrowed_read_base.get(&receiver).is_some_and(|base| {
                             self.member_name_exists_on(scope, *base, &name)
-                                || extension_exists(base.non_null())
+                                || extension_exists(self, base.non_null())
                         });
                     if exists_on_non_null {
                         let found =
                             self.declined_smartcast_target(scope, receiver, |this, target| {
                                 this.member_name_exists_on(scope, target, &name)
-                                    || extension_exists(target)
+                                    || extension_exists(this, target)
                             });
-                        if !self.report_declined_smartcast(found) {
+                        if !self.report_declined_smartcast(found)
+                            && !self.report_declined_property_receiver(receiver, |this, target| {
+                                this.member_name_exists_on(scope, target, &name)
+                                    || extension_exists(this, target)
+                            })
+                        {
                             self.report_nullable_receiver_call(call, rt);
                         }
                         return Ty::Error;
@@ -10115,17 +10121,12 @@ impl<'a> Checker<'a> {
                     matches!(self.file.expr(argument), Expr::Name(name)
                         if self.local_callable_type(scope, name).is_some())
                 });
-                let has_context_sensitive_name_argument = args.iter().any(|&argument| {
-                    self.postponed_context_sensitive_name(scope, argument)
-                        .is_some()
-                });
                 let lexical_value_claims_call =
                     self.lexical_value_claims_call_with_arguments(scope, &fname, args);
                 let toplevel_partial: Option<Vec<Option<Ty>>> = if !lexical_value_claims_call
                     && (has_lambda_argument
                         || has_callable_ref_argument
-                        || has_function_value_argument
-                        || has_context_sensitive_name_argument)
+                        || has_function_value_argument)
                 {
                     Some(
                         args.iter()
@@ -10133,11 +10134,12 @@ impl<'a> Checker<'a> {
                                 if matches!(
                                     self.file.expr(a),
                                     Expr::Lambda { .. } | Expr::CallableRef { .. }
-                                ) || self.postponed_context_sensitive_name(scope, a).is_some()
-                                {
+                                ) {
                                     None
                                 } else {
-                                    Some(self.expr(scope, a))
+                                    self.check_call_argument_or_postpone_context_sensitive_name(
+                                        scope, a,
+                                    )
                                 }
                             })
                             .collect(),
@@ -11183,69 +11185,31 @@ impl<'a> Checker<'a> {
                                             .collect::<Vec<_>>()
                                     })
                                     .unwrap_or_default();
-                                let (instantiated_expectation, collect_postponed) =
-                                    PostponedCallConstraints::enter_for_type(
-                                        self.postponed_call_site(call, a),
-                                        &mut self.postponed_call_constraints,
+                                let (checked, semantic_checked) = self
+                                    .check_postponed_reference_argument(
+                                        scope,
+                                        (call, a),
                                         &postponed_formals,
                                         expected_callable,
-                                    );
-                                let diagnostic_mark =
-                                    collect_postponed.then_some(self.diags.diags.len());
-                                let checked =
-                                    self.expr_expected(scope, a, instantiated_expectation);
-                                if let Some(mark) = diagnostic_mark {
-                                    self.postponed_diagnostics
-                                        .capture_since(a, self.diags, mark);
-                                }
-                                let mut semantic_checked = self
-                                    .expression_function_type(scope, a, checked)
-                                    .unwrap_or(checked);
-                                if collect_postponed {
-                                    let frame = self
-                                        .postponed_call_constraints
-                                        .pop()
-                                        .expect("postponed callable-reference binding frame");
-                                    semantic_checked = self.merge_postponed_function_argument(
-                                        a,
-                                        semantic_checked,
                                         &mut postponed_constraints,
-                                        frame,
                                     );
-                                    postponed_constraints.constrain_callable_reference(
-                                        &self.fed_source(),
-                                        a,
-                                        &postponed_formals,
-                                        expected_callable,
-                                        crate::types::ty_declared_at_call(
-                                            semantic_checked,
-                                            call_site,
-                                        ),
-                                    );
-                                }
                                 if let Some(generic) = sig.generic_sig.as_ref() {
                                     if let Some(declared_parameter) =
                                         generic.params.get(pi).copied().map(packed_element)
                                     {
-                                        let argument = CallArgKind::FunctionValue {
-                                            nominal: checked,
-                                            function: semantic_checked,
-                                            allows_unit_coercion: true,
-                                        };
-                                        let inference_actual = argument
-                                            .inference_type(&self.fed_source(), declared_parameter);
-                                        let inferred =
-                                            crate::symbol_resolver::infer_generic_bindings(
-                                                generic,
-                                                std::iter::once((pi, inference_actual)),
-                                            );
-                                        callable_reference_constraints
-                                            .extend(inferred.keys().copied());
-                                        crate::symbol_resolver::merge_generic_bindings(
-                                            generic,
+                                        self.record_reference_argument_bindings(
+                                            (generic, pi, declared_parameter),
+                                            (sig.vararg_index, !packed_vararg),
                                             explicit_type_args.as_slice(),
-                                            &mut known_generic_bindings,
-                                            inferred,
+                                            CallArgKind::FunctionValue {
+                                                nominal: checked,
+                                                function: semantic_checked,
+                                                allows_unit_coercion: true,
+                                            },
+                                            (
+                                                &mut known_generic_bindings,
+                                                Some(&mut callable_reference_constraints),
+                                            ),
                                         );
                                     }
                                 }
@@ -11262,26 +11226,26 @@ impl<'a> Checker<'a> {
                         if matches!(self.file.expr(a), Expr::CallableRef { .. }) {
                             let checked = self.expr(scope, a);
                             if let Some(generic) = sig.generic_sig.as_ref() {
-                                let inferred = crate::symbol_resolver::infer_generic_bindings(
-                                    generic,
-                                    std::iter::once((pi, checked)),
-                                );
-                                callable_reference_constraints.extend(inferred.keys().copied());
-                                crate::trace_compiler!(
-                                        "resolve",
-                                        "callable-reference argument call={fname} parameter={pi} declared={:?} nominal={checked:?} inferred={inferred:?}",
-                                        generic.params.get(pi),
+                                let source = self.fed_source();
+                                let constrained =
+                                    crate::symbol_resolver::update_preliminary_argument_bindings(
+                                        &source,
+                                        generic,
+                                        explicit_type_args.as_slice(),
+                                        (pi, checked, !packed_vararg),
+                                        sig.vararg_index,
+                                        &mut known_generic_bindings,
                                     );
-                                crate::symbol_resolver::merge_generic_bindings(
-                                    generic,
-                                    explicit_type_args.as_slice(),
-                                    &mut known_generic_bindings,
-                                    inferred,
+                                callable_reference_constraints.extend(constrained.iter().copied());
+                                crate::trace_compiler!(
+                                    "resolve",
+                                    "callable-reference argument call={fname} parameter={pi} declared={:?} nominal={checked:?} constrained={constrained:?}",
+                                    generic.params.get(pi),
                                 );
                                 crate::trace_compiler!(
-                                        "lambda_apply",
-                                        "call={fname} callable_argument={i} parameter={pi} bindings={known_generic_bindings:?}",
-                                    );
+                                    "lambda_apply",
+                                    "call={fname} callable_argument={i} parameter={pi} bindings={known_generic_bindings:?}",
+                                );
                             }
                             return checked;
                         }
@@ -11541,6 +11505,26 @@ impl<'a> Checker<'a> {
                                 } else {
                                     parameter
                                 };
+                                if self.postponed_context_sensitive_name(a).is_some()
+                                    || self.may_postpone_context_sensitive_name(scope, a)
+                                {
+                                    if self.postponed_context_sensitive_name(a).is_none() {
+                                        if let Some(checked) = self
+                                            .check_call_argument_or_postpone_context_sensitive_name(
+                                                scope, a,
+                                            )
+                                        {
+                                            return checked;
+                                        }
+                                    }
+                                    return if self
+                                        .context_sensitive_argument_matches(scope, a, expected)
+                                    {
+                                        self.expr_expected(scope, a, expected)
+                                    } else {
+                                        Ty::Error
+                                    };
+                                }
                                 // A callee-owned type variable that has not received any evidence
                                 // is an inference variable, not a concrete contextual expectation.
                                 // Probe an ordinary value/call first so its result can constrain the
@@ -11557,9 +11541,7 @@ impl<'a> Checker<'a> {
                                                 )
                                         })
                                     });
-                                if has_open_callee_formal
-                                    && !self.context_sensitive_argument_matches(scope, a, expected)
-                                {
+                                if has_open_callee_formal {
                                     return self.expr(scope, a);
                                 }
                                 // `@Exact` is tested against the argument's semantic type after
@@ -11629,8 +11611,13 @@ impl<'a> Checker<'a> {
                             call_fn_name.as_deref(),
                         );
                     }
-                    if self.postponed_context_sensitive_name(scope, a).is_some() {
+                    if self.postponed_context_sensitive_name(a).is_some() {
                         return Ty::Error;
+                    }
+                    if self.may_postpone_context_sensitive_name(scope, a) {
+                        return self
+                            .check_call_argument_or_postpone_context_sensitive_name(scope, a)
+                            .unwrap_or(Ty::Error);
                     }
                     // A callable reference whose parameter still mentions an open formal, or a
                     // nested call typed before any candidate supplies its parameter, is a probe:
@@ -20574,6 +20561,36 @@ fun use() {
     }
 
     #[test]
+    fn non_generic_overload_beside_generic_member_lambda() {
+        let (errors, _) = check(
+            "class Runner {\n\
+                 fun <T> execute(id: Int, block: (T) -> Unit): String = \"generic:$id\"\n\
+                 fun execute(id: Int, first: () -> String, second: () -> String): String = \"${first()}${second()}:$id\"\n\
+                 fun invokeImplicit(): String = execute(1, { \"O\" }, { \"K\" })\n\
+             }\n\
+             class Picker {\n\
+                 fun <T> pick(value: T): T = value\n\
+                 fun pick(count: Int, text: String): Boolean = text.length == count\n\
+             }\n\
+             class Box<X>(val value: X) {\n\
+                 fun <R> mapWith(tag: Int, f: (X) -> R): R = f(value)\n\
+                 fun <R> mapWith(tag: Int, prefix: String, f: (X) -> R): R = f(value)\n\
+             }\n\
+             fun use(): Boolean {\n\
+                 val r = Runner()\n\
+                 val a = r.execute(2, { \"O\" }, { \"K\" }) == \"OK:2\"\n\
+                 val b = r.invokeImplicit() == \"OK:1\"\n\
+                 val c: Boolean = Picker().pick(2, \"ok\")\n\
+                 val d = Box(\"abc\").mapWith(1) { it.length } == 3\n\
+                 val e = Box(\"abc\").mapWith(1, \"p\") { it.length } == 3\n\
+                 return a && b && c && d && e\n\
+             }",
+        );
+
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
     fn bound_extension_reference_prefers_nearest_receiver() {
         let (errors, _) = check(
             "interface Base\n\
@@ -22957,6 +22974,8 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         reflective_callable_references: crate::fx_hash::HashSet::default(),
         misfit_callable_references: crate::fx_hash::HashSet::default(),
         checked_calls: Vec::new(),
+        defer_context_sensitive_name: None,
+        postponed_context_sensitive_names: crate::fx_hash::HashSet::default(),
         retained_member_extensions: Default::default(),
         checked_call_argument: None,
         exhaustive_whens: when_exhaustiveness::ExhaustiveWhens::default(),
@@ -24110,169 +24129,15 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let delegate_provide_targets = delegate_provide_targets.into_entries();
     let resolved_sam_conversions =
         intersection_inference::completed(resolved_sam_conversions, &selected_generic_calls);
-    if !capture_discovery && !fragment.publishes_annotation_metadata() {
-        if let Some(syms) = syms.pass_one_symbols_mut() {
-            publish_checked_primary_constructor_types(
-                file,
-                file_index,
-                syms,
-                &resolved_declaration_types,
-                active_declarations,
-                resolved_index,
-            );
-            for (internal, params) in super_ctor_params {
-                if let Some(cs) = syms.class_by_type_name_mut(internal) {
-                    cs.super_ctor_params = params;
-                }
-            }
-            for ((file, decl), ret) in inferred_fun_rets {
-                if let Some(sig) = syms.funs.values_mut().find_map(|sigs| {
-                    sigs.iter_mut().find(|s| {
-                        s.source_file == Some(file) && s.source_decl == Some(DeclId(decl))
-                    })
-                }) {
-                    sig.set_inferred_return(ret);
-                }
-            }
-            for ((file, decl, name), ret) in inferred_ext_fun_rets {
-                if let Some(sig) = syms.ext_funs.get_mut(&name).and_then(|families| {
-                    families.values_mut().find_map(|overloads| {
-                        overloads.iter_mut().find(|signature| {
-                            signature.source_file == Some(file)
-                                && signature.source_decl == Some(DeclId(decl))
-                        })
-                    })
-                }) {
-                    sig.set_inferred_return(ret);
-                }
-            }
-            for (&declaration, &ret) in &inferred_stable_declaration_rets {
-                if let Some(signature) = syms.funs.values_mut().find_map(|overloads| {
-                    overloads
-                        .iter_mut()
-                        .find(|signature| signature.stable_declaration == Some(declaration))
-                }) {
-                    signature.set_inferred_return(ret);
-                    continue;
-                }
-                if let Some(signature) = syms
-                    .ext_funs
-                    .values_mut()
-                    .flat_map(HashMap::values_mut)
-                    .find_map(|overloads| {
-                        overloads
-                            .iter_mut()
-                            .find(|signature| signature.stable_declaration == Some(declaration))
-                    })
-                {
-                    signature.set_inferred_return(ret);
-                    continue;
-                }
-                if let Some(signature) = syms
-                    .classes
-                    .values_mut()
-                    .flat_map(|class| class.methods.values_mut())
-                    .flat_map(|overloads| overloads.iter_mut())
-                    .find(|signature| signature.stable_declaration == Some(declaration))
-                {
-                    signature.set_inferred_return(ret);
-                    continue;
-                }
-                if let Some(signature) = syms
-                    .classes
-                    .values_mut()
-                    .flat_map(|class| class.member_ext_funs.values_mut())
-                    .flat_map(|overloads| overloads.iter_mut())
-                    .find(|signature| signature.signature.stable_declaration == Some(declaration))
-                {
-                    signature.signature.set_inferred_return(ret);
-                }
-            }
-            for ((internal, name, params), ret) in inferred_method_rets {
-                if let Some(sig) = syms
-                    .class_by_type_name_mut(internal)
-                    .and_then(|c| c.methods.get_mut(&name))
-                    .and_then(|ov| ov.iter_mut().find(|s| s.params == params))
-                {
-                    sig.set_inferred_return(ret);
-                }
-            }
-            for ((internal, name, receiver, params), ret) in inferred_member_ext_fun_rets {
-                if let Some(signature) = syms
-                    .class_by_type_name_mut(internal)
-                    .and_then(|class| class.member_ext_funs.get_mut(&name))
-                    .and_then(|overloads| {
-                        overloads.iter_mut().find(|signature| {
-                            signature.receiver_ty == receiver
-                                && signature.signature.params == params
-                        })
-                    })
-                {
-                    signature.signature.set_inferred_return(ret);
-                }
-            }
-            for (internal, supertypes) in resolved_body_local_supertypes {
-                if let Some(class) = syms.class_by_type_name_mut(internal) {
-                    let mut interfaces_seen = 0;
-                    for supertype in supertypes.iter().copied() {
-                        let Some(super_internal) = supertype.kotlin_class_internal() else {
-                            continue;
-                        };
-                        if let Some(ordinal) = class
-                            .interfaces
-                            .iter()
-                            .position(|interface| interface == super_internal)
-                        {
-                            interfaces_seen += 1;
-                            if class.interface_type_args.len() <= ordinal {
-                                class.interface_type_args.resize(ordinal + 1, Vec::new());
-                            }
-                            class.interface_type_args[ordinal] = supertype.type_args().to_vec();
-                        } else {
-                            class.super_internal = Some(super_internal);
-                            class.interfaces_before_superclass = interfaces_seen;
-                            class.super_type_args = supertype.type_args().to_vec();
-                        }
-                    }
-                }
-            }
-            let checked_interface_arguments = checked_local_supertypes
-                .iter()
-                .filter_map(|(&declaration, supertypes)| {
-                    let class = syms.class_by_stable_declaration(declaration)?;
-                    let arguments = class
-                        .interfaces
-                        .iter()
-                        .enumerate()
-                        .map(|(ordinal, interface)| {
-                            supertypes
-                                .iter()
-                                .find(|supertype| {
-                                    supertype.kotlin_class_internal() == Some(interface)
-                                })
-                                .map(|supertype| supertype.type_args().to_vec())
-                                .unwrap_or_else(|| {
-                                    class
-                                        .interface_type_args
-                                        .get(ordinal)
-                                        .cloned()
-                                        .unwrap_or_default()
-                                })
-                        })
-                        .collect::<Vec<_>>();
-                    Some((class.internal, arguments))
-                })
-                .collect::<Vec<_>>();
-            for (internal, arguments) in checked_interface_arguments {
-                if let Some(class) = syms.class_by_type_name_mut(internal) {
-                    class.interface_type_args = arguments;
-                }
-            }
-        }
-    }
-    if let Some(syms) = syms.pass_one_symbols_mut() {
-        syms.finish_module_mutation();
-    }
+    let symbol_publication = (!capture_discovery && !fragment.publishes_annotation_metadata())
+        .then_some(checked_symbol_publication::CheckedSymbolPublication {
+            super_ctor_params,
+            inferred_fun_rets,
+            inferred_ext_fun_rets,
+            inferred_method_rets,
+            inferred_member_ext_fun_rets,
+            resolved_body_local_supertypes,
+        });
     let used_extension_receivers = extension_receiver_expr_uses
         .into_iter()
         .chain(extension_receiver_stmt_uses)
@@ -24324,7 +24189,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         name_reads: reference_name_reads(file, fragment, &expr_lowers),
     };
     let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
-    TypeInfo {
+    let mut info = TypeInfo {
         expr_types: captured_call_results::approximate_expression_types(file, expr_types),
         callable_reference_types: captured_call_results::approximate_reference_types(
             callable_reference_types,
@@ -24411,7 +24276,23 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegated_property_references,
         context_args,
         lambda_body_facts,
+        unpublished_symbols: None,
+    };
+    let source = checked_symbol_publication::CheckedSource {
+        file,
+        file_index,
+        active_declarations,
+        resolved_index,
+    };
+    // Pass 2 checks against frozen symbols, which nothing is published into. Pass 1 symbols that
+    // are only read are published into by whoever shares them, in source order.
+    if syms.pass_one_symbols().is_some() {
+        info.unpublished_symbols = symbol_publication;
     }
+    if let Some(syms) = syms.pass_one_symbols_mut() {
+        info.publish_checked_symbols(&source, syms);
+    }
+    info
 }
 
 /// Check only the active declaration fragment that owns inline body work. Every non-active source
@@ -24439,7 +24320,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
     selection: SpanBodySelection<'_>,
     active_declarations: &crate::fir::ActiveSourceDeclarations,
     resolved_index: &crate::fir::ResolvedModuleIndex,
-    syms: &mut SymbolTable,
+    syms: &SymbolTable,
     diags: &mut DiagSink,
 ) -> TypeInfo {
     crate::wide_stack::on_wide_stack(move || {
@@ -24447,7 +24328,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             file: unit.file,
             file_index: unit.file_index,
             source_files: None,
-            syms,
+            syms: &mut checker_symbol_environment::ReadPassOneSymbols(syms),
             declarations: CheckerDeclarationIndex::Streamed(resolved_index),
             diags,
             captures: CaptureDiscovery::Published,
@@ -24498,7 +24379,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
     unit: SourceFileUnit<'_>,
     active_declarations: &crate::fir::ActiveSourceDeclarations,
     selection: StableDefaultSelection<'_>,
-    syms: &mut SymbolTable,
+    syms: &SymbolTable,
     index: &crate::fir::ResolvedModuleIndex,
     diags: &mut DiagSink,
 ) -> TypeInfo {
@@ -24507,7 +24388,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             file: unit.file,
             file_index: unit.file_index,
             source_files: None,
-            syms,
+            syms: &mut checker_symbol_environment::ReadPassOneSymbols(syms),
             declarations: CheckerDeclarationIndex::Streamed(index),
             diags,
             captures: CaptureDiscovery::AtConstruction,
@@ -24883,6 +24764,10 @@ struct Checker<'a> {
     misfit_callable_references: crate::fx_hash::HashSet<ExprId>,
     /// The calls whose value arguments are being checked, and the argument [`Self::check_argument_expected`] is committing to its parameter, so a misfit reference knows whether it is postponed into a call.
     checked_calls: Vec<ExprId>,
+    /// Expression currently probed under CSR deferral so unresolved bare names wait for a parameter.
+    defer_context_sensitive_name: Option<ExprId>,
+    /// Bare-name call arguments whose scope lookup was deferred for CSR expected-type matching.
+    postponed_context_sensitive_names: crate::fx_hash::HashSet<ExprId>,
     retained_member_extensions: member_extension_calls::RetainedMemberExtensions,
     checked_call_argument: Option<ExprId>,
     exhaustive_whens: when_exhaustiveness::ExhaustiveWhens,
@@ -27715,25 +27600,6 @@ impl<'a> Checker<'a> {
         self.file.member_name_span(member, name)
     }
 
-    fn nullable_receiver_call_span(&self, call: ExprId) -> Span {
-        if let Expr::Call { callee, .. } = self.file.expr(call) {
-            if let Some((_, span)) = self
-                .file
-                .non_adjacent_member_dot_spans
-                .iter()
-                .find(|(member, _)| *member == callee.0)
-            {
-                return *span;
-            }
-        }
-        let name = self.call_callee_name_span(call);
-        Span::new(name.lo.saturating_sub(1), name.lo)
-    }
-
-    fn report_nullable_receiver_call(&mut self, call: ExprId, receiver: Ty) {
-        self.report_nullable_receiver(self.nullable_receiver_call_span(call), receiver);
-    }
-
     /// The declined smart cast a receiver use needed, if any: `probe` is the report site's own
     /// "callee exists on the non-null receiver" test, run against the declined target — only a
     /// use that actually needed the cast reports it. Returns the variable's name, the declined
@@ -29578,75 +29444,6 @@ impl<'a> Checker<'a> {
 
     fn inherited_nested_type_name(&self, name: &str) -> InheritedNestedClassifier {
         self.inherited_nested_type_with_owner(name).0
-    }
-
-    fn classifier_property_for_owner(
-        &self,
-        owner: TypeName,
-        name: &str,
-    ) -> Option<(TypeName, crate::libraries::ClassifierProperty)> {
-        let classifier = self.resolved_type_name(owner)?;
-        if name == "entries" {
-            crate::trace_compiler!(
-                "resolve",
-                "classifier entries owner={owner} enum={} enabled={} prioritized={}",
-                classifier.is_enum(),
-                self.file.language.enum_entries_enabled,
-                self.file.language.prioritized_enum_entries,
-            );
-        }
-        if classifier.is_enum_entry(name) {
-            return None;
-        }
-        if name == "entries" && classifier.is_enum() && !self.file.language.enum_entries_enabled {
-            return None;
-        }
-        Some((owner, classifier.classifier_property(owner, name)?))
-    }
-
-    /// Compile-time constant contributed by a classifier's companion declaration. The provider
-    /// publishes the semantic constant payload on that companion; explicit qualification and the
-    /// expected-type classifier rung both consume this same operation and record the selected value.
-    fn classifier_companion_constant(
-        &self,
-        owner: TypeName,
-        name: &str,
-    ) -> Option<crate::libraries::LibraryConst> {
-        let source = self.fed_source();
-        let companion = source.classifier(owner)?.companion_object.as_ref()?.1;
-        source.classifier(companion)?.constants.get(name).cloned()
-    }
-
-    /// Read a property through a classifier's companion singleton. Source qualification makes the
-    /// receiver implicit (`Owner.member`), while the committed access retains its exact singleton
-    /// dispatch for checked FIR.
-    fn read_classifier_companion_member(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        owner: TypeName,
-        name: &str,
-    ) -> Option<Ty> {
-        let receiver = self.classifier_companion_receiver(owner)?;
-        let ty = self.read_implicit_receiver_name(scope, expression, name, receiver)?;
-        self.mark_implicit_receiver_selection(expression, receiver);
-        Some(ty)
-    }
-
-    fn classifier_companion_receiver(&self, owner: TypeName) -> Option<ImplicitReceiver> {
-        let companion = self.resolved_type_name(owner)?.companion_object.as_ref()?.1;
-        let singleton = self.classifier_singleton_value(companion)?;
-        Some(ImplicitReceiver {
-            receiver_role: None,
-            ty: Ty::obj_name(singleton.classifier),
-            declared_ty: Ty::obj_name(singleton.classifier),
-            identity: (0, 0),
-            extension_receiver: None,
-            class_receiver: false,
-            current: false,
-            receiver_depth: 0,
-            dsl_shadowed: false,
-        })
     }
 
     /// Source classes in lexical precedence order, including static enclosing classes.
@@ -35071,8 +34868,10 @@ impl<'a> Checker<'a> {
         {
             return expected;
         }
-        if self.context_sensitive_argument_matches(scope, argument, expected) {
-            return self.expr_expected(scope, argument, expected);
+        if let Some(actual) =
+            self.commit_postponed_context_sensitive_name(scope, argument, expected)
+        {
+            return actual;
         }
         // A literal's probe type (`Int`/`UInt`) is only its no-context default. Once overload and
         // generic inference select a concrete parameter, commit the contextual scalar type here so
@@ -35476,6 +35275,10 @@ impl<'a> Checker<'a> {
             actual
         } else if self.file.collection_literal_calls.contains(&argument.0) {
             self.expr_expected(scope, argument, expected)
+        } else if let Some(committed) =
+            self.commit_postponed_context_sensitive_name(scope, argument, expected)
+        {
+            committed
         } else if matches!(self.file.expr(argument), Expr::CallableRef { .. })
             && expected.non_null().is_fun()
         {
@@ -35635,10 +35438,10 @@ impl<'a> Checker<'a> {
                 .map(|path| self.lookup_intersection_narrowing(scope, &path))
                 .is_some_and(|constituents| constituents.contains(&actual));
         // A narrowing shadow carries the same runtime slot as its declaration. Record the chosen
-        // parameter view when that slot's declared type would not have been applicable on its own,
-        // at the selected call boundary: later incidental checks of the same parser expression may
-        // restore its shared expression-type cache, but cannot invalidate the selected overload.
-        let selected_local_projection = self.expr_access_path(argument).and_then(|path| {
+        // parameter view at the selected call boundary when the declared type would not apply on
+        // its own (`flow_read_path` excludes `Expr::As`, which already produces its target type);
+        // later incidental checks may restore the shared type cache without altering this call.
+        let selected_local_projection = self.flow_read_path(argument).and_then(|path| {
             let scope::PathRoot::Value(identity) = path.root else {
                 return None;
             };
@@ -36671,12 +36474,10 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // Function types are assignable by arity — both lower to the same `FunctionN`; parameter and
-        // return variance is handled by erasure/boxing at the JVM level (the call still recovers the
-        // declared return type from `expected`).
+        // Function types of one arity are related by their parameters and result, not by arity alone.
         if let (TyKind::Fun(e), TyKind::Fun(a)) = (expected.kind(), actual.kind()) {
             if e.params.len() == a.params.len() {
-                if self.function_value_needs_conversion(ctx, e, a) {
+                if self.function_value_is_rejected(ctx, expected, actual, e, a) {
                     self.report_assignability_error(declared_expected, declared_actual, span, ctx);
                 }
                 return;
@@ -36892,7 +36693,9 @@ impl<'a> Checker<'a> {
             self.expr_inner(scope, e, expected, value_required)
         });
         let t = self.completed_call_result(e, t, expected);
-        expression_finalization::finalize(self, scope, e, t);
+        if !self.postponed_context_sensitive_names.contains(&e) {
+            expression_finalization::finalize(self, scope, e, t);
+        }
         self.active_lexical_policies.truncate(policy_depth);
         self.expectation_frames.pop();
         self.expr_depth -= 1;
@@ -37322,9 +37125,11 @@ impl<'a> Checker<'a> {
         let partial: Vec<Option<Ty>> = args
             .iter()
             .map(|&arg| {
-                (!self.file.is_callable_syntax(arg)
-                    && self.postponed_context_sensitive_name(scope, arg).is_none())
-                .then(|| self.expr(scope, arg))
+                (!self.file.is_callable_syntax(arg))
+                    .then(|| {
+                        self.check_call_argument_or_postpone_context_sensitive_name(scope, arg)
+                    })
+                    .flatten()
             })
             .collect();
         let lambda_params = self
@@ -37534,7 +37339,8 @@ impl<'a> Checker<'a> {
                     self.file.expr(x),
                     Expr::Lambda { .. } | Expr::CallableRef { .. } | Expr::Elvis { .. }
                 ))
-                .then(|| self.expr(scope, x))
+                .then(|| self.check_call_argument_or_postpone_context_sensitive_name(scope, x))
+                .flatten()
             })
             .collect();
         let arg_names = self.file.call_arg_names.get(&call.0).cloned();
@@ -38058,7 +37864,7 @@ impl<'a> Checker<'a> {
                     .is_some_and(|arguments| !arguments.is_empty());
                 self.record_flexible_call_inputs(e, Some(receiver), explicit);
                 self.record_flexible_nullable_result(e);
-                return self.checking_call(e, |c| {
+                return self.checking_call(scope, e, |c| {
                     c.expr_inner_safe_call(scope, e, expected, receiver, name, args)
                 });
             }
@@ -38248,8 +38054,9 @@ impl<'a> Checker<'a> {
                     .is_some_and(|arguments| !arguments.is_empty());
                 self.record_flexible_call_inputs(e, receiver, explicit);
                 let span = self.span(e);
-                let called = self
-                    .checking_call(e, |c| c.check_call(scope, e, callee, &args, span, expected));
+                let called = self.checking_call(scope, e, |c| {
+                    c.check_call(scope, e, callee, &args, span, expected)
+                });
                 // The callee's own return may not be determined yet — its body is an expression the
                 // walk could not type. Ask for that declaration rather than taking the marker as
                 // the call's type, which would publish it into whatever this call initializes.
@@ -38426,7 +38233,7 @@ impl<'a> Checker<'a> {
                         .unwrap_or_else(|| unshaped_lambdas::untyped_ty(&uninferrable, i))
                 })
                 .collect();
-            let ret = self.lambda_ret_ty(scope, e, bret, unit_from_exits);
+            let ret = self.lambda_ret_ty(scope, e, body, bret, unit_from_exits);
             // A `suspend { … }` literal (the parser marked it) is a suspend function type —
             // `suspend () -> Unit` erases to `Function1` at runtime (trailing `Continuation`),
             // exactly like a declared `suspend (…) -> …` type.
@@ -39937,6 +39744,13 @@ impl<'a> Checker<'a> {
         expected: Option<Ty>,
     ) -> Ty {
         self.declined_read_targets.remove(&self.span(e));
+        let defer_for_csr = expected.is_none()
+            && self.defer_context_sensitive_name == Some(e)
+            && self
+                .file
+                .language
+                .context_sensitive_resolution_using_expected_type;
+        self.postponed_context_sensitive_names.remove(&e);
         // Expression checking can be revisited while inference settles. Only the binding selected
         // by this check may provide anonymous-super capture provenance.
         self.anonymous_super_read_provenance.remove(&e);
@@ -40420,6 +40234,9 @@ impl<'a> Checker<'a> {
                                 .or_else(|| self.context_sensitive_name_ty(scope, e, &n, expected))
                             {
                                 ty
+                            } else if defer_for_csr {
+                                self.postponed_context_sensitive_names.insert(e);
+                                Ty::Error
                             } else {
                                 match self.demand_name.and_then(|demand| demand(&n)) {
                                     Some(ty) => ty,
@@ -40492,6 +40309,9 @@ impl<'a> Checker<'a> {
                     ty
                 } else if let Some(ty) = self.context_sensitive_name_ty(scope, e, &n, expected) {
                     ty
+                } else if defer_for_csr {
+                    self.postponed_context_sensitive_names.insert(e);
+                    Ty::Error
                 } else if let Some(qualifier) = qualifier_without_value {
                     self.classifier_without_companion(e, qualifier)
                 } else if let Some(ty) = name_read_demand::unresolved_name(self, scope, e, &n) {
@@ -40566,56 +40386,10 @@ impl<'a> Checker<'a> {
             let eager_rhs = self.evaluated_cast_scope(scope, lhs);
             let scope = eager_rhs.as_ref().unwrap_or(scope);
             let equality = matches!(op, BinOp::Eq | BinOp::Ne);
-            fn contains_bottom_evidence(ty: Ty) -> bool {
-                match ty.kind() {
-                    TyKind::Nothing | TyKind::Null => true,
-                    TyKind::Nullable(inner)
-                    | TyKind::PlatformNullable(inner)
-                    | TyKind::MutabilityFlexible(inner)
-                    | TyKind::InProjection(inner)
-                    | TyKind::OutProjection(inner)
-                    | TyKind::StarProjection(inner) => contains_bottom_evidence(inner),
-                    TyKind::Obj(_, arguments) => {
-                        arguments.iter().copied().any(contains_bottom_evidence)
-                    }
-                    TyKind::Fun(function) => {
-                        function
-                            .params
-                            .iter()
-                            .copied()
-                            .any(contains_bottom_evidence)
-                            || contains_bottom_evidence(function.ret)
-                    }
-                    _ => false,
-                }
-            }
-            let rt = if equality
-                && lt != Ty::Error
-                && !lt.mentions_pending()
-                && self
-                    .file
-                    .language
-                    .context_sensitive_resolution_using_expected_type
-                && matches!(self.file.expr(rhs), Expr::Name(_))
-            {
-                self.expr_expected(scope, rhs, lt)
+            let rt = if equality && lt != Ty::Error {
+                self.equality_operand_type(scope, lt, rhs)
             } else {
-                let provisional = self.expr(scope, rhs);
-                if equality
-                    && lt != Ty::Error
-                    && !lt.mentions_pending()
-                    && self.call_result_can_bind_expected(rhs, lt)
-                    && (self.unbound_contextual_result_signature(rhs).is_some()
-                        || contains_bottom_evidence(provisional))
-                {
-                    // Generic construction is bidirectional in equality without the context-sensitive
-                    // name feature (`known == Box(null)` solves `Box<T : Any>`): probe the generic
-                    // signature, then commit the left operand's type as the result expectation. Bare
-                    // enum entries and nested classifier names stay gated by that feature.
-                    self.expr_expected(scope, rhs, lt)
-                } else {
-                    provisional
-                }
+                self.expr(scope, rhs)
             };
             if equality {
                 let ty = self.check_equality_expression(scope, e, op, [(lhs, lt), (rhs, rt)]);
@@ -44594,215 +44368,142 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// For a generic higher-order member call (`box.map { it.length }` where `box: Box<String>`),
-    /// produce the call's substitution plan: the recorded [`GenericMethod`] shape, the class type
-    /// parameter → receiver type argument bindings (`{T: String}`), and — per logical argument — the
-    /// lambda parameter types with that substitution applied (`[(T) -> R]` → `[[String]]`, so `it`
-    /// types as `String`). `None` when the receiver carries no such generic method.
+    /// For the already-selected generic higher-order member (`box.map { it.length }` where
+    /// `box: Box<String>`), produce its lambda-shaping plan: the member's [`GenericMethod`] shape
+    /// paired with the receiver class bindings, explicit/contextual/partial argument bindings, and
+    /// any enclosing postponed call constraints. Returns `None` when the selected member carries no
+    /// generic signature, belongs to an unreachable owner (e.g. a nested constructor), or needs no
+    /// symbolic signature inference.
     fn plan_generic_member(
         &self,
         rt: Ty,
-        name: &str,
+        member: &crate::libraries::LibraryMember,
         query: GenericMemberQuery<'_>,
     ) -> Option<GenericMemberPlan> {
         let GenericMemberQuery {
-            owner: selected_owner,
-            params: selected_params,
             partial_args,
             partial_arg_names,
             explicit_type_args,
             expected_result,
         } = query;
+        let signature = member.generic_sig.as_ref()?.clone();
+        let selected_owner = member.owner?;
         let source = self.fed_source();
-        for (owner, owner_ty, _) in crate::symbol_resolver::applied_hierarchy(&source, rt) {
-            let Some(class) = source.classifier(owner) else {
+        let (owner, owner_ty, _) = crate::symbol_resolver::applied_hierarchy(&source, rt)
+            .into_iter()
+            .find(|(owner, _, _)| *owner == selected_owner)?;
+        let class = source.classifier(owner)?;
+        let mut class_binds = crate::symbol_resolver::classifier_bindings(&class, owner_ty);
+        // A raw/projected receiver has no denotable argument in `owner_ty`. Keep the stable
+        // classifier parameter identity while contextually checking a callable that mentions
+        // it, so every declared upper bound remains available in the lambda scope. Erasing the
+        // slot to its first bound here loses the rest of an intersection before the selected
+        // SAM/function shape can consume it.
+        for (index, formal) in class.type_params().iter().enumerate() {
+            if owner_ty.type_args().get(index).is_some() {
                 continue;
-            };
-            let mut class_binds = crate::symbol_resolver::classifier_bindings(&class, owner_ty);
-            // A raw/projected receiver has no denotable argument in `owner_ty`. Keep the stable
-            // classifier parameter identity while contextually checking a callable that mentions
-            // it, so every declared upper bound remains available in the lambda scope. Erasing the
-            // slot to its first bound here loses the rest of an intersection before the selected
-            // SAM/function shape can consume it.
-            for (index, formal) in class.type_params().iter().enumerate() {
-                if owner_ty.type_args().get(index).is_some() {
-                    continue;
-                }
-                let bound = class
-                    .type_param_bounds()
-                    .get(index)
-                    .and_then(|bounds| bounds.first())
-                    .copied()
-                    .filter(|bound| *bound != Ty::Error)
-                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-                class_binds.insert(
-                    crate::types::TyParamName::new(formal),
-                    Ty::ty_param(formal, bound),
-                );
             }
-            if selected_owner.is_none_or(|selected| selected == owner) {
-                let overloads =
-                    crate::symbol_resolver::declared_member_callables(&source, owner_ty, name)
-                        .functions()
-                        .iter()
-                        .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
-                        .filter_map(|candidate| {
-                            let signature = candidate.generic_sig.as_ref()?;
-                            Some(GenericMethod {
-                                signature: signature.clone(),
-                                params: candidate.callable.params.clone(),
-                                param_names: candidate.call_sig.param_names.clone(),
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                if !overloads.is_empty() {
-                    let gm = selected_params
-                        .and_then(|params| {
-                            overloads
-                                .iter()
-                                .find(|candidate| candidate.params == params)
-                        })
-                        .or_else(|| {
-                            let scored = overloads
-                                .iter()
-                                .filter_map(|candidate| {
-                                    let mut score = 0usize;
-                                    for (source_index, argument) in
-                                        partial_args.unwrap_or_default().iter().enumerate()
-                                    {
-                                        let Some(actual) = argument else { continue };
-                                        let parameter_index = partial_arg_names
-                                            .and_then(|names| names.get(source_index))
-                                            .and_then(|name| name.as_ref())
-                                            .and_then(|name| {
-                                                candidate
-                                                    .param_names
-                                                    .iter()
-                                                    .position(|parameter| parameter == name)
-                                            })
-                                            .unwrap_or(source_index);
-                                        let expected = *candidate.params.get(parameter_index)?;
-                                        if expected == *actual {
-                                            score += 4;
-                                        } else if arg_assignable_simple(expected, *actual)
-                                            || crate::assignable::is_assignable(
-                                                &crate::assignable::TyCtx::new(),
-                                                self,
-                                                *actual,
-                                                expected,
-                                            )
-                                        {
-                                            score += 1;
-                                        } else {
-                                            return None;
-                                        }
-                                    }
-                                    Some((score, candidate))
-                                })
-                                .collect::<Vec<_>>();
-                            let best_score = scored.iter().map(|(score, _)| *score).max()?;
-                            let mut best = scored
-                                .into_iter()
-                                .filter(|(score, _)| *score == best_score)
-                                .map(|(_, candidate)| candidate);
-                            let candidate = best.next()?;
-                            best.next().is_none().then_some(candidate)
-                        })?
-                        .clone();
-                    let has_symbolic_signature =
-                        gm.signature.params.iter().any(|parameter| {
-                            parameter.is_fun()
-                                || ty_mentions_param(*parameter, class.type_params())
-                                || ty_mentions_param(*parameter, &gm.signature.formals)
-                        }) || ty_mentions_param(gm.signature.ret, class.type_params())
-                            || ty_mentions_param(gm.signature.ret, &gm.signature.formals);
-                    crate::trace_compiler!(
-                        "expected_call",
-                        "generic member plan name={name} ret_shape={:?} method_tparams={:?} class_tparams={:?} symbolic={has_symbolic_signature} expected={expected_result:?}",
-                        gm.signature.ret,
-                        gm.signature.formals,
-                        class.type_params(),
-                    );
-                    if !has_symbolic_signature && !self.symbolic_signature_inference {
-                        continue;
-                    }
-                    let mut input_subst = class_binds.clone();
-                    for (formal, actual) in gm.signature.formals.iter().zip(explicit_type_args) {
-                        input_subst.insert(crate::types::TyParamName::new(formal), *actual);
-                    }
-                    if let Some(expected) =
-                        expected_result.filter(|expected| *expected != Ty::Error)
-                    {
-                        let contextual =
-                            crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
-                                &self.fed_source(),
-                                &gm.signature,
-                                expected,
-                                |actual, bound| self.receiver_is_assignable(actual, bound),
-                            );
-                        crate::trace_compiler!(
-                            "expected_call",
-                            "generic member result shape={:?} expected={expected:?} contextual={contextual:?}",
-                            gm.signature.ret,
-                        );
-                        if let Some(bindings) = contextual {
-                            for (formal, actual) in bindings {
-                                input_subst.entry(formal).or_insert(actual);
-                            }
-                        }
-                    }
-                    for (source_index, actual) in
-                        partial_args.unwrap_or_default().iter().enumerate()
-                    {
-                        let Some(actual) = actual else { continue };
-                        let parameter_index = partial_arg_names
-                            .and_then(|names| names.get(source_index))
-                            .and_then(|name| name.as_ref())
-                            .and_then(|name| {
-                                gm.param_names
-                                    .iter()
-                                    .position(|parameter| parameter == name)
-                            })
-                            .unwrap_or(source_index);
-                        let Some(shape) = gm.signature.params.get(parameter_index) else {
-                            continue;
-                        };
-                        unify_ty_common(
-                            *shape,
-                            *actual,
-                            &gm.signature.formals,
-                            &mut input_subst,
-                            &|left, right| {
-                                if left == right {
-                                    left
-                                } else {
-                                    Ty::obj("kotlin/Any")
-                                }
-                            },
-                        );
-                    }
-                    let mut call_bindings = input_subst.clone();
-                    // The receiver may itself contain an enclosing postponed-call variable. Keep
-                    // declaration/class substitution and the enclosing call's current solution in
-                    // one semantic map so a following lambda is shaped from the accumulated
-                    // constraints rather than from the variable's erased upper bound.
-                    for constraints in &self.postponed_call_constraints {
-                        call_bindings.extend(
-                            constraints
-                                .lower
-                                .iter()
-                                .map(|(formal, actual)| (*formal, *actual)),
-                        );
-                    }
-                    return Some(GenericMemberPlan {
-                        method: gm,
-                        class_bindings: class_binds,
-                        call_bindings,
-                    });
+            let bound = class
+                .type_param_bounds()
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .filter(|bound| *bound != Ty::Error)
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+            class_binds.insert(
+                crate::types::TyParamName::new(formal),
+                Ty::ty_param(formal, bound),
+            );
+        }
+        let gm = GenericMethod {
+            signature,
+            params: member.params.clone(),
+            param_names: member.call_sig.param_names.clone(),
+        };
+        let has_symbolic_signature = gm.signature.params.iter().any(|parameter| {
+            parameter.is_fun()
+                || ty_mentions_param(*parameter, class.type_params())
+                || ty_mentions_param(*parameter, &gm.signature.formals)
+        }) || ty_mentions_param(gm.signature.ret, class.type_params())
+            || ty_mentions_param(gm.signature.ret, &gm.signature.formals);
+        crate::trace_compiler!(
+            "expected_call",
+            "generic member plan name={} ret_shape={:?} method_tparams={:?} class_tparams={:?} symbolic={has_symbolic_signature} expected={expected_result:?}",
+            member.name,
+            gm.signature.ret,
+            gm.signature.formals,
+            class.type_params(),
+        );
+        if !has_symbolic_signature && !self.symbolic_signature_inference {
+            return None;
+        }
+        let mut input_subst = class_binds;
+        for (formal, actual) in gm.signature.formals.iter().zip(explicit_type_args) {
+            input_subst.insert(crate::types::TyParamName::new(formal), *actual);
+        }
+        if let Some(expected) = expected_result.filter(|expected| *expected != Ty::Error) {
+            let contextual = crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
+                &self.fed_source(),
+                &gm.signature,
+                expected,
+                |actual, bound| self.receiver_is_assignable(actual, bound),
+            );
+            crate::trace_compiler!(
+                "expected_call",
+                "generic member result shape={:?} expected={expected:?} contextual={contextual:?}",
+                gm.signature.ret,
+            );
+            if let Some(bindings) = contextual {
+                for (formal, actual) in bindings {
+                    input_subst.entry(formal).or_insert(actual);
                 }
             }
         }
-        None
+        for (source_index, actual) in partial_args.unwrap_or_default().iter().enumerate() {
+            let Some(actual) = actual else { continue };
+            let parameter_index = partial_arg_names
+                .and_then(|names| names.get(source_index))
+                .and_then(|name| name.as_ref())
+                .and_then(|name| {
+                    gm.param_names
+                        .iter()
+                        .position(|parameter| parameter == name)
+                })
+                .unwrap_or(member.context_count + source_index);
+            let Some(shape) = gm.signature.params.get(parameter_index) else {
+                continue;
+            };
+            unify_ty_common(
+                *shape,
+                *actual,
+                &gm.signature.formals,
+                &mut input_subst,
+                &|left, right| {
+                    if left == right {
+                        left
+                    } else {
+                        Ty::obj("kotlin/Any")
+                    }
+                },
+            );
+        }
+        let mut call_bindings = input_subst;
+        // The receiver may itself contain an enclosing postponed-call variable. Keep
+        // declaration/class substitution and the enclosing call's current solution in
+        // one semantic map so a following lambda is shaped from the accumulated
+        // constraints rather than from the variable's erased upper bound.
+        for constraints in &self.postponed_call_constraints {
+            call_bindings.extend(
+                constraints
+                    .lower
+                    .iter()
+                    .map(|(formal, actual)| (*formal, *actual)),
+            );
+        }
+        Some(GenericMemberPlan {
+            method: gm,
+            call_bindings,
+        })
     }
 
     /// Bind the declaring class's type parameters from the applied receiver while leaving the
@@ -44834,40 +44535,6 @@ impl<'a> Checker<'a> {
             }
         }
         bindings
-    }
-
-    /// Infer the method's own type parameters from the typed arguments (a lambda argument is a
-    /// `Ty::Fun` whose return is the body type), then realize the declared return ref under both the
-    /// class bindings and the inferred method bindings — `fun <R> map(f: (T) -> R): R` on `Box<String>`
-    /// with `{ it.length }` yields `Int`.
-    fn generic_member_ret(
-        &self,
-        gm: &GenericMethod,
-        class_binds: &crate::types::TyParamBindings,
-        arg_tys: &[Ty],
-    ) -> Ty {
-        let mut binds = class_binds.clone();
-        for parameter in &gm.signature.formals {
-            binds.remove(parameter.as_str());
-        }
-        for (i, shape) in gm.signature.params.iter().enumerate() {
-            if let Some(a) = arg_tys.get(i) {
-                let join = |left, right| {
-                    if left == right {
-                        return left;
-                    }
-                    self.semantic_common_supertype(left, right)
-                        .unwrap_or_else(|| Ty::obj("kotlin/Any"))
-                };
-                unify_ty_common(*shape, *a, &gm.signature.formals, &mut binds, &join);
-            }
-        }
-        for (index, parameter) in gm.signature.formals.iter().enumerate() {
-            binds
-                .entry(crate::types::TyParamName::new(parameter))
-                .or_insert_with(|| gm.signature.primary_formal_bound(index));
-        }
-        crate::symbol_resolver::ty_subst(gm.signature.ret, &binds)
     }
 
     /// Commit source arguments against the declaration selected for an ordinary dependency

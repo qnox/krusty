@@ -1,41 +1,103 @@
-//! Collects the module's [`ModuleIr`] from Pass 2's checked bodies: every top-level function of
-//! every Kotlin source, numbered by file and position as the plugin IR names them.
+//! Collects the module's [`ModuleIr`] from Pass 2's checked bodies: every top-level function and
+//! class of every Kotlin source, numbered by file and position as the plugin IR names them.
 
-use crate::compiler::{CheckedBodyObserver, ObservedBody, ObservedModule};
+use crate::ast::{ClassDecl, ClassKind as AstClassKind, Modality as AstModality};
+use crate::compiler::{CheckedBodyObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule};
 use crate::diag::Span;
-use crate::fir::{DeclarationId, DeclarationKind, SourceFileId};
-use crate::fx_hash::HashMap;
-use krusty_plugin_api::ir::{FileIr, FunctionIr, ModuleIr};
+use crate::fir::{CallableId, DeclarationId, DeclarationKind, SourceFileId};
+use crate::fx_hash::{HashMap, HashSet};
+use crate::types::TypeName;
+use krusty_plugin_api::ir::{
+    ClassIr, ClassKind, ClassName, Classifier, FileIr, FunctionIr, Modality, ModuleIr,
+    TypeIdentity, Visibility,
+};
 
 use super::call_spans::CallSpans;
-use super::function::encode_function;
+use super::function::{encode_function, plugin_span};
 use super::types::package_name;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::{kotlinc_text, Utf16Offsets};
 
-pub(super) struct ModuleIrEncoder<'p> {
+/// One encoded class's checked declaration, classifier identity, and member callable ids.
+pub(crate) struct EncodedClass {
+    pub(crate) classifier: TypeName,
+    pub(crate) functions: Vec<CallableId>,
+}
+
+/// One encoded file's source identity, top-level callable ids, and encoded top-level classes.
+pub(crate) struct EncodedFile {
+    pub(crate) source: SourceFileId,
+    pub(crate) functions: Vec<CallableId>,
+    pub(crate) classes: Vec<EncodedClass>,
+}
+
+/// The plugin [`ModuleIr`] alongside checked source/callable identities needed to apply a
+/// transformed IR back.
+pub(crate) struct EncodedModule {
+    pub(crate) ir: ModuleIr,
+    pub(crate) files: Vec<EncodedFile>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ModuleFunctionPosition {
+    TopLevel {
+        file: u32,
+        function: u32,
+    },
+    Member {
+        file: u32,
+        class: u32,
+        function: u32,
+    },
+}
+
+pub(crate) struct ModuleIrEncoder<'p> {
     /// The path of each source input, in input order.
     paths: &'p [String],
     files: Vec<FileState>,
-    /// The plugin IR's numbering of each top-level function: its file, then its position there.
-    pub(super) positions: HashMap<DeclarationId, (u32, u32)>,
+    /// The plugin IR's numbering of each function: top-level or inside a top-level class.
+    pub(super) positions: HashMap<DeclarationId, ModuleFunctionPosition>,
+    /// Each top-level class's `(file, class)` slot by declaration id.
+    class_slots: HashMap<DeclarationId, (u32, u32)>,
+    default_primary_constructors: HashSet<DeclarationId>,
     refusal: Option<Refusal>,
 }
 
 struct FileState {
     source: SourceFileId,
     ir: FileIr,
+    raw_text: String,
     offsets: Utf16Offsets,
-    /// Each function's name, and its IR once its body is checked, by position.
-    functions: Vec<(String, Option<FunctionIr>)>,
+    /// Each top-level function's name, its IR once its body is checked, and its checked callable id.
+    functions: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
+    /// Each top-level class's state, header, and member functions.
+    classes: Vec<ClassState>,
+}
+
+struct ClassState {
+    declaration: DeclarationId,
+    classifier: TypeName,
+    header: Option<ClassHeaderData>,
+    functions: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
+}
+
+struct ClassHeaderData {
+    span: krusty_plugin_api::ir::Span,
+    name: String,
+    kind: ClassKind,
+    visibility: Visibility,
+    modality: Modality,
+    super_types: Vec<TypeIdentity>,
 }
 
 impl<'p> ModuleIrEncoder<'p> {
-    pub(super) fn new(paths: &'p [String]) -> Self {
+    pub(crate) fn new(paths: &'p [String]) -> Self {
         Self {
             paths,
             files: Vec::new(),
             positions: HashMap::default(),
+            class_slots: HashMap::default(),
+            default_primary_constructors: HashSet::default(),
             refusal: None,
         }
     }
@@ -45,36 +107,85 @@ impl<'p> ModuleIrEncoder<'p> {
     }
 
     /// The module's IR, or why the plugin IR cannot spell it: the first refusal in Pass 2's order,
-    /// or a function whose body never reached Pass 2 as an ordinary body.
+    /// or a declaration/body that never reached Pass 2 as supported.
     pub(super) fn finish(self) -> Result<ModuleIr, Refusal> {
+        self.finish_encoded().map(|encoded| encoded.ir)
+    }
+
+    /// The module's IR paired with its checked module metadata, or why the plugin IR cannot spell it.
+    pub(crate) fn finish_encoded(self) -> Result<EncodedModule, Refusal> {
         if let Some(refusal) = self.refusal {
             return Err(refusal);
         }
-        let files = self
-            .files
-            .into_iter()
-            .map(|file| {
-                let functions = file
-                    .functions
-                    .into_iter()
-                    .map(|(name, function)| {
-                        function.ok_or_else(|| Refusal {
-                            source: file.source,
-                            span: Span::new(0, 0),
-                            what: format!(
-                                "the function `{name}`, whose body is not checked as an ordinary body"
-                            ),
-                        })
-                    })
-                    .collect::<Result<_, _>>()?;
-                Ok(FileIr {
-                    functions,
-                    ..file.ir
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(ModuleIr { files })
+        let mut ir_files = Vec::with_capacity(self.files.len());
+        let mut meta_files = Vec::with_capacity(self.files.len());
+        for file in self.files {
+            let (functions, callable_ids) = finish_functions(file.source, file.functions)?;
+            let mut ir_classes = Vec::with_capacity(file.classes.len());
+            let mut meta_classes = Vec::with_capacity(file.classes.len());
+            for class in file.classes {
+                let Some(header) = class.header else {
+                    return Err(Refusal {
+                        source: file.source,
+                        span: Span::new(0, 0),
+                        what: "a class whose declaration header was not observed".into(),
+                    });
+                };
+                let (member_fns, member_callables) =
+                    finish_functions(file.source, class.functions)?;
+                ir_classes.push(ClassIr {
+                    span: header.span,
+                    name: header.name,
+                    kind: header.kind,
+                    visibility: header.visibility,
+                    modality: header.modality,
+                    super_types: header.super_types,
+                    functions: member_fns,
+                });
+                meta_classes.push(EncodedClass {
+                    classifier: class.classifier,
+                    functions: member_callables,
+                });
+            }
+            ir_files.push(FileIr {
+                functions,
+                classes: ir_classes,
+                ..file.ir
+            });
+            meta_files.push(EncodedFile {
+                source: file.source,
+                functions: callable_ids,
+                classes: meta_classes,
+            });
+        }
+        Ok(EncodedModule {
+            ir: ModuleIr { files: ir_files },
+            files: meta_files,
+        })
     }
+}
+
+fn finish_functions(
+    source: SourceFileId,
+    raw: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
+) -> Result<(Vec<FunctionIr>, Vec<CallableId>), Refusal> {
+    let mut functions = Vec::with_capacity(raw.len());
+    let mut callable_ids = Vec::with_capacity(raw.len());
+    for (name, function, callable) in raw {
+        let function = function.ok_or_else(|| Refusal {
+            source,
+            span: Span::new(0, 0),
+            what: format!("the function `{name}`, whose body is not checked as an ordinary body"),
+        })?;
+        let callable = callable.ok_or_else(|| Refusal {
+            source,
+            span: Span::new(0, 0),
+            what: format!("the function `{name}`, whose callable identity is missing"),
+        })?;
+        functions.push(function);
+        callable_ids.push(callable);
+    }
+    Ok((functions, callable_ids))
 }
 
 impl CheckedBodyObserver for ModuleIrEncoder<'_> {
@@ -82,21 +193,112 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
         for source in module.sources {
             let file = self.files.len() as u32;
             let mut functions = Vec::new();
-            for &declaration in module.index.source_inventory(source.id) {
+            let mut classes = Vec::new();
+            let inventory = module.index.source_inventory(source.id);
+            for &declaration in inventory {
                 let Some(anchor) = module.index.declaration_anchor(declaration) else {
                     continue;
                 };
+                if anchor.owner.is_some() {
+                    continue;
+                }
                 let name = module.index.declaration_name(declaration).unwrap_or("");
-                if anchor.kind == DeclarationKind::Function && anchor.owner.is_none() {
-                    self.positions
-                        .insert(declaration, (file, functions.len() as u32));
-                    functions.push((name.to_string(), None));
-                } else if anchor.owner.is_none() {
-                    self.refuse(Refusal {
-                        source: source.id,
-                        span: Span::new(0, 0),
-                        what: format!("the {:?} declaration `{name}`", anchor.kind),
-                    });
+                match anchor.kind {
+                    DeclarationKind::Function => {
+                        self.positions.insert(
+                            declaration,
+                            ModuleFunctionPosition::TopLevel {
+                                file,
+                                function: functions.len() as u32,
+                            },
+                        );
+                        let callable = module
+                            .index
+                            .callable_for_declaration(declaration)
+                            .map(|header| header.id);
+                        functions.push((name.to_string(), None, callable));
+                    }
+                    DeclarationKind::Classifier => {
+                        let Some(classifier_header) = module.index.classifier_header(declaration)
+                        else {
+                            self.refuse(Refusal {
+                                source: source.id,
+                                span: Span::new(0, 0),
+                                what: format!("the class `{name}` without a classifier header"),
+                            });
+                            continue;
+                        };
+                        let class_idx = classes.len() as u32;
+                        self.class_slots.insert(declaration, (file, class_idx));
+                        classes.push(ClassState {
+                            declaration,
+                            classifier: classifier_header.classifier,
+                            header: None,
+                            functions: Vec::new(),
+                        });
+                    }
+                    _ => {
+                        self.refuse(Refusal {
+                            source: source.id,
+                            span: Span::new(0, 0),
+                            what: format!("the {:?} declaration `{name}`", anchor.kind),
+                        });
+                    }
+                }
+            }
+            for &declaration in inventory {
+                let Some(anchor) = module.index.declaration_anchor(declaration) else {
+                    continue;
+                };
+                let Some(owner) = anchor.owner else {
+                    continue;
+                };
+                let Some(&(owner_file, class_idx)) = self.class_slots.get(&owner) else {
+                    continue;
+                };
+                if owner_file != file {
+                    continue;
+                }
+                let name = module.index.declaration_name(declaration).unwrap_or("");
+                match anchor.kind {
+                    DeclarationKind::Function => {
+                        let fn_idx = classes[class_idx as usize].functions.len() as u32;
+                        self.positions.insert(
+                            declaration,
+                            ModuleFunctionPosition::Member {
+                                file,
+                                class: class_idx,
+                                function: fn_idx,
+                            },
+                        );
+                        let callable = module
+                            .index
+                            .callable_for_declaration(declaration)
+                            .map(|header| header.id);
+                        classes[class_idx as usize].functions.push((
+                            name.to_string(),
+                            None,
+                            callable,
+                        ));
+                    }
+                    DeclarationKind::Constructor => {
+                        if anchor.sibling == 0 {
+                            self.default_primary_constructors.insert(declaration);
+                        } else {
+                            self.refuse(Refusal {
+                                source: source.id,
+                                span: Span::new(0, 0),
+                                what: "a secondary constructor".into(),
+                            });
+                        }
+                    }
+                    other => {
+                        self.refuse(Refusal {
+                            source: source.id,
+                            span: Span::new(0, 0),
+                            what: format!("the {other:?} member `{name}`"),
+                        });
+                    }
                 }
             }
             let package = module
@@ -111,10 +313,46 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                     package,
                     text: kotlinc_text(source.text),
                     functions: Vec::new(),
+                    classes: Vec::new(),
                 },
+                raw_text: source.text.to_string(),
                 offsets: Utf16Offsets::new(source.text),
                 functions,
+                classes,
             });
+        }
+    }
+
+    fn observe_declaration_unit(&mut self, unit: ObservedDeclarationUnit<'_>) {
+        if self.refusal.is_some() {
+            return;
+        }
+        let Some(file_state) = self
+            .files
+            .iter_mut()
+            .find(|state| state.source == unit.source)
+        else {
+            return;
+        };
+        for class_state in &mut file_state.classes {
+            let Some((_, syntax)) = unit.declarations.class(unit.file, class_state.declaration)
+            else {
+                continue;
+            };
+            match encode_class_header(
+                unit.source,
+                unit.file,
+                unit.index,
+                class_state.declaration,
+                syntax,
+                &file_state.offsets,
+            ) {
+                Ok(header) => class_state.header = Some(header),
+                Err(refusal) => {
+                    self.refusal = Some(refusal);
+                    return;
+                }
+            }
         }
     }
 
@@ -123,7 +361,12 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
             return;
         }
         let declaration = DeclarationId::from_raw(observed.owner.raw());
-        let Some(&(file, position)) = self.positions.get(&declaration) else {
+        if self.default_primary_constructors.contains(&declaration)
+            && !observed.body.is_default_fragment()
+        {
+            return;
+        }
+        let Some(&position) = self.positions.get(&declaration) else {
             let name = observed.index.declaration_name(declaration).unwrap_or("");
             self.refuse(Refusal {
                 source: observed.source,
@@ -141,20 +384,177 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
             });
             return;
         }
+        let (file, owner_class_kind) = match position {
+            ModuleFunctionPosition::TopLevel { file, .. } => (file, None),
+            ModuleFunctionPosition::Member { file, class, .. } => {
+                let class_state = &self.files[file as usize].classes[class as usize];
+                let Some(header) = &class_state.header else {
+                    let name = observed.index.declaration_name(declaration).unwrap_or("");
+                    self.refuse(Refusal {
+                        source: observed.source,
+                        span: Span::new(0, 0),
+                        what: format!("the member `{name}` whose enclosing class was not observed"),
+                    });
+                    return;
+                };
+                (file, Some((class_state.classifier, header.kind)))
+            }
+        };
         let state = &self.files[file as usize];
         // Each body's syntax is parsed for it alone.
         let calls = CallSpans::new(observed.file);
         match encode_function(
             &observed,
             declaration,
+            &state.raw_text,
             &state.offsets,
             &calls,
             &self.positions,
+            owner_class_kind,
         ) {
-            Ok(function) => {
-                self.files[file as usize].functions[position as usize].1 = Some(function)
-            }
+            Ok(function) => match position {
+                ModuleFunctionPosition::TopLevel {
+                    file,
+                    function: idx,
+                } => {
+                    self.files[file as usize].functions[idx as usize].1 = Some(function);
+                }
+                ModuleFunctionPosition::Member {
+                    file,
+                    class,
+                    function: idx,
+                } => {
+                    self.files[file as usize].classes[class as usize].functions[idx as usize].1 =
+                        Some(function);
+                }
+            },
             Err(refusal) => self.refuse(refusal),
         }
+    }
+}
+
+fn encode_class_header(
+    source: SourceFileId,
+    file: &crate::ast::File,
+    index: &crate::fir::ResolvedModuleIndex,
+    declaration: DeclarationId,
+    syntax: &ClassDecl,
+    offsets: &Utf16Offsets,
+) -> Result<ClassHeaderData, Refusal> {
+    let name = &syntax.name;
+    let refuse = |what: String| Refusal {
+        source,
+        span: syntax.span,
+        what,
+    };
+    if !syntax.annotations.is_empty() {
+        return Err(refuse(format!("the annotations of `{name}`")));
+    }
+    if !syntax.type_parameters.type_params.is_empty() {
+        return Err(refuse(format!("the type parameters of `{name}`")));
+    }
+    if !syntax.context_params.is_empty() {
+        return Err(refuse(format!("the context parameters of `{name}`")));
+    }
+    if !syntax.props.is_empty() || !syntax.body_props.is_empty() {
+        return Err(refuse(format!("the properties of `{name}`")));
+    }
+    if !syntax.init_order.is_empty() {
+        return Err(refuse(format!("the initializer blocks of `{name}`")));
+    }
+    if syntax.companion.is_some() || !syntax.companion_block_members.is_empty() {
+        return Err(refuse(format!("the companion of `{name}`")));
+    }
+    if !syntax.secondary_ctors.is_empty() {
+        return Err(refuse(format!("the constructors of `{name}`")));
+    }
+    if syntax.is_data
+        || syntax.is_value
+        || syntax.is_fun_interface
+        || syntax.inner_of.is_some()
+        || !syntax.interface_delegations.is_empty()
+        || !syntax.enum_entries.is_empty()
+        || !syntax.type_aliases.is_empty()
+    {
+        return Err(refuse(format!("the modifier or members of `{name}`")));
+    }
+    if syntax.base_class.is_some() || !syntax.supertypes.is_empty() {
+        return Err(refuse(format!("the supertypes of `{name}`")));
+    }
+    if syntax.primary_constructor_parameters_span.is_some() {
+        return Err(refuse(format!(
+            "the primary constructor parameters of `{name}`"
+        )));
+    }
+    if syntax
+        .primary_ctor_annotations
+        .as_ref()
+        .is_some_and(|annotations| !annotations.is_empty())
+    {
+        return Err(refuse(format!(
+            "the primary constructor annotations of `{name}`"
+        )));
+    }
+    if !syntax.singleton && syntax.primary_ctor_visibility != crate::types::Visibility::Public {
+        return Err(refuse(format!(
+            "the primary constructor visibility of `{name}`"
+        )));
+    }
+    let kind = if syntax.singleton && syntax.kind == AstClassKind::Class {
+        ClassKind::Object
+    } else if !syntax.singleton && syntax.kind == AstClassKind::Interface {
+        ClassKind::Interface
+    } else if !syntax.singleton && syntax.kind == AstClassKind::Class {
+        ClassKind::Class
+    } else {
+        return Err(refuse(format!("the kind of `{name}`")));
+    };
+    let modality = if kind == ClassKind::Interface {
+        Modality::Abstract
+    } else {
+        match syntax.modality {
+            AstModality::Final => Modality::Final,
+            AstModality::Open => Modality::Open,
+            AstModality::Abstract => Modality::Abstract,
+            AstModality::Sealed => {
+                return Err(refuse(format!("the `sealed` modifier of `{name}`")))
+            }
+        }
+    };
+    let visibility = match index
+        .declaration_header(declaration)
+        .map(|header| header.visibility)
+    {
+        Some(crate::types::Visibility::Public) => Visibility::Public,
+        Some(crate::types::Visibility::Internal) => Visibility::Internal,
+        Some(crate::types::Visibility::Private) => Visibility::Private,
+        other => return Err(refuse(format!("the visibility {other:?} of `{name}`"))),
+    };
+    let start_lo = file
+        .declaration_prefixes
+        .at(syntax.name_span.lo)
+        .map_or(syntax.span.lo, |prefix| prefix.start.lo);
+    let class_span = Span::new(start_lo.min(syntax.span.lo), syntax.span.hi);
+    Ok(ClassHeaderData {
+        span: plugin_span(offsets, class_span),
+        name: name.clone(),
+        kind,
+        visibility,
+        modality,
+        super_types: vec![kotlin_any_type_identity()],
+    })
+}
+
+fn kotlin_any_type_identity() -> TypeIdentity {
+    TypeIdentity {
+        classifier: Classifier::Class {
+            class: ClassName {
+                package: "kotlin".into(),
+                classes: vec!["Any".into()],
+            },
+            arguments: Vec::new(),
+        },
+        nullable: false,
+        annotations: Vec::new(),
     }
 }
