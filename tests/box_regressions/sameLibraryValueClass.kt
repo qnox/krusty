@@ -12,6 +12,14 @@ private value class Meters(val amount: Int) {
 OPTIONAL_JVM_INLINE_ANNOTATION
 private value class Label(val text: String)
 
+// An initializer block runs whenever the class is constructed, and sees the constructed value.
+OPTIONAL_JVM_INLINE_ANNOTATION
+private value class Positive(val amount: Int) {
+    init {
+        require(amount > 0) { "not positive" }
+    }
+}
+
 private class Holder(val distance: Meters) {
     fun total(other: Meters): Int = distance.amount + other.amount
 }
@@ -36,6 +44,12 @@ fun hold(first: Int, second: Int): Int = Holder(Meters(first)).total(Meters(seco
 
 fun name(text: String): String = describe(Label(text))
 
+fun positive(amount: Int): Int = try {
+    Positive(amount).amount
+} catch (e: IllegalArgumentException) {
+    -1
+}
+
 fun same(amount: Int): Boolean = Meters(amount) == Meters(amount) && Meters(amount) != Meters(amount + 1)
 
 fun text(amount: Int): String = Meters(amount).toString()
@@ -45,6 +59,8 @@ fun box(): String {
     if (negate(3) != -3) return "negate"
     if (hold(2, 5) != 7) return "hold"
     if (name("k") != "label k") return "name"
+    if (positive(5) != 5) return "positive"
+    if (positive(-5) != -1) return "init skipped"
     if (!same(6)) return "same"
     if (text(9) != "Meters(amount=9)") return "text " + text(9)
     val cursor = Cursor(10)
