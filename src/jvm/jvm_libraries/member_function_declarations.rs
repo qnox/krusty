@@ -312,6 +312,11 @@ impl JvmLibraries {
                             context_count: m.context_count,
                             member_realization: m.realization,
                             compiler_intrinsic: m.realization.compiler_intrinsic(),
+                            reified_type_parameter_ordinals: m
+                                .call_sig
+                                .reified_type_parameter_ordinals
+                                .clone()
+                                .into_boxed_slice(),
                             semantic_role,
                             collection_barrier,
                             signature: m.signature.clone(),

@@ -83,6 +83,21 @@ pub(in crate::resolve) fn selected_reference_name<'a>(
     Some(ReferenceName { name, receiver })
 }
 
+/// A bound extension receiver is skipped by kotlinc's constant callable-reference evaluator.
+pub(super) fn binds_extension_receiver(lowering: &ExprLowering) -> bool {
+    match lowering {
+        ExprLowering::LocalFunction { bound_receiver, .. }
+        | ExprLowering::AdaptedLocalFunctionRef { bound_receiver, .. } => *bound_receiver,
+        ExprLowering::CallableReference { target, .. }
+        | ExprLowering::AdaptedCallableReference { target, .. } => match target {
+            CallableReferenceTarget::Extension { .. } => true,
+            CallableReferenceTarget::Property(property) => property.extension_facade.is_some(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn explicit_when(bound: bool) -> ReferenceReceiver {
     if bound {
         ReferenceReceiver::Value
