@@ -31,6 +31,7 @@ pub struct LocalPropertyTypeParameter {
     pub source_name: String,
     pub semantic_name: String,
     pub upper_bound: Ty,
+    pub reified: bool,
 }
 
 /// The `Property` record: name (f2), return type (f3), and a local, delegated flag word (f11).
@@ -60,7 +61,7 @@ pub(crate) fn local_property_pb(
             ordinal,
             &MetadataTypeParameter {
                 name: parameter.source_name.clone(),
-                reified: false,
+                reified: parameter.reified,
                 variance: crate::types::TypeVariance::Invariant,
                 upper_bounds: (parameter.upper_bound != implicit_bound)
                     .then_some(parameter.upper_bound)

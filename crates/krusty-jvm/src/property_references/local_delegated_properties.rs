@@ -47,7 +47,10 @@ impl LocalDelegatedProperties {
                             name: reference.name.to_string(),
                             ty: reference.property_type,
                             mutable: reference.mutable,
-                            type_parameters: local_type_parameters(reference.property_type),
+                            type_parameters: local_type_parameters(
+                                reference.property_type,
+                                &reference.type_parameters,
+                            ),
                         },
                     )
                 });
@@ -71,18 +74,29 @@ impl LocalDelegatedProperties {
     }
 }
 
-fn local_type_parameters(ty: Ty) -> Vec<LocalPropertyTypeParameter> {
-    fn collect(ty: Ty, out: &mut Vec<LocalPropertyTypeParameter>) {
+fn local_type_parameters(
+    ty: Ty,
+    declared: &[krusty::ir::IrTypeParameter],
+) -> Vec<LocalPropertyTypeParameter> {
+    fn collect(
+        ty: Ty,
+        declared: &[krusty::ir::IrTypeParameter],
+        out: &mut Vec<LocalPropertyTypeParameter>,
+    ) {
         match ty.kind() {
             TyKind::TyParam(name, bound) => {
                 if !out.iter().any(|parameter| parameter.semantic_name == name) {
+                    let reified = declared.iter().any(|parameter| {
+                        parameter.semantic_name == name.as_str() && parameter.reified
+                    });
                     out.push(LocalPropertyTypeParameter {
                         source_name: krusty::types::type_parameter_source_name(name.as_str())
                             .to_owned(),
                         semantic_name: name.to_owned().to_string(),
                         upper_bound: bound,
+                        reified,
                     });
-                    collect(bound, out);
+                    collect(bound, declared, out);
                 }
             }
             TyKind::Nullable(inner)
@@ -90,24 +104,24 @@ fn local_type_parameters(ty: Ty) -> Vec<LocalPropertyTypeParameter> {
             | TyKind::MutabilityFlexible(inner)
             | TyKind::DefinitelyNotNull(inner)
             | TyKind::InProjection(inner)
-            | TyKind::OutProjection(inner) => collect(inner, out),
+            | TyKind::OutProjection(inner) => collect(inner, declared, out),
             TyKind::StarProjection(_) => {}
             TyKind::Obj(_, arguments) => {
                 for &argument in arguments {
-                    collect(argument, out);
+                    collect(argument, declared, out);
                 }
             }
             TyKind::Fun(signature) => {
                 for &parameter in &signature.params {
-                    collect(parameter, out);
+                    collect(parameter, declared, out);
                 }
-                collect(signature.ret, out);
+                collect(signature.ret, declared, out);
             }
             _ => {}
         }
     }
 
     let mut parameters = Vec::new();
-    collect(ty, &mut parameters);
+    collect(ty, declared, &mut parameters);
     parameters
 }

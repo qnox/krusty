@@ -76,6 +76,7 @@ impl ResolvedModuleIndex {
             classifier_declarations: self.classifier_declarations.fork(),
             retained_expect_classifiers: self.retained_expect_classifiers.fork(),
             classifier_hierarchies: self.classifier_hierarchies.fork(),
+            superclass_chains: self.superclass_chains.fork(),
             override_relations: self.override_relations.fork(),
             dependency_superclasses: self.dependency_superclasses.fork(),
             inherited: self.inherited.fork(),

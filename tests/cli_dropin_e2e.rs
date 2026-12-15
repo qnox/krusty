@@ -930,3 +930,145 @@ fn callable_references_to_contextual_argument_compiles_as_kotlinc_does() {
         }
     }
 }
+
+/// Shared CLI parity check for an experimental Kotlin language flag: compiles `source_text` with
+/// and without the flag under `-Xkotlin-reference-version`, checking exit status, diagnostics, and
+/// emitted output files against `kotlinc`.
+fn assert_feature_flag_parity(tag_name: &str, source_text: &str, extra_args: &[&str], flag: &str) {
+    let dir = common::scratch_dir().expect("allocate a scratch directory");
+    let source = dir.join(format!("{tag_name}.kt"));
+    fs::write(&source, source_text).expect("write the source");
+    let compile = |output: &str, enabled: bool| {
+        let mut arguments = vec![
+            source.to_string_lossy().into_owned(),
+            "-d".to_string(),
+            dir.join(output).to_string_lossy().into_owned(),
+            "-Xrender-internal-diagnostic-names".to_string(),
+        ];
+        arguments.extend(extra_args.iter().map(|s| (*s).to_string()));
+        if enabled {
+            arguments.push(flag.to_string());
+        }
+        arguments
+    };
+    let release = krusty::kotlin_version::environment_release();
+    for enabled in [false, true] {
+        let tag = if enabled { "with" } else { "without" };
+        let (code, stderr) = common::kotlinc_server::kotlinc_compile_unrecorded(&compile(
+            &format!("kotlinc-{tag}"),
+            enabled,
+        ))
+        .expect("the reference kotlinc is available");
+        assert_eq!(code, i32::from(!enabled), "kotlinc {tag} {flag}: {stderr}");
+        let krusty = Command::new(common::krusty_binary())
+            .arg(format!("-Xkotlin-reference-version={release}"))
+            .args(compile(&format!("krusty-{tag}"), enabled))
+            .output()
+            .expect("run krusty");
+        common::assert_same_cli_diagnostic_stream(&krusty, code, &stderr, &dir, &[tag]);
+        if code == 0 {
+            assert_eq!(
+                output_file_ledger(&dir.join(format!("krusty-{tag}"))),
+                output_file_ledger(&dir.join(format!("kotlinc-{tag}"))),
+                "output files {tag} {flag}"
+            );
+        }
+    }
+}
+
+#[test]
+fn collection_literals_argument_compiles_as_kotlinc_does() {
+    // Disabled gating on `operator fun of` + enabled compilation parity against kotlinc.
+    assert_feature_flag_parity(
+        "CollectionLiteralsOf",
+        "class Box { companion object { operator fun of(vararg xs: Int): Box = Box() } }\n",
+        &[],
+        "-Xcollection-literals",
+    );
+
+    let dir = common::scratch_dir().expect("allocate a scratch directory");
+    let source = dir.join("CollectionLiteralsExpr.kt");
+    fs::write(
+        &source,
+        "fun take(xs: List<Int>): Int = xs.size\nfun test(): Int = take([1, 2])\n",
+    )
+    .expect("write the source");
+    let release = krusty::kotlin_version::environment_release();
+    let compile = |output: &str| {
+        vec![
+            source.to_string_lossy().into_owned(),
+            "-d".to_string(),
+            dir.join(output).to_string_lossy().into_owned(),
+            "-Xrender-internal-diagnostic-names".to_string(),
+            "-Xcollection-literals".to_string(),
+        ]
+    };
+    let (code, stderr) =
+        common::kotlinc_server::kotlinc_compile_unrecorded(&compile("kotlinc-with"))
+            .expect("the reference kotlinc is available");
+    assert_eq!(code, 0, "kotlinc with -Xcollection-literals: {stderr}");
+    let krusty = Command::new(common::krusty_binary())
+        .arg(format!("-Xkotlin-reference-version={release}"))
+        .args(compile("krusty-with"))
+        .output()
+        .expect("run krusty");
+    common::assert_same_cli_diagnostic_stream(&krusty, code, &stderr, &dir, &["with"]);
+    assert_eq!(
+        output_file_ledger(&dir.join("krusty-with")),
+        output_file_ledger(&dir.join("kotlinc-with")),
+        "output files with -Xcollection-literals"
+    );
+}
+
+#[test]
+fn context_sensitive_resolution_argument_compiles_as_kotlinc_does() {
+    assert_feature_flag_parity(
+        "ContextSensitiveResolution",
+        "enum class Color { RED, BLUE }\nfun pick(c: Color): Color = c\nfun test(): Color = pick(RED)\n",
+        &[],
+        "-Xcontext-sensitive-resolution",
+    );
+}
+
+#[test]
+fn explicit_context_arguments_argument_compiles_as_kotlinc_does() {
+    let release = krusty::kotlin_version::environment_release();
+    let dir = common::scratch_dir().expect("allocate a scratch directory");
+    let source = dir.join("ExplicitContextArguments.kt");
+    fs::write(
+        &source,
+        "context(s: String)\nfun greet(): String = s\nfun test(): String = greet(s = \"ok\")\n",
+    )
+    .expect("write the source");
+    let compile = |output: &str| {
+        let mut arguments = vec![
+            source.to_string_lossy().into_owned(),
+            "-d".to_string(),
+            dir.join(output).to_string_lossy().into_owned(),
+            "-Xrender-internal-diagnostic-names".to_string(),
+            "-Xexplicit-context-arguments".to_string(),
+        ];
+        if release < krusty::kotlin_version::KotlinVersion::V2_5_0 {
+            arguments.push("-Xcontext-parameters".to_string());
+        }
+        arguments
+    };
+    let (code, stderr) =
+        common::kotlinc_server::kotlinc_compile_unrecorded(&compile("kotlinc-with"))
+            .expect("the reference kotlinc is available");
+    assert_eq!(
+        code, 0,
+        "kotlinc with -Xexplicit-context-arguments: {stderr}"
+    );
+    let krusty = Command::new(common::krusty_binary())
+        .arg(format!("-Xkotlin-reference-version={release}"))
+        .args(compile("krusty-with"))
+        .output()
+        .expect("run krusty");
+    common::assert_same_cli_diagnostic_stream(&krusty, code, &stderr, &dir, &["with"]);
+    assert_eq!(
+        output_file_ledger(&dir.join("krusty-with")),
+        output_file_ledger(&dir.join("kotlinc-with")),
+        "output files with -Xexplicit-context-arguments"
+    );
+}

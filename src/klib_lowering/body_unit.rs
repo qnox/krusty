@@ -43,6 +43,7 @@ mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
 mod inherited_defaults;
+mod js_externals;
 #[cfg(test)]
 pub(crate) use fake_overrides::derive_emitted_body;
 pub(crate) use fake_overrides::emitted_body;
@@ -750,20 +751,30 @@ impl DependencyBodyUnit {
     pub fn callable_functions(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {
-        self.functions
+        // In function order: the map's own order is randomized per process, and every target
+        // symbol or slot allocated while walking this iterator would inherit it.
+        let mut callable = self
+            .functions
             .iter()
             .filter(|(identity, function)| {
                 !self.private_members.contains_key(*identity)
                     && !self.ir.inline_only_fns.contains(*function)
+                    && !self.ir.js_externals.contains_key(*function)
             })
             .map(|(identity, &function)| (identity, function))
+            .collect::<Vec<_>>();
+        callable.sort_unstable_by_key(|&(_, function)| function);
+        callable.into_iter()
     }
 
     /// Actual constructor initializers materialized in this unit, including abstract classes.
     pub(crate) fn initializing_constructors(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, MaterializedClassConstructor)> {
-        self.constructors.iter().map(|(identity, constructor)| {
+        // In initializer order, for the reason `callable_functions` is in function order.
+        let mut constructors = self.constructors.iter().collect::<Vec<_>>();
+        constructors.sort_unstable_by_key(|(_, constructor)| constructor.initializer);
+        constructors.into_iter().map(|(identity, constructor)| {
             (
                 identity,
                 MaterializedClassConstructor {
@@ -831,9 +842,12 @@ impl DependencyBodyUnit {
 
     /// The library and backing field of each top-level property this unit stores.
     pub(crate) fn materialized_statics(&self) -> impl Iterator<Item = (&str, &KlibIrSymbol)> + '_ {
-        self.statics
-            .keys()
-            .map(|(module, field)| (module.as_str(), field))
+        // In slot order, for the reason `callable_functions` is in function order.
+        let mut statics = self.statics.iter().collect::<Vec<_>>();
+        statics.sort_unstable_by_key(|(_, slot)| **slot);
+        statics
+            .into_iter()
+            .map(|((module, field), _)| (module.as_str(), field))
     }
 
     /// Classes owned by this closed unit, keyed by their authenticated constructor.
@@ -1363,8 +1377,8 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.link_constructor_of_local_class(ir, callee)
     }
 
-    fn inherited_getter(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
-        fake_overrides::inherited_getter(self, callee)
+    fn inherited_local_member(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
+        fake_overrides::inherited_local_member(self, callee)
     }
 
     fn inherited_member(&self, callee: &KlibIrSignature) -> Option<KlibIrSignature> {
@@ -1650,6 +1664,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
         if let Some(linked) = self.program_accessor(ir, &identity)? {
             return Ok(linked);
         }
+        if let Some(linked) = self.js_external(ir, &identity) {
+            return Ok(LinkedAccessorCall::Function(linked));
+        }
         // An accessor the unit emits is called as any function of the unit is: a member of a class
         // it materializes, as the class's other members are, or a top-level accessor.
         if let Some(linked) = self.installed_member(ir, &identity)? {
@@ -1794,6 +1811,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let signature = KlibDeclarationSignature::Public(callee.clone());
         let identity = self.callee_identity(callee)?;
         if let Some(linked) = self.program_member(ir, &identity)? {
+            return Ok(linked);
+        }
+        if let Some(linked) = self.js_external(ir, &identity) {
             return Ok(linked);
         }
         // The active selection decides every call, including one of a function an earlier

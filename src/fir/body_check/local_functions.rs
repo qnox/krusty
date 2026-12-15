@@ -76,6 +76,7 @@ impl BodyFirChecker<'_> {
             body.set_lifting_site(crate::fir::FirLiftingSite::from_source(site, true));
         }
         body.set_declaration_span(function.span);
+        body.set_local_annotations(local_function_annotations(self.info, function));
         let context_count = info.sig.context_count.min(info.sig.params.len());
         if let Some(vararg) = info.sig.vararg_index {
             body.set_vararg_parameter(crate::fir::FirVarargParameter {
@@ -626,5 +627,39 @@ impl BodyFirChecker<'_> {
                 })
             }))
             .collect()
+    }
+}
+
+fn checked_declaration_annotations(
+    info: &crate::resolve::TypeInfo,
+    annotations: &[crate::ast::AnnotationRef],
+) -> crate::ir::DeclarationAnnotations {
+    crate::ir::DeclarationAnnotations::from_checked_applications(
+        annotations
+            .iter()
+            .filter_map(|annotation| info.applied_annotation(annotation)),
+    )
+}
+
+fn local_function_annotations(
+    info: &crate::resolve::TypeInfo,
+    function: &FunDecl,
+) -> crate::fir::FirLocalFunctionAnnotations {
+    let parameters = function
+        .params
+        .iter()
+        .map(|parameter| checked_declaration_annotations(info, &parameter.annotations))
+        .collect::<Vec<_>>();
+    let parameters = if parameters
+        .iter()
+        .any(crate::ir::DeclarationAnnotations::declares_annotations)
+    {
+        parameters.into_boxed_slice()
+    } else {
+        Box::default()
+    };
+    crate::fir::FirLocalFunctionAnnotations {
+        function: checked_declaration_annotations(info, &function.annotations),
+        parameters,
     }
 }
