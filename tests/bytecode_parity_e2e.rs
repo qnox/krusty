@@ -2255,3 +2255,15 @@ fn generic_value_class_sole_property_concat_matches_kotlinc() {
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
     common::expect_box_ok_with_stdlib(&source, "GenericValueClassSolePropertyConcat");
 }
+
+#[test]
+fn default_parameter_value_class_interface_boxing_matches_kotlinc() {
+    let source = include_str!("box_regressions/defaultParameterValueClassInterfaceBoxing.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let classes = common::classes_against_kotlinc_module(&[(
+        "DefaultParameterValueClassInterfaceBoxing.kt",
+        source.as_str(),
+    )]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
