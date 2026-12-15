@@ -487,7 +487,9 @@ fn render(ty: &KotlinType) -> String {
             out
         }
         // A reference names the declaration it binds to by identity, not only by spelling.
-        KotlinType::Param { name, id, nullable } => {
+        KotlinType::Param {
+            name, id, nullable, ..
+        } => {
             format!("{name}#{}{}", id.0, if *nullable { "?" } else { "" })
         }
         KotlinType::Dynamic => ty.render(),
