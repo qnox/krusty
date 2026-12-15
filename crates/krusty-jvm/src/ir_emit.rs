@@ -238,6 +238,7 @@ use declared_property_accessor::{
     declared_property_accessor_jvm, emit_backing_field_read_adaptation,
     emit_backing_field_write_adaptation,
 };
+pub(crate) use signature_formatter::makes_raw;
 use signature_formatter::{JvmPropertySignatures, JvmSignatureFormatter, Wildcards};
 use singleton_instance::{add_singleton_instance_field, emit_singleton_instance_clinit};
 use synth_debug_tables::attach_synth_debug_tables;
