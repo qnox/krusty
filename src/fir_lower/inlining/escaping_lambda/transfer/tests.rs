@@ -1145,3 +1145,78 @@ fn duplicate_function_requests_require_identical_capture_provenance() {
     .is_none());
     assert!(ir.specialized_functions.is_empty());
 }
+
+#[test]
+fn suspend_capture_on_template_lambda_without_inline_body_falls_back_to_closure_capture() {
+    let mut ir = crate::ir::IrFile::default();
+    let unit = ir.add_expr(IrExpr::UnitInstance);
+    let actual_implementation = ir.add_fun(IrFunction {
+        name: "actualSuspend".to_string(),
+        params: Vec::new(),
+        ret: Ty::Unit,
+        body: Some(unit),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    ir.suspend_funs.push(actual_implementation);
+    // A suspend lambda of `suspend () -> Unit` carries continuation arity 1 while the
+    // template's InvokeFunction passes only the explicit arguments (arity 0).
+    let actual = ir.add_expr(IrExpr::Lambda {
+        impl_fn: actual_implementation,
+        arity: 1,
+        captures: Vec::new(),
+        sam: None,
+        inline_body: Some(unit),
+    });
+    let reified_t = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+    let captured_read = ir.add_expr(IrExpr::GetValue(0));
+    let invocation = ir.add_expr(IrExpr::InvokeFunction {
+        func: captured_read,
+        args: Vec::new(),
+        params: Vec::new(),
+        ret: Ty::Unit,
+    });
+    let value_arg = ir.add_expr(IrExpr::UnitInstance);
+    let cast = ir.add_expr(crate::ir::IrExpr::type_op(
+        crate::ir::IrTypeOp::Cast,
+        value_arg,
+        reified_t,
+    ));
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![invocation],
+        value: Some(cast),
+    });
+    let escaping = ir.add_fun(IrFunction {
+        name: "escapingTemplateLambda".to_string(),
+        params: vec![Ty::fun(Vec::new(), Ty::Unit)],
+        ret: reified_t,
+        body: Some(body),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    // A KLIB dependency closure has `inline_body: None`; validation must still inspect
+    // `shape.body` and drop direct inline capture transfer instead of rejecting the plan.
+    let copy = ir.add_expr(IrExpr::Lambda {
+        impl_fn: escaping,
+        arity: 1,
+        captures: vec![actual],
+        sam: None,
+        inline_body: None,
+    });
+    let reified_bindings = HashMap::from_iter([("T".to_string(), Ty::Int)]);
+    let plan = plan(
+        &ir,
+        &[(copy, copy)],
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::from_iter([actual]),
+        &HashSet::default(),
+        &reified_bindings,
+    )
+    .expect("template lambda without inline_body plans specialization by keeping closure capture");
+    assert_eq!(plan.roots.len(), 1);
+    assert!(plan.roots[0].inline_captures.is_empty());
+    assert!(plan.functions.contains(&escaping));
+}

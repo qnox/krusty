@@ -646,21 +646,27 @@ fn a_serialized_eqeq_over_floating_operands_is_structural_equality() {
 
 #[test]
 fn negation_lowers_as_the_source_operator_does() {
-    let demo = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
-        let a = body.param(0);
-        let negated = body.builtin(not(), vec![a], None);
-        Some(vec![body.ret(negated)])
-    });
-    let lowered = lowered_f(&demo);
-    assert_eq!(
-        lowered,
-        source_body("fun f(a: Boolean): Boolean {\n return !a\n}\n", "f", 1)
-    );
-    assert_eq!(
-        lowered,
-        "scope {scope {return@Some(0) negation Eq(v0!: Boolean, Boolean(false)): Boolean: \
-         Nothing}: Nothing}"
-    );
+    // A source `!a` carries the `EXCL` origin in a library's IR; an unmarked `not` call is the same
+    // negation.
+    for origin in [None, Some("EXCL")] {
+        let demo = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
+            let a = body.param(0);
+            let negated = body.builtin(not(), vec![a], origin);
+            Some(vec![body.ret(negated)])
+        });
+        let lowered = lowered_f(&demo);
+        assert_eq!(
+            lowered,
+            source_body("fun f(a: Boolean): Boolean {\n return !a\n}\n", "f", 1),
+            "origin {origin:?}"
+        );
+        assert_eq!(
+            lowered,
+            "scope {scope {return@Some(0) negation Eq(v0!: Boolean, Boolean(false)): Boolean: \
+             Nothing}: Nothing}",
+            "origin {origin:?}"
+        );
+    }
 }
 
 #[test]
