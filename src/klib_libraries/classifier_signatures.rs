@@ -26,7 +26,7 @@ pub(super) struct SignedConstructor {
     pub(super) signature: KlibPublicIdSignature,
     pub(super) parameters: Box<[ResolvedParameterIdentity]>,
     /// As for a function, the constant default of each value parameter read from the IR.
-    pub(super) defaults: Vec<Option<crate::libraries::DefaultValue>>,
+    pub(super) defaults: super::parameter_defaults::DeclaredDefaults,
 }
 
 /// A class joined with its identity, its validated shape, and its signed members.
@@ -246,7 +246,7 @@ pub(super) fn sign_package_classes(
                 declaration,
                 signature,
                 parameters,
-                defaults: Vec::new(),
+                defaults: Default::default(),
             };
             if private {
                 private_constructors.push(signed);

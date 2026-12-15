@@ -69,7 +69,7 @@ fn package_of(functions: Vec<KotlinFunction>) -> KotlinPackage {
 }
 
 #[test]
-fn prepared_inline_selection_takes_every_inline_declaration_of_its_module() {
+fn a_signed_function_carries_whether_metadata_declares_it_inline() {
     let parameter = KotlinTypeParameter {
         id: KotlinTypeParameterId(1),
         name: "T".to_owned(),
@@ -113,28 +113,19 @@ fn prepared_inline_selection_takes_every_inline_declaration_of_its_module() {
         Some("fixture-module".to_owned()),
     )])
     .expect("the fixture functions are signable");
-    let signature = |name| {
+    let is_inline = |name| {
         inventory
             .functions(type_name("fixture"), name)
             .next()
             .expect("the fixture function is published")
-            .signature
-            .clone()
+            .declaration
+            .is_inline
     };
-    let selected = signature("selected");
-    let ordinary_inline = signature("ordinaryInline");
-    let non_inline_reified = signature("nonInlineReified");
-    let direct_lambda = signature("directLambda");
-    let materialized_lambda = signature("materializedLambda");
-    let selection = inventory.inline_body_selection();
-
-    let fixture = selection.of_module("fixture-module");
-    assert!(fixture.contains(&selected));
-    assert!(!selection.of_module("other-module").contains(&selected));
-    assert!(fixture.contains(&ordinary_inline));
-    assert!(!fixture.contains(&non_inline_reified));
-    assert!(fixture.contains(&direct_lambda));
-    assert!(fixture.contains(&materialized_lambda));
+    assert!(is_inline("selected"));
+    assert!(is_inline("ordinaryInline"));
+    assert!(!is_inline("nonInlineReified"));
+    assert!(is_inline("directLambda"));
+    assert!(is_inline("materializedLambda"));
 }
 
 #[test]

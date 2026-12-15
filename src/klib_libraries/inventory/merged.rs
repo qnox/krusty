@@ -16,7 +16,7 @@ use super::dependency_identities::{
     DependencyIdentities, FunctionStore as PublishedFunction, Store,
 };
 use super::signed_packages::{package_identity, SignedPackage};
-use super::{companion_receiver, CompanionExtension, InlineBodySelection};
+use super::{companion_receiver, CompanionExtension};
 use crate::libraries::AliasExpansion;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature};
@@ -347,22 +347,12 @@ impl MergedPackage {
             )
     }
 
-    /// Add the inline declarations, whose prepared bodies a call expands from as templates, to
-    /// `selected`.
-    pub(super) fn collect_inline_bodies(&self, selected: &mut InlineBodySelection) {
-        for function in self.published_functions() {
-            if function.declaration.is_inline {
-                selected.insert(function.module.as_deref(), &function.signature);
-            }
-        }
-    }
-
     /// Read the constant defaults `modules` declare in their serialized IR for what this package
     /// publishes, and give them to it. A declaration is read from the modules in input order, as
     /// one whole-inventory pass over them would.
     pub(super) fn attach_ir_defaults<'a>(
         &mut self,
-        modules: impl Iterator<Item = (&'a str, bool, &'a KlibIrModuleTrees)> + Clone,
+        modules: impl Iterator<Item = (&'a str, bool, &'a Arc<KlibIrModuleTrees>)> + Clone,
     ) {
         if modules.clone().next().is_none() {
             return;
@@ -818,7 +808,7 @@ impl CompanionDeclaration for SignedProperty {
 fn function_defaults(
     defaults: &ParameterDefaults,
     function: &SignedFunction,
-) -> Vec<Option<crate::libraries::DefaultValue>> {
+) -> super::super::parameter_defaults::DeclaredDefaults {
     let signature = KlibIrSignature::Public(function.signature.clone());
     defaults.of(function.module.as_deref(), &signature)
 }

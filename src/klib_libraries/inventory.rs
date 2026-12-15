@@ -70,36 +70,6 @@ pub(super) struct ArchivePackageInput {
 /// declaring module when the fragment came from an archive.
 type PackageInput = (Vec<String>, KotlinPackage, bool, bool, Option<String>);
 
-/// Exact prepared-inline declarations selected by metadata, grouped by declaring module.
-///
-/// The prepared IR component can contain bodies that this compilation cannot publish. Keeping the
-/// selection at the metadata inventory boundary lets archive decoding skip those bodies without
-/// inferring eligibility from IR shape or source names.
-#[derive(Default)]
-pub(super) struct InlineBodySelection {
-    by_module: HashMap<String, HashSet<KlibPublicIdSignature>>,
-}
-
-impl InlineBodySelection {
-    pub(super) fn insert(&mut self, module: Option<&str>, signature: &KlibPublicIdSignature) {
-        let Some(module) = module else {
-            return;
-        };
-        self.by_module
-            .entry(module.to_owned())
-            .or_default()
-            .insert(signature.clone());
-    }
-
-    /// The prepared-inline declarations selected from `module`, empty when it has none.
-    pub(super) fn of_module(&self, module: &str) -> &HashSet<KlibPublicIdSignature> {
-        static NONE: OnceLock<HashSet<KlibPublicIdSignature>> = OnceLock::new();
-        self.by_module
-            .get(module)
-            .unwrap_or_else(|| NONE.get_or_init(HashSet::default))
-    }
-}
-
 const WASM_DEFAULT_IMPORT_PACKAGES: &[&str] = &["kotlin.js"];
 
 /// The classifier a companion extension names through its receiver; signing proved the receiver
@@ -189,7 +159,7 @@ impl Packages {
             context
                 .ir_modules
                 .iter()
-                .map(|ir| (ir.module.as_str(), ir.compiler_builtin_owner, &*ir.trees)),
+                .map(|ir| (ir.module.as_str(), ir.compiler_builtin_owner, &ir.trees)),
         );
         merged
     }
@@ -476,17 +446,6 @@ impl PackageInventory {
             wanted.absorb(merged.default_selection());
         }
         wanted
-    }
-
-    /// Inline declarations, whose prepared bodies a call expands from as templates, over every
-    /// package. Signs every package, until the prepared-inline trees are selected per
-    /// declaration instead.
-    pub(super) fn inline_body_selection(&self) -> InlineBodySelection {
-        let mut selected = InlineBodySelection::default();
-        for merged in self.packages.all_merged() {
-            merged.collect_inline_bodies(&mut selected);
-        }
-        selected
     }
 
     /// Give every function the constant defaults `defaults` holds for it.

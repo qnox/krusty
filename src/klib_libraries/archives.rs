@@ -466,7 +466,6 @@ impl<'a> OpenedKlibLibraries<'a> {
             };
             main_trees.push(trees);
         }
-        let inline_wanted = inventory.inline_body_selection();
         let mut body_libraries = Vec::new();
         let mut inline_body_libraries = Vec::new();
         let mut body_provider_snapshots = Vec::new();
@@ -546,10 +545,7 @@ impl<'a> OpenedKlibLibraries<'a> {
             // component means this library publishes no cross-module inline plan.
             let inline_trees = if record.archive.has_inlinable_ir() {
                 super::shared_trees::SharedTrees::process()
-                    .inline_declaration_trees(
-                        &record.archive,
-                        inline_wanted.of_module(&record.module),
-                    )
+                    .inline_declaration_trees(&record.archive)
                     .map_err(|error| shared_trees_error(library, error))?
             } else {
                 std::sync::Arc::default()
