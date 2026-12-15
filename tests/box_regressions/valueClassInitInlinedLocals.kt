@@ -1,4 +1,4 @@
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Positive(val amount: Int) {
     init {
         require(amount > 0) { "not positive" }
