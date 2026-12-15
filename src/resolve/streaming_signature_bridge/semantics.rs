@@ -5,6 +5,7 @@ use super::super::receiver_capture::projection_capture as projected;
 use super::callable_references::AppliedSourceAlias;
 use super::classifier_associated::ClassifierCallee;
 use super::constructor_results::selected_sam_constructor_result;
+use super::postponed_argument_mapping::CallExpectationMatch as Expectation;
 use super::top_level_call::SelectedTopLevelCall;
 use super::*;
 use crate::fir::SigCallArgumentProbe as Probe;
@@ -1838,23 +1839,46 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         // A nested generic call is typed provisionally before its selected outer parameter is
         // known. This includes an unqualified outer call whose argument wraps the nested call
         // (`consume(value?.choose { ... })`), as well as qualified and receiver call shapes.
+        // A direct nested call of an unqualified call is typed against its parameter only when
+        // some candidate declares a bare bounded formal there (`destination: C` with
+        // `C : MutableCollection<in String>`): the bound is the only shape that parameter gives it.
+        let bare_bounded_parameter = !qualified
+            && arguments.iter().any(
+                |argument| matches!(argument, Probe::Typed(argument) if argument.contextual_call),
+            )
+            && self
+                .with_resolver(scope, |resolver| {
+                    Some(
+                        resolver
+                            .accessible_top_level_candidates(spelling)
+                            .iter()
+                            .any(|candidate| {
+                                candidate.generic_sig.as_ref().is_some_and(
+                                    crate::symbol_resolver::has_bare_bounded_formal_parameter,
+                                )
+                            }),
+                    )
+                })
+                .unwrap_or(false);
         if !super::postponed_calls::call_expectation_lookup_required(
             arguments,
             refresh_typed_postponed,
-            qualified,
+            qualified || bare_bounded_parameter,
         ) {
             return Ok(vec![None; arguments.len()].into_boxed_slice());
         }
         if qualified {
-            if let Ok(expectations) = self.qualified_package_call_argument_expectations(
-                scope,
-                spelling,
-                arguments,
-                type_arguments,
-                trailing_lambda,
-                refresh_typed_postponed,
-            ) {
-                return Ok(expectations);
+            if let Expectation::Matched(expectations) = self
+                .qualified_package_call_argument_expectations(
+                    scope,
+                    spelling,
+                    arguments,
+                    type_arguments,
+                    trailing_lambda,
+                    refresh_typed_postponed,
+                )
+            {
+                return expectations;
             }
         }
         // A SAM constructor's abstract method supplies its otherwise absent callable shape.
@@ -2027,13 +2051,15 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 if let Some((owner, declared_name)) =
                     self.explicit_imported_classifier_callable(scope.source, spelling)
                 {
-                    if let Ok(expectations) = self.classifier_call_argument_expectations(
-                        ClassifierCallee(scope, owner, &declared_name),
-                        arguments,
-                        type_arguments,
-                        trailing_lambda,
-                        refresh_typed_postponed,
-                    ) {
+                    if let Expectation::Matched(Ok(expectations)) = self
+                        .classifier_call_argument_expectations(
+                            ClassifierCallee(scope, owner, &declared_name),
+                            arguments,
+                            type_arguments,
+                            trailing_lambda,
+                            refresh_typed_postponed,
+                        )
+                    {
                         return Ok(expectations);
                     }
                 }
@@ -2080,26 +2106,19 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     }
                 }
                 if let Some((qualifier, member)) = spelling.rsplit_once('.') {
-                    let classifier = self.qualified_classifier_or_source_alias(scope, qualifier);
-                    crate::trace_compiler!(
-                        "signature",
-                        "call expectation qualified classifier qualifier={qualifier} member={member} classifier={classifier:?}",
-                    );
-                    if let Some(classifier) = classifier {
-                        let expectations = self.classifier_call_argument_expectations(
-                            ClassifierCallee(scope, classifier, member),
-                            arguments,
-                            type_arguments,
-                            trailing_lambda,
-                            refresh_typed_postponed,
-                        );
-                        crate::trace_compiler!(
-                            "signature",
-                            "classifier call expectation qualifier={qualifier} member={member} selected={}",
-                            expectations.is_ok(),
-                        );
-                        if let Ok(expectations) = expectations {
-                            return Ok(expectations);
+                    if let Some(classifier) =
+                        self.qualified_classifier_or_source_alias(scope, qualifier)
+                    {
+                        if let Expectation::Matched(expectations) = self
+                            .classifier_call_argument_expectations(
+                                ClassifierCallee(scope, classifier, member),
+                                arguments,
+                                type_arguments,
+                                trailing_lambda,
+                                refresh_typed_postponed,
+                            )
+                        {
+                            return expectations;
                         }
                     }
                     let receiver = self.qualified_receiver_ty(scope, qualifier, origin, demand)?;
@@ -2117,13 +2136,15 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     );
                 }
                 for classifier in self.lexical_classifier_callable_owners(scope) {
-                    if let Ok(expectations) = self.classifier_call_argument_expectations(
-                        ClassifierCallee(scope, classifier, spelling),
-                        arguments,
-                        type_arguments,
-                        trailing_lambda,
-                        refresh_typed_postponed,
-                    ) {
+                    if let Expectation::Matched(Ok(expectations)) = self
+                        .classifier_call_argument_expectations(
+                            ClassifierCallee(scope, classifier, spelling),
+                            arguments,
+                            type_arguments,
+                            trailing_lambda,
+                            refresh_typed_postponed,
+                        )
+                    {
                         return Ok(expectations);
                     }
                 }
