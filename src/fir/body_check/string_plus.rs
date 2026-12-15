@@ -17,7 +17,11 @@ pub(super) fn is_string_plus_member(member: &LibraryMember) -> bool {
 
 /// The extension `operator fun String?.plus(other: Any?): String` declared in package `kotlin`.
 pub(super) fn is_string_plus_extension(extension: &ResolvedExtensionCall) -> bool {
-    let callable = &extension.callable;
+    is_string_plus_extension_callable(&extension.callable)
+}
+
+/// Whether `callable` is `kotlin.plus(String?, Any?): String`.
+pub(crate) fn is_string_plus_extension_callable(callable: &LibraryCallable) -> bool {
     callable.declaration_owner == KOTLIN_STRING.parent().map(SemanticCallableOwner::Package)
         && callable.name == "plus"
         && callable.context_count == 0
