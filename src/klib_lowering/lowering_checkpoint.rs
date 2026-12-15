@@ -62,6 +62,7 @@ impl LoweringCheckpoint {
             ir.superclass_chains.remove(&class);
             ir.function_overrides.remove(&class);
             ir.property_overrides.remove(&class);
+            ir.remove_external_value_class_name(class);
         }
         ir.restore_declared_class_self_type_owners(&self.class_self_types);
         ir.class_method_owners
@@ -113,6 +114,21 @@ mod tests {
         assert_eq!(reused, appended);
         assert!(!ir.suspend_calls.contains_key(&reused));
         assert!(!ir.intrinsic_suspension_points.contains_key(&reused));
+    }
+
+    #[test]
+    fn rollback_forgets_a_value_class_a_declined_lowering_installed() {
+        let mut ir = IrFile::default();
+        let checkpoint = LoweringCheckpoint::of(&ir);
+        let class = crate::ir::IrClass::synthetic(crate::types::type_name("fixture/Meters"));
+        let name = class.fq_name;
+        ir.add_class(class);
+        ir.insert_external_value_class_name(name, Ty::Int);
+
+        checkpoint.restore(&mut ir);
+
+        assert!(!ir.has_external_value_class_name(name));
+        assert!(ir.classes.is_empty());
     }
 
     #[test]
