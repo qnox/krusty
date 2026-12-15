@@ -395,6 +395,23 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_library_class_calls_super_of_a_member_of_a_private_superclass() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodySuperCallsMemberOfPrivateSuperclass.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodySuperCallsMemberOfPrivateSuperclass",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodySuperCallsMemberOfPrivateSuperclass"),
+        Outcome::Pass,
+        "a library class must call a member of its private superclass through super"
+    );
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
