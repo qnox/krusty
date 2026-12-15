@@ -11,7 +11,11 @@ const SOURCE: &str = include_str!("box_regressions/mutableIteratorInstanceCheck.
 
 #[test]
 fn a_mutable_iterator_is_told_from_a_read_only_one() {
-    assert_eq!(kotlinc_box_result(SOURCE), "OK", "unexpected kotlinc result");
+    assert_eq!(
+        kotlinc_box_result(SOURCE),
+        "OK",
+        "unexpected kotlinc result"
+    );
     expect_box_ok_with_stdlib(SOURCE, "MutableIteratorInstanceCheck");
     expect_native_box(SOURCE, "MutableIteratorInstanceCheck", "OK");
 }
