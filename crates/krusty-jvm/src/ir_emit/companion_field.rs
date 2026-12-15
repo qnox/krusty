@@ -20,6 +20,9 @@ pub(super) fn companion_field_access(ir: &IrFile, class: &IrClass, companion: Ty
         };
         return STATIC_FINAL | 0x0001 | synthetic;
     }
+    if class.is_local_class {
+        return STATIC_FINAL;
+    }
     STATIC_FINAL
         | match visibility {
             Some(krusty::types::Visibility::Private) => 0x0002,

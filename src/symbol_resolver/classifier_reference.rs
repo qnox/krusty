@@ -19,6 +19,15 @@ pub(crate) struct ClassifierReferenceLevel {
     pub(crate) facets: Option<Box<MemberFacets>>,
 }
 
+/// One candidate-collection step for a value or classifier callable reference.
+pub(crate) struct ValueReferenceCandidateStep {
+    pub(crate) receiver: Ty,
+    pub(crate) unbound: bool,
+    pub(crate) property: Option<ResolvedPropertyRef>,
+    pub(crate) overloads: Vec<FunctionInfo>,
+    pub(crate) inaccessible_extensions: Vec<FunctionInfo>,
+}
+
 impl SymbolResolver<'_> {
     /// The level for the companion (or object) value `classifier` denotes, whose members a
     /// reference binds. A classifier whose value is itself has none.
@@ -72,5 +81,81 @@ impl SymbolResolver<'_> {
             _ => None,
         };
         Some((receiver, facets))
+    }
+
+    /// Candidate sets for a value or classifier reference's lookup steps in shared order.
+    pub(crate) fn value_reference_candidate_steps(
+        &self,
+        receiver: Ty,
+        unbound: bool,
+        expects_function: bool,
+        spelling: &str,
+    ) -> Option<Vec<ValueReferenceCandidateStep>> {
+        let collect_step = |step_receiver: Ty,
+                            step_unbound: bool,
+                            facets: &MemberFacets,
+                            members: bool,
+                            extensions: bool| {
+            let property = (members && facets.property_ref.is_some())
+                .then(|| facets.property_ref.clone())
+                .flatten()
+                .or_else(|| {
+                    extensions
+                        .then(|| facets.extension_property_ref())
+                        .flatten()
+                });
+            let overloads = facets
+                .overloads
+                .iter()
+                .filter(|candidate| {
+                    (members && candidate.kind == FnKind::Member)
+                        || (extensions && candidate.kind == FnKind::Extension)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let inaccessible_extensions = if extensions {
+                facets.inaccessible_extensions.clone()
+            } else {
+                Vec::new()
+            };
+            (property.is_some() || !overloads.is_empty() || !inaccessible_extensions.is_empty())
+                .then_some(ValueReferenceCandidateStep {
+                    receiver: step_receiver,
+                    unbound: step_unbound,
+                    property,
+                    overloads,
+                    inaccessible_extensions,
+                })
+        };
+        let outer = || match self.resolve_symbol(SymRecv::Value(receiver), spelling, &[], &[]) {
+            Some(Symbol::Member(facets)) => collect_step(receiver, unbound, &facets, true, true),
+            _ => None,
+        };
+        let Some(classifier) = unbound
+            .then(|| receiver.non_null().obj_internal())
+            .flatten()
+        else {
+            return outer().map(|step| vec![step]);
+        };
+        let companion = self.classifier_companion_reference_level(classifier, spelling);
+        let steps: Vec<_> = Self::classifier_reference_steps(expects_function)
+            .into_iter()
+            .filter_map(|step| match step {
+                ClassifierReferenceStep::Outer => outer(),
+                ClassifierReferenceStep::CompanionMembers
+                | ClassifierReferenceStep::CompanionExtensions => {
+                    let companion = companion.as_ref()?;
+                    let members = step == ClassifierReferenceStep::CompanionMembers;
+                    collect_step(
+                        companion.receiver,
+                        false,
+                        companion.facets.as_ref()?,
+                        members,
+                        !members,
+                    )
+                }
+            })
+            .collect();
+        (!steps.is_empty()).then_some(steps)
     }
 }

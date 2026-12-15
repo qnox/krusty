@@ -30,6 +30,19 @@ fn assert_type_mismatch(src: &str, context: &str) {
     );
 }
 
+/// The proof from a null check on a property that is not stable is declined: kotlinc reports the
+/// impossible smart cast at the read, and krusty reports the same message.
+fn assert_declined_property_smart_cast(src: &str, property: &str, context: &str) {
+    let diagnostics = common::front_end_diagnostics(src, &[], None);
+    assert_eq!(
+        diagnostics,
+        [format!(
+            "smart cast to 'String' is impossible, because '{property}' is a property that has an open or custom getter."
+        )],
+        "{context}"
+    );
+}
+
 #[test]
 fn not_null_check_narrows_val_property() {
     const SRC: &str = "data class Box(val label: String?)\n\
@@ -360,8 +373,9 @@ fun box(): String {\n\
         return \"none\"\n\
     }\n\
 }\n";
-    assert_type_mismatch(
+    assert_declined_property_smart_cast(
         BARE_SRC,
+        "label",
         "a bare custom-getter property must use the same stability gate as this.property",
     );
 }
@@ -424,8 +438,9 @@ fun box(): String {\n\
         return \"none\"\n\
     }\n\
 }\n";
-    assert_type_mismatch(
+    assert_declined_property_smart_cast(
         BARE_SRC,
+        "label",
         "a bare open property must use the same stability gate as this.property",
     );
 
