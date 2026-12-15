@@ -5,13 +5,16 @@ use super::*;
 use crate::ir::{IrExpr, IrFile};
 use crate::metadata::klib_ir::KlibIrSignature;
 
+mod constructors;
+
 impl<'s> Linker<'_, 's> {
     pub(super) fn install_local_class(
         &mut self,
         ir: &mut IrFile,
         prepared: Box<super::super::same_library_class::PreparedLocalClass<'s>>,
+        selected: &KlibIrSignature,
     ) -> Result<super::super::same_library_class::LocalConstructor, KlibBodyDeclineReason> {
-        self.install_class(ir, prepared, None)
+        self.install_class(ir, prepared, selected, None)
     }
 
     /// Install `prepared` in this unit. A public class's `constructor` publishes its allocation,
@@ -20,7 +23,8 @@ impl<'s> Linker<'_, 's> {
     pub(super) fn install_class(
         &mut self,
         ir: &mut IrFile,
-        prepared: Box<super::super::same_library_class::PreparedLocalClass<'s>>,
+        mut prepared: Box<super::super::same_library_class::PreparedLocalClass<'s>>,
+        selected: &KlibIrSignature,
         constructor: Option<&KlibDependencyCallable>,
     ) -> Result<super::super::same_library_class::LocalConstructor, KlibBodyDeclineReason> {
         if ir.class_id_by_name(prepared.classifier).is_some() {
@@ -33,10 +37,10 @@ impl<'s> Linker<'_, 's> {
         let superclass = match &prepared.superclass {
             Some(superclass) => {
                 let (declaration, target) = match superclass.constructor {
-                    super::super::same_library_class::SuperclassConstructor::Local(signature) => (
-                        self.link_local_constructor(ir, signature)?.declaration,
-                        None,
-                    ),
+                    super::super::same_library_class::SuperclassConstructor::Local(signature) => {
+                        let linked = self.link_local_constructor(ir, signature)?;
+                        (linked.declaration, Some(linked.target))
+                    }
                     super::super::same_library_class::SuperclassConstructor::Library {
                         signature,
                         classifier,
@@ -115,10 +119,13 @@ impl<'s> Linker<'_, 's> {
             ir.local_class_name_provenance.insert(class_id, naming);
         }
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
+        let mut constructors = self.install_local_secondaries(ir, class_id, &mut prepared);
         let constructor_signature = prepared.constructor_symbol.signature.clone();
         let identity = self.active_identity.clone();
         let init = declare_function(ir, &prepared.init_header);
         ir.set_method_visibility(init, crate::types::Visibility::Private);
+        let index = u32::try_from(ir.classes[class_id as usize].methods.len())
+            .expect("a method index fits u32");
         ir.classes[class_id as usize].methods.push(init);
         ir.note_class_method(class_id, init);
         let receiver = ir.add_expr(IrExpr::GetValue(0));
@@ -140,7 +147,7 @@ impl<'s> Linker<'_, 's> {
             .collect();
         let initialize = ir.add_expr(IrExpr::MethodCall {
             class: class_id,
-            index: 0,
+            index,
             receiver,
             args,
         });
@@ -306,22 +313,28 @@ impl<'s> Linker<'_, 's> {
             &prepared.key.signature,
             prepared.classifier,
         )?;
-        let constructor = super::super::same_library_class::LocalConstructor {
-            declaration: prepared.declaration.clone(),
-            access: prepared.access,
-            object: prepared.object,
-        };
+        constructors.insert(
+            constructor_signature,
+            super::super::same_library_class::LocalConstructor {
+                declaration: prepared.declaration,
+                target: crate::ir::IrConstructorTarget {
+                    ordinal: 0,
+                    access: prepared.access,
+                },
+                object: prepared.object,
+            },
+        );
+        let constructor = constructors.get(selected).cloned().ok_or_else(|| {
+            KlibBodyDeclineReason::SignatureMismatch(
+                "a selected constructor was not installed with its declaring class".to_owned(),
+            )
+        })?;
         self.local_classes.insert(
             prepared.key,
             super::super::same_library_class::MaterializedLocalClass {
                 class: class_id,
                 classifier: prepared.classifier,
-                construction: Some(super::super::same_library_class::LocalConstruction {
-                    constructor: constructor_signature,
-                    declaration: prepared.declaration,
-                    access: prepared.access,
-                    object: prepared.object,
-                }),
+                constructors,
                 formals: prepared.formals,
                 supertypes: prepared.supertypes,
                 self_type: prepared.self_type,
@@ -394,7 +407,7 @@ impl<'s> Linker<'_, 's> {
         )? {
             super::super::same_library_class::LocalLink::Ready(constructor) => Ok(constructor),
             super::super::same_library_class::LocalLink::Prepared(prepared) => {
-                self.install_local_class(ir, prepared)
+                self.install_local_class(ir, prepared, callee)
             }
         }
     }
@@ -526,7 +539,7 @@ impl<'s> Linker<'_, 's> {
             super::super::same_library_class::MaterializedLocalClass {
                 class: class_id,
                 classifier: prepared.classifier,
-                construction: None,
+                constructors: HashMap::default(),
                 formals: prepared.formals,
                 supertypes: prepared.supertypes,
                 self_type: prepared.self_type,
@@ -694,7 +707,12 @@ impl<'s> Linker<'_, 's> {
             self.install_local_interface(ir, &class.base.symbol.signature)?;
             return self.linked_local_member(ir, &key);
         }
-        let constructor = class_constructor(class_arena, class)?;
+        let constructor =
+            super::super::same_library_class::initializing_constructor(class_arena, class)?
+                .base
+                .symbol
+                .signature
+                .clone();
         self.link_local_constructor(ir, &constructor)?;
         self.linked_local_member(ir, &key)
     }
@@ -720,7 +738,11 @@ impl<'s> Linker<'_, 's> {
                 "a file-private object value",
             ));
         };
-        let constructor = class_constructor(arena, class)?;
+        let constructor = super::super::same_library_class::initializing_constructor(arena, class)?
+            .base
+            .symbol
+            .signature
+            .clone();
         if !self.link_local_constructor(ir, &constructor)?.object {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "an object value names a class other than an object".to_owned(),
@@ -837,16 +859,20 @@ fn publish_overrides(
                         },
                     )
                     .collect(),
-                overridden_parameter_identities: edge
-                    .declared_parameters
-                    .iter()
-                    .enumerate()
-                    .map(
-                        |(ordinal, _)| crate::fir::ResolvedParameterIdentity::Unnamed {
-                            ordinal: u32::try_from(ordinal).expect("a parameter ordinal fits u32"),
-                        },
-                    )
-                    .collect(),
+                overridden_parameter_identities: if edge.declared_parameter_identities.is_empty() {
+                    edge.declared_parameters
+                        .iter()
+                        .enumerate()
+                        .map(
+                            |(ordinal, _)| crate::fir::ResolvedParameterIdentity::Unnamed {
+                                ordinal: u32::try_from(ordinal)
+                                    .expect("a parameter ordinal fits u32"),
+                            },
+                        )
+                        .collect()
+                } else {
+                    edge.declared_parameter_identities.clone()
+                },
                 implementation_result,
                 suspend: false,
                 has_kotlin_superclass_override: false,
@@ -884,31 +910,6 @@ pub(super) fn registered_override_handle(
         .ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
             "an override whose declaration handle was not registered",
         ))
-}
-
-fn class_constructor(
-    arena: &crate::metadata::klib_ir::tree::KlibIrArena,
-    class: &crate::metadata::klib_ir::tree::KlibIrClass,
-) -> Result<KlibIrSignature, KlibBodyDeclineReason> {
-    let mut found = None;
-    for member in &class.members {
-        let crate::metadata::klib_ir::tree::KlibIrMember::Function(id) = member else {
-            continue;
-        };
-        let function = arena.function(*id);
-        if !function.constructor {
-            continue;
-        }
-        if found.is_some() {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a non-public class with another constructor",
-            ));
-        }
-        found = Some(function.base.symbol.signature.clone());
-    }
-    found.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-        "a call of a file-private declaration",
-    ))
 }
 
 impl<'s> Linker<'_, 's> {

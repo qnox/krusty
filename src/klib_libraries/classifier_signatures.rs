@@ -91,6 +91,11 @@ impl SignedClassifier {
             is_expect: self.expect,
             is_external: self.is_external,
             primary_constructor: self.primary_constructor.clone(),
+            primary_constructor_visibility: self.primary_constructor.as_ref().and_then(|primary| {
+                self.declared_constructors()
+                    .find(|constructor| constructor.signature == *primary)
+                    .map(|constructor| constructor.declaration.visibility)
+            }),
             compiled_constructors: self.compiled_constructors.clone(),
         }
     }
@@ -341,6 +346,7 @@ pub(super) fn sign_package_classes(
                 declaration,
                 Some(type_parameters.identities()),
                 internal_friend,
+                compiled,
             )?;
             signed.compiler_builtin_owner = compiler_builtin_owner;
             signed.module = module.map(str::to_owned);

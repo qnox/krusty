@@ -139,24 +139,44 @@ pub(super) fn lower_pending_body<'a>(
                 .map(|()| lowered)
             })
     } else if let Some(local) = &body.local_body {
-        match local {
-            super::super::same_library_class::LocalBody::Initialize(plan) => {
-                lowering.initialize_local(plan)
+        use super::super::same_library_class::LocalBody;
+        let constructor = match local {
+            LocalBody::Initialize(plan) => Some((plan.class, None)),
+            LocalBody::Secondary(secondary) => {
+                Some((secondary.fields.class, Some(secondary.index)))
             }
-            super::super::same_library_class::LocalBody::Member(member) => {
+            LocalBody::Member(_) => None,
+        };
+        match local {
+            LocalBody::Initialize(plan) => lowering.initialize_local(plan),
+            LocalBody::Member(member) => {
                 lowering.reading_local_fields(member).body(body.statements)
+            }
+            LocalBody::Secondary(secondary) => {
+                lowering.delegate_within_local_class(secondary, body.statements)
             }
         }
         .and_then(|lowered| {
-            publish_parameter_defaults(
-                body.arena,
-                function,
-                &body.header,
-                builtins,
-                ir,
-                linker,
-                local.member_fields().map(DefaultMemberFields::Local),
-            )
+            match constructor {
+                Some(constructor) => publish_constructor_defaults(
+                    body.arena,
+                    function,
+                    &body.header,
+                    builtins,
+                    ir,
+                    linker,
+                    constructor,
+                ),
+                None => publish_parameter_defaults(
+                    body.arena,
+                    function,
+                    &body.header,
+                    builtins,
+                    ir,
+                    linker,
+                    local.member_fields().map(DefaultMemberFields::Local),
+                ),
+            }
             .map(|()| lowered)
         })
     } else {

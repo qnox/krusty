@@ -720,7 +720,7 @@ impl<'a> BodyLowering<'a> {
             .ok_or_else(|| mismatch("an object literal delegates to a class it does not extend"))?;
         let operands =
             self.constructor_operands(access, 0, ty, super::ConstructorRole::Delegation)?;
-        if operands.declaration.classifier != superclass || operands.local_access.is_some() {
+        if operands.declaration.classifier != superclass || operands.local_target.is_some() {
             return Err(mismatch(
                 "an object literal delegates to another class than its superclass",
             ));
@@ -1382,7 +1382,7 @@ impl<'a> BodyLowering<'a> {
                     applied_result: record.applied_result,
                     implementation_parameters: params.to_vec(),
                     implementation_parameter_identities: Vec::new(),
-                    overridden_parameter_identities: Vec::new(),
+                    overridden_parameter_identities: record.declared_parameter_identities,
                     implementation_result: ret,
                     suspend: false,
                     has_kotlin_superclass_override: false,
