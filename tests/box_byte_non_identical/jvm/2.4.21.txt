@@ -668,7 +668,6 @@ finally/tryLoopTry.kt
 fir/contextSensitiveResolution/otherExpressionKindsPosition.kt
 fir/functionsDifferInTypeParameterBounds3.kt
 fir/localInvokeExtension.kt
-fir/nestedClassTypeParameterDeserialization.kt
 fp/remainderMixedIntFp.kt
 fp/remainderMixedLongFpLargeRatio.kt
 fp/remainderVsModDouble.kt
@@ -767,7 +766,6 @@ inference/pcla/issues/kt74819e.kt
 inference/pcla/issues/kt76058.kt
 inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
-inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/ThroughDelegatedLocalVariableMaterializeCase.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/EnclosingEnumerationEntryType.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/GenericLocalClassWithLeakingTypeParameter.kt
 inference/pcla/specialCallsWithLambdas.kt
@@ -1274,7 +1272,6 @@ regressions/loneCarriageReturnLineBreaks.kt
 regressions/memberExtensionContextPropertyAcrossModules.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyArrayView.kt
-regressions/multimodule/dependencyContextLambdaArguments.kt
 regressions/multimodule/dependencyInheritedAbstractMembers.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt

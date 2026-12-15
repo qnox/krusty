@@ -462,6 +462,29 @@ impl Emitter<'_> {
             .collect()
     }
 
+    /// Emit one operand bound for a parameter `slot`, preserving already-boxed array elements,
+    /// retained primitive wrappers, erased scalar boxes, and erased reference results instead of
+    /// eagerly narrowing or unboxing/reboxing before the slot adapter runs.
+    pub(super) fn emit_slot_operand(
+        &mut self,
+        operand: u32,
+        slot: Ty,
+        code: &mut CodeBuilder,
+    ) -> Ty {
+        if !ir_ty_to_jvm(&slot).is_jvm_scalar() {
+            if let Some(wrapper) = self.emit_retained_array_element(operand, code) {
+                return wrapper;
+            }
+            if let Some(wrapper) = self.emit_retained_wrapper(operand, code) {
+                return wrapper;
+            }
+        }
+        match self.emit_erased_scalar_box(operand, slot, code) {
+            Some(erased) => erased,
+            None => self.emit_consumed_operand(operand, code),
+        }
+    }
+
     /// Emit one operand of a sequence, answering the stack type its adapter or spill receives.
     fn emit_sequenced_operand(
         &mut self,
@@ -474,24 +497,8 @@ impl Emitter<'_> {
             OperandUse::Materialized => self.emit_consumed_operand(o, code),
             OperandUse::Slots(slots) => {
                 // The entry points refuse a slot count that disagrees with the operands, so every
-                // operand has its slot. Only an operand that is not an erased scalar result bound
-                // for a reference slot takes the ordinary materialization.
-                let slot = slots[operand_index];
-                // A reference slot takes an array element or a call that already returned its
-                // wrapper. Unboxing that value and boxing a new one is not what kotlinc emits,
-                // and the producer is not a proof the value is non-null.
-                if !ir_ty_to_jvm(&slot).is_jvm_scalar() {
-                    if let Some(wrapper) = self.emit_retained_array_element(o, code) {
-                        return wrapper;
-                    }
-                    if let Some(wrapper) = self.emit_retained_wrapper(o, code) {
-                        return wrapper;
-                    }
-                }
-                match self.emit_erased_scalar_box(o, slot, code) {
-                    Some(erased) => erased,
-                    None => self.emit_consumed_operand(o, code),
-                }
+                // operand has its slot.
+                self.emit_slot_operand(o, slots[operand_index], code)
             }
             OperandUse::ReferenceComparison => match self.erased_scalar_result(o) {
                 Some((source, slot)) => {

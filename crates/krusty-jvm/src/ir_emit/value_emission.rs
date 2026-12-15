@@ -474,19 +474,12 @@ impl super::Emitter<'_> {
                                         self.ir.fir_origins.get(&e),
                                     )
                                 });
-                            let source = match self.emit_erased_scalar_box(argument, physical, code)
-                            {
-                                Some(erased) => erased,
-                                None => {
-                                    if in_place {
-                                        self.with_inline_operand_lines(argument, |emitter| {
-                                            emitter.emit_value(argument, code);
-                                        });
-                                    } else {
-                                        self.emit_value(argument, code);
-                                    }
-                                    self.value_ty(argument)
-                                }
+                            let source = if in_place {
+                                self.with_inline_operand_lines(argument, |emitter| {
+                                    emitter.emit_slot_operand(argument, physical, code)
+                                })
+                            } else {
+                                self.emit_slot_operand(argument, physical, code)
                             };
                             self.adapt_physical_constructor_operand_for(
                                 e, parameter, argument, source, physical, code,
