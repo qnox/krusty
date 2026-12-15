@@ -842,20 +842,12 @@ impl SignatureConstraintExtractor {
                         .lexical_values
                         .get(binding.scope)
                         .and_then(|values| values.get(binding.name.as_ref()))
+                        .filter(|value| !self.narrowing_hidden_by_receiver(binding.scope, **value))
                     {
                         return Ok(*value);
                     }
                 }
-                if let Some((binding_scope, value)) =
-                    self.lexical_values.iter().enumerate().rev().find_map(
-                        |(binding_scope, values)| {
-                            values
-                                .get(spelling.as_str())
-                                .copied()
-                                .map(|value| (binding_scope, value))
-                        },
-                    )
-                {
+                if let Some((binding_scope, value)) = self.lexical_value(spelling) {
                     self.resolved_name_bindings.insert(
                         expression,
                         CompactBindingIdentity {
@@ -2270,6 +2262,17 @@ impl SignatureConstraintExtractor {
         }))
     }
 
+    /// A condition-narrowed member property read that is the receiver of a selection: kotlinc
+    /// resolves the member against the smart-cast type even when the property is unstable, and
+    /// the body check reports that smart cast as impossible. As a plain value the read keeps its
+    /// declared type unless the property is stable.
+    fn selection_receiver(&self, receiver: SigExprId) -> SigExprId {
+        match self.graph.expr(receiver) {
+            Some(SigExpr::StableNarrowed { narrowed, .. }) => narrowed,
+            _ => receiver,
+        }
+    }
+
     fn member(
         &mut self,
         receiver: SigExprId,
@@ -2277,6 +2280,7 @@ impl SignatureConstraintExtractor {
         scope: SignatureScopeId,
         origin: OriginId,
     ) -> SigExprId {
+        let receiver = self.selection_receiver(receiver);
         let spelling = self.graph.intern_name(spelling);
         let lookup = self.graph.add_member_selection(DeferredMemberSelection {
             scope,
@@ -2337,6 +2341,7 @@ impl SignatureConstraintExtractor {
         scope: SignatureScopeId,
         origin: OriginId,
     ) -> SigExprId {
+        let receiver = self.selection_receiver(receiver);
         let spelling = self.graph.intern_name(spelling);
         let target = self.graph.add_member_selection(DeferredMemberSelection {
             scope,
@@ -2377,6 +2382,7 @@ impl SignatureConstraintExtractor {
             type_arguments,
             trailing_lambda,
         } = call;
+        let receiver = self.selection_receiver(receiver);
         let spelling = self.graph.intern_name(spelling);
         let target = self.graph.add_member_selection(DeferredMemberSelection {
             scope,

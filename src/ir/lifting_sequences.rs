@@ -154,4 +154,43 @@ impl super::IrFile {
         }
         self.place_generated_lambda(sequence, source_order, container, implementation);
     }
+
+    /// Drop an immediately-invoked synchronous source lambda from its lifting sequence and flatten
+    /// anything nested inside it directly into its enclosing scope, matching kotlinc's
+    /// direct-invocation inlining before `LocalDeclarationsLowering`.
+    pub(crate) fn flatten_inlined_immediate_lambda(&mut self, implementation: super::FunId) {
+        let Some((sequence, site)) = self.lifted_functions.remove(&implementation) else {
+            return;
+        };
+        let Some(spliced) = site.path.last() else {
+            return;
+        };
+        let spliced_position = spliced.position;
+        if let Some(entries) = self.lifting_sequences.get_mut(&sequence) {
+            let parent_scope = entries
+                .remove(&spliced_position)
+                .and_then(|entry| entry.scope);
+            for entry in entries.values_mut() {
+                if entry.scope == Some(spliced_position) {
+                    entry.scope = parent_scope;
+                }
+            }
+        }
+        for (other_sequence, other_site) in self.lifted_functions.values_mut() {
+            if *other_sequence == sequence
+                && other_site
+                    .path
+                    .iter()
+                    .any(|step| step.position == spliced_position)
+            {
+                other_site.path = other_site
+                    .path
+                    .iter()
+                    .filter(|step| step.position != spliced_position)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice();
+            }
+        }
+    }
 }

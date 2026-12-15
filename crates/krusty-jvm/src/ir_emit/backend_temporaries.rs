@@ -36,6 +36,9 @@ struct Held {
     /// The frame entry the slot was taken from, when the lease owns it: releasing the lease leaves
     /// it.
     entered: Option<TempSlot>,
+    /// The frame handed the slot back to a body laid out above it, while the lease stays to
+    /// describe the slot in the stack maps recorded before.
+    handed_back: bool,
 }
 
 /// The temporaries live right now, oldest first.
@@ -59,6 +62,7 @@ impl BackendTemporaries {
             slot,
             ty,
             entered,
+            handed_back: false,
         });
         lease
     }
@@ -72,6 +76,24 @@ impl BackendTemporaries {
             "released a backend temporary that was not leased"
         );
         index.and_then(|index| self.held.remove(index).entered)
+    }
+
+    /// The frame has handed every slot from `slot` up back to the code that follows: a body laid
+    /// out from there starts in them, as kotlinc's does, and the leases there only keep the
+    /// earlier stack maps describing them.
+    pub(super) fn hand_back_from(&mut self, slot: u16) {
+        for held in self.held.iter_mut().filter(|held| held.slot >= slot) {
+            held.handed_back = true;
+        }
+    }
+
+    /// The live `(slot, type)` pairs a body laid out above them must clear, in lease order.
+    pub(super) fn live_to_clear(&self) -> Vec<(u16, Ty)> {
+        self.held
+            .iter()
+            .filter(|held| !held.handed_back)
+            .map(|held| (held.slot, held.ty))
+            .collect()
     }
 
     /// The live `(slot, type)` pairs, in lease order.
