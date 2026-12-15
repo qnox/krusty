@@ -4,6 +4,7 @@ use crate::backend::CheckedIrFile;
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{Callee, IrCheckedOperation, IrExpr, IrFile};
 use crate::klib_libraries::{KlibDeclarationBodies, KlibIntrinsicFacts};
+use crate::klib_lowering::DeclaredInstancesInitialization;
 use crate::libraries::{
     ExternalCallableKind, ExternalCallableRealization, KlibBodyCallable, KlibDependencyCallable,
     SemanticPlatform,
@@ -1293,9 +1294,13 @@ fn declared_instances_initialization(
     callees: &crate::klib_lowering::KlibCalleeFacts<'_>,
     class: &crate::libraries::KlibBodyClassContract,
 ) -> Result<Option<DeclaredInstancesInitialization>, String> {
-    let superclasses = object_superclasses(platform, bodies, class);
-    let facts = with_realized_declarations(callees.clone(), &superclasses);
-    admitted_initialization(bodies, &facts, class)
+    callees
+        .object_initializations()
+        .get_or_derive(class.classifier, callees, |frozen| {
+            let superclasses = object_superclasses(platform, bodies, class);
+            let facts = with_realized_declarations(frozen.clone(), &superclasses);
+            admitted_initialization(bodies, &facts, class)
+        })
 }
 
 /// The declarations of the superclass constructors the object `class` delegates to, which its
@@ -1338,13 +1343,6 @@ fn admitted_initialization(
         .declared_instances_objects(class, bodies)
         .map_err(|reason| format!("an invalid object initialization: {reason:?}"))?;
     Ok(Some(DeclaredInstancesInitialization { callees, objects }))
-}
-
-/// The exact edges an object's admitted initialization executes, and the library objects it
-/// reads as values.
-struct DeclaredInstancesInitialization {
-    callees: Vec<KlibDependencyCallable>,
-    objects: Vec<crate::metadata::id_signature::KlibPublicIdSignature>,
 }
 
 /// The initialization edges of each object the closed bodies read, which the unit materializes
