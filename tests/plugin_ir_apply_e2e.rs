@@ -11,13 +11,16 @@ use krusty::frontend::{
 };
 use krusty::jvm::jvm_libraries::JvmLibraries;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
-use krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin;
+use krusty::plugin_ir_apply::{
+    emit_analyzed_with_module_ir_plugin, emit_module_with_module_ir_plugin,
+};
 use krusty::source::SourceInput;
 use krusty_jvm::JvmBackend;
 use krusty_plugin_api::ir::{
-    CallIr, CallableIdentity, CallableKind, Callee, ClassName, Classifier, Constant, ExpressionIr,
-    ExpressionKind, ModuleIr, ParameterIr, Span, StatementIr, TypeArgument, TypeIdentity,
-    TypeParameterOwner, ValueId, VariableIr,
+    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, CatchIr,
+    ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FunctionExpressionIr, ModuleIr,
+    ParameterIr, Span, StatementIr, TryIr, TypeArgument, TypeIdentity, TypeParameterOwner, ValueId,
+    VariableIr, WhenIr, WhenOrigin,
 };
 use krusty_plugin_api::{ModuleIrPlugin, ModuleIrRefusal};
 use krusty_wasm::{WasmBackend, WasmTarget};
@@ -324,6 +327,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
         let concat = |acc: ExpressionIr, arg: ExpressionIr| -> ExpressionIr {
             expr(ExpressionKind::Call(Box::new(CallIr {
                 callee: Callee::External(Box::new(plus.clone())),
+                origin: CallOrigin::None,
                 ty: kotlin_type("String", false),
                 type_arguments: Vec::new(),
                 arguments: vec![Some(acc), Some(arg)],
@@ -342,6 +346,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                         file: 0,
                         function: 0,
                     },
+                    origin: CallOrigin::None,
                     ty: kotlin_type("Int", false),
                     type_arguments: Vec::new(),
                     arguments: vec![Some(expr(ExpressionKind::Constant(Constant::Int(2))))],
@@ -384,6 +389,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                         file: 1,
                         function: 0,
                     },
+                    origin: CallOrigin::None,
                     ty: kotlin_type("Int", false),
                     type_arguments: Vec::new(),
                     arguments: vec![Some(expr(ExpressionKind::GetValue(ValueId(0))))],
@@ -396,6 +402,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 mutable: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(repeat)),
+                    origin: CallOrigin::None,
                     ty: kotlin_type("String", false),
                     type_arguments: Vec::new(),
                     arguments: vec![
@@ -413,6 +420,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 mutable: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(sub_sequence)),
+                    origin: CallOrigin::None,
                     ty: kotlin_type("CharSequence", false),
                     type_arguments: Vec::new(),
                     arguments: vec![
@@ -431,6 +439,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 mutable: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(list_of)),
+                    origin: CallOrigin::None,
                     ty: collection_type("List", kotlin_type("Int", false)),
                     type_arguments: vec![kotlin_type("Int", false)],
                     arguments: vec![Some(expr(ExpressionKind::GetValue(ValueId(4))))],
@@ -443,6 +452,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 mutable: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(empty_list)),
+                    origin: CallOrigin::None,
                     ty: collection_type("List", kotlin_type("String", false)),
                     type_arguments: vec![kotlin_type("String", false)],
                     arguments: Vec::new(),
@@ -455,6 +465,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 mutable: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(to_string)),
+                    origin: CallOrigin::None,
                     ty: kotlin_type("String", false),
                     type_arguments: Vec::new(),
                     arguments: vec![Some(expr(ExpressionKind::GetValue(ValueId(6))))],
@@ -470,6 +481,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                         file: 0,
                         function: 1,
                     },
+                    origin: CallOrigin::None,
                     ty: kotlin_type("String", false),
                     type_arguments: Vec::new(),
                     arguments: vec![Some(expr(ExpressionKind::GetValue(ValueId(9))))],
@@ -477,6 +489,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
             }),
             StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
                 callee: Callee::External(Box::new(println)),
+                origin: CallOrigin::None,
                 ty: kotlin_type("Unit", false),
                 type_arguments: Vec::new(),
                 arguments: vec![Some(expr(ExpressionKind::GetValue(ValueId(10))))],
@@ -691,6 +704,7 @@ fn plugin_refusals_report_plugin_refusal_and_emit_nothing() {
                     extension_receiver: None,
                     value_parameters: Vec::new(),
                 })),
+                origin: CallOrigin::None,
                 ty: kotlin_type("Unit", false),
                 type_arguments: Vec::new(),
                 arguments: Vec::new(),
@@ -840,6 +854,7 @@ fn plugin_type_checks_and_shape_refusals() {
                     file: 0,
                     function: 0,
                 },
+                origin: CallOrigin::None,
                 ty: kotlin_type("Int", false),
                 type_arguments: Vec::new(),
                 arguments: vec![Some(expr(ExpressionKind::Constant(Constant::String(
@@ -868,6 +883,7 @@ fn plugin_type_checks_and_shape_refusals() {
                     file: 0,
                     function: 0,
                 },
+                origin: CallOrigin::None,
                 ty: kotlin_type("String", false),
                 type_arguments: Vec::new(),
                 arguments: vec![Some(expr(ExpressionKind::Constant(Constant::Int(1))))],
@@ -892,6 +908,7 @@ fn plugin_type_checks_and_shape_refusals() {
         out.files[0].functions[1].body.statements[0] =
             StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
                 callee: Callee::External(Box::new(sub_sequence.clone())),
+                origin: CallOrigin::None,
                 ty: kotlin_type("CharSequence", false),
                 type_arguments: Vec::new(),
                 arguments: vec![
@@ -918,6 +935,7 @@ fn plugin_type_checks_and_shape_refusals() {
         out.files[0].functions[1].body.statements[0] =
             StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
                 callee: Callee::External(Box::new(sub_sequence.clone())),
+                origin: CallOrigin::None,
                 ty: kotlin_type("CharSequence", false),
                 type_arguments: Vec::new(),
                 arguments: vec![
@@ -947,6 +965,7 @@ fn plugin_type_checks_and_shape_refusals() {
         out.files[0].functions[1].body.statements[0] =
             StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
                 callee: Callee::External(Box::new(sub_sequence.clone())),
+                origin: CallOrigin::None,
                 ty: kotlin_type("CharSequence", false),
                 type_arguments: Vec::new(),
                 arguments: vec![
@@ -979,6 +998,7 @@ fn plugin_type_checks_and_shape_refusals() {
         out.files[0].functions[1].body.statements[0] =
             StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
                 callee: Callee::External(Box::new(sub_sequence.clone())),
+                origin: CallOrigin::None,
                 ty: kotlin_type("Int", false),
                 type_arguments: Vec::new(),
                 arguments: vec![
@@ -1019,6 +1039,7 @@ fn plugin_type_checks_and_shape_refusals() {
                     extension_receiver: None,
                     value_parameters: Vec::new(),
                 })),
+                origin: CallOrigin::None,
                 ty: kotlin_type("Unit", false),
                 type_arguments: Vec::new(),
                 arguments: vec![Some(expr(ExpressionKind::Constant(Constant::Int(0))))],
@@ -1052,6 +1073,7 @@ fn plugin_type_checks_and_shape_refusals() {
                     extension_receiver: None,
                     value_parameters: vec![kotlin_type("Int", false)],
                 })),
+                origin: CallOrigin::None,
                 ty: kotlin_type("Int", false),
                 type_arguments: Vec::new(),
                 arguments: vec![Some(expr(ExpressionKind::Constant(Constant::Int(1))))],
@@ -1161,6 +1183,7 @@ fn plugin_rewrites_dependency_properties_and_defaults() {
                 mutable: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(counter_get.clone())),
+                    origin: CallOrigin::None,
                     ty: kotlin_type("Int", false),
                     type_arguments: Vec::new(),
                     arguments: Vec::new(),
@@ -1173,6 +1196,7 @@ fn plugin_rewrites_dependency_properties_and_defaults() {
                 mutable: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(add_with_default.clone())),
+                    origin: CallOrigin::None,
                     ty: kotlin_type("Int", false),
                     type_arguments: Vec::new(),
                     arguments: vec![Some(expr(ExpressionKind::GetValue(ValueId(0)))), None],
@@ -1180,6 +1204,7 @@ fn plugin_rewrites_dependency_properties_and_defaults() {
             }),
             StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
                 callee: Callee::External(Box::new(counter_set.clone())),
+                origin: CallOrigin::None,
                 ty: kotlin_type("Unit", false),
                 type_arguments: Vec::new(),
                 arguments: vec![Some(expr(ExpressionKind::GetValue(ValueId(1))))],
@@ -1191,6 +1216,7 @@ fn plugin_rewrites_dependency_properties_and_defaults() {
                 mutable: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(counter_get.clone())),
+                    origin: CallOrigin::None,
                     ty: kotlin_type("Int", false),
                     type_arguments: Vec::new(),
                     arguments: Vec::new(),
@@ -1203,6 +1229,7 @@ fn plugin_rewrites_dependency_properties_and_defaults() {
                 mutable: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(string_length.clone())),
+                    origin: CallOrigin::None,
                     ty: kotlin_type("Int", false),
                     type_arguments: Vec::new(),
                     arguments: vec![Some(expr(ExpressionKind::Constant(Constant::String(
@@ -1213,6 +1240,7 @@ fn plugin_rewrites_dependency_properties_and_defaults() {
             StatementIr::Expression(expr(ExpressionKind::Return(Box::new(expr(
                 ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(format_result.clone())),
+                    origin: CallOrigin::None,
                     ty: kotlin_type("String", false),
                     type_arguments: Vec::new(),
                     arguments: vec![
@@ -1282,6 +1310,7 @@ fn plugin_rewrites_module_on_wasm_klib_backend() {
                         file: 0,
                         function: 0,
                     },
+                    origin: CallOrigin::None,
                     ty: kotlin_type("Int", false),
                     type_arguments: Vec::new(),
                     arguments: vec![Some(expr(ExpressionKind::Constant(Constant::Int(2))))],
@@ -1290,6 +1319,7 @@ fn plugin_rewrites_module_on_wasm_klib_backend() {
             StatementIr::Expression(expr(ExpressionKind::Return(Box::new(expr(
                 ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(repeat.clone())),
+                    origin: CallOrigin::None,
                     ty: kotlin_type("String", false),
                     type_arguments: Vec::new(),
                     arguments: vec![
@@ -1385,4 +1415,1002 @@ fn plugin_rewrites_module_on_wasm_klib_backend() {
         rewritten_out.ends_with(&format!("{}OKOK", krusty::backend::BOX_RESULT_FRAME)),
         "unexpected wasm box output: {rewritten_out:?}"
     );
+}
+
+fn function0_type(ret: TypeIdentity) -> TypeIdentity {
+    TypeIdentity {
+        classifier: Classifier::Class {
+            class: ClassName {
+                package: "kotlin".into(),
+                classes: vec!["Function0".into()],
+            },
+            arguments: vec![TypeArgument::Invariant(ret)],
+        },
+        nullable: false,
+        annotations: Vec::new(),
+    }
+}
+
+#[test]
+fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
+    let sources = [
+        (
+            "Helper",
+            "package test\nfun myAssert(cond: Boolean, msg: String) {\n    if (!cond) error(msg)\n}\n",
+        ),
+        (
+            "Main",
+            "package test\nfun checkEq(a: Int, b: Int) {\n    require(a == b)\n}\nfun checkCustom(a: Int, b: Int) {\n    myAssert(a == b, \"plain\")\n}\nfun box(): String = \"untouched\"\n",
+        ),
+    ];
+    let paths = vec!["Helper.kt".to_string(), "Main.kt".to_string()];
+
+    let eqeq = CallableIdentity {
+        kind: CallableKind::Function {
+            name: "EQEQ".into(),
+        },
+        package: "kotlin.internal.ir".into(),
+        classes: Vec::new(),
+        type_parameters: 0,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        value_parameters: vec![kotlin_type("Any", true), kotlin_type("Any", true)],
+    };
+    let require_lazy = CallableIdentity {
+        kind: CallableKind::Function {
+            name: "require".into(),
+        },
+        package: "kotlin".into(),
+        classes: Vec::new(),
+        type_parameters: 0,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        value_parameters: vec![
+            kotlin_type("Boolean", false),
+            function0_type(kotlin_type("Any", false)),
+        ],
+    };
+    let throwable_message = CallableIdentity {
+        kind: CallableKind::Property {
+            name: "message".into(),
+        },
+        package: "kotlin".into(),
+        classes: vec!["Throwable".into()],
+        type_parameters: 0,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        value_parameters: Vec::new(),
+    };
+
+    let build_rewritten = |input: &ModuleIr| {
+        let mut out = input.clone();
+        // Function 0 of Main.kt: checkEq(a: Int, b: Int)
+        out.files[1].functions[0].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Block(Box::new(BlockIr {
+                ty: kotlin_type("Unit", false),
+                statements: vec![
+                    StatementIr::Variable(VariableIr {
+                        span: Span::UNDEFINED,
+                        name: "tmp0".into(),
+                        ty: kotlin_type("Int", false),
+                        mutable: false,
+                        initializer: Some(expr(ExpressionKind::GetValue(ValueId(0)))),
+                    }),
+                    StatementIr::Variable(VariableIr {
+                        span: Span::UNDEFINED,
+                        name: "tmp1".into(),
+                        ty: kotlin_type("Int", false),
+                        mutable: false,
+                        initializer: Some(expr(ExpressionKind::GetValue(ValueId(1)))),
+                    }),
+                    StatementIr::Variable(VariableIr {
+                        span: Span::UNDEFINED,
+                        name: "tmp2".into(),
+                        ty: kotlin_type("Boolean", false),
+                        mutable: false,
+                        initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
+                            callee: Callee::External(Box::new(eqeq.clone())),
+                            origin: CallOrigin::Eqeq,
+                            ty: kotlin_type("Boolean", false),
+                            type_arguments: Vec::new(),
+                            arguments: vec![
+                                Some(expr(ExpressionKind::GetValue(ValueId(2)))),
+                                Some(expr(ExpressionKind::GetValue(ValueId(3)))),
+                            ],
+                        })))),
+                    }),
+                    StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
+                        callee: Callee::External(Box::new(require_lazy.clone())),
+                        origin: CallOrigin::None,
+                        ty: kotlin_type("Unit", false),
+                        type_arguments: Vec::new(),
+                        arguments: vec![
+                            Some(expr(ExpressionKind::GetValue(ValueId(4)))),
+                            Some(expr(ExpressionKind::FunctionExpression(Box::new(
+                                FunctionExpressionIr {
+                                    ty: function0_type(kotlin_type("Any", false)),
+                                    function_span: Span::UNDEFINED,
+                                    parameters: Vec::new(),
+                                    return_type: kotlin_type("String", false),
+                                    body: BodyIr {
+                                        span: Span::UNDEFINED,
+                                        statements: vec![StatementIr::Expression(expr(
+                                            ExpressionKind::Return(Box::new(expr(
+                                                ExpressionKind::StringConcatenation(vec![
+                                                    expr(ExpressionKind::Constant(
+                                                        Constant::String("require(".into()),
+                                                    )),
+                                                    expr(ExpressionKind::GetValue(ValueId(2))),
+                                                    expr(ExpressionKind::Constant(
+                                                        Constant::String(" == ".into()),
+                                                    )),
+                                                    expr(ExpressionKind::GetValue(ValueId(3))),
+                                                    expr(ExpressionKind::Constant(
+                                                        Constant::String(") -> ".into()),
+                                                    )),
+                                                    expr(ExpressionKind::GetValue(ValueId(4))),
+                                                ]),
+                                            ))),
+                                        ))],
+                                    },
+                                },
+                            )))),
+                        ],
+                    })))),
+                ],
+            })),
+        ))];
+
+        // Function 1 of Main.kt: checkCustom(a: Int, b: Int) -> calls Helper.kt::myAssert(cond, msg)
+        out.files[1].functions[1].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Block(Box::new(BlockIr {
+                ty: kotlin_type("Unit", false),
+                statements: vec![
+                    StatementIr::Variable(VariableIr {
+                        span: Span::UNDEFINED,
+                        name: "c0".into(),
+                        ty: kotlin_type("Int", false),
+                        mutable: false,
+                        initializer: Some(expr(ExpressionKind::GetValue(ValueId(0)))),
+                    }),
+                    StatementIr::Variable(VariableIr {
+                        span: Span::UNDEFINED,
+                        name: "c1".into(),
+                        ty: kotlin_type("Int", false),
+                        mutable: false,
+                        initializer: Some(expr(ExpressionKind::GetValue(ValueId(1)))),
+                    }),
+                    StatementIr::Variable(VariableIr {
+                        span: Span::UNDEFINED,
+                        name: "c2".into(),
+                        ty: kotlin_type("Boolean", false),
+                        mutable: false,
+                        initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
+                            callee: Callee::External(Box::new(eqeq.clone())),
+                            origin: CallOrigin::Eqeq,
+                            ty: kotlin_type("Boolean", false),
+                            type_arguments: Vec::new(),
+                            arguments: vec![
+                                Some(expr(ExpressionKind::GetValue(ValueId(2)))),
+                                Some(expr(ExpressionKind::GetValue(ValueId(3)))),
+                            ],
+                        })))),
+                    }),
+                    StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
+                        callee: Callee::Module {
+                            file: 0,
+                            function: 0,
+                        },
+                        origin: CallOrigin::None,
+                        ty: kotlin_type("Unit", false),
+                        type_arguments: Vec::new(),
+                        arguments: vec![
+                            Some(expr(ExpressionKind::GetValue(ValueId(4)))),
+                            Some(expr(ExpressionKind::StringConcatenation(vec![
+                                expr(ExpressionKind::Constant(Constant::String("custom:".into()))),
+                                expr(ExpressionKind::GetValue(ValueId(2))),
+                                expr(ExpressionKind::Constant(Constant::String("!=".into()))),
+                                expr(ExpressionKind::GetValue(ValueId(3))),
+                            ]))),
+                        ],
+                    })))),
+                ],
+            })),
+        ))];
+
+        // Function 2 of Main.kt: box(): String — tries both assertions + when + throw/catch
+        out.files[1].functions[2].body.statements = vec![
+            StatementIr::Variable(VariableIr {
+                span: Span::UNDEFINED,
+                name: "first".into(),
+                ty: kotlin_type("String", false),
+                mutable: false,
+                initializer: Some(expr(ExpressionKind::Try(Box::new(TryIr {
+                    ty: kotlin_type("String", false),
+                    try_result: Box::new(expr(ExpressionKind::Block(Box::new(BlockIr {
+                        ty: kotlin_type("String", false),
+                        statements: vec![
+                            StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
+                                callee: Callee::Module {
+                                    file: 1,
+                                    function: 0,
+                                },
+                                origin: CallOrigin::None,
+                                ty: kotlin_type("Unit", false),
+                                type_arguments: Vec::new(),
+                                arguments: vec![
+                                    Some(expr(ExpressionKind::Constant(Constant::Int(1)))),
+                                    Some(expr(ExpressionKind::Constant(Constant::Int(2)))),
+                                ],
+                            })))),
+                            StatementIr::Expression(expr(ExpressionKind::Constant(
+                                Constant::String("no-throw".into()),
+                            ))),
+                        ],
+                    })))),
+                    catches: vec![CatchIr {
+                        span: Span::UNDEFINED,
+                        parameter: VariableIr {
+                            span: Span::UNDEFINED,
+                            name: "e".into(),
+                            ty: kotlin_type("Throwable", false),
+                            mutable: false,
+                            initializer: None,
+                        },
+                        result: expr(ExpressionKind::StringConcatenation(vec![expr(
+                            ExpressionKind::Call(Box::new(CallIr {
+                                callee: Callee::External(Box::new(throwable_message.clone())),
+                                origin: CallOrigin::GetProperty,
+                                ty: kotlin_type("String", true),
+                                type_arguments: Vec::new(),
+                                arguments: vec![Some(expr(ExpressionKind::GetValue(ValueId(0))))],
+                            })),
+                        )])),
+                    }],
+                    finally: None,
+                })))),
+            }),
+            StatementIr::Variable(VariableIr {
+                span: Span::UNDEFINED,
+                name: "second".into(),
+                ty: kotlin_type("String", false),
+                mutable: false,
+                initializer: Some(expr(ExpressionKind::Try(Box::new(TryIr {
+                    ty: kotlin_type("String", false),
+                    try_result: Box::new(expr(ExpressionKind::When(Box::new(WhenIr {
+                        ty: kotlin_type("String", false),
+                        origin: WhenOrigin::If,
+                        branches: vec![
+                            BranchIr {
+                                span: Span::UNDEFINED,
+                                condition: expr(ExpressionKind::Constant(Constant::Boolean(true))),
+                                result: expr(ExpressionKind::Block(Box::new(BlockIr {
+                                    ty: kotlin_type("String", false),
+                                    statements: vec![
+                                        StatementIr::Expression(expr(ExpressionKind::Call(
+                                            Box::new(CallIr {
+                                                callee: Callee::Module {
+                                                    file: 1,
+                                                    function: 1,
+                                                },
+                                                origin: CallOrigin::None,
+                                                ty: kotlin_type("Unit", false),
+                                                type_arguments: Vec::new(),
+                                                arguments: vec![
+                                                    Some(expr(ExpressionKind::Constant(
+                                                        Constant::Int(3),
+                                                    ))),
+                                                    Some(expr(ExpressionKind::Constant(
+                                                        Constant::Int(4),
+                                                    ))),
+                                                ],
+                                            }),
+                                        ))),
+                                        StatementIr::Expression(expr(ExpressionKind::Constant(
+                                            Constant::String("no-throw".into()),
+                                        ))),
+                                    ],
+                                }))),
+                            },
+                            BranchIr {
+                                span: Span::UNDEFINED,
+                                condition: expr(ExpressionKind::Constant(Constant::Boolean(true))),
+                                result: expr(ExpressionKind::Constant(Constant::String(
+                                    "unreachable".into(),
+                                ))),
+                            },
+                        ],
+                    })))),
+                    catches: vec![CatchIr {
+                        span: Span::UNDEFINED,
+                        parameter: VariableIr {
+                            span: Span::UNDEFINED,
+                            name: "e".into(),
+                            ty: kotlin_type("Throwable", false),
+                            mutable: false,
+                            initializer: None,
+                        },
+                        result: expr(ExpressionKind::StringConcatenation(vec![expr(
+                            ExpressionKind::Call(Box::new(CallIr {
+                                callee: Callee::External(Box::new(throwable_message.clone())),
+                                origin: CallOrigin::GetProperty,
+                                ty: kotlin_type("String", true),
+                                type_arguments: Vec::new(),
+                                arguments: vec![Some(expr(ExpressionKind::GetValue(ValueId(1))))],
+                            })),
+                        )])),
+                    }],
+                    finally: None,
+                })))),
+            }),
+            StatementIr::Expression(expr(ExpressionKind::Return(Box::new(expr(
+                ExpressionKind::StringConcatenation(vec![
+                    expr(ExpressionKind::GetValue(ValueId(0))),
+                    expr(ExpressionKind::Constant(Constant::String("|".into()))),
+                    expr(ExpressionKind::GetValue(ValueId(1))),
+                ]),
+            ))))),
+        ];
+        Ok(out)
+    };
+
+    let expected = "require(1 == 2) -> false|custom:3!=4";
+
+    // JVM verification
+    let mut jvm_plugin = ClosurePlugin(|input: &ModuleIr| build_rewritten(input));
+    let jvm_report = compile_with_plugin(&sources, &paths, &mut jvm_plugin);
+    assert!(
+        jvm_report.diagnostics.is_empty(),
+        "{:#?}",
+        jvm_report.diagnostics
+    );
+    assert_eq!(
+        run_box(&jvm_report.classes, "test.MainKt", &[stdlib_jar()]).as_deref(),
+        Some(expected)
+    );
+
+    // Wasm verification (exercises Inline Lambda `ExpandInIr` for `kotlin.require`)
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let stems = vec!["Helper".to_string(), "Main".to_string()];
+    let inputs: Vec<SourceInput<'_>> = sources
+        .iter()
+        .map(|(stem, text)| SourceInput::kotlin(text).with_file_stem(stem))
+        .collect();
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    let mut artifacts = Vec::new();
+    let mut wasm_plugin = ClosurePlugin(|input: &ModuleIr| build_rewritten(input));
+    emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut wasm_plugin,
+        &mut diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("synthetic-power-assert");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, expected);
+}
+
+#[test]
+fn emit_module_with_module_ir_plugin_transforms_before_klib_metadata_and_wasm_emission() {
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let metadata = krusty::klib::backend::KlibBackend::new(
+        krusty::klib::write::KlibPlatform::WasmJs,
+        krusty::klib::write::KlibStamp::new(
+            krusty::kotlin_version::environment_release(),
+            LangFeatures::from_source_in_environment("").language_version(),
+        ),
+    );
+
+    let sources = [("Main", "package test\nfun box(): String = \"initial\"\n")];
+    let paths = vec!["Main.kt".to_string()];
+    let stems = vec!["Main".to_string()];
+    let mut plugin = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::Constant(Constant::String(
+                "OK".into(),
+            ))))),
+        ))];
+        Ok(out)
+    });
+
+    let inputs: Vec<SourceInput<'_>> = sources
+        .iter()
+        .map(|(stem, text)| SourceInput::kotlin(text).with_file_stem(stem))
+        .collect();
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+
+    let mut session = krusty::compiler::EmissionSession::new(&backend);
+    let emitted = emit_module_with_module_ir_plugin(
+        &mut session,
+        analysis,
+        &stems,
+        &paths,
+        &metadata,
+        &mut plugin,
+        &mut diags,
+    )
+    .expect("KLIB dependency module emitted");
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    assert!(emitted
+        .artifacts()
+        .iter()
+        .any(|(name, bytes)| name == "default/ir/irDeclarations.knd" && !bytes.is_empty()));
+
+    let artifacts = session.finish("box", &mut diags);
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("emit-module-plugin-wasm");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, "OK");
+}
+
+#[test]
+fn power_assert_ir_constructs_refuse_invalid_shapes_explicitly() {
+    let sources = [("Main", "package test\nfun box(): String = \"ok\"\n")];
+    let paths = vec!["Main.kt".to_string()];
+
+    // Empty non-Unit block
+    let mut plugin = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::Block(Box::new(BlockIr {
+                ty: kotlin_type("String", false),
+                statements: Vec::new(),
+            }))))),
+        ))];
+        Ok(out)
+    });
+    let report = compile_with_plugin(&sources, &paths, &mut plugin);
+    assert_eq!(
+        report.diagnostics,
+        vec![(
+            0,
+            DiagnosticKind::PluginRefusal,
+            "plugin IR produced an empty non-Unit block".to_string()
+        )]
+    );
+
+    // Non-Unit block ending in Variable declaration
+    let mut plugin = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::Block(Box::new(BlockIr {
+                ty: kotlin_type("String", false),
+                statements: vec![StatementIr::Variable(VariableIr {
+                    span: Span::UNDEFINED,
+                    name: "s".into(),
+                    ty: kotlin_type("String", false),
+                    mutable: false,
+                    initializer: Some(expr(ExpressionKind::Constant(Constant::String("x".into())))),
+                })],
+            }))))),
+        ))];
+        Ok(out)
+    });
+    let report = compile_with_plugin(&sources, &paths, &mut plugin);
+    assert_eq!(
+        report.diagnostics,
+        vec![(
+            0,
+            DiagnosticKind::PluginRefusal,
+            "plugin IR ended a value-producing block with a declaration".to_string()
+        )]
+    );
+
+    // Mutable outer capture inside FunctionExpression
+    let mut plugin = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements = vec![
+            StatementIr::Variable(VariableIr {
+                span: Span::UNDEFINED,
+                name: "x".into(),
+                ty: kotlin_type("Int", false),
+                mutable: true,
+                initializer: Some(expr(ExpressionKind::Constant(Constant::Int(1)))),
+            }),
+            StatementIr::Expression(expr(ExpressionKind::FunctionExpression(Box::new(
+                FunctionExpressionIr {
+                    ty: function0_type(kotlin_type("Unit", false)),
+                    function_span: Span::UNDEFINED,
+                    parameters: Vec::new(),
+                    return_type: kotlin_type("Unit", false),
+                    body: BodyIr {
+                        span: Span::UNDEFINED,
+                        statements: vec![StatementIr::Expression(expr(ExpressionKind::SetValue {
+                            value: ValueId(0),
+                            to: Box::new(expr(ExpressionKind::Constant(Constant::Int(2)))),
+                        }))],
+                    },
+                },
+            )))),
+            StatementIr::Expression(expr(ExpressionKind::Return(Box::new(expr(
+                ExpressionKind::Constant(Constant::String("ok".into())),
+            ))))),
+        ];
+        Ok(out)
+    });
+    let report = compile_with_plugin(&sources, &paths, &mut plugin);
+    assert_eq!(
+        report.diagnostics,
+        vec![(
+            0,
+            DiagnosticKind::PluginRefusal,
+            "plugin IR lambda mutated captured outer local slot 0".to_string()
+        )]
+    );
+
+    // Non-Throwable Throw operand
+    let mut plugin = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements[0] = StatementIr::Expression(expr(
+            ExpressionKind::Throw(Box::new(expr(ExpressionKind::Constant(Constant::Int(1))))),
+        ));
+        Ok(out)
+    });
+    let report = compile_with_plugin(&sources, &paths, &mut plugin);
+    assert_eq!(
+        report.diagnostics,
+        vec![(
+            0,
+            DiagnosticKind::PluginRefusal,
+            "plugin IR threw non-Throwable value: `Int` is not assignable to `Throwable`"
+                .to_string()
+        )]
+    );
+
+    // Non-Throwable Catch parameter
+    let mut plugin = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements[0] = StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::Try(Box::new(TryIr {
+                ty: kotlin_type("String", false),
+                try_result: Box::new(expr(ExpressionKind::Constant(Constant::String(
+                    "ok".into(),
+                )))),
+                catches: vec![CatchIr {
+                    span: Span::UNDEFINED,
+                    parameter: VariableIr {
+                        span: Span::UNDEFINED,
+                        name: "x".into(),
+                        ty: kotlin_type("Int", false),
+                        mutable: false,
+                        initializer: None,
+                    },
+                    result: expr(ExpressionKind::Constant(Constant::String("bad".into()))),
+                }],
+                finally: None,
+            }))))),
+        ));
+        Ok(out)
+    });
+    let report = compile_with_plugin(&sources, &paths, &mut plugin);
+    assert_eq!(
+        report.diagnostics,
+        vec![(
+            0,
+            DiagnosticKind::PluginRefusal,
+            "plugin IR catch parameter type: `Int` is not assignable to `Throwable`".to_string()
+        )]
+    );
+
+    // Non-Boolean When condition
+    let mut plugin = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements[0] = StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::When(Box::new(WhenIr {
+                ty: kotlin_type("String", false),
+                origin: WhenOrigin::If,
+                branches: vec![BranchIr {
+                    span: Span::UNDEFINED,
+                    condition: expr(ExpressionKind::Constant(Constant::Int(1))),
+                    result: expr(ExpressionKind::Constant(Constant::String("ok".into()))),
+                }],
+            }))))),
+        ));
+        Ok(out)
+    });
+    let report = compile_with_plugin(&sources, &paths, &mut plugin);
+    assert_eq!(
+        report.diagnostics,
+        vec![(
+            0,
+            DiagnosticKind::PluginRefusal,
+            "plugin IR when condition: `Int` is not assignable to `Boolean`".to_string()
+        )]
+    );
+
+    // Unsupported kotlin.internal.ir callable
+    let mut plugin = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements = vec![
+            StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
+                callee: Callee::External(Box::new(CallableIdentity {
+                    kind: CallableKind::Function {
+                        name: "noSuchInternal".into(),
+                    },
+                    package: "kotlin.internal.ir".into(),
+                    classes: Vec::new(),
+                    type_parameters: 0,
+                    context_parameters: Vec::new(),
+                    extension_receiver: None,
+                    value_parameters: vec![kotlin_type("Int", false), kotlin_type("Int", false)],
+                })),
+                origin: CallOrigin::None,
+                ty: kotlin_type("Boolean", false),
+                type_arguments: Vec::new(),
+                arguments: vec![
+                    Some(expr(ExpressionKind::Constant(Constant::Int(1)))),
+                    Some(expr(ExpressionKind::Constant(Constant::Int(2)))),
+                ],
+            })))),
+            StatementIr::Expression(expr(ExpressionKind::Return(Box::new(expr(
+                ExpressionKind::Constant(Constant::String("ok".into())),
+            ))))),
+        ];
+        Ok(out)
+    });
+    let report = compile_with_plugin(&sources, &paths, &mut plugin);
+    assert_eq!(
+        report.diagnostics,
+        vec![(
+            0,
+            DiagnosticKind::PluginRefusal,
+            "plugin IR called unsupported internal callable `kotlin.internal.ir.noSuchInternal`"
+                .to_string()
+        )]
+    );
+}
+
+#[test]
+fn plugin_inline_lambda_non_tail_return_runs_on_jvm_and_wasm() {
+    let sources = [(
+        "Main",
+        r#"package test
+fun runCheck(flag: Boolean): String = if (flag) "early" else "fallthrough"
+fun box(): String {
+    var a = ""
+    try { runCheck(true) } catch (e: Throwable) { a = "${e.message}" }
+    var b = ""
+    try { runCheck(false) } catch (e: Throwable) { b = "${e.message}" }
+    return "$a|$b"
+}
+"#,
+    )];
+    let paths = vec!["Main.kt".to_string()];
+
+    let require_lazy = CallableIdentity {
+        kind: CallableKind::Function {
+            name: "require".into(),
+        },
+        package: "kotlin".into(),
+        classes: Vec::new(),
+        type_parameters: 0,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        value_parameters: vec![
+            kotlin_type("Boolean", false),
+            function0_type(kotlin_type("Any", false)),
+        ],
+    };
+
+    let build_rewritten = |input: &ModuleIr| -> ModuleIr {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements = vec![
+            StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
+                callee: Callee::External(Box::new(require_lazy.clone())),
+                origin: CallOrigin::None,
+                ty: kotlin_type("Unit", false),
+                type_arguments: Vec::new(),
+                arguments: vec![
+                    Some(expr(ExpressionKind::Constant(Constant::Boolean(false)))),
+                    Some(expr(ExpressionKind::FunctionExpression(Box::new(
+                        FunctionExpressionIr {
+                            ty: function0_type(kotlin_type("String", false)),
+                            function_span: Span::UNDEFINED,
+                            parameters: Vec::new(),
+                            return_type: kotlin_type("String", false),
+                            body: BodyIr {
+                                span: Span::UNDEFINED,
+                                statements: vec![
+                                    StatementIr::Expression(expr(ExpressionKind::When(Box::new(
+                                        WhenIr {
+                                            ty: kotlin_type("Unit", false),
+                                            origin: WhenOrigin::If,
+                                            branches: vec![BranchIr {
+                                                span: Span::UNDEFINED,
+                                                condition: expr(ExpressionKind::GetValue(ValueId(
+                                                    0,
+                                                ))),
+                                                result: expr(ExpressionKind::Return(Box::new(
+                                                    expr(ExpressionKind::Constant(
+                                                        Constant::String("early-msg".into()),
+                                                    )),
+                                                ))),
+                                            }],
+                                        },
+                                    )))),
+                                    StatementIr::Expression(expr(ExpressionKind::Return(
+                                        Box::new(expr(ExpressionKind::Constant(Constant::String(
+                                            "fall-msg".into(),
+                                        )))),
+                                    ))),
+                                ],
+                            },
+                        },
+                    )))),
+                ],
+            })))),
+            StatementIr::Expression(expr(ExpressionKind::Return(Box::new(expr(
+                ExpressionKind::Constant(Constant::String("ok".into())),
+            ))))),
+        ];
+        out
+    };
+
+    let expected = "early-msg|fall-msg";
+
+    let mut jvm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    let jvm_report = compile_with_plugin(&sources, &paths, &mut jvm_plugin);
+    assert!(
+        jvm_report.diagnostics.is_empty(),
+        "{:#?}",
+        jvm_report.diagnostics
+    );
+    assert_eq!(
+        run_box(&jvm_report.classes, "test.MainKt", &[stdlib_jar()]).as_deref(),
+        Some(expected)
+    );
+
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let stems = vec!["Main".to_string()];
+    let inputs = vec![SourceInput::kotlin(sources[0].1).with_file_stem("Main")];
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    let mut artifacts = Vec::new();
+    let mut wasm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut wasm_plugin,
+        &mut diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("plugin-non-tail-return");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, expected);
+}
+
+#[test]
+fn plugin_string_concatenation_folds_adjacent_constants_on_jvm_and_wasm() {
+    let sources = [(
+        "Main",
+        "package test\nfun formatValue(x: Int): String = \"\"\nfun box(): String = formatValue(7)\n",
+    )];
+    let paths = vec!["Main.kt".to_string()];
+    let build_rewritten = |input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].functions[0].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::StringConcatenation(vec![
+                expr(ExpressionKind::Constant(Constant::String("alpha".into()))),
+                expr(ExpressionKind::StringConcatenation(vec![
+                    expr(ExpressionKind::Constant(Constant::String("|".into()))),
+                    expr(ExpressionKind::Constant(Constant::String("beta:".into()))),
+                ])),
+                expr(ExpressionKind::GetValue(ValueId(0))),
+            ])))),
+        ))];
+        out
+    };
+
+    let expected = "alpha|beta:7";
+    let mut jvm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    let jvm_report = compile_with_plugin(&sources, &paths, &mut jvm_plugin);
+    assert!(
+        jvm_report.diagnostics.is_empty(),
+        "{:#?}",
+        jvm_report.diagnostics
+    );
+    let needle = b"alpha|beta:";
+    assert!(
+        jvm_report
+            .classes
+            .iter()
+            .any(|(_, bytes)| bytes.windows(needle.len()).any(|window| window == needle)),
+        "expected folded string constant `alpha|beta:` in JVM class constant pool"
+    );
+    assert_eq!(
+        run_box(&jvm_report.classes, "test.MainKt", &[stdlib_jar()]).as_deref(),
+        Some(expected)
+    );
+
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let stems = vec!["Main".to_string()];
+    let inputs = vec![SourceInput::kotlin(sources[0].1).with_file_stem("Main")];
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    let mut artifacts = Vec::new();
+    let mut wasm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut wasm_plugin,
+        &mut diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("plugin-concat-folding");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, expected);
 }

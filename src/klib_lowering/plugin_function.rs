@@ -292,6 +292,14 @@ impl Builder<'_> {
                 ))
             }
             ExpressionKind::Call(call) => self.call(call, function),
+            ExpressionKind::Block(_)
+            | ExpressionKind::StringConcatenation(_)
+            | ExpressionKind::FunctionExpression(_)
+            | ExpressionKind::When(_)
+            | ExpressionKind::Throw(_)
+            | ExpressionKind::Try(_) => Err(
+                "krusty's KLIB plugin function lowering does not cover this expression yet".into(),
+            ),
         }
     }
 
@@ -548,6 +556,7 @@ mod tests {
                 statements: vec![StatementIr::Expression(at(ExpressionKind::Return(
                     Box::new(at(ExpressionKind::Call(Box::new(CallIr {
                         callee,
+                        origin: krusty_plugin_api::ir::CallOrigin::None,
                         ty: kotlin("Int"),
                         type_arguments: Vec::new(),
                         arguments,

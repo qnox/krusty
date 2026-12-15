@@ -1471,21 +1471,14 @@ impl BodyLowering<'_> {
                 // a class for it: a spliced lambda's inline-depth marker is spelled after it.
                 if let IrExpr::Lambda { impl_fn, .. } = self.ir.exprs[lambda as usize] {
                     let provenance = self.generated_class_name_provenance(expression_id);
-                    if let Some(origin) = self.ir.lambda_origins.get_mut(&impl_fn) {
-                        origin.class_provenance = provenance;
-                    }
                     // The checker published the declarations. Lowering does not look them up by name.
                     // Class-strategy `toString()` reads them from the lambda class's metadata,
                     // including a non-suspend lambda. A suspend lambda's class reads the same record.
                     let recorded =
                         super::generics::type_parameters_by_identity(self.index, type_parameters);
-                    self.ir.record_lambda_type_parameters(impl_fn, recorded);
                     let closure = self.lambda_closure_type_parameters(body);
-                    self.ir
-                        .record_lambda_closure_type_parameters(impl_fn, closure);
-                    self.ir.record_lambda_class_provenance(
-                        impl_fn,
-                        crate::ir::type_reflection::LambdaClassProvenance::SourceFunction,
+                    super::local_callables::record_lambda_provenance(
+                        self.ir, impl_fn, provenance, recorded, closure,
                     );
                 }
                 lambda
