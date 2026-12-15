@@ -2414,3 +2414,528 @@ fn plugin_string_concatenation_folds_adjacent_constants_on_jvm_and_wasm() {
         .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
     assert_eq!(wasm_actual, expected);
 }
+
+#[test]
+fn plugin_rewrites_class_and_object_member_functions_on_jvm_and_wasm() {
+    let sources = [
+        (
+            "Model",
+            r#"package test
+open class Counter {
+    fun base(): Int = 10
+    fun compute(x: Int): Int = x
+}
+object MathBox {
+    fun scale(x: Int): Int = x
+    fun calc(x: Int): Int = x
+}
+fun forward(c: Counter, x: Int): Int = c.compute(x)
+"#,
+        ),
+        (
+            "Main",
+            r#"package test
+fun box(): String = "initial"
+"#,
+        ),
+    ];
+    let paths = vec!["Model.kt".to_string(), "Main.kt".to_string()];
+
+    let int_plus = CallableIdentity {
+        kind: CallableKind::Function {
+            name: "plus".into(),
+        },
+        package: "kotlin".into(),
+        classes: vec!["Int".into()],
+        type_parameters: 0,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        value_parameters: vec![kotlin_type("Int", false)],
+    };
+    let math_box_name = ClassName {
+        package: "test".into(),
+        classes: vec!["MathBox".into()],
+    };
+
+    let build_rewritten = |input: &ModuleIr| -> ModuleIr {
+        let mut out = input.clone();
+        // Rewrite Counter.compute(x) to `this.base() + x` using <this> at ValueId(0) and x at ValueId(1).
+        out.files[0].classes[0].functions[1].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::Call(Box::new(CallIr {
+                callee: Callee::External(Box::new(int_plus.clone())),
+                origin: CallOrigin::Plus,
+                ty: kotlin_type("Int", false),
+                type_arguments: Vec::new(),
+                arguments: vec![
+                    Some(expr(ExpressionKind::Call(Box::new(CallIr {
+                        callee: Callee::ModuleMember {
+                            file: 0,
+                            class: 0,
+                            function: 0,
+                        },
+                        origin: CallOrigin::None,
+                        ty: kotlin_type("Int", false),
+                        type_arguments: Vec::new(),
+                        arguments: vec![Some(expr(ExpressionKind::GetValue(ValueId(0))))],
+                    })))),
+                    Some(expr(ExpressionKind::GetValue(ValueId(1)))),
+                ],
+            }))))),
+        ))];
+        // Rewrite MathBox.calc(x) to `this.scale(x) + 100`.
+        out.files[0].classes[1].functions[1].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::Call(Box::new(CallIr {
+                callee: Callee::External(Box::new(int_plus.clone())),
+                origin: CallOrigin::Plus,
+                ty: kotlin_type("Int", false),
+                type_arguments: Vec::new(),
+                arguments: vec![
+                    Some(expr(ExpressionKind::Call(Box::new(CallIr {
+                        callee: Callee::ModuleMember {
+                            file: 0,
+                            class: 1,
+                            function: 0,
+                        },
+                        origin: CallOrigin::None,
+                        ty: kotlin_type("Int", false),
+                        type_arguments: Vec::new(),
+                        arguments: vec![
+                            Some(expr(ExpressionKind::GetValue(ValueId(0)))),
+                            Some(expr(ExpressionKind::GetValue(ValueId(1)))),
+                        ],
+                    })))),
+                    Some(expr(ExpressionKind::Constant(Constant::Int(100)))),
+                ],
+            }))))),
+        ))];
+        // Rewrite Main.box() to call `"${MathBox.calc(5)}"` via GetObject + ModuleMember + StringConcatenation.
+        out.files[1].functions[0].body.statements = vec![StatementIr::Expression(expr(
+            ExpressionKind::Return(Box::new(expr(ExpressionKind::StringConcatenation(vec![
+                expr(ExpressionKind::Call(Box::new(CallIr {
+                    callee: Callee::ModuleMember {
+                        file: 0,
+                        class: 1,
+                        function: 1,
+                    },
+                    origin: CallOrigin::None,
+                    ty: kotlin_type("Int", false),
+                    type_arguments: Vec::new(),
+                    arguments: vec![
+                        Some(expr(ExpressionKind::GetObject(math_box_name.clone()))),
+                        Some(expr(ExpressionKind::Constant(Constant::Int(5)))),
+                    ],
+                }))),
+            ])))),
+        ))];
+        out
+    };
+
+    let expected = "105";
+
+    let mut jvm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    let jvm_report = compile_with_plugin(&sources, &paths, &mut jvm_plugin);
+    assert!(
+        jvm_report.diagnostics.is_empty(),
+        "{:#?}",
+        jvm_report.diagnostics
+    );
+    assert_eq!(
+        run_box(&jvm_report.classes, "test.MainKt", &[stdlib_jar()]).as_deref(),
+        Some(expected)
+    );
+
+    // Mutated class header refusal check
+    let mut bad_header = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        out.files[0].classes[0].name = "Renamed".into();
+        Ok(out)
+    });
+    let refusal_report = compile_with_plugin(&sources, &paths, &mut bad_header);
+    assert_eq!(
+        refusal_report.diagnostics,
+        vec![(
+            0,
+            DiagnosticKind::PluginRefusal,
+            "compiler plugin changed declaration of class `Counter`".to_string()
+        )]
+    );
+
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let stems = vec!["Model".to_string(), "Main".to_string()];
+    let inputs = sources
+        .iter()
+        .map(|(stem, text)| SourceInput::kotlin(text).with_file_stem(stem))
+        .collect::<Vec<_>>();
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    let mut artifacts = Vec::new();
+    let mut wasm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut wasm_plugin,
+        &mut diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("plugin-class-object");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, expected);
+}
+
+#[test]
+fn plugin_rewrites_arithmetic_unary_bitwise_and_string_plus_on_jvm_and_wasm() {
+    let sources = [(
+        "Main",
+        r#"package test
+fun eval(
+    a: Int,
+    b: Int,
+    by: Byte,
+    sh: Short,
+    l: Long,
+    f: Float,
+    d: Double,
+    c: Char,
+    s: String,
+    sOpt: String?,
+    flag: Boolean,
+): String {
+    val arith = (a + b) * 2 - (a / 3) + (a % 3) + (-a) + (+b) + a.inv()
+    val bits = ((a and b) or (a xor b)) + ((a shl 1) shr 1) + (a ushr 2)
+    val longBits = ((l and 0xffL) or 1L).inv() + ((l shl 1) ushr 1)
+    val mixed = (by + sh) + (-by) + (+sh)
+    val widened = (a + l).toInt() + (f + d).toInt()
+    val ch = ((c + 2) - 1) - c
+    val boolBits = (!flag and (flag or true)) xor false
+    return "${s + arith}|${sOpt + bits}|$longBits|$mixed|$widened|$ch|$boolBits"
+}
+
+fun box(): String = eval(11, 5, 3, 4, 9L, 1.5f, 2.5, 'a', "R:", null, false)
+"#,
+    )];
+    let paths = vec!["Main.kt".to_string()];
+
+    // Verify identity plugin pass-through and rewritten call through plugin IR.
+    let int_plus = CallableIdentity {
+        kind: CallableKind::Function {
+            name: "plus".into(),
+        },
+        package: "kotlin".into(),
+        classes: vec!["Int".into()],
+        type_parameters: 0,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        value_parameters: vec![kotlin_type("Int", false)],
+    };
+    let build_rewritten = |input: &ModuleIr| -> ModuleIr {
+        let mut out = input.clone();
+        let original_call = out.files[0].functions[1].body.statements.pop().unwrap();
+        let StatementIr::Expression(ExpressionIr {
+            kind: ExpressionKind::Return(inner),
+            ..
+        }) = original_call
+        else {
+            panic!("expected return in box()");
+        };
+        let ExpressionKind::Call(mut box_call) = inner.kind else {
+            panic!("expected eval call in box()");
+        };
+        // Rewrite `a` argument from `11` to `11 + 1` in plugin IR.
+        let arg0 = box_call.arguments[0].take().unwrap();
+        box_call.arguments[0] = Some(expr(ExpressionKind::Call(Box::new(CallIr {
+            callee: Callee::External(Box::new(int_plus.clone())),
+            origin: CallOrigin::Plus,
+            ty: kotlin_type("Int", false),
+            type_arguments: Vec::new(),
+            arguments: vec![
+                Some(arg0),
+                Some(expr(ExpressionKind::Constant(Constant::Int(1)))),
+            ],
+        }))));
+        out.files[0].functions[1]
+            .body
+            .statements
+            .push(StatementIr::Expression(expr(ExpressionKind::Return(
+                Box::new(expr(ExpressionKind::Call(box_call))),
+            ))));
+        out
+    };
+
+    // a=12, b=5, by=3, sh=4, l=9L, f=1.5f, d=2.5, c='a', s="R:", sOpt=null, flag=false
+    // arith = (12 + 5)*2 - 4 + 0 - 12 + 5 + (-13) = 34 - 4 + 0 - 12 + 5 - 13 = 10
+    // bits = (4 or 9) + (24 shr 1) + (12 ushr 2) = 13 + 12 + 3 = 28
+    // longBits = (~9L) + 9L = -10 + 9 = -1
+    // mixed = 7 + (-3) + 4 = 8
+    // widened = 21 + 4 = 25
+    // ch = 1
+    // boolBits = true
+    let expected = "R:10|null28|-1|8|25|1|true";
+
+    let mut jvm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    let jvm_report = compile_with_plugin(&sources, &paths, &mut jvm_plugin);
+    assert!(
+        jvm_report.diagnostics.is_empty(),
+        "{:#?}",
+        jvm_report.diagnostics
+    );
+    assert_eq!(
+        run_box(&jvm_report.classes, "test.MainKt", &[stdlib_jar()]).as_deref(),
+        Some(expected)
+    );
+
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let stems = vec!["Main".to_string()];
+    let inputs = sources
+        .iter()
+        .map(|(stem, text)| SourceInput::kotlin(text).with_file_stem(stem))
+        .collect::<Vec<_>>();
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    let mut artifacts = Vec::new();
+    let mut wasm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(build_rewritten(input)));
+    emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut wasm_plugin,
+        &mut diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("plugin-arithmetic");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, expected);
+}
+
+#[test]
+fn plugin_preserves_reordered_named_args_and_ieee754_equality_on_jvm_and_wasm() {
+    let sources = [(
+        "Main",
+        r#"package test
+object Box {
+    fun m(a: Int, b: Int): String = "m:$a:$b"
+}
+
+fun f(a: Int, b: Int): String = "f:$a:$b"
+
+fun record(log: MutableList<String>, label: String, value: Int): Int {
+    log.add(label)
+    return value
+}
+
+fun makeBox(log: MutableList<String>, label: String): Box {
+    log.add(label)
+    return Box
+}
+
+fun evalOrder(log: MutableList<String>): String {
+    val top = f(b = record(log, "topB", 2), a = record(log, "topA", 1))
+    val mem = makeBox(log, "recv").m(b = record(log, "memB", 4), a = record(log, "memA", 3))
+    val mut = f(b = log.size, a = record(log, "mutA", 9))
+    return "$top|$mem|$mut|${log.toString()}"
+}
+
+fun ieee(posF: Float, negF: Float, nanF: Float, posD: Double, negD: Double, nanD: Double): String {
+    val fz = posF == negF
+    val fnan = nanF == nanF
+    val fneq = nanF != nanF
+    val dz = posD == negD
+    val dnan = nanD == nanD
+    val dneq = nanD != nanD
+    return "$fz:$fnan:$fneq:$dz:$dnan:$dneq"
+}
+
+fun box(): String {
+    val log = mutableListOf<String>()
+    val order = evalOrder(log)
+    val zeroF = 0.0f
+    val negZeroF = -0.0f
+    val nanF = 0.0f / 0.0f
+    val zeroD = 0.0
+    val negZeroD = -0.0
+    val nanD = 0.0 / 0.0
+    val floats = ieee(zeroF, negZeroF, nanF, zeroD, negZeroD, nanD)
+    return "$order||$floats"
+}
+"#,
+    )];
+    let paths = vec!["Main.kt".to_string()];
+    let expected =
+        "f:1:2|m:3:4|f:9:5|[topB, topA, recv, memB, memA, mutA]||true:false:true:true:false:true";
+
+    // Mark evalOrder and ieee bodies changed with a no-op constant expression so plugin_ir_apply
+    // decodes and lowers their full bodies rather than reusing the unchecked originals.
+    let int_zero = expr(ExpressionKind::Constant(Constant::Int(0)));
+    let mark_body = |input: &ModuleIr| -> ModuleIr {
+        let mut out = input.clone();
+        for fn_ir in &mut out.files[0].functions {
+            if fn_ir.name == "evalOrder" || fn_ir.name == "ieee" {
+                fn_ir
+                    .body
+                    .statements
+                    .insert(0, StatementIr::Expression(int_zero.clone()));
+            }
+        }
+        out
+    };
+
+    let mut jvm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(mark_body(input)));
+    let jvm_report = compile_with_plugin(&sources, &paths, &mut jvm_plugin);
+    assert!(
+        jvm_report.diagnostics.is_empty(),
+        "{:#?}",
+        jvm_report.diagnostics
+    );
+    assert_eq!(
+        run_box(&jvm_report.classes, "test.MainKt", &[stdlib_jar()]).as_deref(),
+        Some(expected)
+    );
+
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)
+        .expect("WasmJs stdlib KLIB");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open WasmJs stdlib KLIB");
+    let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
+    let stems = vec!["Main".to_string()];
+    let inputs = sources
+        .iter()
+        .map(|(stem, text)| SourceInput::kotlin(text).with_file_stem(stem))
+        .collect::<Vec<_>>();
+    let mut diags = DiagSink::new();
+    let analysis = analyze_source_set_streaming(
+        &inputs,
+        PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::from(LangFeatures::from_source_in_environment("")),
+        &mut diags,
+    );
+    let mut artifacts = Vec::new();
+    let mut wasm_plugin = ClosurePlugin(|input: &ModuleIr| Ok(mark_body(input)));
+    emit_analyzed_with_module_ir_plugin(
+        analysis,
+        &stems,
+        &paths,
+        &backend,
+        &mut wasm_plugin,
+        &mut diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    assert!(!diags.has_errors(), "{:#?}", diags.diags);
+    let dir = scratch_dir()
+        .expect("wasm scratch dir")
+        .join("plugin-reordered-ieee");
+    std::fs::create_dir_all(&dir).expect("create wasm run dir");
+    let mut loader = None;
+    for (name, bytes) in &artifacts {
+        std::fs::write(dir.join(name), bytes).expect("write wasm artifact");
+        if name.ends_with(".mjs") {
+            loader = Some(dir.join(name));
+        }
+    }
+    let output = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg(loader.expect("emitted wasm loader .mjs"))
+        .output()
+        .expect("run node on WasmGC loader");
+    assert!(
+        output.status.success(),
+        "node failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_actual = stdout
+        .split_once(krusty::backend::BOX_RESULT_FRAME)
+        .map(|(_, value)| value.strip_suffix('\n').unwrap_or(value))
+        .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
+    assert_eq!(wasm_actual, expected);
+}
