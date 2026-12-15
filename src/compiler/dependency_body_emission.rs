@@ -1467,7 +1467,14 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
-            emitted.callables.clone()
+            // A constructor of a class private to its library delegates through constructors no
+            // call of its body names; each is an edge, so it is authenticated and given its
+            // external like any other.
+            let mut callables = emitted.callables.clone();
+            callables.extend(crate::klib_lowering::delegated_constructor_chain(
+                bodies, &identity,
+            ));
+            callables
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.
@@ -1516,6 +1523,15 @@ fn prepare_bodyless_externals(
             }
         }
         for callee in edges {
+            // A member of a class private to its library is lowered with the constructors of that
+            // class, which no call names and no provider publishes.
+            let constructors = crate::klib_lowering::declaring_class_constructors(bodies, &callee);
+            prep.pending
+                .extend(constructors.into_iter().filter(|constructor| {
+                    platform
+                        .external_callable_by_dependency(constructor)
+                        .is_none()
+                }));
             if !prep.prepare_edge(callee) {
                 return false;
             }

@@ -1151,7 +1151,21 @@ fn delegated_constructor_signature<'a>(
     bodies: &'a KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
 ) -> Option<&'a KlibIrSignature> {
-    let (arena, function) = bodies.function(identity)?;
+    // A constructor of a class private to its library is serialized under a file-local signature
+    // of its own library, which a public identity of it also names.
+    let (arena, function) = bodies
+        .function(identity)
+        .or_else(|| match &identity.declaration {
+            KlibDeclarationSignature::Public(signature) => bodies.module_local_function(
+                &identity.module,
+                &KlibIrSignature::Public(signature.clone()),
+            ),
+            &KlibDeclarationSignature::FileLocal { file, slot } => bodies.module_local_function(
+                &identity.module,
+                &KlibIrSignature::FileLocal { file, slot },
+            ),
+            KlibDeclarationSignature::Accessor(_) => None,
+        })?;
     if !function.constructor {
         return None;
     }
