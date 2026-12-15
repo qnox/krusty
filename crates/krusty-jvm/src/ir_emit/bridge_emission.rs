@@ -759,7 +759,7 @@ fn emit_bridge(
         attach_bridge_debug_tables(ir, c, cw, b, packs_arguments, &erased_desc, diverging);
         return;
     }
-    if b.concrete_ret == Ty::Nothing && !unboxes_result {
+    if b.concrete_ret == Ty::Nothing && !unboxes_result && !er.is_reference() {
         // Kotlin `Nothing` methods must not fall through. If the concrete descriptor still leaves a
         // physical carrier value, discard it before throwing so the assertion path starts with a clean
         // stack for every bridge return representation.
@@ -853,7 +853,7 @@ fn emit_bridge(
             }
             unbox_prim_from(cw, &mut code, cr, er);
         } else if er.is_reference()
-            && !er.is_array()
+            && (!er.is_array() || !cr.is_array())
             && cr.is_reference()
             && !krusty::jvm::names::same_type_descriptor(cr, er)
             && krusty::jvm::names::instanceof_internal_name(er) != "java/lang/Object"

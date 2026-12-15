@@ -70,7 +70,7 @@ pub fn lower_and_realize_counted_loops_with_jvm_stdlib(
     lower_and_realize_counted_loops(source, stem, jvm_stdlib_platform(), policy)
 }
 
-fn jvm_stdlib_platform() -> Box<dyn crate::libraries::SemanticPlatform> {
+pub(crate) fn jvm_stdlib_platform() -> Box<dyn crate::libraries::SemanticPlatform> {
     let mut classpath = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
     if let Some(jdk) = crate::toolchain::jdk_modules() {
         classpath.push(jdk);
