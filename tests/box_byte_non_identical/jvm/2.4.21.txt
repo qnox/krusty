@@ -29,7 +29,6 @@ argumentOrder/extensionInClass.kt
 argumentOrder/kt17691WithEnabledFeature.kt
 argumentOrder/singleSideEffect.kt
 arithmetic/basic_charCornerCases.kt
-arithmetic/division.kt
 arithmetic/github1856.kt
 arrays/arrayConstructorWithNonInlineLambda.kt
 arrays/arrayGetAssignMultiIndex.kt
@@ -272,28 +271,10 @@ controlStructures/kt2416.kt
 controlStructures/kt2597.kt
 controlStructures/kt3203_2.kt
 controlStructures/kt42455.kt
-controlStructures/tryCatchInExpressions/catch.kt
-controlStructures/tryCatchInExpressions/complexChain.kt
-controlStructures/tryCatchInExpressions/differentTypes.kt
-controlStructures/tryCatchInExpressions/finally.kt
-controlStructures/tryCatchInExpressions/kt17572.kt
-controlStructures/tryCatchInExpressions/kt17572_2.kt
-controlStructures/tryCatchInExpressions/kt17572_2_ext.kt
-controlStructures/tryCatchInExpressions/kt17572_ext.kt
-controlStructures/tryCatchInExpressions/kt17572_nested.kt
-controlStructures/tryCatchInExpressions/kt17573.kt
 controlStructures/tryCatchInExpressions/kt17573_nested.kt
 controlStructures/tryCatchInExpressions/kt9644try.kt
-controlStructures/tryCatchInExpressions/multipleCatchBlocks.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
 controlStructures/tryCatchInExpressions/splitTry.kt
-controlStructures/tryCatchInExpressions/try.kt
-controlStructures/tryCatchInExpressions/tryAfterTry.kt
-controlStructures/tryCatchInExpressions/tryAndBreak.kt
-controlStructures/tryCatchInExpressions/tryAndContinue.kt
-controlStructures/tryCatchInExpressions/tryCatchAfterWhileTrue.kt
-controlStructures/tryCatchInExpressions/tryInsideCatch.kt
-controlStructures/tryCatchInExpressions/tryInsideTry.kt
 controlflow/for_loops_array_nullable.kt
 controlflow/for_loops_let_with_nullable.kt
 coroutines/32defaultParametersInSuspend.kt
@@ -309,7 +290,6 @@ coroutines/controlFlow/complexChainSuspend.kt
 coroutines/controlFlow/doWhileWithInline.kt
 coroutines/controlFlow/forWithStep.kt
 coroutines/controlFlow/labeledWhile.kt
-coroutines/controlFlow/multipleCatchBlocksSuspend.kt
 coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/throwFromFinally.kt
 coroutines/controlFlow_finally1.kt
@@ -436,7 +416,6 @@ coroutines/recursiveSuspend.kt
 coroutines/redundantLocalsElimination/ktor_receivedMessage.kt
 coroutines/returnsUnit1.kt
 coroutines/simpleSuspendCallableReference.kt
-coroutines/stackUnwinding/exception.kt
 coroutines/stackUnwinding/inlineSuspendFunction.kt
 coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
 coroutines/stackUnwinding/suspendInCycle.kt
@@ -490,7 +469,6 @@ dataClasses/unitComponent.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
 defaultArguments/constructor/anonymousObjectAsDefaultParam.kt
-defaultArguments/defaultArgumentsInFunctionWithExpressionAsBody.kt
 defaultArguments/function/defaultLambdaInline.kt
 defaultArguments/implementedByFake.kt
 defaultArguments/implementedByFake2.kt
@@ -748,7 +726,6 @@ inline/getClass.kt
 inline/inline16.kt
 inline/inline21.kt
 inline/inline26.kt
-inline/inline5.kt
 inline/inlineCallInsideStringTemplate.kt
 inline/iteratorOnInlineFunctionResult.kt
 inline/kt67024.kt
@@ -958,7 +935,6 @@ lateinit/innerIsInitialized.kt
 lateinit/isInitialized.kt
 lateinit/localNotInitialized.kt
 lazyCodegen/safeAssignComplex.kt
-lazyCodegen/tryCatchExpression.kt
 localClass/localFunctionInLocalClass.kt
 localClass/localHierarchy.kt
 localClasses/anonymousObjectInParameterInitializer.kt
@@ -1033,7 +1009,6 @@ objects/selfReferenceToInterfaceCompanionObjectInInlineLambdaInSuperConstructorC
 objects/selfReferenceToObjectInInlineLambdaInSuperConstructorCall.kt
 objects/thisInConstructor.kt
 operatorConventions/BoundedGenericValueInRangeCheck.kt
-operatorConventions/assignToDotQualifiedWithSideEffect.kt
 operatorConventions/augmentedAssignmentInInitializer.kt
 operatorConventions/compareTo/customCompareTo.kt
 operatorConventions/incDecOnObject.kt
