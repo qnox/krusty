@@ -31,7 +31,10 @@ pub struct NativeArchiveHost;
 impl ArchiveHost for NativeArchiveHost {
     fn inflate(&self, deflated: &[u8], size: usize) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(size);
-        flate2::read::DeflateDecoder::new(deflated).read_to_end(&mut bytes)?;
+        // One byte past the declared size is enough for the caller to see a size mismatch.
+        flate2::read::DeflateDecoder::new(deflated)
+            .take(size as u64 + 1)
+            .read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 
@@ -69,6 +72,14 @@ mod tests {
             b"abc"
         );
         assert!(NativeArchiveHost.inflate(&[0xff, 0xff], 3).is_err());
+        assert_eq!(
+            NativeArchiveHost
+                .inflate(&deflated, 1)
+                .expect("inflate")
+                .len(),
+            2,
+            "a stream longer than its declared size stops one byte past it"
+        );
         let digest = NativeArchiveHost.sha256(b"abc");
         assert_eq!(
             digest[..4],
