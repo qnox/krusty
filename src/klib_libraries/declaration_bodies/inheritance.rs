@@ -197,12 +197,13 @@ impl KlibDeclarationBodies {
             };
             let application = application.rooted_at(class);
             let names = |signature: &KlibIrSignature| {
-                self.module_file_private_class(body_module, signature)
-                    .map(|(package, enclosing, class)| {
+                self.module_file_private_class(body_module, signature).map(
+                    |(package, enclosing, class)| {
                         let path: Vec<&str> =
                             enclosing.into_iter().chain([class.name.as_str()]).collect();
                         format!("{}/{}", package.join("/"), path.join("."))
-                    })
+                    },
+                )
             };
             for &supertype in &class.supertypes {
                 let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
