@@ -551,12 +551,30 @@ fn emit_bridge(
     }
     let pw: u16 = ep.iter().map(|t| slot_words(*t)).sum();
     let mut code = CodeBuilder::new(1 + pw);
-    // kotlinc copies the annotations of the declaration a bridge forwards to onto the bridge.
+    // kotlinc copies the annotations of the declaration a bridge forwards to onto the bridge. The
+    // bridge of a function a compiler plugin gave parameters (Compose's `$composer` and `$changed`)
+    // keeps only the runtime-visible ones: the binary-retained annotations, the plugin's own
+    // among them, stay on the function.
     let target_annotations = entry.is_none().then(|| {
-        b.target_function
-            .and_then(|function| ir.function_annotations.get(&function))
+        b.target_function.and_then(|function| {
+            let annotations = ir.function_annotations.get(&function)?;
+            Some(if ir.plugin_extended_signatures.contains(&function) {
+                std::borrow::Cow::Owned(krusty::ir::DeclarationAnnotations::new(
+                    annotations
+                        .iter()
+                        .filter(|annotation| {
+                            annotation.retention == krusty::types::AnnotationRetention::Runtime
+                        })
+                        .cloned()
+                        .collect(),
+                ))
+            } else {
+                std::borrow::Cow::Borrowed(annotations)
+            })
+        })
     });
-    if let Some(annotations) = target_annotations.flatten() {
+    let target_annotations = target_annotations.flatten();
+    if let Some(annotations) = target_annotations.as_deref() {
         cw.reserve_method_pool_with_annotations(
             &b.name,
             &erased_desc,
@@ -888,7 +906,7 @@ fn emit_bridge(
             owner_is_interface: c.is_interface,
         },
     );
-    if let Some(annotations) = target_annotations.flatten() {
+    if let Some(annotations) = target_annotations.as_deref() {
         super::function_annotations::emit_declared(cw, annotations, &b.name, &erased_desc);
     }
     if !parameter_annotations.is_empty() {
