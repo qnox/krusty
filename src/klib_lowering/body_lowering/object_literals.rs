@@ -143,6 +143,25 @@ struct Capture {
 }
 
 impl<'a> BodyLowering<'a> {
+    /// The read-only property of an object literal being lowered whose getter is `getter`, which
+    /// a delegate reference to it names.
+    pub(super) fn object_property(
+        &self,
+        getter: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<super::EmittedProperty> {
+        let member = self.object_members.get(getter)?;
+        let name = self.ir.functions[member.fun as usize]
+            .name
+            .strip_prefix("<get-")?
+            .strip_suffix('>')?;
+        Some(super::EmittedProperty {
+            name: name.into(),
+            getter: member.fun,
+            owner: Ty::obj_name(member.owner),
+            ret: member.ret,
+        })
+    }
+
     pub(super) fn object_literal(&mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
         if let [KlibIrStatement::Expression(composite), KlibIrStatement::Expression(construction)] =
             statements

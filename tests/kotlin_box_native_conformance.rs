@@ -415,6 +415,22 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_object_literal_reads_a_lazy_delegated_property() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyDelegatesObjectLiteralProperty.kt");
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyDelegatesObjectLiteralProperty",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyDelegatesObjectLiteralProperty"),
+        Outcome::Pass,
+        "an object literal's lazy delegated property must read through its reference"
+    );
+}
+
+#[test]
 fn native_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
