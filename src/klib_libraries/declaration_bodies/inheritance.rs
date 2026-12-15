@@ -196,6 +196,14 @@ impl KlibDeclarationBodies {
                 continue;
             };
             let application = application.rooted_at(class);
+            let names = |signature: &KlibIrSignature| {
+                self.module_file_private_class(body_module, signature)
+                    .map(|(package, enclosing, class)| {
+                        let path: Vec<&str> =
+                            enclosing.into_iter().chain([class.name.as_str()]).collect();
+                        format!("{}/{}", package.join("/"), path.join("."))
+                    })
+            };
             for &supertype in &class.supertypes {
                 let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
                     continue;
@@ -218,7 +226,7 @@ impl KlibDeclarationBodies {
                             .iter()
                             .map(|parameter| parameter.base.symbol.clone())
                             .collect::<Vec<_>>();
-                        application.of_supertype(arena, supertype, &parameters)
+                        application.of_supertype(arena, supertype, &parameters, &names)
                     }
                     None => applied_member::Application::default(),
                 };
@@ -237,6 +245,7 @@ impl KlibDeclarationBodies {
                         supertype_class,
                         &member,
                         &applied,
+                        &names,
                     ));
                 }
             }
@@ -252,6 +261,7 @@ impl KlibDeclarationBodies {
         class: &KlibIrClass,
         member: &KlibDeclarationSignature,
         applied: &applied_member::Application,
+        names: applied_member::PrivateClassNames<'_>,
     ) -> Vec<(KlibDeclarationSignature, applied_member::Application)> {
         let KlibDeclarationSignature::Public(wanted) = member else {
             return Vec::new();
@@ -265,7 +275,7 @@ impl KlibDeclarationBodies {
             .iter()
             .flat_map(|member| member_functions(arena, member))
             .filter(|function| function.name == *name)
-            .filter(|function| applied.member_id(arena, function) == Some(id))
+            .filter(|function| applied.member_id(arena, function, names) == Some(id))
             .filter_map(|function| member_signature(&function.base.symbol.signature))
             .map(|declaration| (declaration, applied_member::Application::default()))
             .collect()
