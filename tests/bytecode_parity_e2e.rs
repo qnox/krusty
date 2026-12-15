@@ -2164,10 +2164,60 @@ fun make(): KClassAnn = KClassAnn(String::class, arrayOf(Int::class), arrayOf(Lo
 }
 
 #[test]
+fn stepped_narrow_bounds_are_byte_identical_to_kotlinc() {
+    let source = include_str!("box_regressions/steppedNarrowBoundsByteParity.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("SteppedNarrowBoundsByteParity.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    let result = common::compile_and_run_box(
+        source,
+        "SteppedNarrowBoundsByteParity",
+        &[common::stdlib_jar()],
+        Some(&common::jdk_modules()),
+    )
+    .expect("stepped narrow bounds box execution should succeed");
+    assert_eq!(result, "OK");
+}
+
+#[test]
 fn nullable_primitive_equality_negated_inequality_and_narrow_zero_match_kotlinc() {
     let source = include_str!("box_regressions/nullablePrimitiveEquality.kt");
     let classes =
         common::classes_against_kotlinc_module(&[("NullablePrimitiveEquality.kt", source)]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn boxed_value_class_string_template_matches_kotlinc() {
+    let source = include_str!("box_regressions/boxedValueClassStringTemplate.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let classes =
+        common::classes_against_kotlinc_module(&[("BoxedValueClassStringTemplate.kt", &source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(&source, "BoxedValueClassStringTemplate");
+}
+
+#[test]
+fn generic_value_class_primitive_bounded_defaults_match_kotlinc() {
+    let source = include_str!("box_regressions/genericValueClassPrimitiveBoundedDefaults.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let classes = common::classes_against_kotlinc_module(&[(
+        "GenericValueClassPrimitiveBoundedDefaults.kt",
+        source.as_str(),
+    )]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn open_end_range_uses_exact_until_overloads() {
+    let source = include_str!("box_regressions/openEndRangeNarrowOverloads.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("OpenEndRangeNarrowOverloads.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "OpenEndRangeNarrowOverloads");
 }

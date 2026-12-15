@@ -6,6 +6,7 @@ mod continuations;
 
 pub(crate) use continuations::{continuation_class_name, continuation_ordinal, name_continuation};
 
+use krusty::ir::local_class_names::push_declaration_tail;
 use krusty::ir::{
     ClassId, EnclosingDeclaration, IrEnclosure, IrFile, IrLocalClassNameProvenance,
     IrLocalClassOwner, IrModuleSource,
@@ -86,50 +87,6 @@ fn declaration_path(
     };
     push_declaration_tail(&mut path, provenance, &provenance.parents);
     path
-}
-
-fn push_declaration_tail(
-    path: &mut String,
-    provenance: &IrLocalClassNameProvenance,
-    parents: &[EnclosingDeclaration],
-) {
-    for parent in parents {
-        path.push('.');
-        push_declaration_name(path, parent);
-    }
-    path.push('.');
-    match provenance.ordinal {
-        Some(_) => path.push_str("<no name provided>"),
-        None => path.push_str(
-            provenance
-                .segments
-                .last()
-                .expect("a named local class carries its source name"),
-        ),
-    }
-}
-
-/// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
-/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a source lambda, or the source name.
-fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
-    match declaration {
-        EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
-            path.push_str(name)
-        }
-        EnclosingDeclaration::Getter(property) => {
-            path.push_str("<get-");
-            path.push_str(property);
-            path.push('>');
-        }
-        EnclosingDeclaration::Setter(property) => {
-            path.push_str("<set-");
-            path.push_str(property);
-            path.push('>');
-        }
-        EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
-        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
-        EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
-    }
 }
 
 fn interface_companion_keeps_initializer(ir: &IrFile, outer: TypeName, companion: ClassId) -> bool {
