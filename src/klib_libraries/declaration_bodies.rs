@@ -65,6 +65,8 @@ pub struct KlibDeclarationBodies {
     lowered_bodies: body_facts::BodyFacts<EmittedBody>,
     /// The public classifiers each body's type table names.
     body_type_classifiers: body_facts::BodyFacts<Vec<TypeName>>,
+    /// The class each lookup of the inheritance walk selects, by the question and the module asking.
+    class_sites: body_facts::Answers<inheritance::ClassSiteQuestion, inheritance::ClassSiteAnswer>,
 }
 
 /// The direct supertypes of the classes a library declares in its metadata alone.
@@ -578,6 +580,7 @@ impl KlibDeclarationBodies {
             stock_only: stock_only::StockOnlyDeclarations::default(),
             lowered_bodies: Default::default(),
             body_type_classifiers: Default::default(),
+            class_sites: Default::default(),
             dependencies: dependencies
                 .into_iter()
                 .map(|(module, dependencies)| (module, dependencies.into_iter().collect()))
@@ -611,6 +614,7 @@ impl KlibDeclarationBodies {
         // A body fact names the declarations its references link to, so none outlives the link.
         self.lowered_bodies = Default::default();
         self.body_type_classifiers = Default::default();
+        self.class_sites = Default::default();
         let Some((order, winner)) = self.signature_link_order() else {
             self.signature_links.clear();
             return self;
