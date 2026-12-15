@@ -19,3 +19,5 @@ globalThis.hostDescribe = (flag, name, render) => render(flag, name.toUpperCase(
 globalThis.hostMaybe = (task) => {
     if (task !== null) throw new Error("expected null");
 };
+
+globalThis.hostNarrowCallback = (visit) => visit(255, 65535);

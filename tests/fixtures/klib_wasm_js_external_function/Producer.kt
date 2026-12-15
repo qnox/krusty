@@ -58,3 +58,11 @@ fun absent(): Boolean {
     hostMaybe(null)
     return true
 }
+
+external fun hostNarrowCallback(visit: (Byte, Short) -> Int): Int
+
+fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + short }
+
+external fun hostFunctionResult(): () -> Int
+
+fun functionResult(): Int = hostFunctionResult()()
