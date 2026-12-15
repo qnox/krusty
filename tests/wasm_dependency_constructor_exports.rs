@@ -366,6 +366,9 @@ fn run_against_official_producer(source: &str, name: &str) {
 /// beyond the module graph's own reference arguments.
 fn run_against_official_producer_with(source: &str, name: &str, producer_arguments: &[&str]) {
     for target in WasmTarget::ALL {
+        let prepared =
+            krusty::conformance::prepare_test_source(source, WasmLane { target }.test_target());
+        let source = prepared.as_str();
         let consumer =
             compile_against_official_producer_with(source, name, target, producer_arguments);
         assert!(
