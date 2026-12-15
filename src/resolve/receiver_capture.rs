@@ -140,9 +140,9 @@ impl Checker<'_> {
         for &arg in args {
             if !self.file.is_callable_syntax(arg)
                 && self.expr_types[arg.0 as usize] == Ty::Error
-                && self.postponed_context_sensitive_name(scope, arg).is_none()
+                && self.postponed_context_sensitive_name(arg).is_none()
             {
-                self.expr(scope, arg);
+                let _ = self.check_call_argument_or_postpone_context_sensitive_name(scope, arg);
             }
             self.capture_call_argument(scope, arg);
         }
