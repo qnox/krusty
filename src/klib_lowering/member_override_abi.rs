@@ -59,8 +59,8 @@ mod tests {
 
     #[test]
     fn a_compiled_interface_override_retains_its_generated_slots_and_applies_its_formal() {
-        // Kotlin/Wasm 2.5.0 with the Compose plugin, from the library module in
-        // tests/box_regressions/multimodule/composeCompiledInterfaceOverride.kt.
+        // Kotlin/Wasm 2.5.0 with the Compose plugin, from a library module that declares an
+        // interface with a composable `render` member and a class overriding it.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/klib_compiled_member_override/compiledMemberOverride.klib");
         let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)])
