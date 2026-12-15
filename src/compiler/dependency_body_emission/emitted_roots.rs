@@ -1447,6 +1447,19 @@ fn ordinary_class_constructors(
     callees: &crate::klib_lowering::KlibCalleeFacts<'_>,
     class: &crate::libraries::KlibBodyClassContract,
 ) -> Result<Vec<KlibDependencyCallable>, String> {
+    callees
+        .class_materializations()
+        .get_or_derive(class.classifier, callees, |frozen| {
+            derive_ordinary_class_constructors(platform, bodies, frozen, class)
+        })
+}
+
+fn derive_ordinary_class_constructors(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    callees: &crate::klib_lowering::KlibCalleeFacts<'_>,
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Result<Vec<KlibDependencyCallable>, String> {
     let Some(constructors) = crate::klib_lowering::initializing_constructors(class, bodies) else {
         return Ok(Vec::new());
     };
