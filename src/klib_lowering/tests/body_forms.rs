@@ -714,6 +714,63 @@ fn a_not_in_of_a_membership_call_negates_the_call() {
 }
 
 #[test]
+fn a_not_in_of_an_inlined_membership_negates_the_inline_block() {
+    const SHAPES: [Shape; 2] = [("has", &[T::Int], T::Boolean), ("f", &[T::Int], T::Boolean)];
+    let lowered = |inlined: bool| {
+        let demo = demo(&SHAPES, move |name, body| {
+            let a = body.param(0);
+            let value = match name {
+                "f" => {
+                    let signature = body.signatures["has"].clone();
+                    let has = body.call_signature(signature, vec![a], Some("NOT_IN"), T::Boolean);
+                    let membership = if inlined {
+                        // The prepared body inlined the `contains` the `in` called.
+                        body.expr(
+                            T::Boolean,
+                            KlibIrExprKind::Block {
+                                statements: vec![KlibIrStatement::Expression(has)],
+                                origin: Some("INLINE_ARGS_CONTAINER".to_owned()),
+                            },
+                        )
+                    } else {
+                        has
+                    };
+                    body.builtin(not(), vec![membership], Some("NOT_IN"))
+                }
+                _ => body.boolean(true),
+            };
+            Some(vec![body.ret(value)])
+        });
+        let mut unit = DependencyBodyUnit::default();
+        let f = demo.lower(&mut unit, "f", &["f", "has"]).expect("lowers");
+        validated(unit.ir());
+        lowered_body(&unit, f)
+    };
+    // The negation wraps the block the inlined call is the value of.
+    assert_eq!(
+        lowered(true),
+        "scope {scope {return@Some(0) negation Eq({ => call has(v0!: Int): Boolean}: Boolean, \
+         Boolean(false)): Boolean: Nothing}: Nothing}"
+    );
+    let empty_block = demo(&[("f", &[], T::Boolean)], |_, body| {
+        let block = body.expr(
+            T::Boolean,
+            KlibIrExprKind::Block {
+                statements: Vec::new(),
+                origin: Some("INLINE_ARGS_CONTAINER".to_owned()),
+            },
+        );
+        let negated = body.builtin(not(), vec![block], Some("NOT_IN"));
+        Some(vec![body.ret(negated)])
+    });
+    assert_eq!(
+        empty_block.declined("f", &[]),
+        "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: \
+         a `!in` negates no membership call)"
+    );
+}
+
+#[test]
 fn a_negation_of_another_source_form_declines() {
     let not_in = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
         let a = body.param(0);

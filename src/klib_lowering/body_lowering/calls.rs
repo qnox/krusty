@@ -21,7 +21,7 @@ use crate::ir::{
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{
-    KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess,
+    KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::{EqualityMode, Ty, TyKind};
@@ -671,11 +671,20 @@ impl BodyLowering<'_> {
             Some("NOT_IN") => {
                 let expression = self.arena.expr(operand);
                 // A `!in` negates the `contains` call the membership is.
-                let negates_membership = matches!(
-                    &expression.kind,
-                    KlibIrExprKind::Call { access, .. }
-                        if access.origin.as_deref() == Some("NOT_IN")
-                );
+                // A prepared body has an inline `contains` already inlined: the membership is then
+                // the value of the inline-arguments block that holds the inlined call.
+                let negates_membership = match &expression.kind {
+                    KlibIrExprKind::Call { access, .. } => {
+                        access.origin.as_deref() == Some("NOT_IN")
+                    }
+                    KlibIrExprKind::Block {
+                        origin, statements, ..
+                    } => {
+                        origin.as_deref() == Some("INLINE_ARGS_CONTAINER")
+                            && matches!(statements.last(), Some(KlibIrStatement::Expression(_)))
+                    }
+                    _ => false,
+                };
                 if !negates_membership {
                     return Err(mismatch("a `!in` negates no membership call"));
                 }
