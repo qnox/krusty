@@ -459,8 +459,8 @@ impl KlibArchive {
     }
 
     /// SHA-256 over one record per entry: the name and the length-delimited digest of its bytes.
-    /// Each entry is inflated once and kept as shared bytes; the entries digest in one request, and the small record
-    /// stream digests last.
+    /// Each entry is inflated once and kept as shared bytes; the entries digest in one request,
+    /// and the small record stream digests last.
     fn digest_semantic_entries(&self) -> Result<[u8; 32], KlibError> {
         let host = archive_host::archive_host();
         let entries = self
