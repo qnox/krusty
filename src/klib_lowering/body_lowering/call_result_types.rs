@@ -191,4 +191,41 @@ mod tests {
             Ok(Ty::String),
         );
     }
+
+    #[test]
+    fn a_call_may_write_its_arguments_as_the_same_representation() {
+        let exact_type = |left, right| left == right;
+        let result = |applied: Ty, serialized: Ty| {
+            checked_call_result(applied, &[], applied, serialized, exact_type)
+        };
+        let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
+            "a call is typed apart from its callee's result".to_owned(),
+        ));
+        // `arrayOfNulls<String>` answers `Array<String?>`, serialized as `Array<String>`.
+        let nullable_elements = Ty::obj_args("kotlin/Array", &[Ty::nullable(Ty::String)]);
+        let elements = Ty::obj_args("kotlin/Array", &[Ty::String]);
+        assert_eq!(result(nullable_elements, elements), Ok(elements));
+        assert_eq!(result(elements, nullable_elements), disagreement);
+        assert_eq!(
+            result(Ty::obj_args("kotlin/Array", &[Ty::Int]), elements),
+            disagreement
+        );
+        // A star-captured argument leaves the serialized result projected out.
+        let any = Ty::obj("kotlin/Any");
+        let applied = Ty::nullable(Ty::obj_args("fixture/Serializer", &[any]));
+        let projected = Ty::nullable(Ty::obj_args(
+            "fixture/Serializer",
+            &[Ty::out_projection(any)],
+        ));
+        assert_eq!(result(applied, projected), Ok(projected));
+        assert_eq!(
+            result(applied, projected.non_null()),
+            disagreement,
+            "a nullable result stays nullable"
+        );
+        assert_eq!(
+            result(Ty::obj_args("fixture/Serializer", &[Ty::String]), projected),
+            disagreement
+        );
+    }
 }
