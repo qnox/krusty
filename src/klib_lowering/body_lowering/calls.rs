@@ -627,7 +627,7 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// `!` on a `Boolean`. A KLIB serializes a source `!=` or `!==` as the negation of the
+    /// `!` on a `Boolean`, which a KLIB serializes with the `EXCL` origin or none. A KLIB serializes a source `!=` or `!==` as the negation of the
     /// equality, marked with the source operator's origin; checked FIR lowering keeps that source
     /// operator as one negated equality, so it lowers as one.
     fn negation(&mut self, access: &KlibIrMemberAccess, ty: Ty) -> Lowered<ExprId> {
@@ -637,7 +637,7 @@ impl BodyLowering<'_> {
             ));
         };
         match access.origin.as_deref() {
-            None => {
+            None | Some("EXCL") => {
                 let operand = self.operand(operand, Ty::Boolean)?;
                 Ok(self.ir.add_negation(operand))
             }
