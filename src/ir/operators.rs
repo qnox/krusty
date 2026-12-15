@@ -35,7 +35,7 @@ impl super::IrExpr {
     /// A primitive binary operation of `op` on `lhs` and `rhs`. Every producer builds it here, so
     /// a fact the operation gains later is added at this one place.
     pub fn primitive_bin_op(op: IrBinOp, lhs: super::ExprId, rhs: super::ExprId) -> Self {
-        Self::primitive_bin_op_with_check(op, lhs, rhs, None)
+        Self::primitive_bin_op_with_check(op, lhs, rhs, None, false)
     }
 
     pub(super) fn primitive_bin_op_with_check(
@@ -43,12 +43,14 @@ impl super::IrExpr {
         lhs: super::ExprId,
         rhs: super::ExprId,
         zero_divisor: Option<ZeroDivisorCheck>,
+        source_operator: bool,
     ) -> Self {
         Self::PrimitiveBinOp {
             op,
             lhs,
             rhs,
             zero_divisor,
+            source_operator,
         }
     }
 
@@ -259,20 +261,21 @@ mod cast_operator_tests {
 
         let check = ZeroDivisorCheck::for_primitive(PrimitiveBinaryIntrinsic::Divide, Ty::Int)
             .expect("integral division checks its divisor");
-        let expression = IrExpr::primitive_bin_op_with_check(IrBinOp::Div, 1, 2, Some(check))
+        let expression = IrExpr::primitive_bin_op_with_check(IrBinOp::Div, 1, 2, Some(check), true)
             .with_operands(7, 8);
         let IrExpr::PrimitiveBinOp {
             op,
             lhs,
             rhs,
             zero_divisor,
+            source_operator,
         } = expression
         else {
             panic!("a rewritten division stays a binary operation");
         };
         assert_eq!(
-            (op, lhs, rhs, zero_divisor),
-            (IrBinOp::Div, 7, 8, Some(check))
+            (op, lhs, rhs, zero_divisor, source_operator),
+            (IrBinOp::Div, 7, 8, Some(check), true)
         );
         assert_eq!(check.exception(), RuntimeExceptionKind::Arithmetic);
         assert_eq!(

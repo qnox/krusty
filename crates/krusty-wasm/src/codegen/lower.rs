@@ -1639,7 +1639,7 @@ impl<'a> Body<'a> {
                 let target = frame.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor, .. } => {
                 self.binary(id, op, lhs, rhs, zero_divisor)?
             },
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,

@@ -589,12 +589,13 @@ pub enum IrExpr {
         /// suspension unless the value is still needed.
         named: bool,
     },
-    /// A built-in operator over primitive operands, carrying its checked zero-divisor outcome.
+    /// Built-in operator over primitive operands, with checked zero-divisor and operator provenance.
     PrimitiveBinOp {
         op: IrBinOp,
         lhs: ExprId,
         rhs: ExprId,
         zero_divisor: Option<ZeroDivisorCheck>,
+        source_operator: bool,
     },
     /// Source `==`/`!=` whose mode was fixed by checking. Inlining copies `mode` unchanged; a
     /// backend realizes it and does not choose IEEE versus structural equality from the operand

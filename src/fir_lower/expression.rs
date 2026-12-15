@@ -699,6 +699,7 @@ impl BodyLowering<'_> {
                 lhs,
                 rhs,
                 zero_divisor,
+                source_operator,
             } => {
                 let lhs = self.expression(*lhs)?;
                 match operation {
@@ -740,6 +741,7 @@ impl BodyLowering<'_> {
                                 rhs,
                                 expression.ty.get(),
                                 *zero_divisor,
+                                *source_operator,
                             )
                         }
                     }
