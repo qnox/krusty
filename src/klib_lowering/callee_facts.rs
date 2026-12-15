@@ -1133,7 +1133,6 @@ mod tests {
                 parameter_identities: &[],
                 context_count: 0,
                 vararg_index: None,
-                compiled_parameters: None,
                 parameter_defaults: None,
                 generic_signature: None,
                 type_parameters: &[],
