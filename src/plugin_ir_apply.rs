@@ -1,42 +1,41 @@
 //! Applies a [`ModuleIrPlugin`] over a checked module and lowers its rewritten IR back onto
 //! common IR files before target emission.
 
+mod external_calls;
+mod lambdas;
+
 use krusty_plugin_api::ir::{
-    BodyIr, CallIr, CallableIdentity, CallableKind, Callee, ClassName, Constant, ExpressionIr,
-    ExpressionKind, FunctionIr, ModuleIr, StatementIr, ValueId, VariableIr,
+    BlockIr, BodyIr, CallIr, Callee, ClassIr, ClassName, Constant, ExpressionIr, ExpressionKind,
+    FunctionIr, ModuleIr, StatementIr, TryIr, ValueId, VariableIr, WhenIr, WhenOrigin,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 
 use crate::assignable::{applied_supertype, can_be_null, is_assignable, TyCtx};
-use crate::backend::{Artifact, Backend, CheckedBackendCallables};
+use crate::backend::{Artifact, Backend, CheckedBackendCallables, DependencyMetadata};
 use crate::compiler::{
     emit_analyzed_with_observer, inline_body_was_expanded, ArtifactOrigin, CheckedBodyObserver,
-    CheckedModuleTransform, ModuleFile, ModuleTransformContext, ObservedBody, ObservedModule,
+    CheckedModuleTransform, EmissionSession, EmittedDependencyModule, ModuleFile,
+    ModuleTransformContext, ObservedBody, ObservedDeclarationUnit, ObservedModule,
 };
 use crate::diag::{DiagSink, DiagnosticKind, Span};
 use crate::fir::{
-    CallableId, DeclarationFlags, DeclarationId, ExternalCallableId, ExternalPropertyId,
-    FirPropertyDispatch, FirTypeParameterRef, FirTypeSubstitution, ResolvedModuleIndex, ResolvedTy,
-    SourceFileId, StreamedModuleSymbols,
+    CallableId, DeclarationFlags, DeclarationId, ResolvedModuleIndex, SourceFileId,
+    StreamedModuleSymbols,
 };
 use crate::fir_lower::{
-    lower_plugin_external_call, lower_plugin_external_property_access, lower_plugin_module_call,
-    DependencyInlineTemplates, DependencyTemplateCache, DispatchOperand, ExternalCallRequest,
-    ExternalPropertyRequest, ModuleCallRequest,
+    lower_plugin_module_call, publish_module_classifier, DependencyInlineTemplates,
+    DependencyTemplateCache, DispatchOperand, ModuleCallRequest,
 };
 use crate::frontend::StreamingSourceSetAnalysis;
-use crate::fx_hash::HashMap;
-use crate::ir::{ExprId, FunId, IrCheckedArgument, IrConst, IrExpr, SameModuleInlining};
-use crate::kt_string::KtString;
-use crate::libraries::{classifier_bindings, ExternalCallableRealization, SemanticPlatform};
-use crate::plugin_ir::{
-    classifier_type_name, external_callable_identity, package_type_name, ty_from_identity,
-    EncodedModule, Layout, ModuleIrEncoder,
+use crate::ir::{
+    ExprId, FunId, IrCatch, IrCheckedArgument, IrConcatForm, IrConst, IrExpr, IrWhenOrigin,
 };
-use crate::resolve::{record_builtin_default_provider, record_builtin_member};
-use crate::symbol_resolver::{members_in_hierarchy, SourceOracle};
-use crate::symbol_source::{CompositeSource, SymbolNamespace};
-use crate::types::{SemanticCallableOwner, Ty, TyParamName, TypeName};
+use crate::kt_string::KtString;
+use crate::libraries::{SemanticPlatform, TypeKind};
+use crate::plugin_ir::{classifier_type_name, ty_from_identity, EncodedModule, ModuleIrEncoder};
+use crate::symbol_resolver::SourceOracle;
+use crate::symbol_source::{CompositeSource, SymbolSource};
+use crate::types::{Ty, TypeName};
 
 /// Compiles `analysis` with `plugin` inspecting and rewriting the module's checked IR before any
 /// target lowering or artifact emission runs.
@@ -75,11 +74,51 @@ pub fn emit_analyzed_with_module_ir_plugin<B: Backend>(
     );
 }
 
+/// Emits one module into an [`EmissionSession`] with `plugin` inspecting and rewriting the
+/// module's checked IR before dependency metadata recording or target lowering runs.
+pub fn emit_module_with_module_ir_plugin<B: Backend, M: DependencyMetadata>(
+    session: &mut EmissionSession<'_, B>,
+    analysis: impl Into<StreamingSourceSetAnalysis>,
+    stems: &[String],
+    paths: &[String],
+    metadata: &M,
+    plugin: &mut dyn ModuleIrPlugin,
+    diags: &mut DiagSink,
+) -> Option<EmittedDependencyModule> {
+    if paths.len() != stems.len() {
+        diags.error_kind(
+            Span::new(0, 0),
+            DiagnosticKind::PluginRefusal,
+            format!(
+                "compiler plugins need the path of every source: {} paths were given for {} sources",
+                paths.len(),
+                stems.len()
+            ),
+        );
+        return None;
+    }
+    session.emit_module_with_observer(
+        analysis,
+        stems,
+        metadata,
+        PluginIrObserver(ModuleIrEncoder::new(paths)),
+        |observer| PluginIrTransform {
+            encoder: Some(observer.0),
+            plugin,
+        },
+        diags,
+    )
+}
+
 struct PluginIrObserver<'p>(ModuleIrEncoder<'p>);
 
 impl CheckedBodyObserver for PluginIrObserver<'_> {
     fn begin_module(&mut self, module: ObservedModule<'_>) {
         self.0.begin_module(module);
+    }
+
+    fn observe_declaration_unit(&mut self, unit: ObservedDeclarationUnit<'_>) {
+        self.0.observe_declaration_unit(unit);
     }
 
     fn observe(&mut self, observed: ObservedBody<'_>) {
@@ -141,9 +180,13 @@ impl CheckedModuleTransform for PluginIrTransform<'_> {
     }
 }
 
-struct LocalValue {
-    ty: Ty,
-    mutable: bool,
+#[derive(Clone)]
+pub(super) struct ScopedLocal {
+    pub(super) ir_slot: u32,
+    pub(super) ty: Ty,
+    pub(super) mutable: bool,
+    pub(super) is_parameter: bool,
+    pub(super) name: String,
 }
 
 fn apply_checked(
@@ -207,57 +250,82 @@ fn apply_checked(
                 ),
             ));
         }
+        if output_file.classes.len() != input_file.classes.len() {
+            return Err((
+                source,
+                format!(
+                    "compiler plugin returned {} classes in `{}` for {} encoded classes",
+                    output_file.classes.len(),
+                    input_file.path,
+                    input_file.classes.len()
+                ),
+            ));
+        }
+        for (input_class, output_class) in input_file.classes.iter().zip(&output_file.classes) {
+            verify_class_header(source, input_class, output_class)?;
+        }
     }
 
     for file_idx in 0..encoded.files.len() {
         let source = encoded.files[file_idx].source;
         let func_count = encoded.ir.files[file_idx].functions.len();
+        let mut rewritten = false;
         for func_idx in 0..func_count {
             let input_func = &encoded.ir.files[file_idx].functions[func_idx];
             let output_func = &transformed.files[file_idx].functions[func_idx];
-            if output_func == input_func {
-                continue;
-            }
-            verify_signature(source, input_func, output_func)?;
             let callable = encoded.files[file_idx].functions[func_idx];
-            let fun_id = files[file_idx]
-                .ir
-                .checked_callable_functions
-                .get(&callable)
-                .copied()
-                .ok_or_else(|| {
-                    (
-                        source,
-                        format!(
-                            "missing checked IR function realization for `{}`",
-                            input_func.name
-                        ),
-                    )
-                })?;
-            if inline_body_was_expanded(files, file_idx, fun_id) {
-                return Err((
-                    source,
-                    format!(
-                        "compiler plugin rewrote inline function `{}`, whose body a caller already expanded",
-                        input_func.name
-                    ),
-                ));
+            if apply_function_rewrite(
+                files,
+                file_idx,
+                source,
+                callable,
+                None,
+                context,
+                (input_func, output_func),
+            )? {
+                rewritten = true;
             }
-            let declaration = context
-                .index
-                .callable(callable)
-                .map(|header| header.declaration)
-                .ok_or_else(|| {
-                    (
-                        source,
-                        format!(
-                            "missing checked declaration header for `{}`",
-                            input_func.name
-                        ),
-                    )
-                })?;
-            decode_function_body(files, file_idx, fun_id, declaration, context, output_func)
-                .map_err(|message| (source, message))?;
+        }
+        let class_count = encoded.ir.files[file_idx].classes.len();
+        for class_idx in 0..class_count {
+            let encoded_class = &encoded.files[file_idx].classes[class_idx];
+            let input_class = &encoded.ir.files[file_idx].classes[class_idx];
+            let output_class = &transformed.files[file_idx].classes[class_idx];
+            let owner_ty = Ty::obj_name(encoded_class.classifier);
+            for (func_idx, callable) in encoded_class.functions.iter().copied().enumerate() {
+                let input_func = &input_class.functions[func_idx];
+                let output_func = &output_class.functions[func_idx];
+                if apply_function_rewrite(
+                    files,
+                    file_idx,
+                    source,
+                    callable,
+                    Some(owner_ty),
+                    context,
+                    (input_func, output_func),
+                )? {
+                    rewritten = true;
+                }
+            }
+        }
+        if rewritten {
+            let ir = &mut *files[file_idx].ir;
+            ir.record_lambda_exits();
+            ir.record_klib_checks();
+            ir.validate_determined_types().map_err(|err| {
+                (
+                    source,
+                    format!("plugin IR left an undetermined type: {err:?}"),
+                )
+            })?;
+            ir.validate_semantic_contracts().map_err(|err| {
+                (
+                    source,
+                    format!("plugin IR violated common IR contract: {err:?}"),
+                )
+            })?;
+            ir.validate_complete_facts(source)
+                .map_err(|err| (source, format!("plugin IR left incomplete facts: {err:?}")))?;
         }
     }
     Ok(())
@@ -268,6 +336,101 @@ struct ApplyContext<'a> {
     index: &'a ResolvedModuleIndex,
     dependency_templates: Option<std::rc::Rc<dyn DependencyInlineTemplates>>,
     encoded: &'a EncodedModule,
+}
+
+fn apply_function_rewrite(
+    files: &mut [ModuleFile<'_>],
+    file_idx: usize,
+    source: SourceFileId,
+    callable: CallableId,
+    dispatch_receiver: Option<Ty>,
+    context: &ApplyContext<'_>,
+    (input_func, output_func): (&FunctionIr, &FunctionIr),
+) -> Result<bool, (SourceFileId, String)> {
+    if output_func == input_func {
+        return Ok(false);
+    }
+    verify_signature(source, input_func, output_func)?;
+    let fun_id = files[file_idx]
+        .ir
+        .checked_callable_functions
+        .get(&callable)
+        .copied()
+        .ok_or_else(|| {
+            (
+                source,
+                format!(
+                    "missing checked IR function realization for `{}`",
+                    input_func.name
+                ),
+            )
+        })?;
+    if inline_body_was_expanded(files, file_idx, fun_id) {
+        return Err((
+            source,
+            format!(
+                "compiler plugin rewrote inline function `{}`, whose body a caller already expanded",
+                input_func.name
+            ),
+        ));
+    }
+    let declaration = context
+        .index
+        .callable(callable)
+        .map(|header| header.declaration)
+        .ok_or_else(|| {
+            (
+                source,
+                format!(
+                    "missing checked declaration header for `{}`",
+                    input_func.name
+                ),
+            )
+        })?;
+    decode_function_body(
+        files,
+        file_idx,
+        fun_id,
+        declaration,
+        dispatch_receiver,
+        context,
+        output_func,
+    )
+    .map_err(|message| (source, message))?;
+    Ok(true)
+}
+
+fn verify_class_header(
+    source: SourceFileId,
+    input: &ClassIr,
+    output: &ClassIr,
+) -> Result<(), (SourceFileId, String)> {
+    if output.name != input.name
+        || output.kind != input.kind
+        || output.visibility != input.visibility
+        || output.modality != input.modality
+        || output.super_types != input.super_types
+    {
+        return Err((
+            source,
+            format!(
+                "compiler plugin changed declaration of class `{}`",
+                input.name
+            ),
+        ));
+    }
+    if output.functions.len() != input.functions.len() {
+        return Err((
+            source,
+            format!(
+                "compiler plugin returned {} methods in `{}` for {} encoded methods",
+                output.functions.len(),
+                input.name,
+                input.functions.len()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn verify_signature(
@@ -296,64 +459,134 @@ fn decode_function_body(
     file_idx: usize,
     fun_id: FunId,
     owner: DeclarationId,
+    dispatch_receiver: Option<Ty>,
     context: &ApplyContext<'_>,
     function: &FunctionIr,
 ) -> Result<(), String> {
-    let mut values = function
-        .parameters
-        .iter()
-        .map(|parameter| {
-            Ok(LocalValue {
-                ty: ty_from_identity(&parameter.ty, context.platform)?,
-                mutable: false,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut values =
+        Vec::with_capacity(usize::from(dispatch_receiver.is_some()) + function.parameters.len());
+    if let Some(receiver_ty) = dispatch_receiver {
+        values.push(Some(ScopedLocal {
+            ir_slot: 0,
+            ty: receiver_ty,
+            mutable: false,
+            is_parameter: true,
+            name: "<this>".into(),
+        }));
+    }
+    let receiver_offset = values.len();
+    for (idx, parameter) in function.parameters.iter().enumerate() {
+        values.push(Some(ScopedLocal {
+            ir_slot: u32::try_from(receiver_offset + idx)
+                .map_err(|_| "too many parameters in plugin function".to_string())?,
+            ty: ty_from_identity(&parameter.ty, context.platform)?,
+            mutable: false,
+            is_parameter: true,
+            name: parameter.name.clone(),
+        }));
+    }
+    let next_ir_slot = u32::try_from(values.len())
+        .map_err(|_| "too many parameters in plugin function".to_string())?;
     let return_type = ty_from_identity(&function.return_type, context.platform)?;
     let mut templates = DependencyTemplateCache::default();
     if let Some(source) = &context.dependency_templates {
         templates.provide(source.clone());
     }
 
+    let source = files[file_idx].source;
+    let package = context
+        .index
+        .source_package(source)
+        .ok_or_else(|| format!("missing package for source of `{}`", function.name))?;
+    let module_source = crate::ir::IrModuleSource { source, package };
+
     let mut decoder = BodyDecoder {
         ir: files[file_idx].ir,
         callables: files[file_idx].callables,
         file_idx,
+        source: module_source,
         owner,
+        enclosing_name: function.name.clone(),
+        parent_lambdas: 0,
         return_type,
         platform: context.platform,
         index: context.index,
         templates,
         encoded: context.encoded,
-        values: &mut values,
+        line_starts: utf16_line_starts(&context.encoded.ir.files[file_idx].text),
+        values,
+        next_ir_slot,
     };
     let block = decoder.body(&function.body)?;
     files[file_idx].ir.functions[fun_id as usize].body = Some(block);
     Ok(())
 }
 
-struct BodyDecoder<'a> {
-    ir: &'a mut crate::ir::IrFile,
-    callables: &'a mut CheckedBackendCallables,
-    file_idx: usize,
-    owner: DeclarationId,
-    return_type: Ty,
-    platform: &'a dyn SemanticPlatform,
-    index: &'a ResolvedModuleIndex,
-    templates: DependencyTemplateCache,
-    encoded: &'a EncodedModule,
-    values: &'a mut Vec<LocalValue>,
+fn utf16_line_starts(text: &str) -> Vec<u32> {
+    let mut starts = vec![0u32];
+    let mut offset = 0u32;
+    for ch in text.chars() {
+        offset += ch.len_utf16() as u32;
+        if ch == '\n' {
+            starts.push(offset);
+        }
+    }
+    starts
 }
 
-impl BodyDecoder<'_> {
-    fn is_assignable(&self, sub: Ty, sup: Ty) -> bool {
+pub(super) struct BodyDecoder<'a, 'b> {
+    pub(super) ir: &'a mut crate::ir::IrFile,
+    pub(super) callables: &'b mut CheckedBackendCallables,
+    pub(super) file_idx: usize,
+    pub(super) source: crate::ir::IrModuleSource,
+    pub(super) owner: DeclarationId,
+    pub(super) enclosing_name: String,
+    pub(super) parent_lambdas: usize,
+    pub(super) return_type: Ty,
+    pub(super) platform: &'a dyn SemanticPlatform,
+    pub(super) index: &'a ResolvedModuleIndex,
+    pub(super) templates: DependencyTemplateCache,
+    pub(super) encoded: &'a EncodedModule,
+    pub(super) line_starts: Vec<u32>,
+    pub(super) values: Vec<Option<ScopedLocal>>,
+    pub(super) next_ir_slot: u32,
+}
+
+impl BodyDecoder<'_, '_> {
+    pub(super) fn line_of(&self, offset: i32) -> Option<u32> {
+        if offset < 0 || self.line_starts.is_empty() {
+            return None;
+        }
+        let line = self
+            .line_starts
+            .partition_point(|&start| start <= offset as u32) as u32;
+        (line > 0).then_some(line)
+    }
+
+    fn end_line_of(&self, span: krusty_plugin_api::ir::Span) -> Option<u32> {
+        let offset = if span.end > span.start {
+            span.end - 1
+        } else {
+            span.end
+        };
+        self.line_of(offset)
+    }
+    pub(super) fn alloc_ir_slot(&mut self) -> Result<u32, String> {
+        let slot = self.next_ir_slot;
+        self.next_ir_slot = slot
+            .checked_add(1)
+            .ok_or_else(|| "too many local values in plugin function body".to_string())?;
+        Ok(slot)
+    }
+
+    pub(super) fn is_assignable(&self, sub: Ty, sup: Ty) -> bool {
         let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
         let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
         let oracle = SourceOracle(&composite);
         is_assignable(&TyCtx::new(), &oracle, sub, sup)
     }
 
-    fn require_assignable(&self, sub: Ty, sup: Ty, context: &str) -> Result<(), String> {
+    pub(super) fn require_assignable(&self, sub: Ty, sup: Ty, context: &str) -> Result<(), String> {
         if self.is_assignable(sub, sup) {
             Ok(())
         } else {
@@ -365,20 +598,51 @@ impl BodyDecoder<'_> {
         }
     }
 
-    fn body(&mut self, body: &BodyIr) -> Result<ExprId, String> {
-        let mut stmts = Vec::with_capacity(body.statements.len());
-        for statement in &body.statements {
-            stmts.push(self.statement(statement)?);
+    pub(super) fn applied_supertype_of(&self, sub: Ty, target: TypeName) -> Option<Ty> {
+        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
+        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
+        let oracle = SourceOracle(&composite);
+        if can_be_null(&oracle, sub) {
+            return None;
         }
+        applied_supertype(&oracle, sub, Ty::obj_name(target))
+    }
+
+    pub(super) fn body(&mut self, body: &BodyIr) -> Result<ExprId, String> {
+        let stmts = self.statements(body)?;
         let block = self.ir.add_expr(IrExpr::Block { stmts, value: None });
         self.ir.set_logical_type(block, Ty::Unit);
         Ok(block)
     }
 
-    fn statement(&mut self, statement: &StatementIr) -> Result<ExprId, String> {
+    pub(super) fn statements(&mut self, body: &BodyIr) -> Result<Vec<ExprId>, String> {
+        let saved = self.values.len();
+        let res = body
+            .statements
+            .iter()
+            .map(|statement| self.statement(statement))
+            .collect::<Result<Vec<_>, _>>();
+        self.values.truncate(saved);
+        res
+    }
+
+    pub(super) fn statement(&mut self, statement: &StatementIr) -> Result<ExprId, String> {
         match statement {
-            StatementIr::Variable(variable) => self.variable(variable),
-            StatementIr::Expression(expression) => self.expression(expression).map(|(id, _)| id),
+            StatementIr::Variable(variable) => {
+                let decl = self.variable(variable)?;
+                if let Some(line) = self.line_of(variable.span.start) {
+                    self.ir.set_source_line_if_absent(decl, line);
+                    self.ir.set_statement_line(decl, line);
+                }
+                Ok(decl)
+            }
+            StatementIr::Expression(expression) => {
+                let (id, _) = self.expression(expression)?;
+                if let Some(line) = self.line_of(expression.span.start) {
+                    self.ir.set_statement_line(id, line);
+                }
+                Ok(id)
+            }
         }
     }
 
@@ -397,14 +661,16 @@ impl BodyDecoder<'_> {
                 Ok::<_, String>(id)
             })
             .transpose()?;
-        let index = u32::try_from(self.values.len())
-            .map_err(|_| "too many local values in plugin function body".to_string())?;
-        self.values.push(LocalValue {
+        let ir_slot = self.alloc_ir_slot()?;
+        self.values.push(Some(ScopedLocal {
+            ir_slot,
             ty,
             mutable: variable.mutable,
-        });
+            is_parameter: false,
+            name: variable.name.clone(),
+        }));
         let declaration = self.ir.add_expr(IrExpr::Variable {
-            index,
+            index: ir_slot,
             ty,
             init,
             named: true,
@@ -416,15 +682,20 @@ impl BodyDecoder<'_> {
         Ok(declaration)
     }
 
-    fn expression(&mut self, expression: &ExpressionIr) -> Result<(ExprId, Ty), String> {
-        match &expression.kind {
+    pub(super) fn expression(&mut self, expression: &ExpressionIr) -> Result<(ExprId, Ty), String> {
+        let (expr, ty) = match &expression.kind {
             ExpressionKind::Constant(constant) => self.constant(constant),
-            ExpressionKind::GetValue(ValueId(slot)) => {
-                let Some(local) = self.values.get(*slot as usize) else {
+            ExpressionKind::GetValue(ValueId(slot))
+            | ExpressionKind::GetImplicitArgument(ValueId(slot)) => {
+                let Some(local) = self
+                    .values
+                    .get(*slot as usize)
+                    .and_then(|entry| entry.as_ref())
+                else {
                     return Err(format!("plugin IR referenced unknown local slot {slot}"));
                 };
                 let ty = local.ty;
-                let expr = self.ir.add_expr(IrExpr::GetValue(*slot));
+                let expr = self.ir.add_expr(IrExpr::GetValue(local.ir_slot));
                 self.ir.set_logical_type(expr, ty);
                 Ok((expr, ty))
             }
@@ -432,14 +703,18 @@ impl BodyDecoder<'_> {
                 value: ValueId(slot),
                 to,
             } => {
-                let local_ty = {
-                    let Some(local) = self.values.get(*slot as usize) else {
+                let (ir_slot, local_ty) = {
+                    let Some(local) = self
+                        .values
+                        .get(*slot as usize)
+                        .and_then(|entry| entry.as_ref())
+                    else {
                         return Err(format!("plugin IR assigned unknown local slot {slot}"));
                     };
                     if !local.mutable {
                         return Err(format!("plugin IR assigned immutable local slot {slot}"));
                     }
-                    local.ty
+                    (local.ir_slot, local.ty)
                 };
                 let (value, value_ty) = self.expression(to)?;
                 self.require_assignable(
@@ -447,26 +722,323 @@ impl BodyDecoder<'_> {
                     local_ty,
                     &format!("assigned local slot {slot}"),
                 )?;
-                let expr = self.ir.add_expr(IrExpr::SetValue { var: *slot, value });
+                let expr = self.ir.add_expr(IrExpr::SetValue {
+                    var: ir_slot,
+                    value,
+                });
                 self.ir.set_logical_type(expr, Ty::Unit);
                 Ok((expr, Ty::Unit))
             }
             ExpressionKind::Return(inner) => {
                 let (value, value_ty) = self.expression(inner)?;
                 self.require_assignable(value_ty, self.return_type, "returned incompatible value")?;
-                let expr = self.ir.add_expr(IrExpr::Return(Some(value)));
+                let expr = if self.parent_lambdas > 0 && self.return_type == Ty::Unit {
+                    let ret = self.ir.add_expr(IrExpr::Return(None));
+                    self.ir.set_logical_type(ret, Ty::Nothing);
+                    self.ir.checked_return_depths.insert(ret, 0);
+                    if matches!(self.ir.expr(value), IrExpr::UnitInstance) {
+                        ret
+                    } else {
+                        let block = self.ir.add_expr(IrExpr::Block {
+                            stmts: vec![value, ret],
+                            value: None,
+                        });
+                        self.ir.set_logical_type(block, Ty::Nothing);
+                        block
+                    }
+                } else {
+                    let ret = self.ir.add_expr(IrExpr::Return(Some(value)));
+                    self.ir.set_logical_type(ret, Ty::Nothing);
+                    if self.parent_lambdas > 0 {
+                        self.ir.checked_return_depths.insert(ret, 0);
+                    }
+                    ret
+                };
+                Ok((expr, Ty::Nothing))
+            }
+            ExpressionKind::Call(call) => self.call(call, expression.span.start),
+            ExpressionKind::Block(block) => self.block_expr(block),
+            ExpressionKind::StringConcatenation(parts) => self.string_concatenation(parts),
+            ExpressionKind::FunctionExpression(lambda) => self.function_expression(lambda),
+            ExpressionKind::When(when) => self.when_expr(when),
+            ExpressionKind::Throw(inner) => {
+                let (value, value_ty) = self.expression(inner)?;
+                self.require_assignable(
+                    value_ty,
+                    Ty::obj("kotlin/Throwable"),
+                    "threw non-Throwable value",
+                )?;
+                let expr = self.ir.add_expr(IrExpr::Throw { operand: value });
                 self.ir.set_logical_type(expr, Ty::Nothing);
                 Ok((expr, Ty::Nothing))
             }
-            ExpressionKind::Call(call) => self.call(call),
+            ExpressionKind::Try(try_ir) => self.try_expr(try_ir),
+            ExpressionKind::GetObject(class_name) => self.get_object(class_name),
+        }?;
+        if let Some(line) = self.line_of(expression.span.start) {
+            self.ir.set_source_line_if_absent(expr, line);
         }
+        if let Some(end_line) = self.end_line_of(expression.span) {
+            self.ir.set_end_line_if_absent(expr, end_line);
+        }
+        Ok((expr, ty))
+    }
+
+    fn get_object(&mut self, class_name: &ClassName) -> Result<(ExprId, Ty), String> {
+        let classifier = classifier_type_name(class_name)?;
+        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
+        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
+        let Some(record) = composite.classifier(classifier) else {
+            return Err(format!(
+                "plugin IR referenced unknown object `{}`",
+                class_name.classes.join(".")
+            ));
+        };
+        if record.kind != TypeKind::Object {
+            return Err(format!(
+                "plugin IR read `{}` as an object, but it is {:?}",
+                class_name.classes.join("."),
+                record.kind
+            ));
+        }
+        if self.index.classifier_declaration(classifier).is_some() {
+            publish_module_classifier(self.index, self.ir, classifier).map_err(|failure| {
+                format!(
+                    "plugin IR cannot publish module object `{}`: {failure:?}",
+                    class_name.classes.join(".")
+                )
+            })?;
+        }
+        let ty = Ty::obj_name(classifier);
+        let expr = self.ir.add_expr(IrExpr::SingletonValue { classifier });
+        self.ir.set_logical_type(expr, ty);
+        Ok((expr, ty))
+    }
+
+    fn block_expr(&mut self, block: &BlockIr) -> Result<(ExprId, Ty), String> {
+        let block_ty = ty_from_identity(&block.ty, self.platform)?;
+        let saved = self.values.len();
+        let res = (|| {
+            if block_ty != Ty::Unit {
+                let Some((last, head)) = block.statements.split_last() else {
+                    return Err("plugin IR produced an empty non-Unit block".into());
+                };
+                let StatementIr::Expression(last_expr) = last else {
+                    return Err("plugin IR ended a value-producing block with a declaration".into());
+                };
+                let mut stmts = Vec::with_capacity(head.len());
+                for stmt in head {
+                    stmts.push(self.statement(stmt)?);
+                }
+                let (value, value_ty) = self.expression(last_expr)?;
+                self.require_assignable(value_ty, block_ty, "block result")?;
+                let expr = self.ir.add_expr(IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                });
+                self.ir.set_logical_type(expr, block_ty);
+                Ok((expr, block_ty))
+            } else {
+                let mut stmts = Vec::with_capacity(block.statements.len());
+                for stmt in &block.statements {
+                    stmts.push(self.statement(stmt)?);
+                }
+                let expr = self.ir.add_expr(IrExpr::Block { stmts, value: None });
+                self.ir.set_logical_type(expr, Ty::Unit);
+                Ok((expr, Ty::Unit))
+            }
+        })();
+        self.values.truncate(saved);
+        res
+    }
+
+    fn string_concatenation(&mut self, parts: &[ExpressionIr]) -> Result<(ExprId, Ty), String> {
+        let mut lowered = Vec::with_capacity(parts.len());
+        let mut pending_text = String::new();
+        let mut pending_span: Option<krusty_plugin_api::ir::Span> = None;
+        let mut has_dynamic_part = false;
+        self.collect_concat_parts(
+            parts,
+            &mut pending_text,
+            &mut pending_span,
+            &mut has_dynamic_part,
+            &mut lowered,
+        )?;
+        self.flush_concat_string(&mut pending_text, &mut pending_span, &mut lowered);
+        if !has_dynamic_part && lowered.len() == 1 {
+            return Ok((lowered[0], Ty::String));
+        }
+        let expr = self
+            .ir
+            .add_expr(IrExpr::StringConcat(lowered, IrConcatForm::Template));
+        self.ir.set_logical_type(expr, Ty::String);
+        Ok((expr, Ty::String))
+    }
+
+    fn collect_concat_parts(
+        &mut self,
+        parts: &[ExpressionIr],
+        pending_text: &mut String,
+        pending_span: &mut Option<krusty_plugin_api::ir::Span>,
+        has_dynamic_part: &mut bool,
+        lowered: &mut Vec<ExprId>,
+    ) -> Result<(), String> {
+        for part in parts {
+            match &part.kind {
+                ExpressionKind::StringConcatenation(nested) => self.collect_concat_parts(
+                    nested,
+                    pending_text,
+                    pending_span,
+                    has_dynamic_part,
+                    lowered,
+                )?,
+                ExpressionKind::Constant(Constant::String(text)) => {
+                    pending_text.push_str(text);
+                    pending_span.get_or_insert(part.span);
+                }
+                _ => {
+                    self.flush_concat_string(pending_text, pending_span, lowered);
+                    *has_dynamic_part = true;
+                    let (id, _) = self.expression(part)?;
+                    lowered.push(id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_concat_string(
+        &mut self,
+        pending_text: &mut String,
+        pending_span: &mut Option<krusty_plugin_api::ir::Span>,
+        lowered: &mut Vec<ExprId>,
+    ) {
+        let Some(span) = pending_span.take() else {
+            return;
+        };
+        let constant = self
+            .ir
+            .add_expr(IrExpr::Const(IrConst::String(KtString::from(
+                pending_text.as_str(),
+            ))));
+        pending_text.clear();
+        self.ir.set_logical_type(constant, Ty::String);
+        if let Some(line) = self.line_of(span.start) {
+            self.ir.set_source_line(constant, line);
+        }
+        if let Some(end_line) = self.end_line_of(span) {
+            self.ir.set_end_line(constant, end_line);
+        }
+        lowered.push(constant);
+    }
+
+    fn when_expr(&mut self, when: &WhenIr) -> Result<(ExprId, Ty), String> {
+        let when_ty = ty_from_identity(&when.ty, self.platform)?;
+        let mut branches = Vec::with_capacity(when.branches.len());
+        let len = when.branches.len();
+        for (idx, branch) in when.branches.iter().enumerate() {
+            let is_else = idx + 1 == len
+                && matches!(
+                    &branch.condition.kind,
+                    ExpressionKind::Constant(Constant::Boolean(true))
+                );
+            let condition = if is_else {
+                None
+            } else {
+                let (cond_id, cond_ty) = self.expression(&branch.condition)?;
+                self.require_assignable(cond_ty, Ty::Boolean, "when condition")?;
+                Some(cond_id)
+            };
+            let (res_id, res_ty) = self.expression(&branch.result)?;
+            if when_ty != Ty::Unit {
+                self.require_assignable(res_ty, when_ty, "when branch result")?;
+            }
+            branches.push((condition, res_id));
+        }
+        let origin = match when.origin {
+            WhenOrigin::If => IrWhenOrigin::If,
+            WhenOrigin::When => IrWhenOrigin::When,
+            WhenOrigin::None | WhenOrigin::AndAnd | WhenOrigin::OrOr => IrWhenOrigin::Synthesized,
+        };
+        let expr = self.ir.add_expr(IrExpr::When { branches, origin });
+        self.ir.set_logical_type(expr, when_ty);
+        Ok((expr, when_ty))
+    }
+
+    fn try_expr(&mut self, try_ir: &TryIr) -> Result<(ExprId, Ty), String> {
+        let try_ty = ty_from_identity(&try_ir.ty, self.platform)?;
+        let (body, body_ty) = self.expression(&try_ir.try_result)?;
+        if try_ty != Ty::Unit {
+            self.require_assignable(body_ty, try_ty, "try body result")?;
+        }
+        let mut catches = Vec::with_capacity(try_ir.catches.len());
+        for catch in &try_ir.catches {
+            if catch.parameter.mutable || catch.parameter.initializer.is_some() {
+                return Err("plugin IR catch parameter cannot be mutable or initialized".into());
+            }
+            let catch_ty = ty_from_identity(&catch.parameter.ty, self.platform)?;
+            self.require_assignable(
+                catch_ty,
+                Ty::obj("kotlin/Throwable"),
+                "catch parameter type",
+            )?;
+            let ir_slot = self.alloc_ir_slot()?;
+            let saved = self.values.len();
+            self.values.push(Some(ScopedLocal {
+                ir_slot,
+                ty: catch_ty,
+                mutable: false,
+                is_parameter: false,
+                name: catch.parameter.name.clone(),
+            }));
+            let res = self.expression(&catch.result);
+            self.values.truncate(saved);
+            let (catch_body, catch_body_ty) = res?;
+            if try_ty != Ty::Unit {
+                self.require_assignable(catch_body_ty, try_ty, "catch block result")?;
+            }
+            let binding = if catch.parameter.name == "_" {
+                Some(crate::ir::IrCatchBinding::unused())
+            } else {
+                Some(crate::ir::IrCatchBinding::source(
+                    catch.parameter.name.clone(),
+                ))
+            };
+            catches.push(IrCatch {
+                var: ir_slot,
+                binding,
+                ty: catch_ty,
+                body: catch_body,
+                line: self
+                    .line_of(catch.parameter.span.start)
+                    .or_else(|| self.line_of(catch.result.span.start)),
+            });
+        }
+        let finally = try_ir
+            .finally
+            .as_ref()
+            .map(|expr| self.expression(expr).map(|(id, _)| id))
+            .transpose()?;
+        let expr = self.ir.add_expr(IrExpr::Try {
+            body,
+            catches,
+            finally,
+            result: try_ty,
+        });
+        self.ir.set_logical_type(expr, try_ty);
+        Ok((expr, try_ty))
     }
 
     fn constant(&mut self, constant: &Constant) -> Result<(ExprId, Ty), String> {
         let (ir_const, ty) = match constant {
             Constant::Boolean(value) => (IrConst::Boolean(*value), Ty::Boolean),
+            Constant::Byte(value) => (IrConst::Byte(*value), Ty::Byte),
+            Constant::Short(value) => (IrConst::Short(*value), Ty::Short),
             Constant::Int(value) => (IrConst::Int(*value), Ty::Int),
             Constant::Long(value) => (IrConst::Long(*value), Ty::Long),
+            Constant::FloatBits(bits) => (IrConst::Float(f32::from_bits(*bits)), Ty::Float),
+            Constant::DoubleBits(bits) => (IrConst::Double(f64::from_bits(*bits)), Ty::Double),
+            Constant::Char(value) => (IrConst::Char(*value), Ty::Char),
             Constant::String(value) => {
                 (IrConst::String(KtString::from(value.as_str())), Ty::String)
             }
@@ -482,7 +1054,7 @@ impl BodyDecoder<'_> {
         Ok((expr, ty))
     }
 
-    fn call(&mut self, call: &CallIr) -> Result<(ExprId, Ty), String> {
+    fn call(&mut self, call: &CallIr, call_start: i32) -> Result<(ExprId, Ty), String> {
         let call_ty = ty_from_identity(&call.ty, self.platform)?;
         match &call.callee {
             Callee::Module { file, function } => {
@@ -500,9 +1072,42 @@ impl BodyDecoder<'_> {
                     .ok_or_else(|| {
                         format!("plugin IR called unknown module function ({file}, {function})")
                     })?;
-                self.module_call(call, call_ty, target_callable)
+                self.module_call(call, call_ty, target_callable, None, call_start)
             }
-            Callee::External(identity) => self.external_call(call, call_ty, identity),
+            Callee::ModuleMember {
+                file,
+                class,
+                function,
+            } => {
+                if !call.type_arguments.is_empty() {
+                    return Err("plugin IR passed type arguments to a module method".into());
+                }
+                let encoded_class = self
+                    .encoded
+                    .files
+                    .get(*file as usize)
+                    .and_then(|f| f.classes.get(*class as usize))
+                    .ok_or_else(|| {
+                        format!("plugin IR called method on unknown module class ({file}, {class})")
+                    })?;
+                let target_callable =
+                    *encoded_class
+                        .functions
+                        .get(*function as usize)
+                        .ok_or_else(|| {
+                            format!(
+                            "plugin IR called unknown module method ({file}, {class}, {function})"
+                        )
+                        })?;
+                self.module_call(
+                    call,
+                    call_ty,
+                    target_callable,
+                    Some(encoded_class.classifier),
+                    call_start,
+                )
+            }
+            Callee::External(identity) => self.external_call(call, call_ty, identity, call_start),
         }
     }
 
@@ -511,6 +1116,8 @@ impl BodyDecoder<'_> {
         call: &CallIr,
         call_ty: Ty,
         target_callable: CallableId,
+        expected_owner: Option<TypeName>,
+        call_start: i32,
     ) -> Result<(ExprId, Ty), String> {
         let callable = self.index.callable(target_callable).ok_or_else(|| {
             format!("plugin IR called unknown module callable {target_callable:?}")
@@ -547,22 +1154,67 @@ impl BodyDecoder<'_> {
                 record.name
             ));
         }
-        if record.owner.is_some() || self.index.callable_receiver(callable).is_some() {
+        if self.index.callable_receiver(callable).is_some() {
             return Err(format!(
-                "plugin IR called member module function `{}`",
+                "plugin IR called extension module function `{}`",
                 record.name
             ));
         }
         let expected_params = record.parameters.len();
-        if call.arguments.len() != expected_params {
+        let expected_args = expected_params + usize::from(expected_owner.is_some());
+        if call.arguments.len() != expected_args {
             return Err(format!(
-                "plugin IR passed {} arguments to module function `{}` expecting {expected_params}",
+                "plugin IR passed {} arguments to module function `{}` expecting {expected_args}",
                 call.arguments.len(),
                 record.name
             ));
         }
+        let mut arg_iter = call.arguments.iter();
+        let dispatch = if let Some(owner_tn) = expected_owner {
+            if record.owner != Some(owner_tn) {
+                return Err(format!(
+                    "plugin IR called module method `{}` whose owner does not match its class",
+                    record.name
+                ));
+            }
+            let Some(Some(receiver)) = arg_iter.next() else {
+                return Err(format!(
+                    "plugin IR omitted dispatch receiver on module method `{}`",
+                    record.name
+                ));
+            };
+            let (recv_id, recv_ty) = self.expression(receiver)?;
+            self.require_assignable(
+                recv_ty,
+                Ty::obj_name(owner_tn),
+                &format!("passed receiver to module method `{}`", record.name),
+            )?;
+            if self.index.classifier_declaration(owner_tn).is_some() {
+                publish_module_classifier(self.index, self.ir, owner_tn).map_err(|failure| {
+                    format!(
+                        "plugin IR cannot publish module class for method `{}`: {failure:?}",
+                        record.name
+                    )
+                })?;
+            }
+            DispatchOperand {
+                receiver: Some(recv_id),
+                class: Some(owner_tn),
+            }
+        } else {
+            if record.owner.is_some() {
+                return Err(format!(
+                    "plugin IR called member module function `{}` as top-level",
+                    record.name
+                ));
+            }
+            DispatchOperand {
+                receiver: None,
+                class: None,
+            }
+        };
         let mut checked_args = Vec::with_capacity(expected_params);
-        for (idx, argument) in call.arguments.iter().enumerate() {
+        for (idx, argument) in arg_iter.enumerate() {
             let Some(argument) = argument else {
                 return Err(format!(
                     "plugin IR omitted a default argument on module function `{}`",
@@ -586,6 +1238,7 @@ impl BodyDecoder<'_> {
             call_ty,
             &format!("typed call to module function `{}`", record.name),
         )?;
+        let source_line = self.line_of(call_start);
         let expr = lower_plugin_module_call(
             self.index,
             &mut self.templates,
@@ -593,15 +1246,12 @@ impl BodyDecoder<'_> {
             self.owner,
             ModuleCallRequest {
                 target: target_callable,
-                dispatch: DispatchOperand {
-                    receiver: None,
-                    class: None,
-                },
+                dispatch,
                 extension_receiver: None,
                 arguments: &checked_args,
                 specialized_parameters: &record.parameters,
                 substitutions: &[],
-                source_line: None,
+                source_line,
             },
         )
         .ok_or_else(|| format!("plugin IR cannot lower module call `{}`", record.name))?
@@ -614,696 +1264,30 @@ impl BodyDecoder<'_> {
         self.ir.set_logical_type(expr, record.result);
         Ok((expr, record.result))
     }
-
-    fn external_call(
-        &mut self,
-        call: &CallIr,
-        call_ty: Ty,
-        identity: &CallableIdentity,
-    ) -> Result<(ExprId, Ty), String> {
-        let ResolvedExternalCallable {
-            ext_id,
-            realization,
-            overridden_declarations,
-            layout,
-            receiver_class,
-            property,
-        } = resolve_external_callable(self.platform, identity)?;
-
-        if realization.callable.suspend {
-            return Err(format!(
-                "plugin IR called suspend dependency `{}` from a non-suspend function",
-                realization.callable.name
-            ));
-        }
-        if realization.callable.vararg_index.is_some() {
-            return Err(format!(
-                "plugin IR called vararg dependency `{}`",
-                realization.callable.name
-            ));
-        }
-        if call.type_arguments.len() != layout.type_parameters {
-            return Err(format!(
-                "plugin IR passed {} type arguments to `{}` expecting {}",
-                call.type_arguments.len(),
-                realization.callable.name,
-                layout.type_parameters
-            ));
-        }
-        let type_args = call
-            .type_arguments
-            .iter()
-            .map(|ty| ty_from_identity(ty, self.platform))
-            .collect::<Result<Vec<_>, _>>()?;
-        let expected_args =
-            usize::from(layout.dispatch) + usize::from(layout.extension) + layout.values;
-        if call.arguments.len() != expected_args {
-            return Err(format!(
-                "plugin IR passed {} arguments to `{}` expecting {expected_args}",
-                call.arguments.len(),
-                realization.callable.name
-            ));
-        }
-
-        let mut arg_iter = call.arguments.iter();
-        let receiver = if layout.dispatch || layout.extension {
-            let Some(receiver) = arg_iter.next().expect("checked argument length").as_ref() else {
-                return Err(format!(
-                    "plugin IR omitted receiver on call to `{}`",
-                    realization.callable.name
-                ));
-            };
-            Some(self.expression(receiver)?)
-        } else {
-            None
-        };
-
-        let mut value_operands = Vec::with_capacity(layout.values);
-        for argument in arg_iter {
-            value_operands.push(
-                argument
-                    .as_ref()
-                    .map(|expr| self.expression(expr))
-                    .transpose()?,
-            );
-        }
-
-        let mut bindings: HashMap<TyParamName, Ty> = HashMap::default();
-        let declaring_receiver_ty = if let Some(class_tn) = receiver_class {
-            let (_, actual_recv_ty) = receiver.expect("member call has receiver");
-            let applied_receiver =
-                self.check_member_receiver(actual_recv_ty, class_tn, &realization.callable.name)?;
-            let receiver_classifier = self.platform.classifier(class_tn).ok_or_else(|| {
-                format!(
-                    "plugin IR named unknown dependency class `{}`",
-                    identity.classes.join(".")
-                )
-            })?;
-            let declaring_applied = if let Some(SemanticCallableOwner::Classifier(
-                declaring_class,
-            )) = realization.declaration_owner
-            {
-                if declaring_class == class_tn {
-                    for (formal, binding) in
-                        classifier_bindings(&receiver_classifier, applied_receiver)
-                    {
-                        bindings.insert(formal, binding);
-                    }
-                    Some(applied_receiver)
-                } else {
-                    let applied_declaring = self
-                            .applied_supertype_of(actual_recv_ty, declaring_class)
-                            .ok_or_else(|| {
-                                format!(
-                                    "receiver `{actual_recv_ty:?}` does not conform to declaring class `{}`",
-                                    realization.callable.name
-                                )
-                            })?;
-                    if let Some(declaring_classifier) = self.platform.classifier(declaring_class) {
-                        for (formal, binding) in
-                            classifier_bindings(&declaring_classifier, applied_declaring)
-                        {
-                            bindings.insert(formal, binding);
-                        }
-                    }
-                    for (formal, binding) in
-                        classifier_bindings(&receiver_classifier, applied_receiver)
-                    {
-                        bindings.insert(formal, binding);
-                    }
-                    Some(applied_declaring)
-                }
-            } else {
-                for (formal, binding) in classifier_bindings(&receiver_classifier, applied_receiver)
-                {
-                    bindings.insert(formal, binding);
-                }
-                None
-            };
-            declaring_applied
-        } else {
-            None
-        };
-
-        let formals: &[TyParamName] = realization
-            .callable
-            .generic_sig
-            .as_ref()
-            .map_or(&[], |signature| &signature.formals);
-        for (&formal, &arg) in formals.iter().zip(&type_args) {
-            bindings.insert(formal, arg);
-        }
-
-        let declared = realization
-            .callable
-            .declared_params
-            .as_deref()
-            .ok_or_else(|| {
-                format!(
-                    "dependency callable `{}` has no declared parameters",
-                    realization.callable.name
-                )
-            })?;
-        let substituted_declared = declared
-            .iter()
-            .map(|ty| ty.substitute_erased(&bindings))
-            .collect::<Vec<_>>();
-        let (extension_receiver_ty, value_param_types) = if layout.extension {
-            let (recv, rest) = substituted_declared.split_first().ok_or_else(|| {
-                format!(
-                    "extension `{}` is missing declared receiver parameter",
-                    realization.callable.name
-                )
-            })?;
-            let (_, actual_recv_ty) = receiver.expect("extension call has receiver");
-            self.require_assignable(
-                actual_recv_ty,
-                *recv,
-                &format!(
-                    "passed extension receiver to `{}`",
-                    realization.callable.name
-                ),
-            )?;
-            (Some(*recv), rest)
-        } else {
-            (None, substituted_declared.as_slice())
-        };
-
-        if value_param_types.len() != layout.values {
-            return Err(format!(
-                "dependency callable `{}` parameter count {} disagrees with layout {}",
-                realization.callable.name,
-                value_param_types.len(),
-                layout.values
-            ));
-        }
-
-        let mut checked_args = Vec::with_capacity(layout.values);
-        let mut has_defaults = false;
-        for (ordinal, (operand, &param_ty)) in
-            value_operands.iter().zip(value_param_types).enumerate()
-        {
-            match operand {
-                Some((arg_id, arg_ty)) => {
-                    self.require_assignable(
-                        *arg_ty,
-                        param_ty,
-                        &format!(
-                            "passed argument {ordinal} to `{}`",
-                            realization.callable.name
-                        ),
-                    )?;
-                    checked_args.push(IrCheckedArgument::Expression {
-                        parameter: ordinal as u32,
-                        value: *arg_id,
-                        context: Default::default(),
-                    });
-                }
-                None => {
-                    has_defaults = true;
-                    if !supports_default_at(&realization, ordinal) {
-                        return Err(format!(
-                            "plugin IR omitted required argument {ordinal} on `{}`",
-                            realization.callable.name
-                        ));
-                    }
-                    checked_args.push(IrCheckedArgument::Default {
-                        parameter: ordinal as u32,
-                    });
-                }
-            }
-        }
-        if has_defaults
-            && realization.callable.default_realization.is_none()
-            && realization.callable.external_default_provider.is_none()
-            && !realization.declares_parameter_defaults
-        {
-            return Err(format!(
-                "plugin IR omitted default arguments on `{}` which has no default realization",
-                realization.callable.name
-            ));
-        }
-
-        let substituted_ret = if matches!(&identity.kind, CallableKind::PropertySetter { .. }) {
-            Ty::Unit
-        } else {
-            realization
-                .callable
-                .declared_ret
-                .or_else(|| realization.callable.generic_sig.as_ref().map(|s| s.ret))
-                .unwrap_or(realization.callable.ret)
-                .substitute_erased(&bindings)
-        };
-        self.require_assignable(
-            substituted_ret,
-            call_ty,
-            &format!("typed call to `{}`", realization.callable.name),
-        )?;
-
-        let param_resolved = value_param_types
-            .iter()
-            .copied()
-            .map(ResolvedTy::new)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("unpublishable plugin parameter type: {error:?}"))?;
-        let result_resolved = ResolvedTy::new(substituted_ret)
-            .map_err(|error| format!("unpublishable plugin return type: {error:?}"))?;
-
-        if let Some(property_id) = property {
-            let write = matches!(&identity.kind, CallableKind::PropertySetter { .. });
-            let (getter, setter) = self
-                .callables
-                .freeze_plugin_external_property(property_id, self.platform)
-                .map_err(|error| {
-                    format!("cannot freeze external property {property_id:?}: {error:?}")
-                })?;
-            self.record_external_builtin_member(getter)?;
-            if let Some(setter) = setter {
-                self.record_external_builtin_member(setter)?;
-            }
-            let receiver_ty = receiver
-                .map(|(_, ty)| ResolvedTy::new(ty))
-                .transpose()
-                .map_err(|error| format!("unpublishable plugin receiver type: {error:?}"))?;
-            let expr = lower_plugin_external_property_access(
-                self.index,
-                &mut self.templates,
-                self.ir,
-                self.owner,
-                ExternalPropertyRequest {
-                    target: property_id,
-                    dispatch: FirPropertyDispatch::Ordinary,
-                    receiver_ty,
-                    parameters: &param_resolved,
-                    result: result_resolved,
-                    extension_receiver_parameter: None,
-                    dispatch_receiver: DispatchOperand {
-                        receiver: receiver.map(|(id, _)| id),
-                        class: receiver_class,
-                    },
-                    extension_receiver: None,
-                    arguments: &checked_args,
-                    substitutions: &[],
-                    write,
-                },
-            )
-            .ok_or_else(|| {
-                format!(
-                    "plugin IR cannot lower dependency property `{}`",
-                    realization.callable.name
-                )
-            })?;
-            return Ok((expr, substituted_ret));
-        }
-
-        self.callables
-            .freeze_plugin_external_callable(ext_id, self.platform)
-            .map_err(|error| format!("cannot freeze external callable {ext_id:?}: {error:?}"))?;
-        self.record_external_builtin_member(ext_id)?;
-        if let Some(default_provider) = realization.callable.external_default_provider {
-            self.callables
-                .freeze_plugin_external_callable(default_provider, self.platform)
-                .map_err(|error| {
-                    format!(
-                        "cannot freeze external default provider {default_provider:?}: {error:?}"
-                    )
-                })?;
-            self.record_external_default_provider(default_provider);
-        }
-
-        let reified = &realization.callable.reified_type_parameter_ordinals;
-        let substitutions = type_args
-            .iter()
-            .enumerate()
-            .map(|(ordinal, &ty)| {
-                let ordinal = ordinal as u32;
-                let resolved = ResolvedTy::new(ty)
-                    .map_err(|error| format!("unpublishable plugin type argument: {error:?}"))?;
-                Ok(FirTypeSubstitution {
-                    parameter: FirTypeParameterRef::External {
-                        callable: ext_id,
-                        ordinal,
-                    },
-                    reified: reified.contains(&ordinal),
-                    value: resolved,
-                    reified_runtime: resolved,
-                    additional_bounds: Box::new([]),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-
-        let (dispatch_receiver, extension_receiver, receiver_ty) = if layout.extension {
-            (
-                None,
-                receiver.map(|(id, _)| id),
-                extension_receiver_ty
-                    .map(ResolvedTy::new)
-                    .transpose()
-                    .map_err(|error| format!("unpublishable extension receiver type: {error:?}"))?,
-            )
-        } else {
-            (
-                receiver.map(|(id, _)| id),
-                None,
-                receiver
-                    .map(|(_, ty)| ResolvedTy::new(ty))
-                    .transpose()
-                    .map_err(|error| format!("unpublishable dispatch receiver type: {error:?}"))?,
-            )
-        };
-        let declared_receiver = realization
-            .callable
-            .source_receiver
-            .map(ResolvedTy::new)
-            .transpose()
-            .map_err(|error| format!("unpublishable declared receiver type: {error:?}"))?;
-        let declaring_receiver = declaring_receiver_ty
-            .map(ResolvedTy::new)
-            .transpose()
-            .map_err(|error| format!("unpublishable declaring receiver type: {error:?}"))?;
-        let declared_result = realization
-            .callable
-            .declared_ret
-            .map(ResolvedTy::new)
-            .transpose()
-            .map_err(|error| format!("unpublishable declared result type: {error:?}"))?;
-        let overridden_results = realization
-            .callable
-            .overridden_results
-            .iter()
-            .copied()
-            .map(ResolvedTy::new)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("unpublishable overridden result type: {error:?}"))?;
-
-        let expr = lower_plugin_external_call(
-            self.index,
-            &mut self.templates,
-            self.ir,
-            self.owner,
-            ExternalCallRequest {
-                target: ext_id,
-                singleton_dispatch: realization
-                    .callable
-                    .singleton_dispatch
-                    .as_deref()
-                    .map(|singleton| singleton.classifier),
-                default_provider: realization.callable.external_default_provider,
-                receiver_ty,
-                declared_receiver,
-                declaring_receiver,
-                parameters: &param_resolved,
-                result: result_resolved,
-                declared_result,
-                overridden_results: &overridden_results,
-                semantic_role: None,
-                overridden_declarations: &overridden_declarations,
-                suspend: false,
-                inline: realization.callable.inline,
-                inline_plan: None,
-                substitutions: &substitutions,
-                extension_receiver_parameter: None,
-                dispatch_receiver,
-                dispatch_class: receiver_class,
-                extension_receiver,
-                arguments: &checked_args,
-                source_line: None,
-            },
-        )
-        .ok_or_else(|| {
-            format!(
-                "plugin IR cannot lower dependency call `{}`",
-                realization.callable.name
-            )
-        })?;
-        if realization.callable.inline.can_inline()
-            && self.ir.same_module_inlining() == SameModuleInlining::ExpandInIr
-        {
-            let expanded_callables = self
-                .callables
-                .freeze_plugin_ir_dependencies(self.ir, self.platform)
-                .map_err(|error| {
-                    format!("cannot freeze expanded inline dependencies: {error:?}")
-                })?;
-            for identity in expanded_callables {
-                self.record_external_builtin_member(identity)?;
-            }
-        }
-        Ok((expr, substituted_ret))
-    }
-
-    fn applied_supertype_of(&self, sub: Ty, target: TypeName) -> Option<Ty> {
-        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
-        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
-        let oracle = SourceOracle(&composite);
-        if can_be_null(&oracle, sub) {
-            return None;
-        }
-        applied_supertype(&oracle, sub, Ty::obj_name(target))
-    }
-
-    fn check_member_receiver(
-        &self,
-        actual_recv_ty: Ty,
-        class_tn: TypeName,
-        callable_name: &str,
-    ) -> Result<Ty, String> {
-        self.applied_supertype_of(actual_recv_ty, class_tn)
-            .ok_or_else(|| {
-                format!(
-                    "plugin IR passed receiver `{}` to member `{callable_name}`",
-                    format_ty(actual_recv_ty),
-                )
-            })
-    }
-
-    fn record_external_builtin_member(
-        &mut self,
-        identity: ExternalCallableId,
-    ) -> Result<(), String> {
-        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
-        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
-        record_builtin_member(
-            &mut self.ir.external_builtin_implementations,
-            &composite,
-            identity,
-        )
-        .map_err(|id| format!("missing builtin implementation facts for external member {id:?}"))
-    }
-
-    fn record_external_default_provider(&mut self, identity: ExternalCallableId) {
-        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
-        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
-        record_builtin_default_provider(
-            &mut self.ir.external_builtin_implementations,
-            &composite,
-            identity,
-        );
-    }
 }
 
-fn supports_default_at(realization: &ExternalCallableRealization, ordinal: usize) -> bool {
-    if !realization.default_parameters.is_empty() {
-        return realization
-            .default_parameters
-            .get(ordinal)
-            .copied()
-            .unwrap_or(false);
-    }
-    realization.callable.default_realization.is_some()
-        || realization.callable.external_default_provider.is_some()
-        || realization.declares_parameter_defaults
-}
-
-fn format_ty(ty: Ty) -> String {
+pub(super) fn format_ty(ty: Ty) -> String {
     use crate::types::TyKind;
     match ty.kind() {
         TyKind::Unit => "Unit".to_string(),
         TyKind::Nothing => "Nothing".to_string(),
         TyKind::Null => "Nothing?".to_string(),
         TyKind::Nullable(inner) => format!("{}?", format_ty(inner)),
-        TyKind::Obj(name, args) if args.is_empty() => name.segment_ref().to_string(),
         TyKind::Obj(name, args) => {
-            let rendered = args.iter().copied().map(format_ty).collect::<Vec<_>>();
-            format!("{}<{}>", name.segment_ref(), rendered.join(", "))
+            let base = if name.namespace() == crate::types::type_name("kotlin") {
+                name.segment_ref().to_string()
+            } else {
+                name.render()
+            };
+            if args.is_empty() {
+                base
+            } else {
+                let rendered = args.iter().copied().map(format_ty).collect::<Vec<_>>();
+                format!("{base}<{}>", rendered.join(", "))
+            }
         }
         _ => format!("{ty:?}"),
     }
-}
-
-struct ResolvedExternalCallable {
-    ext_id: ExternalCallableId,
-    realization: ExternalCallableRealization,
-    overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
-    layout: Layout,
-    receiver_class: Option<TypeName>,
-    property: Option<ExternalPropertyId>,
-}
-
-struct CandidateExternal {
-    id: ExternalCallableId,
-    receiver_rank: u32,
-    overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
-}
-
-fn resolve_external_callable(
-    platform: &dyn SemanticPlatform,
-    identity: &CallableIdentity,
-) -> Result<ResolvedExternalCallable, String> {
-    let Some(member_name) = callable_kind_name(&identity.kind) else {
-        return Err(format!(
-            "plugin IR named unsupported external callable kind `{:?}`",
-            identity.kind
-        ));
-    };
-    if !identity.context_parameters.is_empty() {
-        return Err(format!(
-            "plugin IR named callable `{member_name}` with context parameters",
-        ));
-    }
-
-    let receiver_class = if identity.classes.is_empty() {
-        None
-    } else {
-        Some(classifier_type_name(&ClassName {
-            package: identity.package.clone(),
-            classes: identity.classes.clone(),
-        })?)
-    };
-
-    let candidates: Vec<CandidateExternal> = if let Some(class_tn) = receiver_class {
-        let Some(classifier) = platform.classifier(class_tn) else {
-            return Err(format!(
-                "plugin IR named unknown dependency class `{}` in `{}`",
-                identity.classes.join("."),
-                identity.package
-            ));
-        };
-        let receiver_self = classifier.declared_self_type(class_tn);
-        let family = members_in_hierarchy(platform, receiver_self, member_name);
-        candidate_ids_for_kind(&identity.kind, family.functions(), family.properties())
-    } else {
-        let package = package_type_name(&identity.package)?;
-        let resolved = platform.symbols(SymbolNamespace::Package(package), member_name);
-        candidate_ids_for_kind(
-            &identity.kind,
-            resolved.callables.functions(),
-            resolved.callables.properties(),
-        )
-    };
-
-    let mut matched: Vec<(u32, ResolvedExternalCallable)> = Vec::new();
-    for candidate in candidates {
-        let Some(realization) = platform.external_callable(candidate.id) else {
-            continue;
-        };
-        let Ok((candidate_identity, layout)) =
-            external_callable_identity(platform, &realization, receiver_class)
-        else {
-            continue;
-        };
-        if &candidate_identity == identity {
-            let property = realization.callable.external_property_identity;
-            let overridden_declarations = if candidate.overridden_declarations.is_empty() {
-                realization.callable.overridden_declarations.clone()
-            } else {
-                candidate.overridden_declarations
-            };
-            matched.push((
-                candidate.receiver_rank,
-                ResolvedExternalCallable {
-                    ext_id: candidate.id,
-                    realization,
-                    overridden_declarations,
-                    layout,
-                    receiver_class,
-                    property,
-                },
-            ));
-        }
-    }
-
-    let Some(min_rank) = matched.iter().map(|(rank, _)| *rank).min() else {
-        return Err(format!(
-            "plugin IR called unknown external callable `{}` in `{}`",
-            member_name, identity.package
-        ));
-    };
-    matched.retain(|(rank, _)| *rank == min_rank);
-    if matched.len() > 1 {
-        return Err(format!(
-            "plugin IR call to `{}.{member_name}` matched multiple dependency callables",
-            identity.package
-        ));
-    }
-    Ok(matched.pop().expect("non-empty nearest matches").1)
-}
-
-fn callable_kind_name(kind: &CallableKind) -> Option<&str> {
-    match kind {
-        CallableKind::Function { name }
-        | CallableKind::Property { name }
-        | CallableKind::PropertySetter { name } => Some(name),
-        CallableKind::Constructor => None,
-    }
-}
-
-fn candidate_ids_for_kind(
-    kind: &CallableKind,
-    functions: &[crate::libraries::FunctionInfo],
-    properties: &[crate::libraries::PropertyInfo],
-) -> Vec<CandidateExternal> {
-    match kind {
-        CallableKind::Function { .. } => {
-            collect_unique_candidates(functions.iter().filter_map(|func| {
-                Some(CandidateExternal {
-                    id: func.callable.external_identity?,
-                    receiver_rank: func.receiver_rank,
-                    overridden_declarations: func.callable.overridden_declarations.clone(),
-                })
-            }))
-        }
-        CallableKind::Property { .. } => {
-            collect_unique_candidates(properties.iter().filter_map(|prop| {
-                Some(CandidateExternal {
-                    id: prop.getter.external_identity?,
-                    receiver_rank: prop.receiver_rank,
-                    overridden_declarations: prop.getter.overridden_declarations.clone(),
-                })
-            }))
-        }
-        CallableKind::PropertySetter { .. } => {
-            collect_unique_candidates(properties.iter().filter_map(|prop| {
-                let setter = prop.setter.as_deref()?;
-                Some(CandidateExternal {
-                    id: setter.external_identity?,
-                    receiver_rank: prop.receiver_rank,
-                    overridden_declarations: setter.overridden_declarations.clone(),
-                })
-            }))
-        }
-        CallableKind::Constructor => Vec::new(),
-    }
-}
-
-fn collect_unique_candidates(
-    candidates: impl Iterator<Item = CandidateExternal>,
-) -> Vec<CandidateExternal> {
-    let mut seen: HashMap<ExternalCallableId, usize> = HashMap::default();
-    let mut unique: Vec<CandidateExternal> = Vec::new();
-    for candidate in candidates {
-        match seen.get(&candidate.id).copied() {
-            Some(idx) if candidate.receiver_rank < unique[idx].receiver_rank => {
-                unique[idx] = candidate;
-            }
-            Some(_) => {}
-            None => {
-                seen.insert(candidate.id, unique.len());
-                unique.push(candidate);
-            }
-        }
-    }
-    unique
 }
 
 #[cfg(test)]
