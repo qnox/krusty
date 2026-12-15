@@ -87,6 +87,8 @@ mod returns;
 mod safe_index;
 mod string_plus;
 #[cfg(test)]
+mod sub_int_comparison_tests;
+#[cfg(test)]
 mod test_support;
 mod try_expressions;
 mod type_materialization;

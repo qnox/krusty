@@ -363,8 +363,19 @@ impl Builder<'_> {
                 self.simple("kotlin/Boolean"),
                 KlibIrConstant::Boolean(*value),
             ),
+            Constant::Byte(value) => (self.simple("kotlin/Byte"), KlibIrConstant::Byte(*value)),
+            Constant::Short(value) => (self.simple("kotlin/Short"), KlibIrConstant::Short(*value)),
             Constant::Int(value) => (self.simple("kotlin/Int"), KlibIrConstant::Int(*value)),
             Constant::Long(value) => (self.simple("kotlin/Long"), KlibIrConstant::Long(*value)),
+            Constant::FloatBits(bits) => (
+                self.simple("kotlin/Float"),
+                KlibIrConstant::Float(f32::from_bits(*bits)),
+            ),
+            Constant::DoubleBits(bits) => (
+                self.simple("kotlin/Double"),
+                KlibIrConstant::Double(f64::from_bits(*bits)),
+            ),
+            Constant::Char(value) => (self.simple("kotlin/Char"), KlibIrConstant::Char(*value)),
             Constant::String(value) => (
                 self.simple("kotlin/String"),
                 KlibIrConstant::String(value.clone()),
