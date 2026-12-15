@@ -117,8 +117,6 @@ delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
-delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
-delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
 delegatedProperty/provideDelegate/genericProvideDelegateOnNumberLiteral.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegationDifferentModule.kt
@@ -190,7 +188,6 @@ properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
-ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 reflection/typeOf/ktype1_anonymousObject.kt
 reflection/typeOf/localClass.kt

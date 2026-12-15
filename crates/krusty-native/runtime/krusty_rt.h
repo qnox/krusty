@@ -1014,11 +1014,13 @@ KRef kt_string_builder_with_text(KRef text);
 /* `sb.append(value)`, answering the RECEIVER so a chain of them reads as one expression. The value
    is rendered the way `"$value"` would render it, through its own `toString`. */
 KRef kt_string_builder_append(KRef self, KRef value);
+KRef kt_string_builder_append_chars(KRef self, KRef chars);
 
 /* `sb.appendLine(value)` and `sb.appendLine()`. The line separator is `\n` on every target, which
    is what Kotlin specifies rather than the platform's. When the value's `toString` throws, neither
    the value nor the newline is added. */
 KRef kt_string_builder_append_line(KRef self, KRef value);
+KRef kt_string_builder_append_line_chars(KRef self, KRef chars);
 KRef kt_string_builder_append_new_line(KRef self);
 
 /* `sb.append(value, startIndex, endIndex)`: the UTF-16 units of `value ?: "null"` in that range,
