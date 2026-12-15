@@ -100,7 +100,7 @@ impl BodyLowering<'_> {
 
     /// The proof a test of `read` gives, when `read` is a read of a stable value: a parameter or
     /// an immutable local, whose narrowing no assignment can end.
-    fn stable_value_proof(&self, read: KlibIrExprId) -> Option<NullProvenRead> {
+    pub(super) fn stable_value_proof(&self, read: KlibIrExprId) -> Option<NullProvenRead> {
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
         };
