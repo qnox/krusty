@@ -1669,14 +1669,17 @@ impl<'s> CallLinker for Linker<'_, 's> {
         if let Some(linked) = self.top_level_accessor(ir, &identity)? {
             return Ok(LinkedAccessorCall::Function(linked));
         }
-        // A complete retained export or positive target plan owns this edge. Other accessors
-        // retain the explicit unsupported boundary instead of acquiring a header-only body path.
+        // A complete retained export or positive target plan owns this edge. A member the closure
+        // froze with a declaration and call edge is called through that declaration, as a member
+        // function realized outside the unit is. Other accessors retain the explicit unsupported
+        // boundary instead of acquiring a header-only body path.
         if !self
             .sources
             .externals
             .get(&identity)
             .is_some_and(|external| external.realizes_accessor())
             && !self.is_earlier_abstract_accessor(&identity)
+            && !self.is_frozen_member_accessor(&identity)
         {
             return Err(unsupported());
         }
@@ -2290,6 +2293,18 @@ impl<'s> Linker<'_, 's> {
                 Box::new(getter.property().clone()),
             )),
         }
+    }
+
+    /// Whether `identity` is a dispatch member accessor no class this unit materializes declares,
+    /// which the closure froze with its declaration and call edge: an interface's default getter.
+    fn is_frozen_member_accessor(&self, identity: &KlibDependencyCallable) -> bool {
+        self.sources.callees.reference_target(identity).is_some()
+            && self.sources.callees.member_edge(identity).is_some()
+            && self
+                .sources
+                .bodies
+                .function(identity)
+                .is_some_and(|(_, declaration)| declaration.dispatch_receiver.is_some())
     }
 
     /// Whether `identity` is an abstract accessor of a class an earlier unit realized and this

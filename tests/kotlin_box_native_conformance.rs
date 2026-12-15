@@ -1194,6 +1194,16 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+/// A library body reads a property whose getter an interface implements by default: the read
+/// dispatches through the interface's accessor.
+#[test]
+fn native_official_dependency_body_reads_an_interface_default_accessor() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyReadsInterfaceDefaultAccessor.kt"),
+        "DependencyBodyReadsInterfaceDefaultAccessor",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
