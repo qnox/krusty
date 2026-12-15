@@ -858,14 +858,11 @@ impl BodyLowering<'_> {
             .iter()
             .filter(|(_, &method)| method == function)
             .map(|(&declaration, _)| declaration);
-        // A method of a class the unit declares itself implements no dependency member, so its
-        // call without dispatch has no overridden declaration to name.
-        let declaration = implemented.next();
-        if implemented.next().is_some() {
+        let (Some(declaration), None) = (implemented.next(), implemented.next()) else {
             return Err(mismatch(
-                "a `super` call's member implements more than one dependency member",
+                "a `super` call's member is not exactly one method of its class",
             ));
-        }
+        };
         let dispatch_owner = self
             .lowered_type(receiver)
             .kotlin_class_internal()
@@ -883,7 +880,9 @@ impl BodyLowering<'_> {
             interface: false,
             realization: crate::libraries::MemberRealization::Dispatch,
             descriptor: String::new(),
-            declaration: declaration.map(crate::fir::ResolvedFunctionOverrideTarget::External),
+            declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::External(
+                declaration,
+            )),
             defaults: Vec::new(),
             source_member: None,
         })
@@ -1080,7 +1079,16 @@ impl BodyLowering<'_> {
         // names the dependency member the method implements, which is called without dispatch.
         if let (CallDispatch::Direct(direct), Some(receiver)) = (&dispatch, dispatch_receiver) {
             match &callee {
-                Callee::Local(function) if self.ir.overridable_method(*function).is_some() => {
+                // A method of the unit's own class no subclass can override implements no dependency
+                // member, so its call is the one the unit's own call of it already is.
+                Callee::Local(function)
+                    if self.ir.overridable_method(*function).is_some()
+                        && self
+                            .ir
+                            .dependency_methods
+                            .values()
+                            .any(|method| method == function) =>
+                {
                     callee = self.super_callee(*function, direct.qualifier, receiver)?;
                 }
                 Callee::External {
