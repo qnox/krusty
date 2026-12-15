@@ -410,7 +410,6 @@ compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/nestedFun
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/nestedLambda.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/nullableTypes.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/potentiallyMeaningfulCaseWithContracts.kt
-compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/propertyVsFunction.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/propertyWithLambdaInExtensionAndSuspend.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/propertyWithLambdaInExtensionReceiver.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/samVsDefault.kt
