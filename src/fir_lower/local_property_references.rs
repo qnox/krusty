@@ -44,9 +44,12 @@ impl BodyLowering<'_> {
         let missing = || FirLoweringFailure::MissingDeclarationSource(member);
         let source = module_declarations::source(self.index, member).map_err(|_| missing())?;
         let member_order = self.index.source_order(member).ok_or_else(missing)?;
+        let type_parameters =
+            super::generics::named_type_parameters(self.index, property_type).into_boxed_slice();
         Ok(IrLocalPropertyReference {
             name: name.into(),
             property_type,
+            type_parameters,
             declaration,
             mutable,
             class,

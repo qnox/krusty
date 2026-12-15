@@ -2234,6 +2234,100 @@ fn expected_classifier_resolves_a_java_static_property_as_a_semantic_property() 
 }
 
 #[test]
+fn context_sensitive_mode_resolves_this_and_singleton_in_java_static_calls() {
+    let kotlin = r#"// LANGUAGE: +ContextSensitiveResolutionUsingExpectedType
+        object Singleton
+        fun String.viaThis(): String = JavaHelper.identity(this)
+        fun viaSingleton(): Singleton = JavaHelper.identity(Singleton)
+        class WithConst {
+            fun String.run(): String = JavaHelper.join(CONST_VAL, this)
+            companion object {
+                const val CONST_VAL = "prefix"
+            }
+        }
+    "#;
+    let inputs = [
+        SourceInput::java(
+            "public class JavaHelper {\n\
+                 public static <T> T identity(T value) { return value; }\n\
+                 public static String join(String a, String b) { return a + b; }\n\
+             }",
+        )
+        .with_file_stem("JavaHelper"),
+        SourceInput::kotlin(kotlin).with_file_stem("ContextSensitiveJavaCalls"),
+    ];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(super::test_support::jvm_semantics()),
+        &Session::from(LangFeatures::from_source(kotlin)),
+        |_, _| {},
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+
+    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    assert!(census.is_conformant(), "{:?}", census.failures);
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+}
+
+#[test]
+fn context_sensitive_mode_reports_unresolved_bare_name_argument_without_dropping_it() {
+    let kotlin = r#"// LANGUAGE: +ContextSensitiveResolutionUsingExpectedType
+        fun consume(x: Any) {}
+        fun caller() {
+            consume(MISSING)
+            JavaHelper.identity(MISSING)
+        }
+    "#;
+    let inputs = [
+        SourceInput::java(
+            "public class JavaHelper {\n\
+                 public static <T> T identity(T value) { return value; }\n\
+             }",
+        )
+        .with_file_stem("JavaHelper"),
+        SourceInput::kotlin(kotlin).with_file_stem("ContextSensitiveUnresolvedArg"),
+    ];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(super::test_support::jvm_semantics()),
+        &Session::from(LangFeatures::from_source(kotlin)),
+        |_, _| {},
+        &mut diagnostics,
+    );
+    let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let actual: Vec<_> = diagnostics
+        .diags
+        .iter()
+        .map(|diag| (diag.severity, diag.name, diag.msg.as_str()))
+        .collect();
+    assert_eq!(
+        actual,
+        vec![
+            (
+                crate::diag::Severity::Error,
+                Some(crate::diag::names::UNRESOLVED_REFERENCE),
+                "Unresolved reference 'MISSING'.",
+            ),
+            (
+                crate::diag::Severity::Error,
+                Some(crate::diag::names::UNRESOLVED_REFERENCE),
+                "Unresolved reference 'MISSING'.",
+            ),
+            (
+                crate::diag::Severity::Error,
+                Some(crate::diag::names::CANNOT_INFER_PARAMETER_TYPE),
+                "Cannot infer type for type parameter 'T'. Specify it explicitly.",
+            ),
+        ],
+        "expected exact diagnostics for both unresolved bare arguments, got {:?}",
+        diagnostics.diags
+    );
+}
+
+#[test]
 fn accessor_property_inherited_through_java_keeps_exact_source_accessor_targets() {
     let kotlin = r#"// LANGUAGE: -ForbidSyntheticPropertiesWithoutBaseJavaGetter
         abstract class Base(private var foo: String) {
