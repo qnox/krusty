@@ -34,7 +34,7 @@ pub(super) fn checked_call_result(
     if (erased_class_formal
         && matches!(serialized.kind(), TyKind::TyParam(_, bound) if bound == applied))
         || same_type(applied, serialized)
-        || drops_argument_nullability(applied, serialized)
+        || writes_arguments_as_one_representation(applied, serialized)
     {
         Ok(serialized)
     } else {
@@ -42,13 +42,18 @@ pub(super) fn checked_call_result(
     }
 }
 
-/// Whether `serialized` is `applied` with the nullability of its type arguments dropped:
-/// `arrayOfNulls<String>(n)` answers `Array<String?>`, which the inlined `Array(n) { ... }`
-/// constructor serializes as the `Array<String>` it is read as once its elements are stored. The
-/// arguments' nullability is erased in the value's representation, so both name one array.
-fn drops_argument_nullability(applied: Ty, serialized: Ty) -> bool {
+/// Whether `serialized` is `applied` with its type arguments written as the same representation:
+/// the nullability of an argument dropped (`arrayOfNulls<String>(n)` answers `Array<String?>`,
+/// which the inlined `Array(n) { ... }` constructor serializes as the `Array<String>` it is read
+/// as once its elements are stored), or an argument projected out (a star-captured `KClass<*>`
+/// passed for `getContextual<T>(KClass<T>)` leaves `KSerializer<out Any>?` for the applied
+/// `KSerializer<Any>?`). Neither changes the value's representation.
+fn writes_arguments_as_one_representation(applied: Ty, serialized: Ty) -> bool {
+    if applied.is_nullable() != serialized.is_nullable() {
+        return false;
+    }
     let (TyKind::Obj(applied_name, applied_arguments), TyKind::Obj(name, arguments)) =
-        (applied.kind(), serialized.kind())
+        (applied.non_null().kind(), serialized.non_null().kind())
     else {
         return false;
     };
@@ -57,7 +62,11 @@ fn drops_argument_nullability(applied: Ty, serialized: Ty) -> bool {
         && applied_arguments
             .iter()
             .zip(arguments.iter())
-            .all(|(left, right)| left == right || (left.is_nullable() && left.non_null() == *right))
+            .all(|(left, right)| {
+                left == right
+                    || (left.is_nullable() && left.non_null() == *right)
+                    || matches!(right.kind(), TyKind::OutProjection(inner) if inner == *left)
+            })
 }
 
 /// Whether `ty` names, at any depth, a type parameter of the declaration `callee`.
