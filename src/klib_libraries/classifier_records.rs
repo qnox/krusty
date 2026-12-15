@@ -139,7 +139,7 @@ pub(super) fn published_constructor(
         &constructor.declaration,
         &constructor.parameters,
     );
-    member.default_values = constructor.defaults.clone();
+    member.default_values = constructor.defaults.get();
     builtin_realizations::realize_constructor(
         identity,
         classifier.compiler_builtin_owner,

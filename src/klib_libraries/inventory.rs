@@ -926,7 +926,7 @@ fn companion_receiver(
 fn function_defaults(
     defaults: &ParameterDefaults,
     function: &SignedFunction,
-) -> Vec<Option<crate::libraries::DefaultValue>> {
+) -> super::parameter_defaults::DeclaredDefaults {
     let signature = KlibIrSignature::Public(function.signature.clone());
     defaults.of(function.module.as_deref(), &signature)
 }
