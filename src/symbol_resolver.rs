@@ -74,7 +74,7 @@ pub(crate) use scope_level_values::ScopedValue;
 mod selected_call_instantiation;
 mod separately_mapped_selection;
 pub(crate) use selected_call_instantiation::{
-    declaration_default_callable, selected_default_callable,
+    declaration_default_callable, has_bare_bounded_formal_parameter, selected_default_callable,
 };
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;
@@ -145,8 +145,9 @@ use member_specialization::{
 #[cfg(test)]
 use overload_selection::fun_return_compatible;
 pub(crate) use overload_selection::{
-    best_by_args, callable_tower_rank, extension_tower_rank, hides_members, site_tower_rank,
-    CandidateSelectionWithTies, ReceiverFunctionSelection, SelectedReceiverFunction,
+    best_by_args, callable_tower_rank, extension_tower_rank, generic_call_admission, hides_members,
+    site_tower_rank, CallAdmission, CandidateSelectionWithTies, ReceiverFunctionSelection,
+    SelectedReceiverFunction,
 };
 use overload_selection::{
     generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
