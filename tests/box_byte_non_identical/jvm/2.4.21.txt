@@ -1189,12 +1189,8 @@ ranges/nullableLoopParameter/progressionExpression.kt
 ranges/nullableLoopParameter/rangeExpression.kt
 ranges/nullableLoopParameter/rangeLiteral.kt
 ranges/unsigned/kt35004.kt
-ranges/unsigned/literal/inexactDownToMinValue.kt
-ranges/unsigned/literal/inexactToMaxValue.kt
 ranges/unsigned/literal/maxValueMinusTwoToMaxValue.kt
-ranges/unsigned/literal/overflowZeroToMinValue.kt
 ranges/unsigned/literal/progressionDownToMinValue.kt
-ranges/unsigned/literal/progressionMaxValueMinusTwoToMaxValue.kt
 ranges/unsigned/nullableLoopParameter/progressionExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeLiteral.kt
@@ -1309,7 +1305,6 @@ regressions/multimodule/multimoduleReifiedCallableOrigins.kt
 regressions/multimodule/sourceLibraryClassIdentity.kt
 regressions/multimodule/sourceLibraryClassLayout.kt
 regressions/multimodule/valueClassBoxedInAnotherModule.kt
-regressions/multimodule/valueClassConstructedInAnotherModule.kt
 regressions/namedInterfaceDelegateOrder.kt
 regressions/nestedGenericCallTakesOutermostParameter.kt
 regressions/nestedResultOnlyCallArgumentOfMemberCall.kt
