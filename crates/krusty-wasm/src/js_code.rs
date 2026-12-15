@@ -28,6 +28,8 @@ pub(super) enum Crossing {
     String,
     /// The Wasm adapter has unwrapped the opaque host value.
     Reference,
+    /// A Kotlin `() -> Unit` function value. JavaScript receives an invocable closure.
+    UnitCallback,
 }
 
 #[derive(Clone, Copy)]
@@ -40,6 +42,16 @@ pub(super) enum JsResult {
 pub(super) enum JsSource {
     Inline(String),
     GlobalBinding(String),
+    GlobalCall(String),
+}
+
+impl JsSource {
+    fn global_name(&self) -> Option<&str> {
+        match self {
+            Self::Inline(_) => None,
+            Self::GlobalBinding(name) | Self::GlobalCall(name) => Some(name),
+        }
+    }
 }
 
 /// One imported JavaScript function: its source and how each parameter reaches it.
@@ -117,9 +129,11 @@ impl JsFunctions {
     /// An alias for a loader binding at module scope which shadows no requested global.
     pub(super) fn module_binding(&self, base: &str) -> String {
         let mut name = base.to_owned();
-        while self.functions.iter().any(|function| {
-            matches!(&function.source, JsSource::GlobalBinding(binding) if *binding == name)
-        }) {
+        while self
+            .functions
+            .iter()
+            .any(|function| function.source.global_name() == Some(&name))
+        {
             name.push('$');
         }
         name
@@ -130,9 +144,15 @@ impl JsFunctions {
     pub(super) fn loader_globals(&self, table: &str) -> String {
         let mut declarations = String::new();
         for (index, function) in self.functions.iter().enumerate() {
-            if let JsSource::GlobalBinding(binding) = &function.source {
-                declarations.push_str(&format!("  '{index}': () => {binding},\n"));
-            }
+            let operation = match &function.source {
+                JsSource::Inline(_) => continue,
+                JsSource::GlobalBinding(binding) => format!("() => {binding}"),
+                JsSource::GlobalCall(binding) => {
+                    let arguments = if binding == "args" { "$args" } else { "args" };
+                    format!("(...{arguments}) => {binding}(...{arguments})")
+                }
+            };
+            declarations.push_str(&format!("  '{index}': {operation},\n"));
         }
         if declarations.is_empty() {
             return declarations;
@@ -192,6 +212,22 @@ impl JsFunctions {
                  return wrapper;\n}};\n"
             ));
         }
+        if self
+            .functions
+            .iter()
+            .any(|function| function.crossings.contains(&Crossing::UnitCallback))
+        {
+            use super::function_values::INVOKE_UNIT_CALLBACK;
+            source.push_str(&format!(
+                "const kotlinCallbacks = new WeakMap();\n\
+                 const kotlinCallback = (value) => {{\n  \
+                 let callback = kotlinCallbacks.get(value);\n  \
+                 if (callback === undefined) {{\n    \
+                 callback = () => {exports}.{INVOKE_UNIT_CALLBACK}(value);\n    \
+                 kotlinCallbacks.set(value, callback);\n  }}\n  \
+                 return callback;\n}};\n"
+            ));
+        }
         source.push_str("const js_code = {\n");
         for (name, function) in self.functions.iter().enumerate() {
             let parameters = (0..function.crossings.len())
@@ -205,11 +241,13 @@ impl JsFunctions {
                     Crossing::Number | Crossing::Reference => parameter.clone(),
                     Crossing::Boolean => format!("Boolean({parameter})"),
                     Crossing::String => format!("kotlinString({parameter})"),
+                    Crossing::UnitCallback => format!("kotlinCallback({parameter})"),
                 })
                 .collect::<Vec<_>>();
             let call = match &function.source {
                 JsSource::Inline(code) => format!("({code})({})", arguments.join(", ")),
                 JsSource::GlobalBinding(_) => format!("{table}['{name}']()"),
+                JsSource::GlobalCall(_) => format!("{table}['{name}']({})", arguments.join(", ")),
             };
             let result = match function.result {
                 JsResult::Direct => call,
@@ -365,6 +403,43 @@ mod tests {
         assert_eq!(
             functions.loader_imports("exports", &table),
             "const js_code = {\n  '0': () => globals$$['0'](),\n  '1': () => globals$$['1'](),\n  '2': () => globals$$['2'](),\n};\n"
+        );
+    }
+
+    #[test]
+    fn a_global_call_reuses_the_wrapped_callback_and_converts_other_arguments() {
+        let functions = JsFunctions {
+            functions: vec![
+                JsFunction {
+                    source: JsSource::GlobalCall("exports".into()),
+                    crossings: vec![Crossing::UnitCallback, Crossing::Boolean],
+                    result: JsResult::Direct,
+                },
+                JsFunction {
+                    source: JsSource::GlobalCall("args".into()),
+                    crossings: vec![],
+                    result: JsResult::Direct,
+                },
+            ],
+            ..JsFunctions::default()
+        };
+        assert_eq!(functions.module_binding("exports"), "exports$");
+        assert_eq!(
+            functions.loader_globals("globals"),
+            "const globals = {\n  '0': (...args) => exports(...args),\n  '1': (...$args) => args(...$args),\n};\n"
+        );
+        assert_eq!(
+            functions.loader_imports("exports", "globals"),
+            "const kotlinCallbacks = new WeakMap();\n\
+             const kotlinCallback = (value) => {\n  \
+             let callback = kotlinCallbacks.get(value);\n  \
+             if (callback === undefined) {\n    \
+             callback = () => exports.krusty_invoke_unit_callback(value);\n    \
+             kotlinCallbacks.set(value, callback);\n  }\n  \
+             return callback;\n};\n\
+             const js_code = {\n  \
+             '0': (p0, p1) => globals['0'](kotlinCallback(p0), Boolean(p1)),\n  \
+             '1': () => globals['1'](),\n};\n"
         );
     }
 }

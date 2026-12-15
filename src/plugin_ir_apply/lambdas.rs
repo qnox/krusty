@@ -69,6 +69,12 @@ impl BodyDecoder<'_, '_> {
                 .and_then(|local| local.as_ref())
                 .ok_or_else(|| format!("plugin IR lambda captured unknown slot {wire_slot}"))?
                 .clone();
+            if outer_local.mutable {
+                return Err(format!(
+                    "plugin IR lambda captured mutable outer local `{}`",
+                    outer_local.name
+                ));
+            }
             let capture_slot = capture_ordinal as u32;
             impl_params.push(outer_local.ty);
             param_identities.push(captured_value_parameter_identity(
@@ -265,8 +271,8 @@ fn collect_in_expr(
     captures: &mut Vec<u32>,
 ) -> Result<(), String> {
     match &expression.kind {
-        ExpressionKind::Constant(_) => Ok(()),
-        ExpressionKind::GetValue(slot) => {
+        ExpressionKind::Constant(_) | ExpressionKind::GetObject(_) => Ok(()),
+        ExpressionKind::GetValue(slot) | ExpressionKind::GetImplicitArgument(slot) => {
             if (slot.0 as usize) < outer_len && !captures.contains(&slot.0) {
                 captures.push(slot.0);
             }

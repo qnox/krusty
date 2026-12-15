@@ -732,6 +732,67 @@ mod tests {
         }
     }
 
+    /// A classless builtin (`ExperimentalStdlibApi`, which the runner's mock runtime has no class
+    /// for) still carries its `@RequiresOptIn`, so using a companion it marks is an error, exactly
+    /// as in kotlinc's `annotations/companionObjectUnderRequiresOptIn` case, whose markers are the
+    /// ledger. The case compiles as the lane compiles it (against the mock runtime); this pins the
+    /// complete ledger (names, ranges and count) in the repository, not only in the corpus.
+    #[test]
+    fn a_classless_builtin_marker_reports_the_companion_opt_in_ledger() {
+        let source = "\
+        // LANGUAGE_FEATURE_TOGGLED: ReportOptInUsageOnCompanionObjectAccesses\n\
+        // RENDER_DIAGNOSTICS_FULL_TEXT\n\
+        \n\
+        @RequiresOptIn\n\
+        annotation class ExperimentalForTest\n\
+        \n\
+        class WithMarkedCompanion {\n\
+            @ExperimentalForTest\n\
+            companion object\n\
+        }\n\
+        \n\
+        @ExperimentalForTest\n\
+        class WithMarkedOuter {\n\
+            companion object\n\
+        }\n\
+        \n\
+        @RequiresOptIn(level = RequiresOptIn.Level.WARNING)\n\
+        annotation class ExperimentalForTestWithWarning\n\
+        \n\
+        class WithMarkedCompanionWarning {\n\
+            @ExperimentalForTestWithWarning\n\
+            companion object\n\
+        }\n\
+        \n\
+        class WithExperimentalStdlib {\n\
+            @ExperimentalStdlibApi\n\
+            companion object\n\
+        }\n\
+        \n\
+        typealias WithMarkedCompanionTypealias = WithMarkedCompanion\n\
+        \n\
+        fun test() {\n\
+            val withMarkedCompanion = <!OPT_IN_USAGE_ERROR!>WithMarkedCompanion<!>\n\
+            val withMarkedOuter = <!OPT_IN_USAGE_ERROR!>WithMarkedOuter<!>\n\
+            val withMarkedCompanionWarning = <!OPT_IN_USAGE!>WithMarkedCompanionWarning<!>\n\
+            val withExperimentalStdlibApi = <!OPT_IN_USAGE_ERROR!>WithExperimentalStdlib<!>\n\
+            val withMarkedCompanionViaTypealias = <!OPT_IN_USAGE_ERROR!>WithMarkedCompanionTypealias<!>\n\
+        }\n\
+        \n";
+        let root = std::env::temp_dir().join(format!("krusty-ledger-{}", std::process::id()));
+        let directory = root.join("compiler/testData/diagnostics/tests/annotations");
+        std::fs::create_dir_all(&directory).expect("create the case directory");
+        let file = directory.join("companionObjectUnderRequiresOptIn.kt");
+        std::fs::write(&file, source).expect("write the case");
+        let jdks = box_jdks(&box_inventory::kotlin_checkout(CORPORA[0]));
+        let observed = decode(&worker_ledger(&root, &jdks, &file));
+        std::fs::remove_dir_all(&root).expect("remove the case directory");
+        let version = krusty::kotlin_version::environment_release();
+        let expected = expected(source, version);
+        assert_eq!(expected.len(), 5, "kotlinc's ledger of the case");
+        assert_eq!(observed, Observed::Ledger(expected));
+    }
+
     #[test]
     fn the_expected_ledger_keeps_only_what_the_command_line_prints() {
         let version = krusty::kotlin_version::environment_release();
