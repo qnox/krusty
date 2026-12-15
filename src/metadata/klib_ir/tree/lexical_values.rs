@@ -167,6 +167,52 @@ impl KlibIrArena {
 }
 
 impl KlibIrArena {
+    /// The value symbols `statements`, their nested closures, local functions and local classes
+    /// assign. A `var` outside this set keeps the value it was declared with.
+    pub(crate) fn assigned_value_symbols<'a>(
+        &'a self,
+        statements: &'a [KlibIrStatement],
+    ) -> HashSet<&'a KlibIrSymbol> {
+        let mut assigned = HashSet::default();
+        let mut declarations = HashSet::default();
+        let mut pending = Vec::new();
+        let mut seen = HashSet::default();
+        self.push_lexical_statements(statements, &mut declarations, &mut pending);
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            match &self.expr(id).kind {
+                KlibIrExprKind::Block { statements, .. }
+                | KlibIrExprKind::Composite { statements, .. }
+                | KlibIrExprKind::ReturnableBlock { statements, .. }
+                | KlibIrExprKind::InlinedFunctionBlock { statements, .. } => {
+                    self.push_lexical_statements(statements, &mut declarations, &mut pending);
+                }
+                kind => {
+                    if let KlibIrExprKind::SetValue { symbol, .. } = kind {
+                        assigned.insert(symbol);
+                    }
+                    if let KlibIrExprKind::FunctionExpression { function, .. }
+                    | KlibIrExprKind::RichFunctionReference {
+                        invoke: function, ..
+                    } = kind
+                    {
+                        self.push_lexical_body(
+                            self.function(*function),
+                            &mut declarations,
+                            &mut pending,
+                        );
+                    }
+                    push_child_expressions(self, kind, &mut pending);
+                }
+            }
+        }
+        assigned
+    }
+}
+
+impl KlibIrArena {
     /// Value symbols the closures, local functions and local classes declared in `statements`
     /// mention. A variable `statements` declare is captured by a nested declaration exactly when
     /// it is among them: a serialized symbol names one declaration.

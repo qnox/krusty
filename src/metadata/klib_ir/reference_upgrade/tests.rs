@@ -198,6 +198,44 @@ fn an_unbound_reference_becomes_an_invoke_function_forwarding_every_parameter() 
 }
 
 #[test]
+fn a_reference_typed_as_a_plain_function_type_upgrades_over_that_types_invoke() {
+    let Fixture {
+        mut arena,
+        target,
+        int,
+        ..
+    } = fixture("KFunction", 1);
+    let reference = simple(
+        &mut arena,
+        "kotlin/Function2",
+        (0..3).map(|_| argument(int)).collect(),
+    );
+    let receiver = arena.push_expr(
+        Some(int),
+        KlibIrExprKind::Error {
+            description: "receiver".to_owned(),
+        },
+    );
+    let legacy = access(&target, split(Some(receiver), None, vec![None]));
+    let rich = upgrade(&mut arena, Some(reference), &legacy, None, &mut locals())
+        .expect("a plain reference of a function type upgrades");
+    let KlibIrExprKind::RichFunctionReference {
+        bound_values,
+        overridden,
+        invoke,
+        ..
+    } = rich
+    else {
+        panic!("{rich:?}");
+    };
+    assert_eq!(bound_values, [receiver]);
+    assert_eq!(overridden, invoke_member(2, "kotlin/Function2"));
+    let (parameters, call) = forwarding(&arena, invoke);
+    assert_eq!(parameters, [int, int, int]);
+    assert_eq!(call.symbol, target);
+}
+
+#[test]
 fn a_bound_receiver_becomes_the_first_bound_value_and_parameter() {
     for receiver in [true, false] {
         let Fixture {

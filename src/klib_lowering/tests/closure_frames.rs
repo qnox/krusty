@@ -487,3 +487,116 @@ fn an_unrecorded_closure_source_form_is_not_inferred_from_its_encoding() {
     );
     super::demo_package::assert_unit_is_empty(&unit);
 }
+
+/// A `(String) -> String` lambda that returns its `String?` parameter, or a `var` copying it, as
+/// its function type states the argument non-null.
+fn widened_parameter_closure(
+    body: &mut Body,
+    declared: T,
+    copy: Option<bool>,
+) -> (KlibIrExprId, KlibIrStatement) {
+    let symbol = local_symbol(KlibIrSymbolKind::Function, 91000);
+    let string = body.ty(T::String);
+    let parameter = KlibIrParameter {
+        base: base(local_symbol(KlibIrSymbolKind::ValueParameter, 91001)),
+        name: "p".to_owned(),
+        ty: body.ty(declared),
+        vararg_element_type: None,
+        default_value: None,
+    };
+    let mut statements = Vec::new();
+    let mut read_symbol = parameter.base.symbol.clone();
+    if let Some(reassigned) = copy {
+        let initial = body.get(&parameter.base.symbol, declared);
+        let (declaration, copy_symbol) = body.var(declared, initial);
+        statements.push(declaration);
+        if reassigned {
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            statements.push(body.set(&copy_symbol, null));
+        }
+        read_symbol = copy_symbol;
+    }
+    let read = body.get(&read_symbol, declared);
+    let returned = body.expr(
+        T::Nothing,
+        KlibIrExprKind::Return {
+            target: symbol.clone(),
+            value: read,
+        },
+    );
+    statements.push(KlibIrStatement::Expression(returned));
+    let function = body.arena.push_function(KlibIrFunction {
+        base: base(symbol),
+        name: "anonymous".to_owned(),
+        constructor: false,
+        type_parameters: Vec::new(),
+        dispatch_receiver: None,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        regular_parameters: vec![parameter],
+        return_type: string,
+        overridden: Vec::new(),
+        companion_extension_class: None,
+        prepared_inline_file: None,
+        body: Some(KlibIrBody::Block(statements)),
+    });
+    let mut function_type = T::Any.klib();
+    let KlibIrType::Simple {
+        classifier,
+        arguments,
+        ..
+    } = &mut function_type
+    else {
+        unreachable!()
+    };
+    *classifier = public_symbol(
+        KlibIrSymbolKind::Class,
+        KlibPublicIdSignature::classifier(crate::types::type_name("kotlin/Function1")),
+    );
+    *arguments = vec![
+        KlibIrTypeArgument::Type {
+            variance: KlibIrVariance::Invariant,
+            ty: string
+        };
+        2
+    ];
+    let ty = body.arena.push_type(function_type);
+    let lambda = body.arena.push_expr(
+        Some(ty),
+        KlibIrExprKind::FunctionExpression {
+            function,
+            origin: Some("LAMBDA".to_owned()),
+        },
+    );
+    let answer = body.int(0);
+    (lambda, body.ret(answer))
+}
+
+fn widened_parameter_outcome(declared: T, copy: Option<bool>) -> Result<(), String> {
+    let fixture = demo(&[("a", &[T::Int], T::Int)], |_, body| {
+        let (lambda, answer) = widened_parameter_closure(body, declared, copy);
+        Some(vec![KlibIrStatement::Expression(lambda), answer])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    fixture
+        .lower(&mut unit, "a", &[])
+        .map(|_| ())
+        .map_err(|decline| decline.to_string())
+}
+
+#[test]
+fn a_parameter_its_function_type_states_non_null_is_proven_non_null() {
+    assert_eq!(widened_parameter_outcome(T::NullableString, None), Ok(()));
+}
+
+#[test]
+fn a_var_copying_a_proven_parameter_is_proven_while_nothing_assigns_it() {
+    assert_eq!(
+        widened_parameter_outcome(T::NullableString, Some(false)),
+        Ok(())
+    );
+    assert_eq!(
+        widened_parameter_outcome(T::NullableString, Some(true)),
+        Err("the KLIB body of `demo.a` (it converts a value implicitly)".to_owned())
+    );
+}

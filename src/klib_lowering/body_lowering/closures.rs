@@ -65,13 +65,19 @@ impl<'a> BodyLowering<'a> {
             &|signature| self.linker.local_class(signature),
         )?;
         let header = closure_header(self.arena, function, types, &inputs.captures)?;
-        if header.params()[inputs.captures.len()..] != *signature.params
+        let own = &header.params()[inputs.captures.len()..];
+        if own.len() != signature.params.len()
+            || !own
+                .iter()
+                .zip(signature.params.iter())
+                .all(|(&declared, &expected)| accepts_invocation_argument(declared, expected))
             || header.result() != signature.ret
         {
             return Err(mismatch(
                 "a closure's declaration disagrees with its function type",
             ));
         }
+        let proven_parameters = widened_parameters(function, own, &signature.params);
         // A suspend lambda's invocation takes its continuation after its parameters; common CPS
         // lowering adds that parameter to the implementation it records as a suspend function.
         let arity = signature
@@ -113,6 +119,7 @@ impl<'a> BodyLowering<'a> {
             &header,
             statements,
             enclosing_returns,
+            proven_parameters,
         )?;
         self.ir.functions[implementation as usize].body = Some(body);
         Ok(self.ir.add_expr(IrExpr::Lambda {
@@ -308,6 +315,7 @@ impl<'a> BodyLowering<'a> {
         header: &FunctionHeader,
         statements: &[KlibIrStatement],
         enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
+        proven_parameters: Vec<KlibIrSymbol>,
     ) -> Lowered<ExprId> {
         let mut lowering = BodyLowering::new(
             self.arena,
@@ -322,6 +330,7 @@ impl<'a> BodyLowering<'a> {
             .as_ref()
             .and_then(super::instance_storage::InstanceStorageFrame::nested);
         lowering.enclosing_returns = enclosing_returns;
+        lowering.proven_parameters = proven_parameters;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();
@@ -377,4 +386,35 @@ impl<'a> BodyLowering<'a> {
         }
         Ok(parameters)
     }
+}
+
+/// Whether a closure parameter of the declared type `declared` takes the invocation argument its
+/// function type's parameter `expected` supplies: the same type, or that reference type widened
+/// to nullable, as a compiler plugin widens a `Composer` parameter to `Composer?` in the lambda
+/// it serializes. A function value taking the wider parameter is a value of the narrower
+/// function type.
+fn accepts_invocation_argument(declared: Ty, expected: Ty) -> bool {
+    declared == expected
+        || (expected.is_reference()
+            && !expected.is_nullable()
+            && declared == Ty::nullable(expected))
+}
+
+/// The parameters of the closure `function` that its function type states non-null although the
+/// closure declares them nullable: the function value is invoked only with the type's arguments.
+fn widened_parameters(
+    function: &KlibIrFunction,
+    declared: &[Ty],
+    expected: &[Ty],
+) -> Vec<KlibIrSymbol> {
+    if function.regular_parameters.len() != declared.len() || declared.len() != expected.len() {
+        return Vec::new();
+    }
+    function
+        .regular_parameters
+        .iter()
+        .zip(declared.iter().zip(expected))
+        .filter(|(_, (&declared, &expected))| declared != expected && declared.is_nullable())
+        .map(|(parameter, _)| parameter.base.symbol.clone())
+        .collect()
 }

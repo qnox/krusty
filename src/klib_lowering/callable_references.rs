@@ -68,15 +68,22 @@ pub(super) fn declaration_reference<'a>(
     }
     let classifier_name = super::klib_types::classifier_name(classifier_signature).ok()?;
     let family = function_classifiers::classifier(classifier_name)?;
-    if !family.is_reflective() || family.is_suspend() || arguments.len() != family.arity() + 1 {
+    if family.is_suspend() || arguments.len() != family.arity() + 1 {
         return None;
     }
     let KlibIrSignature::Public(invocation) = &overridden.signature else {
         return None;
     };
+    // A reflective type inherits the invocation of its function classifier; a plain function
+    // type declares it.
+    let invoked = if family.is_reflective() {
+        super::klib_types::reference_invocation_arity(invocation)
+    } else {
+        super::klib_types::function_invocation_arity(invocation)
+    };
     if overridden.kind != KlibIrSymbolKind::Function
         || super::klib_types::member_owner(invocation).ok()? != classifier_name
-        || super::klib_types::reference_invocation_arity(invocation) != Some(family.arity())
+        || invoked != Some(family.arity())
     {
         return None;
     }

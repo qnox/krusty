@@ -101,6 +101,15 @@ impl BodyLowering<'_> {
             }
             return self.function_invocation(access, arity, ty, false);
         }
+        let values = arguments(access).len().saturating_sub(1);
+        if self.linker.inherits_function_invocation(callee, values) {
+            if !access.type_arguments.is_empty() {
+                return Err(mismatch(
+                    "a function invocation is called with type arguments",
+                ));
+            }
+            return self.function_invocation(access, values, ty, false);
+        }
         // A checked source call or retained external export needs the exact declaration edge.
         // Only a builtin without either obligation is folded into its common-IR operation.
         let operator = match self
@@ -700,7 +709,48 @@ impl BodyLowering<'_> {
     /// `f.invoke(arguments)` of a function value `f`, lowered as checked FIR lowers the source
     /// `f(arguments)`: an invocation of the value with the parameter types its function type
     /// declares, typed with the call's result.
-    fn function_invocation(
+    /// The function type a class implements at `arity`, as the class applies it: `ComposableLambda`
+    /// is a `Function2<Composer, Int, Any?>`. `None` when `actual` is no function value at `arity`.
+    pub(super) fn implemented_function_type(&self, actual: Ty, arity: usize) -> Option<Ty> {
+        let owner =
+            crate::libraries::function_classifiers::function_type(arity).kotlin_class_internal()?;
+        let applied = self.applied_supertype(actual.non_null(), owner)?;
+        match applied.kind() {
+            TyKind::Fun(_) => Some(applied),
+            TyKind::Obj(_, arguments) if arguments.len() == arity + 1 => {
+                Some(Ty::fun(arguments[..arity].to_vec(), arguments[arity]))
+            }
+            _ => None,
+        }
+    }
+
+    /// `func`, of the type `actual`, as the function value its invocation at `arity` takes. A
+    /// class that implements a function type is invoked through that supertype.
+    fn function_value(
+        &mut self,
+        func: ExprId,
+        actual: Ty,
+        arity: usize,
+        suspend: bool,
+    ) -> Lowered<(ExprId, Ty)> {
+        if suspend || matches!(actual.non_null().kind(), TyKind::Fun(_)) {
+            return Ok((func, actual));
+        }
+        let Some(function) = self.implemented_function_type(actual, arity) else {
+            return Ok((func, actual));
+        };
+        let function = if actual.is_nullable() {
+            Ty::nullable(function)
+        } else {
+            function
+        };
+        let converted = self
+            .upcast(func, actual, function)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        Ok((converted, function))
+    }
+
+    pub(super) fn function_invocation(
         &mut self,
         access: &KlibIrMemberAccess,
         arity: usize,
@@ -718,6 +768,7 @@ impl BodyLowering<'_> {
         }
         let func = self.expression(*function)?;
         let function_type = self.lowered_type(func);
+        let (func, function_type) = self.function_value(func, function_type, arity, suspend)?;
         let TyKind::Fun(signature) = function_type.non_null().kind() else {
             return Err(mismatch(
                 "a function invocation's value has no function type",
