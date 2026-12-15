@@ -128,19 +128,20 @@ pub(crate) use member_hierarchy::{
     specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
     InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
 };
+#[cfg(test)]
+use member_specialization::bind_member_return;
 pub(crate) use member_specialization::{
     apply_property_bindings, callback_parameter_type, compose_position as compose_type_position,
     instantiate_input_slot, instantiate_signature_parameters, instantiate_signature_result,
-    instantiate_slot, instantiate_vararg_element, specialize_inline_collection_transform,
-    specialize_inline_iteration_traversal, specialize_signature_input_type,
-    specialize_signature_output_type, specialize_signature_receiver_type,
-    specialized_function_params, specialized_member_params, InputProjection, TypePosition,
-    UnboundSpecialization,
+    instantiate_slot, instantiate_vararg_element, specialize_final_signature_output_type,
+    specialize_inline_collection_transform, specialize_inline_iteration_traversal,
+    specialize_signature_input_type, specialize_signature_output_type,
+    specialize_signature_receiver_type, specialized_function_params, specialized_member_params,
+    InputProjection, TypePosition, UnboundSpecialization,
 };
 use member_specialization::{
-    bind_member_return, bind_member_return_from_call_args_tracking,
-    preserve_receiver_identity_bindings, specialize_call_sig, specialize_callable,
-    specialize_final_signature_output_type, specialize_member_type, MemberReturnCall,
+    bind_function_member_return_tracking, preserve_receiver_identity_bindings, specialize_call_sig,
+    specialize_callable, specialize_member_type,
 };
 #[cfg(test)]
 use overload_selection::fun_return_compatible;
@@ -2616,23 +2617,7 @@ fn resolved_member_from_info_tracking(
     type_args: &[Ty],
     o: FunctionInfo,
 ) -> (ResolvedMember, GSigBinds) {
-    let (ret, bindings) = o.generic_sig.as_ref().map_or_else(
-        || (o.callable.ret, GSigBinds::default()),
-        |gsig| {
-            bind_member_return_from_call_args_tracking(
-                source,
-                gsig,
-                MemberReturnCall {
-                    receiver: recv,
-                    arguments: args,
-                    type_arguments: type_args,
-                    vararg_index: o.call_sig.vararg_index,
-                    no_infer_params: &o.call_sig.no_infer_params,
-                    provider_return: o.callable.ret,
-                },
-            )
-        },
-    );
+    let (ret, bindings) = bind_function_member_return_tracking(source, &o, recv, args, type_args);
     let ret = o.ret.apply(
         o.generic_sig
             .as_ref()

@@ -1624,6 +1624,18 @@ KRef kt_string_builder_append_line(KRef self, KRef value) {
     return self;
 }
 
+/* `append(chars)`: the characters a `CharArray` holds, not its object `toString`. */
+KRef kt_string_builder_append_chars(KRef self, KRef chars) {
+    KRef text = kt_string_from_char_array(chars, 0, kt_length_of(chars));
+    return kt_string_builder_append(self, text);
+}
+
+/* `appendLine(chars)`: the characters a `CharArray` holds, then a newline. */
+KRef kt_string_builder_append_line_chars(KRef self, KRef chars) {
+    KRef text = kt_string_from_char_array(chars, 0, kt_length_of(chars));
+    return kt_string_builder_append_line(self, text);
+}
+
 /* `appendLine()` with nothing to append: the newline alone, NOT the text `"null"` that
    `appendLine(null)` would add. */
 KRef kt_string_builder_append_new_line(KRef self) {
