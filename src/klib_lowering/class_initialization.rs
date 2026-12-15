@@ -1145,13 +1145,12 @@ pub(crate) fn initializing_constructors(
     )
 }
 
-/// The superclass constructor the primary constructor `identity` serializes a delegation to,
-/// read from its body alone. Admitting the class's initialization needs that constructor's own
-/// declaration, so a closure records it before asking.
-pub(crate) fn delegated_superclass_constructor(
-    bodies: &KlibDeclarationBodies,
+/// The signature of the superclass constructor `identity` serializes a delegation to, read from
+/// its body alone.
+fn delegated_constructor_signature<'a>(
+    bodies: &'a KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
-) -> Option<KlibDependencyCallable> {
+) -> Option<&'a KlibIrSignature> {
     let (arena, function) = bodies.function(identity)?;
     if !function.constructor {
         return None;
@@ -1165,7 +1164,60 @@ pub(crate) fn delegated_superclass_constructor(
     let KlibIrExprKind::DelegatingConstructorCall(access) = &arena.expr(*delegate).kind else {
         return None;
     };
-    let KlibIrSignature::Public(signature) = &access.symbol.signature else {
+    Some(&access.symbol.signature)
+}
+
+/// Every superclass constructor the constructor `identity` delegates through, nearest first,
+/// whether the class it names is public or private to its library: a library-private class has no
+/// provider declaration, so the chain is the only edge from it to the public class it extends.
+pub(crate) fn delegated_constructor_chain(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Vec<KlibDependencyCallable> {
+    let mut chain: Vec<KlibDependencyCallable> = Vec::new();
+    let mut current = identity.clone();
+    while let Some(signature) = delegated_constructor_signature(bodies, &current) {
+        let declaration = match signature {
+            KlibIrSignature::Public(signature) => {
+                KlibDeclarationSignature::Public(signature.clone())
+            }
+            &KlibIrSignature::FileLocal { file, slot } => {
+                KlibDeclarationSignature::FileLocal { file, slot }
+            }
+            KlibIrSignature::Accessor(_) | KlibIrSignature::TypeParameter { .. } => break,
+        };
+        let KlibCalleeOrigin::Exact(next) = bodies.linked_origin(&current.module, &declaration)
+        else {
+            break;
+        };
+        if next == *identity || chain.contains(&next) {
+            break;
+        }
+        chain.push(next.clone());
+        current = next;
+    }
+    chain
+}
+
+/// The constructors of the class that declares the member `identity`, including a class private to
+/// its file: the unit that materializes the class lowers each, so a closure that reaches one of
+/// its members reaches them too.
+pub(crate) fn declaring_class_constructors(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Vec<KlibDependencyCallable> {
+    bodies.declaring_class_constructors(identity)
+}
+
+/// The superclass constructor the primary constructor `identity` serializes a delegation to,
+/// read from its body alone. Admitting the class's initialization needs that constructor's own
+/// declaration, so a closure records it before asking.
+pub(crate) fn delegated_superclass_constructor(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Option<KlibDependencyCallable> {
+    let KlibIrSignature::Public(signature) = delegated_constructor_signature(bodies, identity)?
+    else {
         return None;
     };
     match bodies.linked_origin(

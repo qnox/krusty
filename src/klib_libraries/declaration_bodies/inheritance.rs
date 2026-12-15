@@ -558,6 +558,65 @@ impl KlibDeclarationBodies {
                 .is_some()
     }
 
+    /// The constructors of the class that declares the member `identity`, each linked in the
+    /// producer graph that serializes the class. A class private to its file is declared under a
+    /// file-wrapped signature no member signature names, so the class is the one of the member's
+    /// own arena that lists the serialized member.
+    pub(crate) fn declaring_class_constructors(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Vec<KlibDependencyCallable> {
+        // A member of a class private to its file is serialized under a file-local signature, and
+        // a public identity of it names the declaration it inherits.
+        let signature = ir_signature(&identity.declaration);
+        let declared = match &signature {
+            KlibIrSignature::FileLocal { .. } => signature.clone(),
+            _ => self
+                .module_inherited_file_private_function(&identity.module, &signature)
+                .unwrap_or(signature),
+        };
+        let Some((arena, class)) = self.module_class_declaring(&identity.module, &declared) else {
+            return Vec::new();
+        };
+        class
+            .members
+            .iter()
+            .filter_map(|candidate| match candidate {
+                KlibIrMember::Function(function) => {
+                    Some(arena.function(*function)).filter(|function| function.constructor)
+                }
+                _ => None,
+            })
+            .filter_map(|constructor| match &constructor.base.symbol.signature {
+                KlibIrSignature::Public(signature) => {
+                    Some(KlibDeclarationSignature::Public(signature.clone()))
+                }
+                &KlibIrSignature::FileLocal { file, slot } => {
+                    Some(KlibDeclarationSignature::FileLocal { file, slot })
+                }
+                KlibIrSignature::Accessor(_) | KlibIrSignature::TypeParameter { .. } => None,
+            })
+            .filter_map(|declaration| {
+                match self.linked_origin(&identity.module, &declaration) {
+                    KlibCalleeOrigin::Exact(constructor) => Some(constructor),
+                    // A public signature of a class private to its library is linked as a
+                    // file-local declaration of the library itself.
+                    KlibCalleeOrigin::Missing
+                        if self
+                            .module_local_function(&identity.module, &ir_signature(&declaration))
+                            .is_some() =>
+                    {
+                        Some(KlibDependencyCallable {
+                            module: identity.module.clone(),
+                            declaration,
+                        })
+                    }
+                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                }
+            })
+            .collect()
+    }
+
     /// The one class in the producer graph rooted at `body_module` that declares `member`.
     fn declaring_class(
         &self,

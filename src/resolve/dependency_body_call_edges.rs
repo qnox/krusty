@@ -191,7 +191,11 @@ impl BodyGraph {
                     // A constructor of a class private to its library has no provider declaration:
                     // its delegation to a public superclass constructor is the one edge to that
                     // declaration, which the class's initialization walks read from.
-                    pending.extend(crate::klib_lowering::delegated_superclass_constructor(
+                    pending.extend(crate::klib_lowering::delegated_constructor_chain(
+                        bodies, &identity,
+                    ));
+                    // A member of such a class is lowered with the class's constructors.
+                    pending.extend(crate::klib_lowering::declaring_class_constructors(
                         bodies, &identity,
                     ));
                     continue;

@@ -30,6 +30,7 @@ mod object_literals;
 mod parameter_defaults;
 mod plugin_round_trip;
 mod primitive_calls;
+mod private_class_constructors;
 mod range_membership_producers;
 mod returnable_blocks;
 mod safe_calls;

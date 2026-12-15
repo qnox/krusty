@@ -415,6 +415,23 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_body_calls_a_member_of_a_file_private_sealed_class() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyCallsMemberOfFilePrivateSealedClass.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyCallsMemberOfFilePrivateSealedClass",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyCallsMemberOfFilePrivateSealedClass"),
+        Outcome::Pass,
+        "a private class's constructor must reach the dependency superclass constructor"
+    );
+}
+
+#[test]
 fn native_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
