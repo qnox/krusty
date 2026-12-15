@@ -1032,6 +1032,10 @@ KRef kt_string_builder_append_range(KRef self, KRef value, KRef start_index, KRe
 KRef kt_string_builder_insert(KRef self, kt_int index, KRef value);
 KRef kt_string_builder_insert_chars(KRef self, kt_int index, KRef chars);
 
+/* `sb.deleteAt(index)`: the UTF-16 unit at `index` removed, answering the receiver; an index outside
+   `0 until length` raises with the builder unchanged. */
+KRef kt_string_builder_delete_at(KRef self, kt_int index);
+
 /* `sb.setLength(n)`, by UTF-16 unit as Kotlin counts: shorter truncates, longer pads with NUL. */
 void kt_string_builder_set_length(KRef self, kt_int length);
 KRef kt_string_builder_reverse(KRef self);
