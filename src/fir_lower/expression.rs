@@ -2527,11 +2527,14 @@ impl BodyLowering<'_> {
         origin: crate::fir::OriginId,
     ) -> Result<ExprId, FirLoweringFailure> {
         let owner = crate::fir::DeclarationId::from_raw(self.body.owner().raw());
-        let constructor_owner = self
-            .index
-            .declaration_anchor(owner)
-            .filter(|anchor| anchor.kind == crate::fir::DeclarationKind::Constructor)
-            .and_then(|anchor| anchor.owner);
+        let constructor_owner = (!self.in_interface_delegation_initializer)
+            .then(|| {
+                self.index
+                    .declaration_anchor(owner)
+                    .filter(|anchor| anchor.kind == crate::fir::DeclarationKind::Constructor)
+                    .and_then(|anchor| anchor.owner)
+            })
+            .flatten();
         let direct_constructor_outer = constructor_owner
             .filter(|classifier| path.first() == Some(classifier))
             .and_then(|classifier| self.ir.checked_classifier_classes.get(&classifier).copied())

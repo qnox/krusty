@@ -471,6 +471,9 @@ struct BodyLowering<'a> {
     declaration_lambda: Option<crate::ir::FunId>,
     /// Whether the expression currently being lowered belongs to a default-argument fragment.
     in_default_argument: bool,
+    /// Interface-delegation field initializers run after `super(...)`, once `this` and `this$0`
+    /// are initialized.
+    in_interface_delegation_initializer: bool,
     /// The checked block this body's root evaluates, when it is one, and the block it lowered to.
     /// A callable body publishes the lowered block as its own scope (see
     /// [`crate::ir::IrFile::callable_scopes`]).
@@ -821,6 +824,7 @@ impl<'a> BodyLowering<'a> {
             callables_reading_inline_parameters: Default::default(),
             declaration_lambda: None,
             in_default_argument: body.is_default_fragment(),
+            in_interface_delegation_initializer: false,
             expression_depth: 0,
             elvis_chain_start: None,
             root_block: root_scope_block(body),

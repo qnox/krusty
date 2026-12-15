@@ -241,7 +241,10 @@ impl BodyLowering<'_> {
             .ok_or(FirLoweringFailure::MissingExpression(value))?
             .ty
             .get();
-        let value = self.expression(value)?;
+        let previous = std::mem::replace(&mut self.in_interface_delegation_initializer, true);
+        let lowered = self.expression(value);
+        self.in_interface_delegation_initializer = previous;
+        let value = lowered?;
         self.ir.classes[class as usize].fields[field as usize].ty = value_ty;
         if !self
             .ir

@@ -498,10 +498,25 @@ impl Emitter<'_> {
                 let bound_view = this
                     .bound_receiver_slot(operand, krusty::types::type_name(owner))
                     .is_some();
+                // An enum-entry subclass is realized physically on `this` / `this$0` / captures,
+                // while virtual calls naming the declaring enum class expect a `checkcast` to that
+                // enum (unlike `invokespecial` super calls, which keep the concrete `this`).
+                let is_special = matches!(
+                    this.ir.expr(call_expression),
+                    krusty::ir::IrExpr::Call { callee, .. }
+                        if matches!(&**callee, krusty::ir::Callee::Special { .. })
+                );
+                let enum_entry_receiver = !is_special
+                    && source
+                        .non_null()
+                        .obj_internal()
+                        .and_then(|name| this.ir.class_id_by_name(name))
+                        .is_some_and(|class| this.ir.classes[class as usize].is_enum_entry);
                 let target = if !callable_reference
                     && !annotation_implementation
                     && !erased_bound
                     && !bound_view
+                    && !enum_entry_receiver
                     && source.is_reference()
                     && !super::jvm_is_erased_top(super::ir_ty_to_jvm(&source))
                 {
