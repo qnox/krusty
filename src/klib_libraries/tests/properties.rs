@@ -75,6 +75,7 @@ fn list_last_index() -> KotlinProperty {
                 name: "T".to_owned(),
                 id: parameter,
                 nullable: false,
+                type_annotations: Box::default(),
             }],
             nullable: false,
             shape: KotlinFunctionTypeShape::default(),

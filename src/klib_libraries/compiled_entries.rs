@@ -20,17 +20,21 @@ use std::sync::{Arc, OnceLock};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::libraries::function_classifiers;
 use crate::metadata::id_signature::{
-    compiled_function_signature, package_function_signature, CompiledSignatureTypes,
-    KlibDeclarationPath, KlibPublicIdSignature, MetadataContainer, SignatureTree, SignatureType,
-    TypeView,
+    compiled_constructor_signature, compiled_function_signature, constructor_signature,
+    package_function_signature, CompiledSignatureTypes, KlibDeclarationPath, KlibPublicIdSignature,
+    MetadataContainer, SignatureTree, SignatureType, TypeView,
 };
+use crate::metadata::klib_ir::semantic_types::annotation_classifier;
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
-    KlibIrVariance,
+    KlibIrArena, KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrFunction, KlibIrNullability,
+    KlibIrType, KlibIrTypeArgument, KlibIrTypeId, KlibIrVariance,
 };
-use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind};
+use crate::metadata::klib_ir::{
+    KlibIrConstant, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind,
+};
 use crate::metadata::semantic::{
-    declaration_modality, declaration_visibility, KotlinFunction, KotlinType, KotlinTypeParameterId,
+    declaration_modality, declaration_visibility, KotlinConstructor, KotlinFunction, KotlinType,
+    KotlinTypeParameterId,
 };
 use crate::types::{type_name, Ty};
 
@@ -41,6 +45,8 @@ type Tree = SignatureTree<KotlinTypeParameterId>;
 pub(super) struct CompiledEntry {
     pub(super) signature: KlibPublicIdSignature,
     pub(super) synthetic_parameters: Box<[Ty]>,
+    /// The applier scheme the plugin recorded on the compiled function.
+    pub(super) target_scheme: Option<Box<str>>,
 }
 
 /// Why a metadata function has no compiled entry.
@@ -190,9 +196,111 @@ impl CompiledEntries {
         }
         Ok(entries)
     }
+
+    /// The compiled entry of each of `constructors` of the class `container` ends with: the
+    /// identity the library's IR serializes it under, `None` for one it declares under the
+    /// identity its metadata mangles to. A plugin widens a constructor's function-typed parameter
+    /// as it does a function's; it appends no parameter to a constructor.
+    pub(super) fn pair_constructors(
+        &self,
+        container: MetadataContainer<'_>,
+        constructors: &[KotlinConstructor],
+    ) -> Result<Vec<Option<KlibPublicIdSignature>>, PairingError> {
+        let Some(library) = &self.library else {
+            return Ok(constructors.iter().map(|_| None).collect());
+        };
+        let sources = constructors
+            .iter()
+            .enumerate()
+            .map(|(index, constructor)| {
+                constructor_signature(container, constructor)
+                    .map_err(|error| PairingError::new(index, error))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut settled: Vec<bool> = sources
+            .iter()
+            .map(|source| {
+                library
+                    .trees
+                    .function(&KlibIrSignature::Public(source.clone()))
+                    .is_some()
+            })
+            .collect();
+        let taken: HashSet<KlibPublicIdSignature> = sources
+            .iter()
+            .zip(&settled)
+            .filter(|(_, declared)| **declared)
+            .map(|(source, _)| source.clone())
+            .collect();
+        let mut candidates: Vec<Vec<KlibPublicIdSignature>> = constructors
+            .iter()
+            .zip(&sources)
+            .zip(&settled)
+            .map(|((constructor, source), declared)| {
+                if *declared {
+                    Vec::new()
+                } else {
+                    library.constructor_candidates(container, constructor, source, &taken)
+                }
+            })
+            .collect();
+        let mut entries: Vec<Option<KlibPublicIdSignature>> =
+            constructors.iter().map(|_| None).collect();
+        // A candidate only one constructor can be is that constructor's; the others give it up.
+        while let Some(index) =
+            (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
+        {
+            let entry = candidates[index].remove(0);
+            for (other, others) in candidates.iter_mut().enumerate() {
+                if other != index {
+                    others.retain(|candidate| *candidate != entry);
+                }
+            }
+            settled[index] = true;
+            entries[index] = Some(entry);
+        }
+        match (0..settled.len()).find(|&index| !settled[index] && candidates[index].len() > 1) {
+            None => Ok(entries),
+            Some(index) => Err(PairingError::new(
+                index,
+                format!(
+                    "{} constructors the library's IR declares could each be its compiled entry",
+                    candidates[index].len()
+                ),
+            )),
+        }
+    }
 }
 
 impl Library {
+    /// The IR constructors of `source`'s class that no metadata constructor owns and that are the
+    /// compiled entry of `constructor`.
+    fn constructor_candidates(
+        &self,
+        container: MetadataContainer<'_>,
+        constructor: &KotlinConstructor,
+        source: &KlibPublicIdSignature,
+        taken: &HashSet<KlibPublicIdSignature>,
+    ) -> Vec<KlibPublicIdSignature> {
+        self.functions_at(source)
+            .iter()
+            .filter(|candidate| !taken.contains(*candidate))
+            .filter(|candidate| {
+                self.trees
+                    .function(&KlibIrSignature::Public((*candidate).clone()))
+                    .and_then(|(arena, function)| {
+                        compiled_constructor_parameters(constructor, arena, function)
+                    })
+                    .and_then(|parameters| {
+                        compiled_constructor_signature(container, constructor, &parameters).ok()
+                    })
+                    .as_ref()
+                    == Some(*candidate)
+            })
+            .cloned()
+            .collect()
+    }
+
     fn by_path(&self) -> &HashMap<KlibDeclarationPath, Vec<KlibPublicIdSignature>> {
         self.by_path.get_or_init(|| {
             let mut index = HashMap::<_, Vec<_>>::default();
@@ -269,6 +377,7 @@ impl Library {
         (&signature == candidate).then(|| CompiledEntry {
             signature: candidate.clone(),
             synthetic_parameters: types.appended,
+            target_scheme: target_scheme(arena, function),
         })
     }
 }
@@ -364,6 +473,36 @@ fn compiled_types(
         },
         appended,
     })
+}
+
+/// The types `function` has where `constructor` has a type of its own: a function type widened by
+/// the parameters the plugin put before its result. `None` when `function` is not a constructor of
+/// `constructor`'s shape.
+fn compiled_constructor_parameters(
+    constructor: &KotlinConstructor,
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+) -> Option<Vec<Tree>> {
+    if !function.constructor
+        || !function.context_parameters.is_empty()
+        || function.regular_parameters.len() != constructor.params.len()
+    {
+        return None;
+    }
+    constructor
+        .params
+        .iter()
+        .zip(&function.regular_parameters)
+        .enumerate()
+        .map(|(index, (meta, parameter))| {
+            let defaulted = constructor
+                .param_defaults
+                .get(index)
+                .copied()
+                .unwrap_or(false);
+            expected(meta, defaulted, arena, parameter.ty)
+        })
+        .collect()
 }
 
 /// The serialized type `id` as a declared type of `meta`'s shape: the same classifiers and
@@ -564,7 +703,7 @@ fn class_name(signature: &KlibIrSignature) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+mod classifier_authentication_tests {
     use super::*;
     use crate::metadata::klib_ir::KlibIrSymbol;
 
@@ -586,5 +725,70 @@ mod tests {
             abbreviation: None,
         });
         assert!(expected(&nested_class, false, &arena, serialized).is_none());
+    }
+}
+
+/// The applier scheme recorded by the annotations of the compiled function.
+fn target_scheme(arena: &KlibIrArena, function: &KlibIrFunction) -> Option<Box<str>> {
+    crate::libraries::applier_target::compiled_target_scheme(|class, _| {
+        function.base.annotations.iter().find_map(|annotation| {
+            if annotation_classifier(annotation)? != class {
+                return None;
+            }
+            // Each annotation of a scheme has one parameter, which is a string.
+            let argument = single_argument(&annotation.access.arguments)?;
+            match &arena.expr(argument).kind {
+                KlibIrExprKind::Const(KlibIrConstant::String(text)) => Some(text.clone()),
+                _ => None,
+            }
+        })
+    })
+}
+
+/// The one argument an annotation with a single parameter supplies, in either argument layout.
+fn single_argument(arguments: &KlibIrArguments) -> Option<KlibIrExprId> {
+    match arguments {
+        KlibIrArguments::Flat(arguments) => match arguments.as_slice() {
+            [Some(argument)] => Some(*argument),
+            _ => None,
+        },
+        KlibIrArguments::Split {
+            dispatch_receiver: None,
+            extension_receiver: None,
+            values,
+        } => match values.as_slice() {
+            [Some(argument)] => Some(*argument),
+            _ => None,
+        },
+        KlibIrArguments::Split { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_argument;
+    use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrArguments, KlibIrExprKind};
+
+    #[test]
+    fn a_single_argument_is_read_from_either_layout() {
+        let mut arena = KlibIrArena::default();
+        let argument = arena.push_expr(
+            None,
+            KlibIrExprKind::Const(crate::metadata::klib_ir::KlibIrConstant::Null),
+        );
+        assert_eq!(
+            single_argument(&KlibIrArguments::Flat(vec![Some(argument)])),
+            Some(argument)
+        );
+        assert_eq!(
+            single_argument(&KlibIrArguments::Split {
+                dispatch_receiver: None,
+                extension_receiver: None,
+                values: vec![Some(argument)],
+            }),
+            Some(argument)
+        );
+        assert_eq!(single_argument(&KlibIrArguments::Flat(vec![None])), None);
+        assert_eq!(single_argument(&KlibIrArguments::Flat(Vec::new())), None);
     }
 }
