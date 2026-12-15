@@ -100,9 +100,13 @@ fn a_private_class_of_secondary_constructors_only_is_lowered() {
         .collect::<Vec<_>>();
     assert!(!objects.is_empty());
     let image = krusty_native::link_program_with_libraries(&objects, &imports, target).unwrap();
-    let output =
-        common::native_backend::run_native_image(&image, "PrivateSecondaryOnlyConstructors", &[], &[])
-            .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
+    let output = common::native_backend::run_native_image(
+        &image,
+        "PrivateSecondaryOnlyConstructors",
+        &[],
+        &[],
+    )
+    .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
     assert!(
         output.status.success(),
         "{}",
