@@ -32,16 +32,29 @@ pub(super) fn physical_member_signature<'a>(
     fid: u32,
 ) -> Option<(Cow<'a, [Ty]>, Ty)> {
     let (params, ret) = ir.member_semantic_sigs.get(&fid)?;
-    Some(match moved_receiver(ir, fid) {
-        Some(carrier) => (
+    // A compiler plugin appends parameters its declaration does not have (Compose's `$composer`
+    // and `$changed`); they follow the declared ones, as the physical function lists them.
+    let generated: &[Ty] = if ir.plugin_extended_signatures.contains(&fid) {
+        ir.functions[fid as usize]
+            .params
+            .get(params.len()..)
+            .unwrap_or_default()
+    } else {
+        &[]
+    };
+    let moved = moved_receiver(ir, fid);
+    Some(match (moved, generated.is_empty()) {
+        (None, true) => (Cow::Borrowed(params.as_slice()), *ret),
+        (moved, _) => (
             Cow::Owned(
-                std::iter::once(carrier)
+                moved
+                    .into_iter()
                     .chain(params.iter().copied())
+                    .chain(generated.iter().copied())
                     .collect(),
             ),
             *ret,
         ),
-        None => (Cow::Borrowed(params.as_slice()), *ret),
     })
 }
 
