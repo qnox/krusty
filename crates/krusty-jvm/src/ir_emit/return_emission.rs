@@ -172,11 +172,20 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         // kotlinc's `setExtraLineNumberForVoidReturningFunction`: a body that falls off its end
-        // marks its closing line before the return materializes its value. The `nop` kotlinc
-        // writes there always shares that line with the value's load or the `return` and is
-        // cleaned up, so it is not written.
-        if let Some(line) = self.ir.fallthrough_return_line(returned) {
+        // writes a `nop` on the closing line before the return materializes its value;
+        // `RedundantNops` removes it on optimized methods whenever it shares that line with another
+        // instruction, while mandatory-only methods (`$$forInline` copies and suspend lambdas inside
+        // `inline` functions) and debug-range boundaries retain it.
+        // An inlined expansion that ended on its own closing `nop` keeps the `Unit` it produced
+        // under that line; the return takes its line at the physical return after it.
+        let after_frame_nop = code.ends_on_discarded_unit_after_anchor_nop();
+        let fallthrough_line = self.ir.fallthrough_return_line(returned);
+        let deferred_line = fallthrough_line
+            .or_else(|| value.and_then(|value| self.ir.source_line(value)))
+            .filter(|_| after_frame_nop);
+        if let Some(line) = fallthrough_line.filter(|_| !after_frame_nop) {
             code.mark_line(line);
+            code.nop();
         }
         let Some(value) = value else {
             // A void `return` emits nothing of its own, so with a finalizer active its line would
@@ -218,6 +227,9 @@ impl Emitter<'_> {
         }
         if let Some(&result) = self.suspended_result_returns.get(&returned) {
             self.emit_suspended_result_return(result, code);
+        }
+        if let Some(line) = deferred_line {
+            code.mark_line(line);
         }
         let transfer = self.emit_finalizers_before_return(code);
         if !completes_without_result {

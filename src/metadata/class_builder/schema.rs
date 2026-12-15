@@ -1080,14 +1080,6 @@ pub(crate) fn class_message<'a>(
                     build_func(st, &mut requirements, &mut contract_types, index),
                 ));
             }
-            ClassMemberOrder::TypeAlias(index)
-                if index < tail.type_aliases.len() && alias_msgs[index].is_none() =>
-            {
-                alias_msgs[index] = Some((
-                    built.next().expect("unbounded"),
-                    build_alias(st, &tail.type_aliases[index], &mut requirements),
-                ));
-            }
             ClassMemberOrder::EnumEntry(index)
                 if index < enum_entries.len() && enum_msgs[index].is_none() =>
             {
@@ -1119,17 +1111,8 @@ pub(crate) fn class_message<'a>(
             ));
         }
     }
-    for (index, alias) in tail.type_aliases.iter().enumerate() {
-        if alias_msgs[index].is_none() {
-            alias_msgs[index] = Some((
-                built.next().expect("unbounded"),
-                build_alias(st, alias, &mut requirements),
-            ));
-        }
-    }
     let prop_msgs = in_build_order(prop_msgs, "property");
     let func_msgs = in_build_order(func_msgs, "function");
-    let alias_msgs = in_build_order(alias_msgs, "type-alias");
 
     // Entries the caller did not schedule among the members intern after them, in entry order.
     let enum_msgs: Vec<Pb> = enum_msgs
@@ -1164,7 +1147,45 @@ pub(crate) fn class_message<'a>(
     // Nested + companion class names intern LAST (kotlinc's d2 places them after all members) —
     // NESTED names first, then the companion's, even though the companionObjectName FIELD serializes
     // before the nested list (kotlinc registers the strings in that order).
-    let nested_idxs: Vec<u32> = nested_class_names.iter().map(|n| st.local(n)).collect();
+    // kotlinc visits the class's nested classifiers in declaration order, a typealias among them: it
+    // interns a nested class's name or builds the alias record (interning its name) at that point.
+    // A name no source declaration spells (a plugin's, or a companion) follows every declared one.
+    let nested_orders = |index: usize| {
+        tail.nested_source_orders
+            .get(index)
+            .copied()
+            .flatten()
+            .unwrap_or(u32::MAX)
+    };
+    let mut nested_idxs: Vec<u32> = vec![0; nested_class_names.len()];
+    let mut pending_names = (0..nested_class_names.len()).collect::<Vec<_>>();
+    pending_names.sort_by_key(|&index| nested_orders(index));
+    let mut pending_aliases = (0..tail.type_aliases.len()).collect::<Vec<_>>();
+    pending_aliases.sort_by_key(|&index| tail.type_aliases[index].decl_order);
+    let mut pending_names = pending_names.into_iter().peekable();
+    let mut pending_aliases = pending_aliases.into_iter().peekable();
+    loop {
+        let next_name = pending_names.peek().map(|&index| nested_orders(index));
+        let next_alias = pending_aliases
+            .peek()
+            .map(|&index| u32::try_from(tail.type_aliases[index].decl_order).unwrap_or(u32::MAX));
+        match (next_name, next_alias) {
+            (Some(name), Some(alias)) if alias < name => {}
+            (Some(_), _) => {
+                let index = pending_names.next().expect("peeked");
+                nested_idxs[index] = st.local(nested_class_names[index]);
+                continue;
+            }
+            (None, None) => break,
+            (None, Some(_)) => {}
+        }
+        let index = pending_aliases.next().expect("an alias is pending");
+        alias_msgs[index] = Some((
+            built.next().expect("unbounded"),
+            build_alias(st, &tail.type_aliases[index], &mut requirements),
+        ));
+    }
+    let alias_msgs = in_build_order(alias_msgs, "type-alias");
     let companion_idx = companion_name.map(|c| st.local(c));
     // Sealed subclass IDs precede the module name in kotlinc's string table.
     let sealed_idxs: Vec<u32> = tail

@@ -1,6 +1,7 @@
 //! Native object-table entries whose signatures adapt another declaration or representation.
 
 use super::*;
+use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
 
 /// What a converting bridge forwards to.
 #[derive(Clone, Copy)]
@@ -111,6 +112,7 @@ impl FileLowering<'_> {
             (&carried, base.ret),
             (&forwarded, forwarded_ret),
             target,
+            &[],
             &format!("bridge to `{}`", base.name),
             id,
         )
@@ -126,6 +128,7 @@ impl FileLowering<'_> {
         declared: (&[Ty], Ty),
         implemented: (&[Ty], Ty),
         target: BridgeTarget,
+        checks: &[BridgeArgumentCheck],
         name: &str,
         id: FuncId,
     ) -> Result<(), Unsupported> {
@@ -139,7 +142,42 @@ impl FileLowering<'_> {
             for (index, &want) in forwarded.iter().enumerate() {
                 let have = carried.get(index).copied().map(parameter_slot);
                 let want = parameter_slot(want);
-                let Some(value) = body.convert(values[index + 1], have, want)? else {
+                let mut value = values[index + 1];
+                match checks
+                    .get(index)
+                    .copied()
+                    .unwrap_or(BridgeArgumentCheck::None)
+                {
+                    BridgeArgumentCheck::None => {}
+                    BridgeArgumentCheck::Cast(tested) => {
+                        value = body.check_function_argument(value, tested)?;
+                    }
+                    BridgeArgumentCheck::SpecialReject {
+                        tested,
+                        rejects_null,
+                    } => {
+                        if carried
+                            .get(index)
+                            .is_some_and(|&ty| body.carrier(ty) == Carrier::Ref)
+                        {
+                            if let Some((accepted, rejected)) =
+                                body.bridge_argument_guard(value, tested, rejects_null)?
+                            {
+                                body.continue_in(rejected);
+                                body.builder.seal_block(rejected);
+                                let Some(neutral) = body.bridge_rejection(result) else {
+                                    return Err(declined!(
+                                        "a `Unit` answer from collection bridge"
+                                    ));
+                                };
+                                body.builder.ins().return_(&[neutral]);
+                                body.continue_in(accepted);
+                                body.builder.seal_block(accepted);
+                            }
+                        }
+                    }
+                }
+                let Some(value) = body.convert(value, have, want)? else {
                     return Err("a `Unit` operand crossing a bridge".into());
                 };
                 arguments.push(value);

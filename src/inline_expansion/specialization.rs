@@ -302,6 +302,10 @@ fn specialize_recorded_facts(
     }
     if let Some(point) = ir.intrinsic_suspension_points.get_mut(&expression) {
         specialize_ty(&mut point.result, bindings);
+        if let Some(kept) = point.kept_call.as_deref_mut() {
+            specialize_ty(&mut kept.ret, bindings);
+            specialize_external_substitutions(&mut kept.substitutions, bindings, runtime);
+        }
     }
 }
 
@@ -478,19 +482,27 @@ fn specialize_dependency_substitutions(
     } = expression
     {
         if let Callee::External { substitutions, .. } = &mut **call_callee {
-            for substitution in substitutions {
-                // A reified argument is the type the declaration reifies at run time; an
-                // ordinary one is the static argument the call's own signature applies.
-                let statics = if substitution.reified {
-                    reified_bindings
-                } else {
-                    bindings
-                };
-                specialize_ty(&mut substitution.value, statics);
-                specialize_tys(&mut substitution.additional_bounds, statics);
-                specialize_ty(&mut substitution.reified_runtime, reified_bindings);
-            }
+            specialize_external_substitutions(substitutions, bindings, reified_bindings);
         }
+    }
+}
+
+fn specialize_external_substitutions(
+    substitutions: &mut [IrCheckedSubstitution],
+    bindings: &HashMap<String, Ty>,
+    reified_bindings: &HashMap<String, Ty>,
+) {
+    for substitution in substitutions {
+        // A reified argument is the type the declaration reifies at run time; an
+        // ordinary one is the static argument the call's own signature applies.
+        let statics = if substitution.reified {
+            reified_bindings
+        } else {
+            bindings
+        };
+        specialize_ty(&mut substitution.value, statics);
+        specialize_tys(&mut substitution.additional_bounds, statics);
+        specialize_ty(&mut substitution.reified_runtime, reified_bindings);
     }
 }
 
@@ -560,6 +572,14 @@ fn specialize_property_reference_target(
         }
         FirPropertyReferenceTarget::Classifier { property_type, .. } => {
             specialize_resolved_ty(property_type, bindings)
+        }
+        FirPropertyReferenceTarget::Emitted {
+            reflection_owner,
+            property_type,
+            ..
+        } => {
+            specialize_resolved_ty(reflection_owner, bindings);
+            specialize_resolved_ty(property_type, bindings);
         }
         FirPropertyReferenceTarget::External {
             reflection_owner,
@@ -691,5 +711,68 @@ fn specialize_checked_operation(
         IrCheckedOperation::LateinitFieldRead { .. }
         | IrCheckedOperation::BackingFieldRead { .. }
         | IrCheckedOperation::BackingFieldWrite { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::specialize_inline_copy;
+    use crate::fir::{ExternalCallableId, FirTypeParameterRef};
+    use crate::fx_hash::HashMap;
+    use crate::ir::{
+        clone_expression_dag, IrCheckedSubstitution, IrConst, IrExpr, IrFile,
+        IrIntrinsicSuspensionPoint, IrKeptSuspensionCall,
+    };
+    use crate::types::Ty;
+
+    #[test]
+    fn copied_kept_suspension_call_specializes_without_aliasing_original() {
+        let formal = Ty::ty_param("yieldValue::T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let mut ir = IrFile::default();
+        let original = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.intrinsic_suspension_points.insert(
+            original,
+            IrIntrinsicSuspensionPoint {
+                result: formal,
+                kept_call: Some(Box::new(IrKeptSuspensionCall {
+                    target: ExternalCallableId::from_raw(1),
+                    ret: formal,
+                    substitutions: vec![IrCheckedSubstitution {
+                        parameter: FirTypeParameterRef::External {
+                            callable: ExternalCallableId::from_raw(1),
+                            ordinal: 0,
+                        },
+                        value: formal,
+                        reified_runtime: formal,
+                        reified: false,
+                        additional_bounds: Vec::new(),
+                    }],
+                })),
+            },
+        );
+
+        let (copy, _) = clone_expression_dag(&mut ir, original);
+        let mut bindings = HashMap::default();
+        bindings.insert("yieldValue::T".to_owned(), Ty::String);
+        let runtime = HashMap::default();
+        specialize_inline_copy(&mut ir, copy, &bindings, &runtime)
+            .expect("copied expression specializes cleanly");
+
+        let original_point = &ir.intrinsic_suspension_points[&original];
+        assert_eq!(original_point.result, formal);
+        assert_eq!(
+            original_point
+                .kept_call
+                .as_deref()
+                .expect("original kept call")
+                .ret,
+            formal
+        );
+
+        let copy_point = &ir.intrinsic_suspension_points[&copy];
+        assert_eq!(copy_point.result, Ty::String);
+        let copy_kept = copy_point.kept_call.as_deref().expect("copied kept call");
+        assert_eq!(copy_kept.ret, Ty::String);
+        assert_eq!(copy_kept.substitutions[0].value, Ty::String);
     }
 }

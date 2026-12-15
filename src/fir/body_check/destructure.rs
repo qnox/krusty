@@ -53,6 +53,7 @@ impl BodyFirChecker<'_> {
                 *target,
                 origin,
             )?;
+            let is_property_read = matches!(component_kind, FirExprKind::PropertyRead { .. });
             let component = self.body.add_expr(FirExpr {
                 origin,
                 ty: component_ty,
@@ -65,7 +66,7 @@ impl BodyFirChecker<'_> {
                 });
                 continue;
             }
-            let binding_ty = self
+            let declared_ty = self
                 .file
                 .destructuring
                 .entry_types
@@ -83,8 +84,30 @@ impl BodyFirChecker<'_> {
                 })
                 .transpose()?
                 .unwrap_or(component_ty);
+            let by_property = self
+                .file
+                .destructuring
+                .source_properties
+                .get(&statement.0)
+                .and_then(|properties| properties.get(index))
+                .is_some_and(Option::is_some);
+            // kotlinc `FirVariable.irTypeForPotentiallyComponentCall`: an immutable positional
+            // destructuring binding initialized from a `componentN` call uses that call's return
+            // type as its IR storage type, while retaining the declared type for frontend checks.
+            let positional_val = !entry.mutable && !by_property && !is_property_read;
+            let binding_ty = if positional_val {
+                component_ty
+            } else {
+                declared_ty
+            };
             let conversion = self.selected_type_conversion(component_ty, binding_ty, origin);
-            let target = self.bind_variable(name, binding_ty, entry.mutable, false);
+            let target = self.bind_variable_with_declared_type(
+                name,
+                binding_ty,
+                declared_ty,
+                entry.mutable,
+                false,
+            );
             checked.push(FirDestructureEntry::Binding {
                 origin,
                 target,
@@ -109,7 +132,7 @@ impl BodyFirChecker<'_> {
         statement: StmtId,
         receiver_source: ExprId,
         receiver: FirExprId,
-        selected: ResolvedCall,
+        selected: crate::resolve::ResolvedOperatorCall,
         origin: OriginId,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let span = self.file.stmt_spans.get(statement.0 as usize).copied();
@@ -123,7 +146,7 @@ impl BodyFirChecker<'_> {
             "fir",
             "checked destructure component statement={statement:?} selected={selected:?}",
         );
-        let (target, dispatch_receiver, extension_receiver) = match selected {
+        let (target, dispatch_receiver, extension_receiver) = match (*selected.call).clone() {
             ResolvedCall::Member(member) => {
                 let target = if let Some(declaration) = member.member.stable_declaration {
                     if let Some(property) = self.index.property_for_declaration(declaration) {
@@ -147,6 +170,26 @@ impl BodyFirChecker<'_> {
                             self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
                         })?
                 } else {
+                    if let Some(external) = Self::external_member_getter(&member) {
+                        return Ok(FirExprKind::PropertyRead {
+                            target: self.property_target_at(
+                                span,
+                                None,
+                                Some(external),
+                                false,
+                                &[],
+                            )?,
+                            dispatch_receiver: Some(self.destructure_receiver(
+                                receiver_source,
+                                receiver,
+                                member.receiver,
+                                origin,
+                            )?),
+                            extension_receiver: None,
+                            context_arguments: Box::new([]),
+                            substitutions: Box::new([]),
+                        });
+                    }
                     let declaration = member.member.external_identity.ok_or_else(|| {
                         self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
                     })?;
@@ -183,6 +226,10 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: super::calls::is_intrinsic_const(
                             &member.member.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                                &member.member,
+                            ),
                         overridden_declarations: member.member.overridden_declarations.clone(),
                         suspend: member.member.suspend(),
                         inline: member.member.inline,
@@ -250,6 +297,10 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: callable.semantic_role,
                         intrinsic_const: super::calls::is_intrinsic_const(&callable.annotations),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                callable,
+                            ),
                         overridden_declarations: callable.overridden_declarations.clone(),
                         suspend: callable.suspend,
                         inline: callable.inline,
@@ -338,6 +389,7 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: None,
                         intrinsic_const: false,
+                        numeric_unary: None,
                         overridden_declarations: Box::new([]),
                         suspend,
                         inline,
@@ -400,13 +452,14 @@ impl BodyFirChecker<'_> {
                 return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
             }
         };
+        let substitutions = self.operator_substitutions(span, &target, &selected)?;
         Ok(FirExprKind::Call(FirCall {
             target,
             dispatch_receiver,
             extension_receiver,
             parameter_types: Box::new([]),
             arguments: Box::new([]),
-            substitutions: Box::new([]),
+            substitutions,
         }))
     }
 

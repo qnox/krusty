@@ -38,8 +38,13 @@ pub(crate) struct LibraryBehavior {
     pub(crate) builder_reversed_range_is_illegal_argument: bool,
     /// Callable reference hashes also evaluate their bound values' hash functions.
     pub(crate) bound_reference_hash_includes_bound_values: bool,
+    /// A reference converted in place to a fun interface leaves the contexts it binds out of the
+    /// conversion's equality and hash.
+    pub(crate) fused_conversion_ignores_reference_contexts: bool,
     /// The Wasm library reuses boxes for the small signed integers and characters.
     pub(crate) reuses_small_integer_boxes: bool,
+    /// A nullable primitive safe call through `also` re-boxes its returned primitive on Wasm.
+    pub(crate) safe_call_also_reboxes_primitive: bool,
 }
 
 use krusty::fx_hash::HashMap;
@@ -137,6 +142,8 @@ pub(super) struct Runtime {
     pub(super) class_tokens: ClassTokens,
     /// The JavaScript functions a `wasm-js` module imports.
     pub(super) js_functions: super::js_code::JsFunctions,
+    pub(super) wasm_target: crate::target::WasmTarget,
+    pub(super) js_external_reference: super::js_external_reference::ExternalReference,
     /// Offsets of string constants already in the data segment.
     constants: HashMap<Vec<u16>, u32>,
     /// Dispatch and type information for directly allocated root `Any` instances.
@@ -261,6 +268,8 @@ impl Runtime {
             floating_remainder,
             class_tokens,
             js_functions: Default::default(),
+            wasm_target: host.target(),
+            js_external_reference: Default::default(),
             exceptions,
             object_strings,
             boxes: Boxes::default(),

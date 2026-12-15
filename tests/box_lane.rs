@@ -32,6 +32,7 @@ use krusty::source::SourceInput;
 
 use super::box_lane_klib_route::KlibRoute;
 use super::box_lane_profile::{timed, Stage};
+use super::box_plugin_host;
 use super::box_ratchet::{self, Platform};
 use krusty::features::Session;
 
@@ -44,7 +45,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 const OUTPUT_TAIL_LIMIT: usize = 16 * 1024 * 1024;
 
 /// What happened to one case.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// `box()` printed `OK`.
     Pass,
@@ -61,10 +62,18 @@ pub enum Outcome {
     /// The corpus case applies to the target, but this runner cannot yet construct its
     /// compilation. This is a failure in the committed ratchet, never a denominator exclusion.
     Harness(String),
-    /// A target directive or source universe puts the case outside this target lane.
+    /// The upstream source explicitly excludes this lane.
+    SourceExcluded(&'static str),
+    /// A harness condition prevents compiling the case in this lane.
     NotApplicable(&'static str),
     /// Accepted, but the program did not run correctly.
     Failed(String),
+}
+
+impl Outcome {
+    pub(super) fn is_not_applicable(&self) -> bool {
+        matches!(self, Self::NotApplicable(_) | Self::SourceExcluded(_))
+    }
 }
 
 /// The box lanes may compile sources that legitimately emit warnings. Only an error means the
@@ -95,7 +104,7 @@ pub trait Lane: Sync {
     /// Why this host cannot run the lane, or `None` when it can.
     fn unavailable(&self) -> Option<String>;
 
-    /// Why a case is outside this target before any compilation, or `None` when it applies.
+    /// Which source directive puts the case outside this lane.
     fn not_applicable(&self, src: &str) -> Option<&'static str>;
 
     /// Why an applicable case cannot yet be constructed by this runner.
@@ -133,6 +142,9 @@ pub trait Lane: Sync {
 pub fn ratchet_outcome(outcome: &Outcome) -> box_ratchet::Outcome {
     match outcome {
         Outcome::Pass => box_ratchet::Outcome::Pass,
+        Outcome::SourceExcluded(_) => box_ratchet::Outcome::SourceExcluded {
+            matches_release_source: false,
+        },
         Outcome::NotApplicable(_) => box_ratchet::Outcome::NotApplicable,
         Outcome::Declined(_)
         | Outcome::Frontend(_)
@@ -268,32 +280,57 @@ fn stdlib_platform(
     })
 }
 
-/// The compiler plugins a case's directives enable (`// WITH_ATOMICFU`, `// WITH_SERIALIZATION`)
-/// for a native or wasm case. The JVM lane selects them through its own `-Xplugin` arguments.
-/// These lanes have no plugin switch, so without one the plugin's work is never done: atomicfu's
-/// runtime bodies are lowered, and serialization's serializers are not generated.
+#[derive(Default)]
+struct DirectivePlugins {
+    native: krusty::plugins::registry::NativePlugins,
+    hosted_jars: Vec<krusty::plugins::registry::HostedJar>,
+    hosted_options: Vec<String>,
+}
+
+/// The compiler plugins a case's directives enable (`// WITH_ATOMICFU`, `// WITH_SERIALIZATION`,
+/// `// WITH_POWER_ASSERT`) for a native or wasm case. The JVM lane selects them through its own
+/// `-Xplugin` arguments. These lanes have no plugin switch, so without one the plugin's work is
+/// never done: atomicfu's runtime bodies are lowered, serialization's serializers are generated,
+/// and hosted module-IR plugins transform the module before backend emission.
 fn directive_plugins(
     directive_source: &str,
     target: krusty::compilation_target::CompilationTarget,
-) -> krusty::plugins::registry::NativePlugins {
+) -> DirectivePlugins {
     use krusty::compilation_target::CompilationTarget;
-    use krusty::plugins::cli::{PluginConfig, ATOMICFU_PLUGIN_ID, SERIALIZATION_PLUGIN_ID};
+    use krusty::plugins::cli::{
+        PluginConfig, PluginOption, ATOMICFU_PLUGIN_ID, COMPOSE_PLUGIN_ID, SERIALIZATION_PLUGIN_ID,
+    };
     use krusty::plugins::registry::{Activation, PluginRegistry};
     if matches!(target, CompilationTarget::Jvm | CompilationTarget::Js) {
-        return krusty::plugins::registry::NativePlugins::none();
+        return DirectivePlugins::default();
     }
     let corpora = krusty::conformance::plugin_corpus::enabled_by(directive_source)
         .filter(|corpus| corpus.plugin_jar.is_some())
         .collect::<Vec<_>>();
     if corpora.is_empty() {
-        return krusty::plugins::registry::NativePlugins::none();
+        return DirectivePlugins::default();
     }
     let mut config = PluginConfig::none();
+    let mut hosted_options = Vec::new();
     for corpus in &corpora {
         let jar = corpus
             .plugin_jar()
             .unwrap_or_else(|| panic!("cannot provision the {} compiler plugin", corpus.plugin));
         config.plugin_jars.push(jar.display().to_string());
+        for option in &corpus.options {
+            let Some((key, value)) = option.option.split_once('=') else {
+                panic!(
+                    "malformed plugin option `{}` for plugin {}",
+                    option.option, corpus.plugin
+                );
+            };
+            config.options.push(PluginOption {
+                id: option.plugin_id.clone(),
+                key: key.to_string(),
+                value: value.to_string(),
+            });
+            hosted_options.push(format!("plugin:{}:{}", option.plugin_id, option.option));
+        }
     }
     let supported = krusty::kotlin_version::KotlinVersion::supported()
         .iter()
@@ -305,7 +342,7 @@ fn directive_plugins(
         classpath: &[],
         module_name: "box",
         codegen_host: false,
-        module_ir_host: false,
+        module_ir_host: true,
         reproduced_releases: &reproduced_releases,
     });
     let errors = resolved
@@ -318,19 +355,107 @@ fn directive_plugins(
         panic!("compiler plugins: {}", errors.join("\n"));
     }
     for corpus in &corpora {
-        let id = match corpus.plugin.as_str() {
-            "atomicfu" => ATOMICFU_PLUGIN_ID,
-            "serialization" => SERIALIZATION_PLUGIN_ID,
+        match corpus.plugin.as_str() {
+            "atomicfu" | "serialization" | "compose" => {
+                let id = match corpus.plugin.as_str() {
+                    "atomicfu" => ATOMICFU_PLUGIN_ID,
+                    "serialization" => SERIALIZATION_PLUGIN_ID,
+                    "compose" => COMPOSE_PLUGIN_ID,
+                    _ => unreachable!(),
+                };
+                assert!(
+                    resolved.native.plugin_ids().contains(&id),
+                    "the {} compiler plugin ({id}) was not activated: {:?}",
+                    corpus.plugin,
+                    resolved.native.plugin_ids()
+                );
+            }
+            "powerassert" => {
+                assert!(
+                    !resolved.hosted_jars.is_empty(),
+                    "the powerassert compiler plugin was not scheduled for module-IR hosting"
+                );
+            }
             other => panic!("no plugin id is known for the {other} corpus"),
-        };
-        assert!(
-            resolved.native.plugin_ids().contains(&id),
-            "the {} compiler plugin ({id}) was not activated: {:?}",
-            corpus.plugin,
-            resolved.native.plugin_ids()
-        );
+        }
     }
-    resolved.native
+    DirectivePlugins {
+        native: resolved.native,
+        hosted_jars: resolved.hosted_jars,
+        hosted_options,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LanePluginContext<'a> {
+    plugins: &'a DirectivePlugins,
+    module_name: &'a str,
+    features: &'a krusty::features::LangFeatures,
+}
+
+fn start_box_lane_host(
+    context: LanePluginContext<'_>,
+) -> Result<krusty_plugin_host::Host, Outcome> {
+    let language = context.features.language_version().to_string();
+    let api = context.features.api_version().to_string();
+    box_plugin_host::start_host(
+        krusty::kotlin_version::environment_release(),
+        box_plugin_host::HostConfig {
+            hosted_jars: &context.plugins.hosted_jars,
+            plugin_options: &context.plugins.hosted_options,
+            extra_classpath: &[],
+            module_name: context.module_name,
+            language_version: &language,
+            api_version: &api,
+            jvm_target: "1.8",
+        },
+    )
+    .map_err(Outcome::Harness)
+}
+
+fn emit_lane_analyzed<B: Backend>(
+    analysis: krusty::frontend::StreamingSourceSetAnalysis,
+    stems: &[String],
+    backend: &B,
+    plugin_context: LanePluginContext<'_>,
+    diags: &mut DiagSink,
+) -> Result<Vec<Artifact>, Outcome> {
+    if plugin_context.plugins.hosted_jars.is_empty() {
+        return Ok(krusty::compiler::emit_analyzed(
+            analysis, stems, backend, diags,
+        ));
+    }
+    let mut host = start_box_lane_host(plugin_context)?;
+    let paths: Vec<String> = stems.iter().map(|stem| format!("{stem}.kt")).collect();
+    let mut artifacts = Vec::new();
+    krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin(
+        analysis,
+        stems,
+        &paths,
+        backend,
+        &mut host,
+        diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    Ok(artifacts)
+}
+
+fn emit_lane_module<B: Backend, M: krusty::backend::DependencyMetadata>(
+    session: &mut krusty::compiler::EmissionSession<'_, B>,
+    analysis: krusty::frontend::StreamingSourceSetAnalysis,
+    stems: &[String],
+    metadata: &M,
+    plugin_context: LanePluginContext<'_>,
+    diags: &mut DiagSink,
+) -> Result<Option<krusty::compiler::EmittedDependencyModule>, Outcome> {
+    if plugin_context.plugins.hosted_jars.is_empty() {
+        return Ok(session.emit_module(analysis, stems, metadata, diags));
+    }
+    let mut host = start_box_lane_host(plugin_context)?;
+    let paths: Vec<String> = stems.iter().map(|stem| format!("{stem}.kt")).collect();
+    Ok(krusty::plugin_ir_apply::emit_module_with_module_ir_plugin(
+        session, analysis, stems, &paths, metadata, &mut host, diags,
+    ))
 }
 
 /// Directive-selected KLIBs for a native or wasm case, the same libraries the KLIB reference
@@ -521,8 +646,9 @@ pub(crate) fn compile_source_inputs_with_features<B: Backend>(
         semantics,
         native_imports,
     } = stdlib_platform(target, &dependencies, &[], directive_source, features)?;
+    let plugins = directive_plugins(directive_source, compilation_target);
     let platform = krusty::frontend::PlatformProvider::new(compilation_target, semantics)
-        .with_native_plugins(directive_plugins(directive_source, compilation_target));
+        .with_native_plugins(plugins.native.clone());
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         inputs,
@@ -533,14 +659,25 @@ pub(crate) fn compile_source_inputs_with_features<B: Backend>(
     if let Some(first) = first_error(&diags, 0) {
         return Err(Outcome::Frontend(first.msg.clone()));
     }
+    let plugin_context = LanePluginContext {
+        plugins: &plugins,
+        module_name,
+        features,
+    };
     let artifacts = if super::box_klib_bytes::capturing() {
         let metadata = super::box_klib_bytes::metadata_backend(target, directive_source)
             .map_err(Outcome::Harness)?;
         let observer = super::box_klib_bytes::MetadataObserver(metadata);
         let mut session = krusty::compiler::EmissionSession::new(backend);
-        if session
-            .emit_module(analysis, &stems, &observer, &mut diags)
-            .is_none()
+        if emit_lane_module(
+            &mut session,
+            analysis,
+            &stems,
+            &observer,
+            plugin_context,
+            &mut diags,
+        )?
+        .is_none()
             && !diags.has_errors()
         {
             return Err(Outcome::Harness(
@@ -549,7 +686,7 @@ pub(crate) fn compile_source_inputs_with_features<B: Backend>(
         }
         session.finish(module_name, &mut diags)
     } else {
-        krusty::compiler::emit_analyzed(analysis, &stems, backend, &mut diags)
+        emit_lane_analyzed(analysis, &stems, backend, plugin_context, &mut diags)?
     };
     if let Some(decline) = diags
         .diags
@@ -569,35 +706,41 @@ pub(crate) fn compile_source_inputs_with_features<B: Backend>(
     })
 }
 
-/// Compile a named fixture with a common fragment and its platform refinement.
-pub(crate) fn with_two_source_fragments<T>(
+/// Compile a named fixture with the source memberships declared by its folded module.
+pub(crate) fn with_source_fragments<T>(
     source: &str,
     run: impl FnOnce(&[SourceInput<'_>]) -> T,
 ) -> T {
-    use krusty::source::SourceFragment;
-
     let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
     let units = krusty::conformance::module_units(&modules);
     let [unit] = units.as_slice() else {
         panic!("the common and platform sources compile as one module");
     };
     assert!(unit.common_file_count != 0 && unit.common_file_count < unit.files.len());
-    let common = SourceFragment::new(0, []).with_name("common");
-    let platform = SourceFragment::new(1, [0]).with_name("platform");
-    let inputs = unit
+    run(&module_source_inputs(unit).expect("valid fragment memberships"))
+}
+
+fn module_source_inputs(
+    unit: &krusty::conformance::ModuleUnit,
+) -> Result<Vec<SourceInput<'_>>, String> {
+    let memberships = unit.source_memberships()?;
+    Ok(unit
         .files
         .iter()
         .enumerate()
-        .map(|(index, (file, text))| {
-            let input = SourceInput::kotlin(text).with_file_stem(file);
+        .map(|(index, (stem, source))| {
+            let input = SourceInput::kotlin(source).with_file_stem(stem);
+            let input = match memberships.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
             if index < unit.common_file_count {
-                input.common().with_fragment(common)
+                input.common()
             } else {
-                input.with_fragment(platform)
+                input
             }
         })
-        .collect::<Vec<_>>();
-    run(&inputs)
+        .collect())
 }
 
 /// The KLIB archives one corpus module is analyzed against: its dependency closure, and the
@@ -642,19 +785,7 @@ pub fn analyze_module(
             "the {target:?} corpus lane received a {backend_target:?} backend"
         )));
     }
-    let inputs = unit
-        .files
-        .iter()
-        .enumerate()
-        .map(|(index, (stem, source))| {
-            let input = SourceInput::kotlin(source).with_file_stem(stem);
-            if index < unit.common_file_count {
-                input.common()
-            } else {
-                input
-            }
-        })
-        .collect::<Vec<_>>();
+    let inputs = module_source_inputs(unit).map_err(Outcome::Harness)?;
     let stems = unit
         .files
         .iter()
@@ -676,13 +807,14 @@ pub fn analyze_module(
         directive_source,
         &features,
     )?;
+    let plugins = directive_plugins(directive_source, backend_target);
     let platform = krusty::frontend::PlatformProvider::new(backend_target, semantics)
-        .with_native_plugins(directive_plugins(directive_source, backend_target));
+        .with_native_plugins(plugins.native.clone());
     let diagnostics_start = diags.diags.len();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         platform,
-        &Session::new(features, module_name),
+        &Session::new(features.clone(), module_name),
         diags,
     );
     if let Some(first) = first_error(diags, diagnostics_start) {
@@ -827,6 +959,7 @@ pub fn compile_modules<B: Backend, M: krusty::backend::DependencyMetadata>(
     let mut diags = DiagSink::new();
     let mut generated = BTreeMap::<String, GeneratedDependency>::new();
     let mut native_imports = Vec::new();
+    let plugins = directive_plugins(directive_source, compilation_target);
     for (ordinal, unit) in modules.iter().enumerate() {
         let (dependency_klibs, friend_klibs) = dependency_closure(unit, &generated)?;
         let (analysis, stems, module_imports) = analyze_module(
@@ -841,8 +974,21 @@ pub fn compile_modules<B: Backend, M: krusty::backend::DependencyMetadata>(
             compilation_target,
             &mut diags,
         )?;
+        let features = module_features(directive_source, unit.common_file_count);
         native_imports.extend(module_imports);
-        let Some(dependency) = session.emit_module(analysis, &stems, metadata, &mut diags) else {
+        let Some(dependency) = emit_lane_module(
+            &mut session,
+            analysis,
+            &stems,
+            metadata,
+            LanePluginContext {
+                plugins: &plugins,
+                module_name: &unit.name,
+                features: &features,
+            },
+            &mut diags,
+        )?
+        else {
             let outcome = diagnostic_outcome(&diags, decline_prefix).unwrap_or_else(|| {
                 Outcome::Harness("module emission failed without a diagnostic".to_string())
             });
@@ -911,6 +1057,7 @@ pub fn compile_modules_from_klibs<B: Backend>(
     let mut diags = DiagSink::new();
     let mut generated = BTreeMap::<String, GeneratedDependency>::new();
     let mut native_imports = Vec::new();
+    let plugins = directive_plugins(directive_source, compilation_target);
     for (ordinal, unit) in libraries.iter().enumerate() {
         let (dependency_klibs, friend_klibs) = dependency_closure(unit, &generated)?;
         let (analysis, stems, module_imports) = analyze_module(
@@ -925,11 +1072,22 @@ pub fn compile_modules_from_klibs<B: Backend>(
             compilation_target,
             &mut diags,
         )?;
+        let features = module_features(directive_source, unit.common_file_count);
         native_imports.extend(module_imports);
         // Each library's manifest lists the modules it was compiled against, as kotlinc's does, so
         // a program reaches the declarations its bodies call through that graph.
         let library = library.clone().with_dependencies(unit.deps.clone());
-        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &library, &mut diags);
+        let artifacts = emit_lane_analyzed(
+            analysis,
+            &stems,
+            &library,
+            LanePluginContext {
+                plugins: &plugins,
+                module_name: &unit.name,
+                features: &features,
+            },
+            &mut diags,
+        )?;
         if let Some(outcome) = diagnostic_outcome(&diags, decline_prefix) {
             return Err(outcome);
         }
@@ -964,8 +1122,19 @@ pub fn compile_modules_from_klibs<B: Backend>(
         compilation_target,
         &mut diags,
     )?;
+    let features = module_features(directive_source, program.common_file_count);
     native_imports.extend(module_imports);
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, backend, &mut diags);
+    let artifacts = emit_lane_analyzed(
+        analysis,
+        &stems,
+        backend,
+        LanePluginContext {
+            plugins: &plugins,
+            module_name: "box",
+            features: &features,
+        },
+        &mut diags,
+    )?;
     if let Some(outcome) = diagnostic_outcome(&diags, decline_prefix) {
         return Err(outcome);
     }
@@ -1249,7 +1418,7 @@ pub const TARGETED_AT_ANOTHER_BACKEND: &str = "targeted at another backend";
 /// lists only shrink; every other reason an owned fixture does not apply is fatal.
 fn outside_lane(file: &Path, result: &Outcome) -> bool {
     super::box_inventory::owned(file)
-        && matches!(result, Outcome::NotApplicable(reason) if *reason == TARGETED_AT_ANOTHER_BACKEND)
+        && matches!(result, Outcome::SourceExcluded(reason) if *reason == TARGETED_AT_ANOTHER_BACKEND)
 }
 
 /// The selected cases within the lane, and how many owned fixtures were outside it.
@@ -1267,16 +1436,14 @@ fn within_lane(outcomes: Vec<(&PathBuf, Outcome)>) -> (Vec<(&PathBuf, Outcome)>,
 fn applicable_cases(scanned: &[(&PathBuf, Outcome)]) -> usize {
     scanned
         .iter()
-        .filter(|(_, result)| !matches!(result, Outcome::NotApplicable(_)))
+        .filter(|(_, result)| !result.is_not_applicable())
         .count()
 }
 
 fn checked_outcome(file: &Path, result: &Outcome) -> Result<box_ratchet::Outcome, String> {
     if super::box_inventory::owned(file)
-        && matches!(
-            result,
-            Outcome::Harness(_) | Outcome::CompilerPanic(_) | Outcome::NotApplicable(_)
-        )
+        && (result.is_not_applicable()
+            || matches!(result, Outcome::Harness(_) | Outcome::CompilerPanic(_)))
     {
         return Err(format!(
             "owned box case {} has fatal outcome: {result:?}",
@@ -1290,9 +1457,9 @@ fn checked_outcome(file: &Path, result: &Outcome) -> Result<box_ratchet::Outcome
 fn an_owned_fixture_for_other_backends_is_outside_the_lane() {
     let owned =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions/multimodule/example.kt");
-    let targeted = Outcome::NotApplicable(TARGETED_AT_ANOTHER_BACKEND);
+    let targeted = Outcome::SourceExcluded(TARGETED_AT_ANOTHER_BACKEND);
     assert!(outside_lane(&owned, &targeted));
-    assert!(!outside_lane(&owned, &Outcome::NotApplicable("muted")));
+    assert!(!outside_lane(&owned, &Outcome::SourceExcluded("muted")));
     assert!(!outside_lane(&owned, &Outcome::Pass));
     assert!(!outside_lane(Path::new("/upstream/a.kt"), &targeted));
 }
@@ -1305,7 +1472,7 @@ fn cases_outside_the_lane_leave_the_scan_and_the_score() {
     let portable = regressions.join("portable.kt");
     let upstream_skip = PathBuf::from("/upstream/skip.kt");
     let upstream = PathBuf::from("/upstream/case.kt");
-    let targeted = || Outcome::NotApplicable(TARGETED_AT_ANOTHER_BACKEND);
+    let targeted = || Outcome::SourceExcluded(TARGETED_AT_ANOTHER_BACKEND);
 
     let (scanned, outside) = within_lane(vec![
         (&jvm_only, targeted()),
@@ -1334,7 +1501,8 @@ fn owned_fatal_outcomes_cannot_be_blessed_as_box_failures() {
     for result in [
         Outcome::Harness("missing executable".into()),
         Outcome::CompilerPanic("panic".into()),
-        Outcome::NotApplicable("target directive"),
+        Outcome::NotApplicable("contains no source"),
+        Outcome::SourceExcluded("muted"),
     ] {
         assert_eq!(
             checked_outcome(&file, &result),
@@ -1422,7 +1590,7 @@ fn outcome(
     }
     // A case outside the lane has no lane oracle: kotlinc-native cannot compile a JVM-only module.
     if let Some(reason) = lane.not_applicable(&source) {
-        return Outcome::NotApplicable(reason);
+        return Outcome::SourceExcluded(reason);
     }
     // An owned program is portable: the lane's own kotlinc must answer what the JVM answered,
     // whether the case is one file or a module graph. A program that names a key giving the
@@ -1792,7 +1960,10 @@ pub fn run(lane: &dyn Lane) {
     );
     for (file, result) in outcomes {
         let relative = relative(file);
-        let observed = checked_outcome(file, &result).expect("fatal outcomes were reported above");
+        let observed = match result {
+            Outcome::SourceExcluded(_) => box_ratchet::source_exclusion(version, &corpus, file),
+            _ => checked_outcome(file, &result).expect("fatal outcomes were reported above"),
+        };
         assert!(
             current.insert(relative.clone(), observed).is_none(),
             "corpus contains the duplicate path {relative:?}"
@@ -1819,7 +1990,9 @@ pub fn run(lane: &dyn Lane) {
                 traced.push((file.clone(), reason.clone()));
                 *harness_reasons.entry(reason).or_default() += 1;
             }
-            Outcome::NotApplicable(reason) => *not_applicable.entry(reason).or_default() += 1,
+            Outcome::NotApplicable(reason) | Outcome::SourceExcluded(reason) => {
+                *not_applicable.entry(reason).or_default() += 1;
+            }
             Outcome::Failed(reason) => {
                 let expected = baseline
                     .as_ref()

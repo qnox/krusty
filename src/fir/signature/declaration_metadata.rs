@@ -5,11 +5,22 @@ use super::*;
 /// Stable lexical ownership and the later checked-completion state for body-local classifiers.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct BodyLocalOwnership {
-    roots: HashMap<DeclarationId, DeclarationId>,
-    completed: crate::fx_hash::HashSet<DeclarationId>,
+    roots: Shared<HashMap<DeclarationId, DeclarationId>>,
+    completed: LayeredSet<DeclarationId>,
 }
 
 impl BodyLocalOwnership {
+    pub(super) fn freeze(&mut self) {
+        self.completed.freeze();
+    }
+
+    pub(super) fn fork(&self) -> Self {
+        Self {
+            roots: self.roots.fork(),
+            completed: self.completed.fork(),
+        }
+    }
+
     pub(super) fn root(&self, declaration: DeclarationId) -> Option<DeclarationId> {
         self.roots.get(&declaration).copied()
     }
@@ -19,7 +30,7 @@ impl BodyLocalOwnership {
             self.roots.is_empty(),
             "local-classifier lexical ownership may be published only once"
         );
-        self.roots = roots;
+        *self.roots = roots;
     }
 
     fn complete(&mut self, declaration: DeclarationId) {
@@ -58,7 +69,7 @@ enum CheckedApplicationSite {
 /// Fully checked annotation applications. Values are folded against the selected annotation
 /// constructor and keyed by stable site; consumers never join them back to the identity-only
 /// header list by ordinal.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct CheckedAnnotationApplications {
     retentions: HashMap<TypeName, crate::types::AnnotationRetention>,
     sites: HashMap<CheckedApplicationSite, Box<[crate::types::ResolvedAnnotation]>>,
@@ -350,7 +361,7 @@ impl ResolvedModuleIndex {
         &mut self,
         conventions: &crate::symbol_source::AnnotationConventions,
     ) {
-        self.annotation_conventions = conventions.clone();
+        *self.annotation_conventions = conventions.clone();
     }
 
     pub fn publish_no_arg_constructor(

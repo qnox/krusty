@@ -18,7 +18,6 @@ annotations/repeatable/kotlinSpecificTargets.kt
 annotations/repeatable/multipleRepeatableOrder.kt
 annotations/repeatable/propertyGetterUseSiteTarget.kt
 annotations/repeatable/retentionAndTarget.kt
-callableReference/adaptedReference.kt
 callableReferenceArrayConstructorArguments.kt
 cloneable.kt
 collectionStubs/abstractMapRedefiningGetAny.kt
@@ -36,7 +35,6 @@ collectionStubs/inheritingFromAbstractCollections.kt
 collectionStubs/inheritingFromAbstractMap.kt
 collectionStubs/inheritingFromAbstractMutableList.kt
 collectionStubs/intArrayList.kt
-collectionStubs/noStubsInJavaSuperClass.kt
 collectionStubs/stubForAbstractFunInAbstractClassWithCovariantOverride.kt
 collectionStubs/stubLikeMethodSignatures.kt
 collectionStubs/stubsFromSuperclassNoBridges.kt
@@ -65,8 +63,6 @@ fileClassWithPrivateDeclarationsOnly_after.kt
 inline/InlineOnlyMultifile.kt
 inline/InlineOnlyPropertyMultifile.kt
 inline/enclosingInfo/crossinlineLambdaChain.kt
-inline/enclosingInfo/transformedConstructor.kt
-inline/enclosingInfo/transformedConstructorWithNestedInline.kt
 inline/inlineOnly.kt
 inline/inlineOnlyProperty.kt
 inline/simpleNamed.kt
@@ -113,10 +109,7 @@ multiplatform/optionalExpectation.kt
 privateCompanionFields.kt
 sam/callableRefGenericFunInterface.kt
 sam/indySamConversionViaProxyFun.kt
-sam/nonApproxToValidSupertype.kt
-sam/nonApproxToValidSupertype2.kt
 sam/reusedSamWrapperClasses.kt
-sam/samWithContravariantProjection.kt
 sam/severalProxyFunsInInit.kt
 sam/wrapperInlinedFromAnotherClass.kt
 specialBridges/abstractIterables.kt

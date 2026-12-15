@@ -105,10 +105,16 @@ impl<'a> BodyLowering<'a> {
     }
 }
 
+/// The storage already authenticated for the member whose default is being evaluated.
+pub(in super::super) enum DefaultMemberFields<'a, 's> {
+    Local(&'a LocalMemberFields<'s>),
+    Materialized(&'a super::super::body_unit::MemberClass<'s>),
+}
+
 /// Publish the serialized parameter defaults of `function`, each lowered in the function's own
 /// frame, as checked FIR lowering publishes a source declaration's: one slot per parameter, and
-/// only when the declaration has a default at all. A member of a file-local class reads its
-/// class's `fields` in its defaults as in its body (`size: Int = this.available`).
+/// only when the declaration has a default at all. A member reads its class's storage in its
+/// defaults through the same authenticated receiver and layout as in its body.
 pub(in super::super) fn publish_parameter_defaults(
     arena: &KlibIrArena,
     function: LoweredFunction<'_>,
@@ -116,7 +122,7 @@ pub(in super::super) fn publish_parameter_defaults(
     builtins: &IrBuiltinOperators,
     ir: &mut IrFile,
     linker: &mut dyn CallLinker,
-    fields: Option<&LocalMemberFields<'_>>,
+    fields: Option<DefaultMemberFields<'_, '_>>,
 ) -> Lowered<()> {
     if let Some(defaults) =
         lower_parameter_defaults_reading(arena, function, header, builtins, ir, linker, fields)?
@@ -150,7 +156,7 @@ fn lower_parameter_defaults_reading(
     builtins: &IrBuiltinOperators,
     ir: &mut IrFile,
     linker: &mut dyn CallLinker,
-    fields: Option<&LocalMemberFields<'_>>,
+    fields: Option<DefaultMemberFields<'_, '_>>,
 ) -> Lowered<Option<Vec<Option<ExprId>>>> {
     if header.defaults().iter().all(Option::is_none) {
         return Ok(None);
@@ -159,9 +165,14 @@ fn lower_parameter_defaults_reading(
     for (default, &declared) in header.defaults().iter().zip(header.params()) {
         defaults.push(match *default {
             Some(default) => {
-                let lowering = BodyLowering::new(arena, function, header, builtins, ir, linker);
-                let lowering = match fields {
-                    Some(fields) => lowering.reading_local_fields(fields),
+                let lowering = BodyLowering::new(arena, function, header, builtins, ir, linker)?;
+                let lowering = match &fields {
+                    Some(DefaultMemberFields::Local(fields)) => {
+                        lowering.reading_local_fields(fields)
+                    }
+                    Some(DefaultMemberFields::Materialized(member)) => {
+                        member.with_member_fields(lowering)
+                    }
                     None => lowering,
                 };
                 Some(lowering.default_value(default, declared)?)
@@ -195,6 +206,11 @@ impl BodyLowering<'_> {
         self.termination().loops_forever(expression)
     }
 
+    /// Whether the statement or value `expression` leaves the function on every path.
+    pub(super) fn terminates(&self, expression: KlibIrExprId) -> bool {
+        self.termination().terminates(expression)
+    }
+
     /// A source block of `statements`, typed as checked FIR lowering types it.
     pub(super) fn block(&mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
         self.block_with_prefix(Vec::new(), statements)
@@ -225,12 +241,16 @@ impl BodyLowering<'_> {
             Some(_) => &statements[..statements.len() - 1],
             None => statements,
         };
+        // What an `if` that leaves the block proves holds for the rest of it.
+        let mut guarded = Vec::new();
         for statement in leading {
             stmts.push(self.statement(statement)?);
+            let proofs = self.exit_guard_proofs(statement);
+            guarded.extend(self.enter_null_proofs(proofs));
         }
-        let value = trailing
-            .map(|trailing| self.discarded(trailing))
-            .transpose()?;
+        let value = trailing.map(|trailing| self.discarded(trailing));
+        self.leave_null_proofs(guarded);
+        let value = value.transpose()?;
         let ty = match value {
             Some(value) => self.lowered_type(value),
             None if statements

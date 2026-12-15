@@ -202,13 +202,12 @@ impl BodyLowering<'_> {
             && !target.is_nullable()
             && (actual.non_null() == target || self.is_supertype_of(target, actual.non_null()));
         let op = if to_non_null {
-            if target.is_reference() && actual.is_reference() {
-                IrTypeOp::Cast
-            } else {
-                IrTypeOp::ImplicitCoercion
-            }
+            IrTypeOp::smart_cast(target)
         } else if actual.is_reference() && self.narrows(actual, target) {
-            if target.is_reference() && !target.is_nullable() {
+            // A type parameter is no classifier to check: an inline expansion keeps the
+            // declaration's parameter here while the call's substitution types the result, which a
+            // coercion reads the value at and a checked cast to the parameter would leave erased.
+            if target.is_reference() && !target.is_nullable() && !Self::is_type_parameter(target) {
                 IrTypeOp::Cast
             } else {
                 IrTypeOp::ImplicitCoercion
@@ -228,22 +227,63 @@ impl BodyLowering<'_> {
 }
 
 impl BodyLowering<'_> {
+    /// `value`, lowered from `id`, used where `expected` is although its type is not a subtype of
+    /// `expected`. That is a conversion the body must state, except for a value whose KLIB type is
+    /// a type parameter no declaration of this body's arena declares, which reads as its erasure
+    /// ([`super::super::foreign_type_parameters`]): kotlinc-native adapts each use of such a value
+    /// to the type the use expects (Autoboxing's `useAs`), the implicit cast a Kotlin 2.4.21
+    /// producer serializes there itself. A generated atomicfu `update` passes the `Any?` its field
+    /// intrinsic reads to its `(Long) -> Long` action.
+    pub(super) fn erased_use(
+        &mut self,
+        id: KlibIrExprId,
+        value: ExprId,
+        expected: Ty,
+    ) -> Lowered<ExprId> {
+        if !self.reads_foreign_type_parameter(id) {
+            return Err(KlibBodyDeclineReason::ImplicitConversion);
+        }
+        self.implicit_cast_of(value, expected, expected)
+    }
+
+    /// Whether the KLIB type of `id` is another declaration's type parameter, which this body
+    /// binds to its erasure.
+    fn reads_foreign_type_parameter(&self, id: KlibIrExprId) -> bool {
+        let Some(ty) = self.arena.expr(id).ty else {
+            return false;
+        };
+        let KlibIrType::Simple { classifier, .. } = self.arena.ty(ty) else {
+            return false;
+        };
+        self.types.binds_erasure(classifier)
+    }
+
+    /// Whether `ty` names a type parameter, including `T & Any`.
+    fn is_type_parameter(ty: Ty) -> bool {
+        match ty.non_null().kind() {
+            TyKind::TyParam(..) => true,
+            TyKind::DefinitelyNotNull(inner) => inner.is_ty_param(),
+            _ => false,
+        }
+    }
+
     /// Whether a smart cast of a value of `actual` to `target` narrows it: `target` is a subtype
     /// of `actual`, of `actual`'s classifier at any type arguments (`Collection<*>` after
     /// `this is Collection<*>` on an `Iterable<T>`), or names the same classifier at other type
-    /// arguments. A value of a type parameter narrows to any type: its argument can be any
-    /// subtype of its bounds. So does a value of a function type, an interface any class can
+    /// arguments. A value of a type parameter narrows to any type, and a reference also narrows to
+    /// a type parameter: its instantiation can be any subtype of its bounds (as in
+    /// `if (value is T) value`). So does a value of a function type, an interface any class can
     /// implement besides its own supertypes (`this is BaseContinuationImpl` on a
-    /// `suspend () -> T`). A value of an anonymous or local class this body lowered narrows as a
-    /// value of one of its supertypes does: a prepared copy types the object an inlined call
-    /// expanded with the erasure of the inline function's type parameters
-    /// (`Sequence<Any?>` for `Sequence { }`), which the call's result then casts back to its
-    /// declared type (`Sequence<T>`).
+    /// `suspend () -> T`), and a value of a class type cast to an interface. A value of an
+    /// anonymous or local class this body lowered narrows as a value of one of its supertypes
+    /// does: a prepared copy types the object an inlined call expanded with the erasure of the
+    /// inline function's type parameters (`Sequence<Any?>` for `Sequence { }`), which the
+    /// call's result then casts back to its declared type (`Sequence<T>`).
     fn narrows(&self, actual: Ty, target: Ty) -> bool {
-        if matches!(
-            actual.non_null().kind(),
-            TyKind::TyParam(..) | TyKind::Fun(..)
-        ) {
+        if Self::is_type_parameter(actual)
+            || Self::is_type_parameter(target)
+            || matches!(actual.non_null().kind(), TyKind::Fun(..))
+        {
             return true;
         }
         let classifier = |ty: Ty| match ty.non_null().kind() {
@@ -252,6 +292,12 @@ impl BodyLowering<'_> {
         };
         let parameters = self.header.type_parameters();
         self.linker.is_subtype(parameters, target, actual)
+            // Any class can implement an interface besides its own supertypes, so a value of a
+            // class type narrows to every interface: `this is CachedNames` on a
+            // `SerialDescriptor` smart casts it to the unrelated interface.
+            || (classifier(actual).is_some()
+                && classifier(target)
+                    .is_some_and(|name| self.linker.is_interface(name).unwrap_or(false)))
             || classifier(actual).is_some_and(|name| {
                 classifier(target) == Some(name)
                     || self

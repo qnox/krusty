@@ -19,7 +19,7 @@ use crate::types::{Ty, TypeName, TypeNameList};
 
 mod checked_klib_facts;
 mod function_facts;
-pub use function_facts::{FunctionFactColumn, FunctionFacts};
+pub use function_facts::{FunctionFactColumn, FunctionFacts, IrVersionWrapper};
 mod checked_klib_sam;
 pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
 pub(crate) use checked_klib_sam::{CheckedKlibSamDeclaration, KlibSamKey};
@@ -75,6 +75,8 @@ mod enums;
 mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
+mod js_externals;
+pub use js_externals::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
 mod expect_actualization;
 pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
@@ -88,6 +90,7 @@ pub mod field_flags;
 pub mod fields;
 mod function_scope;
 pub use cast_erasure::cast_erasure;
+pub use cast_targets::{CastParameterNames, SelectedAliasShape, WrittenNameSource};
 mod generic_signature;
 pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
@@ -98,22 +101,24 @@ mod range_runtime;
 pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
-pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
+pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
-pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
+pub use suspension_points::*;
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
 pub use klib_checks::{IrKlibChecks, IrTypeCheck, NullablePrimitiveUnbox};
+mod interface_delegation;
+pub use interface_delegation::IrInterfaceDelegationOrigin;
 mod jvm_accessor_names;
 pub use jvm_accessor_names::{JvmAccessorNames, JvmAccessorSide};
 mod jvm_delegate_realization;
 mod jvm_static_realization;
-mod lambda_classes;
+pub mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
-mod local_class_names;
+pub mod local_class_names;
 pub(crate) use local_class_names::{ty as remap_type, IdentityRemap};
 mod local_delegates;
 mod loop_exits;
@@ -122,7 +127,7 @@ pub use local_delegates::IrLocalDelegateAccess;
 pub use local_delegates::{IrInlineDeclaration, IrLocalDelegateAccessorPlan, IrLocalDelegatePlan};
 mod declared_parameters;
 pub use declared_parameters::IrDeclaredParameters;
-mod function_bridge_parameters;
+pub mod function_bridge_parameters;
 mod function_positions;
 pub use function_positions::IrFunctionPosition;
 pub mod local_property_references;
@@ -130,9 +135,9 @@ pub mod module_records;
 mod negations;
 mod node_positions;
 mod node_types;
+pub mod reflected_type_parameters;
 pub use node_positions::IrNodePosition;
-pub use node_types::IrNodeTypeColumn;
-pub use node_types::IrNodeTypes;
+pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod null_checks;
 mod operators;
 mod overrides;
@@ -166,7 +171,8 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 /// A declared type's checked source spelling, which the IR carries per declaration
 /// ([`IrFile::prop_declared_spellings`]) as part of its contract with backends and plugins.
 pub use crate::fir::{
-    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, SourceFileId,
+    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, ResolvedFunctionOverrideTarget,
+    ResolvedParameterIdentity, ResolvedPropertyOverrideTarget, SourceFileId,
 };
 pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
@@ -250,19 +256,6 @@ pub use static_properties::{
 pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
-
-/// The delegation (`: I by d`) an interface-delegation forwarder belongs to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IrInterfaceDelegationOrigin {
-    /// The delegated interface, as the class declares it.
-    pub interface: TypeName,
-    /// The class's delegations in declaration order.
-    pub delegation: u32,
-    /// The interface itself declares the forwarded member; otherwise a supertype does.
-    pub declared_by_interface: bool,
-    /// How the forwarded member is realized on its platform.
-    pub platform: crate::fir::PlatformMember,
-}
 
 /// What checking decided about a context argument's evaluation, recorded with the argument so a copy
 /// of the call keeps it.
@@ -546,6 +539,9 @@ pub enum IrExpr {
         /// A cast whose operand type and target erase to one classifier, as the checker planned:
         /// it changes only type arguments or nullability. `false` for every other operation.
         same_erased_upper_bound: bool,
+        /// The parameter names the cast target's function types were written with, recorded by
+        /// the checker for the `null cannot be cast` message. `None` when none was written.
+        parameter_names: Option<Box<CastParameterNames>>,
         /// What the operation checks on each KLIB platform, recorded by
         /// [`IrFile::record_klib_checks`].
         klib: IrKlibChecks<IrTypeCheck>,
@@ -1235,11 +1231,9 @@ pub struct IrClass {
     /// ACC_INTERFACE|ACC_ABSTRACT`, extends `java/lang/annotation/Annotation`, one abstract accessor per
     /// member named after the property — from `fields`). NOT a plain class.
     pub is_annotation: bool,
-    /// `Some(annotation_interface_internal)` when this class is the synthetic IMPLEMENTATION of an
-    /// annotation (kotlinc's `…$annotationImpl$A$0`): it implements the annotation interface and the JVM
-    /// `java.lang.annotation.Annotation` contract (per-member accessors + content `equals`/`hashCode`/
-    /// `toString`/`annotationType`), so `A(args)` can construct an annotation instance. `fields` are the
-    /// members in order. The backend emits the whole contract from `fields`.
+    /// `Some(annotation_interface_internal)` for a synthetic annotation implementation
+    /// (`…$annotationImpl$A$0`), carrying the annotation members in order so the backend emits
+    /// per-member accessors plus `equals`/`hashCode`/`toString`/`annotationType`.
     pub annotation_impl_of: Option<TypeName>,
     /// `true` for a `sealed class`/`sealed interface`.
     pub is_sealed: bool,
@@ -1247,6 +1241,8 @@ pub struct IrClass {
     pub sealed_subclasses: TypeNameList,
     /// `true` for an `abstract class` (not `sealed`).
     pub is_abstract: bool,
+    /// `true` when this classifier leaves inherited abstract members unimplemented.
+    pub has_unimplemented_abstract_members: bool,
     /// `true` for a source `open`/`sealed` class. Needed by backends because a subclass may be emitted
     /// from a different `IrFile`, so same-file subclass scans are not enough to decide JVM finality.
     pub is_open: bool,
@@ -1579,6 +1575,7 @@ pub struct IrFile {
     /// Common lowering copies it from the stable FIR index; target passes may inspect target-specific
     /// representation rules but must not reconstruct semantic inheritance through frontend lookup.
     pub classifier_hierarchies: crate::fx_hash::HashMap<TypeName, Vec<IrAppliedClassifier>>,
+    pub superclass_chains: crate::fx_hash::HashMap<TypeName, Vec<TypeName>>,
     /// The interface defaults each source classifier inherits without overriding, as override
     /// resolution selected them; a target backend realizes each record without selecting one.
     /// The function names of each source classifier that keep more than one member slot, as
@@ -2026,6 +2023,8 @@ pub struct IrFile {
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
+    /// JavaScript host implementations of dependency declarations.
+    pub js_externals: crate::fx_hash::HashMap<FunId, IrJsExternal>,
     /// Compiler-generated functions that guard and run dependency files' top-level initialization.
     pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,
     /// The same, for a CLASS HEADER (supertypes, primary-constructor parameters, type-parameter
@@ -2690,6 +2689,13 @@ impl IrFile {
     pub fn folds_inlined_conversions(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
+    }
+
+    /// Whether the IR constant folder folds a numeric `inc`, `dec` or conversion step of a constant
+    /// ([`crate::kotlin_version::Quirk::NumericStepCallsAreFolded`]).
+    pub(crate) fn folds_numeric_steps(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded)
     }
 
     /// Whether unbound callable references can move into parameter order with stable operands.

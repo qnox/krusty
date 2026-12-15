@@ -421,7 +421,11 @@ impl Body<'_> {
             FunctionEquality::Declaration {
                 kind,
                 receiver: reference.bound_receiver.map(|_| reference.captures.len()),
-                contexts: reference.bound_context_slots().len(),
+                contexts: if self.fused_reference == Some(id) {
+                    0
+                } else {
+                    reference.bound_context_slots().len()
+                },
             },
             None,
         )?;
@@ -1051,9 +1055,14 @@ impl Body<'_> {
         }
     }
 
-    /// Reject mismatched erased inputs through Kotlin's exception tag before reading a
-    /// narrower carrier or handing the value to the typed function body.
-    fn check_function_argument(&mut self, slot: u32, ty: Ty) -> Result<(), Unsupported> {
+    /// Emit a runtime type test for the operand in local `slot` against `ty`, leaving `1`/`0` on
+    /// the stack when a nominal test is available, or `false` when an unboxed library value class
+    /// has no nominal box layout.
+    pub(in crate::codegen::lower) fn emit_argument_type_test(
+        &mut self,
+        slot: u32,
+        ty: Ty,
+    ) -> Result<bool, Unsupported> {
         let tested = ty.non_null();
         let nullable = ty.is_nullable();
         // A library value class with no nominal box layout supplies its carrier directly.
@@ -1072,7 +1081,7 @@ impl Body<'_> {
                     ))
                     .is_none()
             {
-                return Ok(());
+                return Ok(false);
             }
         }
         self.code.local_get(slot);
@@ -1092,7 +1101,20 @@ impl Body<'_> {
             }
             _ => self.reference_type_test(tested, nullable)?,
         }
-        self.throw_class_cast_unless()
+        Ok(true)
+    }
+
+    /// Reject mismatched erased inputs through Kotlin's exception tag before reading a
+    /// narrower carrier or handing the value to the typed function body.
+    pub(in crate::codegen::lower) fn check_function_argument(
+        &mut self,
+        slot: u32,
+        ty: Ty,
+    ) -> Result<(), Unsupported> {
+        if self.emit_argument_type_test(slot, ty)? {
+            self.throw_class_cast_unless()?;
+        }
+        Ok(())
     }
 
     /// Convert the `ty` value on top of `code`'s stack to a reference, `Unit` to `kotlin.Unit`,

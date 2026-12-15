@@ -120,6 +120,7 @@ pub(super) fn emit_dependencies<B: Backend>(
             uses,
             anchor: DependencyAnchor {
                 module_name: source.module_name,
+                program_module_name: source.program_module_name,
                 source: source.source,
                 stems: source.stems,
                 origins: source.origins,
@@ -138,6 +139,7 @@ pub(super) fn emit_dependencies<B: Backend>(
 /// Module facts needed to emit a support file after its source files have been consumed.
 pub(super) struct DependencyAnchor<'a> {
     pub(super) module_name: &'a str,
+    pub(super) program_module_name: &'a str,
     pub(super) source: crate::fir::SourceFileId,
     pub(super) stems: &'a [String],
     pub(super) origins: &'a crate::fir::OriginStore,
@@ -230,8 +232,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     let target_represents_classifier =
         |classifier| backend.represents_dependency_classifier(classifier);
     let dispatched_classes = backend.dispatched_dependency_classes();
-    // One file's checked graph is its own; several files' graphs are checked again as one, so the
-    // class hierarchy answers for every class any of them reaches.
+    // The compilation's checked graph answers for the classes every file reaches; a program of
+    // several files extends it with every selected root, so its facts cover them all.
     let program_facts;
     let checked_facts = match uses {
         [only] => only.file.callables.klib_dependency_facts(),
@@ -413,6 +415,19 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             && !support_state.emitted.contains_key(root.identity())
             && !support_state.in_progress.contains_key(root.identity())
     });
+    // A class the module being compiled redeclares is that module's: the program links the
+    // library's references to its signature there, so no unit materializes the library's own.
+    let redeclared = module_facts
+        .classifiers()
+        .filter(|(classifier, _)| {
+            crate::backend::BackendClassifierSource::redeclared_dependency_module(
+                &getter_classifiers,
+                *classifier,
+            )
+            .is_some()
+        })
+        .map(|(classifier, _)| classifier)
+        .collect::<Vec<_>>();
     let mut root_objects: Vec<crate::libraries::KlibBodyClassContract> = Vec::new();
     for selected in runtime.iter().filter_map(|root| root.klib_body_callable()) {
         if let Some(class) = selected
@@ -459,6 +474,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             !uses
                 .iter()
                 .any(|use_| use_.file.ir.class_id_by_name(object.classifier).is_some())
+                && !redeclared.contains(&object.classifier)
                 && !support_state
                     .materialized_classes
                     .contains_key(&object.classifier)
@@ -541,14 +557,17 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         // An enum or object an earlier unit materialized, or one an enclosing unit is
         // materializing, keeps its one set of constants, or its one instance, there; this unit
         // reads them through that unit's exports.
+        let program = program_redeclarations(uses, redeclared.iter().copied());
         let mut unit = DependencyBodyUnit::reading_realized_classes(
             support_state
                 .materialized_classes
                 .keys()
                 .chain(support_state.materializing_classes.keys())
-                .copied(),
+                .copied()
+                .chain(redeclared.iter().copied()),
             symbols.reference(),
         )
+        .linking_program_redeclarations(program)
         .presetting_constant_statics(backend.presets_constant_top_level_initializers())
         .adding_members_to_realized_classes(backend.adds_members_to_realized_classes());
         let capabilities = DependencyLeafCapabilities {
@@ -556,6 +575,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             callees: &callees,
             target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
             target_imports_wasm_functions: backend.imports_wasm_functions(),
+            target_imports_js_externals: backend.imports_js_externals(),
             target_realizes_intrinsic: &target_realizes_intrinsic,
             target_realizes_callable: &target_realizes_callable,
             target_realizes_getter: &target_realizes_getter,
@@ -588,6 +608,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         let emitted_roots::FrozenClosure {
             declarations,
             authorized_member_edges,
+            js_externals,
             indices_bounds,
             read_classes,
             dispatched,
@@ -604,6 +625,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         )
         .with_checked_dependency_facts(checked_facts)
         .with_authorized_member_edges(authorized_member_edges)
+        .with_js_externals(js_externals)
         .with_indices_bounds(indices_bounds)
         .with_read_classes(read_classes)
         .with_private_member_classes(private_member_classes)
@@ -616,6 +638,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             callees: &callees,
             target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
             target_imports_wasm_functions: backend.imports_wasm_functions(),
+            target_imports_js_externals: backend.imports_js_externals(),
             target_realizes_intrinsic: &target_realizes_intrinsic,
             target_realizes_callable: &target_realizes_callable,
             target_realizes_getter: &target_realizes_getter,
@@ -1019,6 +1042,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             dependency_exports: exports,
             native_plugins: symbols.native_plugins(),
             module_name: &support_module,
+            program_module_name: anchor.program_module_name,
             stems: anchor.stems,
             origins: anchor.origins,
         };
@@ -1160,6 +1184,19 @@ fn release_unit_reservations(
     }
 }
 
+/// The classes of the module being compiled that redeclare a library's class, `redeclared`, with
+/// the members its files declare of them, which a library body's signatures name.
+fn program_redeclarations(
+    uses: &[DependencyUse<'_, '_>],
+    redeclared: impl IntoIterator<Item = crate::types::TypeName>,
+) -> crate::klib_lowering::ProgramRedeclarations {
+    let mut program = crate::klib_lowering::ProgramRedeclarations::new(redeclared);
+    for use_ in uses {
+        program.add_declared_members(&use_.file.ir);
+    }
+    program
+}
+
 fn rebound_externals(
     platform: &dyn crate::libraries::SemanticPlatform,
     emitted: &HashMap<KlibDependencyCallable, PublishedDependency>,
@@ -1237,6 +1274,7 @@ struct DependencyLeafCapabilities<'a> {
     target_realizes_bodyless: bool,
     /// The target imports an `@WasmImport` declaration from its host.
     target_imports_wasm_functions: bool,
+    target_imports_js_externals: bool,
     target_realizes_intrinsic: &'a dyn Fn(crate::libraries::CompilerIntrinsic) -> bool,
     target_realizes_callable: &'a dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
     target_realizes_getter: &'a dyn Fn(crate::backend::DependencyGetterSignature<'_>) -> bool,
@@ -1262,21 +1300,37 @@ fn prepare_bodyless_externals(
     externals: &mut HashMap<KlibDependencyCallable, EmittedDependencyCallable>,
     diags: &mut DiagSink,
 ) -> bool {
-    let mut pending = walked_from.into_iter().collect::<VecDeque<_>>();
+    let mut prep = BodylessExternalPreparation {
+        platform,
+        bodies,
+        intrinsics,
+        capabilities,
+        externals,
+        pending: walked_from.into_iter().collect::<VecDeque<_>>(),
+        diags,
+    };
     // An object a body reads is materialized with the members its initialization reaches.
     match emitted_roots::read_class_initializations(platform, bodies, capabilities.callees) {
-        Ok(edges) => pending.extend(edges),
+        Ok(edges) => {
+            for edge in edges {
+                if !prep.prepare_edge(edge) {
+                    return false;
+                }
+            }
+        }
         Err(error) => {
-            diags.error(Span::new(0, 0), format!("internal error: {error}"));
+            prep.diags
+                .error(Span::new(0, 0), format!("internal error: {error}"));
             return false;
         }
     }
     let mut visited = HashSet::default();
-    while let Some(identity) = pending.pop_front() {
+    while let Some(identity) = prep.pending.pop_front() {
         if !visited.insert(identity.clone()) {
             continue;
         }
-        if let Some(target) = externals
+        if let Some(target) = prep
+            .externals
             .get(&identity)
             .and_then(|external| external.constructor_initializer_target())
         {
@@ -1286,7 +1340,7 @@ fn prepare_bodyless_externals(
                 .and_then(|realization| realization.klib_body_callable())
                 .filter(|declaration| declaration.identity() == &identity)
             else {
-                diags.error(
+                prep.diags.error(
                     Span::new(0, 0),
                     "an emitted initializer lost its exact provider",
                 );
@@ -1301,14 +1355,14 @@ fn prepare_bodyless_externals(
             {
                 Ok(true) => continue,
                 Ok(false) => {
-                    diags.error(
+                    prep.diags.error(
                         Span::new(0, 0),
                         "an emitted initializer lost its constructor declaration",
                     );
                     return false;
                 }
                 Err(reason) => {
-                    diags.error(
+                    prep.diags.error(
                         Span::new(0, 0),
                         format!("invalid retained KLIB constructor declaration: {reason:?}"),
                     );
@@ -1339,7 +1393,7 @@ fn prepare_bodyless_externals(
                     })
             });
         if represented_constructor.is_some_and(|selected| selected.identity() != &identity) {
-            diags.error(
+            prep.diags.error(
                 Span::new(0, 0),
                 "an emitted initializer lost its exact provider",
             );
@@ -1351,7 +1405,7 @@ fn prepare_bodyless_externals(
         {
             Ok(constructor) => constructor,
             Err(reason) => {
-                diags.error(
+                prep.diags.error(
                     Span::new(0, 0),
                     format!("invalid KLIB constructor declaration: {reason:?}"),
                 );
@@ -1369,7 +1423,7 @@ fn prepare_bodyless_externals(
                 Ok(Some(edges)) => edges,
                 Ok(None) => continue,
                 Err(reason) => {
-                    diags.error(
+                    prep.diags.error(
                         Span::new(0, 0),
                         format!("invalid KLIB class initialization: {reason:?}"),
                     );
@@ -1390,7 +1444,7 @@ fn prepare_bodyless_externals(
                 }) {
                 Ok(edges) => edges.unwrap_or_default(),
                 Err(reason) => {
-                    diags.error(
+                    prep.diags.error(
                         Span::new(0, 0),
                         format!("invalid KLIB class initialization: {reason:?}"),
                     );
@@ -1406,14 +1460,14 @@ fn prepare_bodyless_externals(
                     .callees
                     .check_superclass_delegation(delegation, bodies)
                 {
-                    diags.error(
+                    prep.diags.error(
                         Span::new(0, 0),
                         format!("invalid KLIB superclass delegation: {reason:?}"),
                     );
                     return false;
                 }
             }
-            emitted.callables
+            emitted.callables.clone()
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.
@@ -1426,7 +1480,8 @@ fn prepare_bodyless_externals(
         ) {
             Ok(initializations) => edges.extend(initializations),
             Err(error) => {
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                prep.diags
+                    .error(Span::new(0, 0), format!("internal error: {error}"));
                 return false;
             }
         }
@@ -1437,9 +1492,10 @@ fn prepare_bodyless_externals(
             capabilities.callees,
             &identity,
         ) {
-            Ok(constructors) => pending.extend(constructors),
+            Ok(constructors) => prep.pending.extend(constructors),
             Err(error) => {
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                prep.diags
+                    .error(Span::new(0, 0), format!("internal error: {error}"));
                 return false;
             }
         }
@@ -1454,263 +1510,300 @@ fn prepare_bodyless_externals(
             Ok(Some(initialization)) => edges.extend(initialization),
             Ok(None) => {}
             Err(error) => {
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                prep.diags
+                    .error(Span::new(0, 0), format!("internal error: {error}"));
                 return false;
             }
         }
         for callee in edges {
-            if externals.contains_key(&callee) {
-                continue;
-            }
-            match capabilities
-                .callees
-                .authenticates_constructor(&callee, bodies)
-            {
-                Ok(true) => {
-                    let Some(external) = provider_external(platform, &callee, diags) else {
-                        return false;
-                    };
-                    externals.insert(
-                        callee.clone(),
-                        EmittedDependencyCallable::constructor(external.target()),
-                    );
-                    pending.push_back(callee);
-                    continue;
-                }
-                Ok(false) => {}
-                Err(reason) => {
-                    diags.error(
-                        Span::new(0, 0),
-                        format!("invalid KLIB constructor declaration: {reason:?}"),
-                    );
-                    return false;
-                }
-            }
-            if capabilities.folds_common_builtin(&callee) {
-                continue;
-            }
-            match capabilities.callees.common_primitive(&callee, bodies) {
-                Ok(Some(_)) => continue,
-                Ok(None) => {}
-                Err(reason) => {
-                    diags.error(
-                        Span::new(0, 0),
-                        format!("invalid common KLIB primitive: {reason:?}"),
-                    );
-                    return false;
-                }
-            }
-            match capabilities.callees.continuation_intrinsic(&callee) {
-                Ok(Some(_)) => continue,
-                Ok(None) => {}
-                Err(reason) => {
-                    diags.error(
-                        Span::new(0, 0),
-                        format!("invalid KLIB continuation intrinsic: {reason:?}"),
-                    );
-                    return false;
-                }
-            }
-            match capabilities.callees.target_intrinsic(
-                &callee,
-                bodies,
-                capabilities.target_realizes_intrinsic,
-            ) {
-                Ok(Some(operation)) => {
-                    let Some(external) = provider_external(platform, &callee, diags) else {
-                        return false;
-                    };
-                    externals.insert(
-                        callee,
-                        EmittedDependencyCallable::target_realization(external.target(), operation),
-                    );
-                    continue;
-                }
-                Ok(None) => {}
-                Err(reason) => {
-                    diags.error(
-                        Span::new(0, 0),
-                        format!("invalid target KLIB declaration: {reason:?}"),
-                    );
-                    return false;
-                }
-            }
-            match capabilities.callees.target_callable(
-                &callee,
-                bodies,
-                capabilities.target_realizes_callable,
-            ) {
-                Ok(true) => {
-                    let Some(external) = provider_external(platform, &callee, diags) else {
-                        return false;
-                    };
-                    externals.insert(
-                        callee,
-                        EmittedDependencyCallable::target_callable(external.target()),
-                    );
-                    continue;
-                }
-                Ok(false) => {}
-                Err(reason) => {
-                    diags.error(
-                        Span::new(0, 0),
-                        format!("invalid target KLIB declaration: {reason:?}"),
-                    );
-                    return false;
-                }
-            }
-            if intrinsics.get(&callee).is_some() {
-                // An authenticated intrinsic retains its existing provider-handle realization.
-                let Some(external) = provider_external(platform, &callee, diags) else {
-                    return false;
-                };
-                externals.insert(callee, external);
-                continue;
-            }
-            match capabilities.callees.target_getter(
-                &callee,
-                bodies,
-                capabilities.target_realizes_getter,
-            ) {
-                Ok(true) => {
-                    let Some(external) = provider_external(platform, &callee, diags) else {
-                        return false;
-                    };
-                    externals.insert(
-                        callee,
-                        EmittedDependencyCallable::property_getter(external.target()),
-                    );
-                    continue;
-                }
-                Ok(false) => {}
-                Err(reason) => {
-                    diags.error(
-                        Span::new(0, 0),
-                        format!("invalid target KLIB getter: {reason:?}"),
-                    );
-                    return false;
-                }
-            }
-            // A final member of a class the target lays out is emitted from its body, as the
-            // closure froze it, so a body calls the function the unit lowers.
-            if emitted_roots::is_emitted_represented_member(platform, bodies, &callee) {
-                pending.push_back(callee);
-                continue;
-            }
-            match capabilities
-                .callees
-                .target_member(&callee, capabilities.target_represents_classifier)
-            {
-                // A member function the closure froze no call edge for is one this target does
-                // not realize outside its emitted bodies; lowering declines its call. The closure
-                // freezes no edge for an accessor: a body reads the property through the accessor's
-                // exported contract, as a source read of it does (`String.length`).
-                Ok(true)
-                    if capabilities.callees.member_edge(&callee).is_none()
-                        && !matches!(callee.declaration, KlibDeclarationSignature::Accessor(_)) =>
-                {
-                    continue
-                }
-                Ok(true) => {
-                    let Some(external) = provider_external(platform, &callee, diags) else {
-                        return false;
-                    };
-                    externals.insert(
-                        callee,
-                        EmittedDependencyCallable::target_member(external.target()),
-                    );
-                    continue;
-                }
-                Ok(false) => {}
-                Err(reason) => {
-                    diags.error(
-                        Span::new(0, 0),
-                        format!("invalid target KLIB member: {reason:?}"),
-                    );
-                    return false;
-                }
-            }
-            match emitted_roots::is_external_member(platform, bodies, capabilities.callees, &callee)
-            {
-                // A target realizing bodyless declarations realizes an abstract member of a class
-                // no unit materializes from its provider handle, as it does any bodyless leaf. On
-                // every target, an abstract member that dispatches on its receiver is called
-                // through its provider handle, as a source call of it is.
-                Ok(true)
-                    if bodies.function_has_body(&callee) == Some(false)
-                        && (capabilities.target_realizes_bodyless
-                            || dispatches_to_an_override(platform, &callee)) => {}
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(error) => {
-                    diags.error(Span::new(0, 0), format!("internal error: {error}"));
-                    return false;
-                }
-            }
-            let Some(has_body) = bodies.function_has_body(&callee) else {
-                continue;
-            };
-            if has_body {
-                pending.push_back(callee);
-                continue;
-            }
-            // An abstract member of a class the unit materializes is a slot of its dispatch
-            // table, which every call of it dispatches through.
-            match emitted_roots::member_class_constructors(
-                platform,
-                bodies,
-                capabilities.callees,
-                &callee,
-            ) {
-                Ok(constructors)
-                    if !constructors.is_empty()
-                        && bodies.function(&callee).is_some_and(|(_, function)| {
-                            crate::metadata::semantic::declaration_modality(function.base.flags)
-                                == crate::metadata::semantic::KotlinModality::Abstract
-                        }) =>
-                {
-                    continue
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    diags.error(Span::new(0, 0), format!("internal error: {error}"));
-                    return false;
-                }
-            }
-            // An abstract member has no body on any target: a call of it dispatches through its
-            // receiver to the override the receiver's class supplies, as a source call does.
-            if dispatches_to_an_override(platform, &callee) {
-                let Some(external) = provider_external(platform, &callee, diags) else {
-                    return false;
-                };
-                externals.insert(callee, external);
-                continue;
-            }
-            // An `@WasmImport` declaration is the host's: the unit declares it without a body
-            // and the target imports it.
-            if capabilities.target_imports_wasm_functions
-                && bodies.function(&callee).is_some_and(|(arena, function)| {
-                    crate::klib_libraries::wasm_import(arena, function).is_some()
-                })
-            {
-                continue;
-            }
-            if !capabilities.target_realizes_bodyless {
-                diags.error(
-                    Span::new(0, 0),
-                    format!(
-                        "internal error: the target cannot realize a bodyless KLIB support dependency: {callee:?}"
-                    ),
-                );
+            if !prep.prepare_edge(callee) {
                 return false;
             }
-            let Some(external) = provider_external(platform, &callee, diags) else {
-                return false;
-            };
-            externals.insert(callee, external);
         }
     }
     true
+}
+
+struct BodylessExternalPreparation<'a, 'u> {
+    platform: &'a dyn crate::libraries::SemanticPlatform,
+    bodies: &'a crate::klib_libraries::KlibDeclarationBodies,
+    intrinsics: &'a crate::klib_libraries::KlibIntrinsicFacts,
+    capabilities: &'a DependencyLeafCapabilities<'u>,
+    externals: &'a mut HashMap<KlibDependencyCallable, EmittedDependencyCallable>,
+    pending: VecDeque<KlibDependencyCallable>,
+    diags: &'a mut DiagSink,
+}
+
+impl BodylessExternalPreparation<'_, '_> {
+    fn prepare_edge(&mut self, callee: KlibDependencyCallable) -> bool {
+        if self.externals.contains_key(&callee)
+            || self.capabilities.callees.js_external(&callee).is_some()
+        {
+            return true;
+        }
+        match self
+            .capabilities
+            .callees
+            .authenticates_constructor(&callee, self.bodies)
+        {
+            Ok(true) => {
+                let Some(external) = provider_external(self.platform, &callee, self.diags) else {
+                    return false;
+                };
+                self.externals.insert(
+                    callee.clone(),
+                    EmittedDependencyCallable::constructor(external.target()),
+                );
+                self.pending.push_back(callee);
+                return true;
+            }
+            Ok(false) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid KLIB constructor declaration: {reason:?}"),
+                );
+                return false;
+            }
+        }
+        if self.capabilities.folds_common_builtin(&callee) {
+            return true;
+        }
+        match self
+            .capabilities
+            .callees
+            .common_primitive(&callee, self.bodies)
+        {
+            Ok(Some(_)) => return true,
+            Ok(None) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid common KLIB primitive: {reason:?}"),
+                );
+                return false;
+            }
+        }
+        match self.capabilities.callees.continuation_intrinsic(&callee) {
+            Ok(Some(_)) => return true,
+            Ok(None) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid KLIB continuation intrinsic: {reason:?}"),
+                );
+                return false;
+            }
+        }
+        match self.capabilities.callees.target_intrinsic(
+            &callee,
+            self.bodies,
+            self.capabilities.target_realizes_intrinsic,
+        ) {
+            Ok(Some(operation)) => {
+                let Some(external) = provider_external(self.platform, &callee, self.diags) else {
+                    return false;
+                };
+                self.externals.insert(
+                    callee,
+                    EmittedDependencyCallable::target_realization(external.target(), operation),
+                );
+                return true;
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid target KLIB declaration: {reason:?}"),
+                );
+                return false;
+            }
+        }
+        match self.capabilities.callees.target_callable(
+            &callee,
+            self.bodies,
+            self.capabilities.target_realizes_callable,
+        ) {
+            Ok(true) => {
+                let Some(external) = provider_external(self.platform, &callee, self.diags) else {
+                    return false;
+                };
+                self.externals.insert(
+                    callee,
+                    EmittedDependencyCallable::target_callable(external.target()),
+                );
+                return true;
+            }
+            Ok(false) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid target KLIB declaration: {reason:?}"),
+                );
+                return false;
+            }
+        }
+        if self.intrinsics.get(&callee).is_some() {
+            // An authenticated intrinsic retains its existing provider-handle realization.
+            let Some(external) = provider_external(self.platform, &callee, self.diags) else {
+                return false;
+            };
+            self.externals.insert(callee, external);
+            return true;
+        }
+        match self.capabilities.callees.target_getter(
+            &callee,
+            self.bodies,
+            self.capabilities.target_realizes_getter,
+        ) {
+            Ok(true) => {
+                let Some(external) = provider_external(self.platform, &callee, self.diags) else {
+                    return false;
+                };
+                self.externals.insert(
+                    callee,
+                    EmittedDependencyCallable::property_getter(external.target()),
+                );
+                return true;
+            }
+            Ok(false) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid target KLIB getter: {reason:?}"),
+                );
+                return false;
+            }
+        }
+        // A final member of a class the target lays out is emitted from its body, as the
+        // closure froze it, so a body calls the function the unit lowers.
+        if emitted_roots::is_emitted_represented_member(self.platform, self.bodies, &callee) {
+            self.pending.push_back(callee);
+            return true;
+        }
+        match self
+            .capabilities
+            .callees
+            .target_member(&callee, self.capabilities.target_represents_classifier)
+        {
+            // A member function the closure froze no call edge for is one this target does
+            // not realize outside its emitted bodies; lowering declines its call. The closure
+            // freezes no edge for an accessor: a body reads the property through the accessor's
+            // exported contract, as a source read of it does (`String.length`).
+            Ok(true)
+                if self.capabilities.callees.member_edge(&callee).is_none()
+                    && !matches!(callee.declaration, KlibDeclarationSignature::Accessor(_)) =>
+            {
+                return true;
+            }
+            Ok(true) => {
+                let Some(external) = provider_external(self.platform, &callee, self.diags) else {
+                    return false;
+                };
+                self.externals.insert(
+                    callee,
+                    EmittedDependencyCallable::target_member(external.target()),
+                );
+                return true;
+            }
+            Ok(false) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid target KLIB member: {reason:?}"),
+                );
+                return false;
+            }
+        }
+        match emitted_roots::is_external_member(
+            self.platform,
+            self.bodies,
+            self.capabilities.callees,
+            &callee,
+        ) {
+            // A target realizing bodyless declarations realizes an abstract member of a class
+            // no unit materializes from its provider handle, as it does any bodyless leaf. On
+            // every target, an abstract member that dispatches on its receiver is called
+            // through its provider handle, as a source call of it is.
+            Ok(true)
+                if self.bodies.function_has_body(&callee) == Some(false)
+                    && (self.capabilities.target_realizes_bodyless
+                        || dispatches_to_an_override(self.platform, &callee)) => {}
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(error) => {
+                self.diags
+                    .error(Span::new(0, 0), format!("internal error: {error}"));
+                return false;
+            }
+        }
+        let Some(has_body) = self.bodies.function_has_body(&callee) else {
+            return true;
+        };
+        if has_body {
+            self.pending.push_back(callee);
+            return true;
+        }
+        // An abstract member of a class the unit materializes is a slot of its dispatch
+        // table, which every call of it dispatches through.
+        match emitted_roots::member_class_constructors(
+            self.platform,
+            self.bodies,
+            self.capabilities.callees,
+            &callee,
+        ) {
+            Ok(constructors)
+                if !constructors.is_empty()
+                    && self.bodies.function(&callee).is_some_and(|(_, function)| {
+                        crate::metadata::semantic::declaration_modality(function.base.flags)
+                            == crate::metadata::semantic::KotlinModality::Abstract
+                    }) =>
+            {
+                return true;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.diags
+                    .error(Span::new(0, 0), format!("internal error: {error}"));
+                return false;
+            }
+        }
+        // An abstract member has no body on any target: a call of it dispatches through its
+        // receiver to the override the receiver's class supplies, as a source call does.
+        if dispatches_to_an_override(self.platform, &callee) {
+            let Some(external) = provider_external(self.platform, &callee, self.diags) else {
+                return false;
+            };
+            self.externals.insert(callee, external);
+            return true;
+        }
+        // An `@WasmImport` declaration is the host's: the unit declares it without a body
+        // and the target imports it.
+        if self.capabilities.target_imports_wasm_functions
+            && self
+                .bodies
+                .function(&callee)
+                .is_some_and(|(arena, function)| {
+                    crate::klib_libraries::wasm_import(arena, function).is_some()
+                })
+        {
+            return true;
+        }
+        if !self.capabilities.target_realizes_bodyless {
+            self.diags.error(
+                Span::new(0, 0),
+                format!(
+                    "internal error: the target cannot realize a bodyless KLIB support dependency: {callee:?}"
+                ),
+            );
+            return false;
+        }
+        let Some(external) = provider_external(self.platform, &callee, self.diags) else {
+            return false;
+        };
+        self.externals.insert(callee, external);
+        true
+    }
 }
 
 /// Whether the provider declares `callee` an abstract member that dispatches on its receiver.

@@ -7,8 +7,8 @@
 
 use super::common::{
     expect_box_ok_files_with_stdlib, expect_box_ok_with_stdlib,
-    expect_box_run_with_stdlib_diverging, expect_native_box, expect_native_decline,
-    expect_native_sources, expect_native_sources_decline, kotlin_native_box,
+    expect_box_run_with_stdlib_diverging, expect_native_box, expect_native_sources,
+    expect_native_sources_decline, kotlin_native_box,
 };
 
 fn both(source: &str, stem: &str) {
@@ -265,9 +265,8 @@ fn a_ktype_another_file_implements_declines_its_member_reads() {
 
 #[test]
 fn an_iterator_type_is_not_a_mutable_iterator_type() {
-    // kotlinc-native tells the two classes apart. The runtime marks both with one `Iterator`
-    // marker, so `MutableIterator` has no descriptor of its own here and declines rather than
-    // pass for `Iterator`.
+    // kotlinc-native tells the two classes apart, and so does the runtime: `MutableIterator` has a
+    // descriptor of its own, distinct from `Iterator`'s.
     let both_types = "import kotlin.reflect.typeOf\n\
          class X\n\
          fun box(): String {\n\
@@ -281,10 +280,10 @@ fn an_iterator_type_is_not_a_mutable_iterator_type() {
             "kotlinc-native's answer"
         );
     }
-    expect_native_decline(
+    expect_native_box(
         both_types,
         "TypeOfMutableIterator",
-        "has no runtime descriptor",
+        "false|kotlin.collections.Iterator<X>|kotlin.collections.MutableIterator<X>",
     );
     let read_only = "import kotlin.reflect.typeOf\n\
          class X\n\
@@ -294,4 +293,41 @@ fn an_iterator_type_is_not_a_mutable_iterator_type() {
         assert_eq!(answer, expected, "kotlinc-native's answer");
     }
     expect_native_box(read_only, "TypeOfIterator", expected);
+}
+
+#[test]
+fn a_type_parameter_hashes_and_prints_as_kotlin_native_does() {
+    // Two type parameters are the same when they have one name and one owner, and the hash is
+    // `owner.hashCode() * 31 + name.hashCode()` over the owner's text. Kotlin/Native writes that
+    // text as the qualified name for a class and as the full mangled name for a function or a
+    // property getter, bounds, receiver and result included, so each hash pins one owner text.
+    let source = "import kotlin.reflect.*\n\
+         fun <T> ident(x: T): T = x\n\
+         class Box<out E> {\n\
+         \x20   val stored: E? = null\n\
+         \x20   fun get(): E? = null\n\
+         \x20   fun <R> map(r: R): List<R> = listOf(r)\n\
+         \x20   class In<Q> { fun q(): Q? = null }\n\
+         }\n\
+         val <P> List<P>.firstOrNull2: P? get() = firstOrNull()\n\
+         fun <T : Number, U> two(x: T, y: U): U? = y\n\
+         fun box(): String {\n\
+         \x20   val i: KFunction1<Int, Int> = ::ident\n\
+         \x20   val g: KFunction1<Box<String>, String?> = Box<String>::get\n\
+         \x20   val v: KProperty1<Box<String>, String?> = Box<String>::stored\n\
+         \x20   val m: KFunction2<Box<String>, Int, List<Int>> = Box<String>::map\n\
+         \x20   val q: KFunction1<Box.In<Int>, Int?> = Box.In<Int>::q\n\
+         \x20   val p: KProperty1<List<Int>, Int?> = List<Int>::firstOrNull2\n\
+         \x20   val t: KFunction2<Int, String, String?> = ::two\n\
+         \x20   return listOf(i, g, v, q, p, t).joinToString(\"|\") {\n\
+         \x20       val type = it.returnType\n\
+         \x20       \"${type.classifier.hashCode()}/${type.hashCode()}/$type\"\n\
+         \x20   } + \"|${m.returnType}\"\n\
+         }\n";
+    let expected = "-1567535352/1132048892/T|2076666/1995677288/E?|2076666/1995677288/E?|\
+         1735803113/1659482007/Q?|1837135488/255646574/P?|1732331566/-1676674660/U?|kotlin.collections.List<R>";
+    if let Some(answer) = kotlin_native_box(source) {
+        assert_eq!(answer, expected, "kotlinc-native's answer");
+    }
+    expect_native_box(source, "TypeParameterHashes", expected);
 }

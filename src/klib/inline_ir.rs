@@ -131,6 +131,8 @@ pub(super) struct PreparedFunction {
     pub(super) overridden: Vec<CallTarget>,
     /// The declaration's place among its file's declarations, shared with classes.
     pub(super) source_order: Option<u32>,
+    /// The applications of annotations the declaration states, in order.
+    pub(super) annotations: Vec<super::annotation_ir::PreparedAnnotation>,
     /// `None` for an abstract member.
     pub(super) body: Option<FunctionBody>,
 }
@@ -151,6 +153,13 @@ pub(super) struct PreparedCopy {
     pub(super) erasures: Vec<(String, Ty)>,
 }
 
+/// What a value parameter's declaration states beside its name and type.
+struct ParameterFacts<'a> {
+    default: Option<u32>,
+    annotations: &'a [super::annotation_ir::PreparedAnnotation],
+    inline_modifier: crate::types::InlineParameterModifier,
+}
+
 #[derive(Clone)]
 pub(super) struct PreparedParameter {
     pub(super) name: String,
@@ -159,6 +168,10 @@ pub(super) struct PreparedParameter {
     pub(super) default: Option<ParameterDefault>,
     /// The element type of a `vararg` parameter, whose own type is its array type.
     pub(super) vararg_element: Option<Ty>,
+    /// The `crossinline`/`noinline` modifier the parameter's declaration states.
+    pub(super) inline_modifier: crate::types::InlineParameterModifier,
+    /// The applications of annotations the parameter's declaration states.
+    pub(super) annotations: Vec<super::annotation_ir::PreparedAnnotation>,
 }
 
 impl PreparedTypeParameter {
@@ -210,6 +223,7 @@ pub(super) struct PreparedTypeParameter {
 
 /// The facts a body names its callees by, beside the file it belongs to.
 pub(super) struct BodyFacts<'a> {
+    pub(super) classifiers: &'a dyn crate::backend::BackendClassifierSource,
     pub(super) callables: &'a crate::backend::CheckedBackendCallables,
     pub(super) builtins: &'a IrBuiltinOperators,
     pub(super) exports: &'a crate::backend::DependencyExportSignatures,
@@ -270,6 +284,35 @@ pub(super) fn collect(
     functions
 }
 
+/// Match recorded inline-parameter modifiers to `identities`: non-inline functions record none
+/// (every non-receiver parameter is plain), while a non-empty modifier list must name one entry
+/// for every non-extension-receiver parameter without padding.
+fn parameter_inline_modifiers(
+    identities: &[crate::ir::IrParameterIdentity],
+    declared_modifiers: &[crate::types::InlineParameterModifier],
+) -> Option<Vec<crate::types::InlineParameterModifier>> {
+    let non_receiver_count = identities
+        .iter()
+        .filter(|identity| identity.role != IrParameterRole::ExtensionReceiver)
+        .count();
+    if !declared_modifiers.is_empty() && declared_modifiers.len() != non_receiver_count {
+        return None;
+    }
+    let mut declared = declared_modifiers.iter().copied();
+    let mut modifiers = Vec::with_capacity(identities.len());
+    for identity in identities {
+        let modifier = if identity.role == IrParameterRole::ExtensionReceiver
+            || declared_modifiers.is_empty()
+        {
+            crate::types::InlineParameterModifier::None
+        } else {
+            declared.next()?
+        };
+        modifiers.push(modifier);
+    }
+    Some(modifiers)
+}
+
 pub(super) fn prepared_function(
     ir: &IrFile,
     file_name: &str,
@@ -281,21 +324,7 @@ pub(super) fn prepared_function(
 ) -> Option<PreparedFunction> {
     let (signature, dispatch_receiver) = declarations.get(function)?;
     let declaration = ir.functions.get(function as usize)?;
-    // Prepared copies need the declaration's complete IR flag word. Common IR does not yet retain
-    // the suspend bit that Kotlin's serializer writes, so a suspend-inline body is outside this
-    // deliberately narrow writer instead of being published with false declaration semantics.
-    if ir.suspend_funs.contains(&function) {
-        return None;
-    }
-    if ir
-        .declared_inline_modifiers(function)
-        .iter()
-        .any(|modifier| *modifier != crate::types::InlineParameterModifier::None)
-    {
-        // Noinline/crossinline flags are declaration facts the narrow parameter writer does not
-        // yet encode.
-        return None;
-    }
+    let declared_modifiers = ir.declared_inline_modifiers(function);
     let overridden = overridden_members(ir, declarations, facts, function, *dispatch_receiver)?;
     // Only a generic function records a generic signature; any other function's signature is
     // exactly its declaration's physical parameters and result.
@@ -375,11 +404,13 @@ pub(super) fn prepared_function(
         None if dispatch_receiver.is_some() && !inline => None,
         None => return None,
     };
+    let inline_modifiers = parameter_inline_modifiers(identities, &declared_modifiers)?;
     let parameters = identities
         .iter()
         .zip(&declared)
+        .zip(inline_modifiers)
         .enumerate()
-        .map(|(index, (identity, &ty))| {
+        .map(|(index, ((identity, &ty), inline_modifier))| {
             let name = match (&identity.source_name, identity.role) {
                 (Some(name), _) => name.clone(),
                 (None, IrParameterRole::ExtensionReceiver) => "<this>".to_owned(),
@@ -402,6 +433,8 @@ pub(super) fn prepared_function(
                 ty,
                 default,
                 vararg_element,
+                inline_modifier,
+                annotations: Vec::new(),
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -447,27 +480,29 @@ pub(super) fn prepared_function(
         return None;
     }
     let inline_only = ir.inline_only_fns.contains(&function);
-    let declares_metadata_annotations = ir
-        .function_annotations
-        .get(&function)
-        .is_some_and(|annotations| annotations.declares_metadata_annotations());
-    let retained_exact_inline_only =
-        ir.function_annotations
-            .get(&function)
-            .is_some_and(|annotations| {
-                let applications = annotations.applications().collect::<Vec<_>>();
-                matches!(applications.as_slice(), [annotation]
-                    if annotation.internal.matches("kotlin/internal/InlineOnly")
-                        && annotation.values.is_empty())
-            });
-    if declares_metadata_annotations && (!inline_only || !retained_exact_inline_only) {
-        // `inline_only_fns` is the checked resolved annotation fact. Annotation retention may omit
-        // its application, but any retained annotation still needs the exact constructor/value
-        // payload this narrow writer supports.
-        return None;
-    }
+    let function_annotations = ir.function_annotations.get(&function);
+    let retained_exact_inline_only = function_annotations.is_some_and(|annotations| {
+        let applications = annotations.applications().collect::<Vec<_>>();
+        matches!(applications.as_slice(), [annotation]
+            if annotation.internal.matches("kotlin/internal/InlineOnly")
+                && annotation.values.is_empty())
+    });
+    let annotations = if inline_only && retained_exact_inline_only {
+        // `inline_only_fns` is the checked resolved annotation fact; its marker is written
+        // beside the flags.
+        Vec::new()
+    } else {
+        // Any other application is recorded exactly, or the declaration is not written.
+        match function_annotations {
+            Some(annotations) => super::annotation_ir::prepare(annotations, facts)?,
+            None => Vec::new(),
+        }
+    };
+    let suspend = u64::from(ir.suspend_funs.contains(&function))
+        << crate::metadata::function_flags::IS_SUSPEND.trailing_zeros();
     let flags = crate::metadata::declaration_flags::function_flags(ir, function, declaration)
-        | u64::from(inline_only);
+        | u64::from(inline_only)
+        | suspend;
     Some(PreparedFunction {
         signature: signature.clone(),
         name: ir.facts(function).source_name.as_ref()?.clone(),
@@ -487,6 +522,7 @@ pub(super) fn prepared_function(
             .collect(),
         overridden,
         source_order: ir.facts(function).source_order.as_ref().copied(),
+        annotations,
         body,
     })
 }
@@ -720,6 +756,7 @@ pub(super) fn artifacts(
                     &file.package,
                     (&file.file_name, Component::Main),
                     module,
+                    release,
                 )
             })
             .collect();
@@ -744,6 +781,7 @@ pub(super) fn artifacts(
                         &file.package,
                         (&file.file_name, Component::Prepared),
                         module,
+                        release,
                     )
                 })
             })
@@ -765,6 +803,7 @@ pub(super) fn artifacts(
                 &[],
                 (PREPARED_ROOT_FILE, Component::LegacyPrepared),
                 module,
+                release,
             );
             artifacts.extend(component_entries(vec![tables], Component::LegacyPrepared));
         }
@@ -803,9 +842,13 @@ fn file_tables(
     package: &[String],
     (file_name, component): (&str, Component),
     module: &std::rc::Rc<ModuleFunctions>,
+    release: KotlinVersion,
 ) -> FileTables {
     let mut writer = FileWriter::default();
     writer.tables.module = std::rc::Rc::clone(module);
+    writer.tables.marks_reference_adapter_parameters =
+        crate::kotlin_version::ReferenceProfile::of_release(release)
+            .has(crate::kotlin_version::Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin);
     if matches!(component, Component::Prepared) {
         writer.tables.prepared_package = Some(writer.tables.package_signature(package));
     }
@@ -1003,6 +1046,10 @@ impl FileWriter {
             let annotation = self.inline_only_annotation();
             base.repeated_message(5, &annotation);
         }
+        for annotation in &function.annotations {
+            let encoded = self.annotation(annotation, declaration_symbol);
+            base.repeated_message(5, &encoded);
+        }
 
         let result = self.ty(function.result, &type_parameters);
         let mut function_base = Pb::new();
@@ -1024,7 +1071,11 @@ impl FileWriter {
                 "<this>",
                 dispatch,
                 parameter_symbols[physical],
-                None,
+                ParameterFacts {
+                    default: None,
+                    annotations: &[],
+                    inline_modifier: crate::types::InlineParameterModifier::None,
+                },
                 &type_parameters,
             );
             if copy.is_some() {
@@ -1047,7 +1098,11 @@ impl FileWriter {
                 &parameter.name,
                 parameter.ty,
                 parameter_symbols[physical],
-                default,
+                ParameterFacts {
+                    default,
+                    annotations: &parameter.annotations,
+                    inline_modifier: parameter.inline_modifier,
+                },
                 &type_parameters,
             );
             if let Some(element) = parameter.vararg_element {
@@ -1099,12 +1154,27 @@ impl FileWriter {
         name: &str,
         ty: Ty,
         symbol: u64,
-        default: Option<u32>,
+        declared: ParameterFacts<'_>,
         parameters: &[(usize, &PreparedTypeParameter, u64)],
     ) -> Pb {
+        let ParameterFacts {
+            default,
+            annotations,
+            inline_modifier,
+        } = declared;
         let mut base = Pb::new();
         base.field_varint(1, symbol);
         base.field_varint(2, u64::from(self.tables.string("DEFINED")));
+        // IrFlags: IS_CROSSINLINE is bit 2 and IS_NOINLINE bit 3, the layout the reader decodes.
+        match inline_modifier {
+            crate::types::InlineParameterModifier::None => {}
+            crate::types::InlineParameterModifier::Crossinline => base.field_varint(4, 1 << 2),
+            crate::types::InlineParameterModifier::Noinline => base.field_varint(4, 1 << 3),
+        }
+        for annotation in annotations {
+            let encoded = self.annotation(annotation, symbol);
+            base.repeated_message(5, &encoded);
+        }
         let ty = self.ty(ty, parameters);
         let name = self.tables.string(name);
         let mut parameter = Pb::new();
@@ -1114,6 +1184,16 @@ impl FileWriter {
             parameter.field_varint(4, u64::from(default));
         }
         parameter
+    }
+
+    /// The application `annotation` of the declaration `declaration_symbol`.
+    pub(super) fn annotation(
+        &mut self,
+        annotation: &super::annotation_ir::PreparedAnnotation,
+        declaration_symbol: u64,
+    ) -> Pb {
+        BodyEncoder::new(&mut self.tables, declaration_symbol, &[], &[])
+            .annotation(&annotation.body, annotation.call)
     }
 
     fn inline_only_annotation(&mut self) -> Pb {
@@ -1441,6 +1521,8 @@ mod tests {
                     ty: Ty::nullable(Ty::obj("kotlin/Any")),
                     default: Some(ParameterDefault::Null),
                     vararg_element: None,
+                    inline_modifier: crate::types::InlineParameterModifier::None,
+                    annotations: Vec::new(),
                 }],
                 context_count: 0,
                 extension_parameter: None,
@@ -1454,6 +1536,7 @@ mod tests {
                 }],
                 overridden: Vec::new(),
                 source_order: None,
+                annotations: Vec::new(),
                 body: Some(returning(|body| {
                     let argument = body.push(
                         Ty::nullable(Ty::obj("kotlin/Any")),
@@ -1980,5 +2063,55 @@ mod tests {
             }
             std::fs::remove_dir_all(root).expect("remove fixture directory");
         }
+    }
+
+    #[test]
+    fn parameter_inline_modifiers_reject_short_non_empty_lists_and_keep_non_inline_plain() {
+        use crate::ir::IrParameterIdentity;
+        use crate::types::InlineParameterModifier;
+
+        let identities = [
+            IrParameterIdentity::extension_receiver(),
+            IrParameterIdentity::source("transform"),
+            IrParameterIdentity::source("fallback"),
+        ];
+
+        assert_eq!(
+            parameter_inline_modifiers(&identities, &[]),
+            Some(vec![
+                InlineParameterModifier::None,
+                InlineParameterModifier::None,
+                InlineParameterModifier::None,
+            ])
+        );
+        assert_eq!(
+            parameter_inline_modifiers(&identities, &[InlineParameterModifier::Crossinline]),
+            None,
+        );
+        assert_eq!(
+            parameter_inline_modifiers(
+                &identities,
+                &[
+                    InlineParameterModifier::Crossinline,
+                    InlineParameterModifier::Noinline,
+                    InlineParameterModifier::None,
+                ],
+            ),
+            None,
+        );
+        assert_eq!(
+            parameter_inline_modifiers(
+                &identities,
+                &[
+                    InlineParameterModifier::Crossinline,
+                    InlineParameterModifier::Noinline,
+                ],
+            ),
+            Some(vec![
+                InlineParameterModifier::None,
+                InlineParameterModifier::Crossinline,
+                InlineParameterModifier::Noinline,
+            ])
+        );
     }
 }

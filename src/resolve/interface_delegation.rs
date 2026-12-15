@@ -58,7 +58,7 @@ fn hierarchy_names(source: &dyn SymbolSource, root: Ty) -> Option<Vec<String>> {
         for name in declaration
             .declared_callable_order
             .iter()
-            .filter(|name| declaration.declared_callables.contains_key(*name))
+            .filter(|name| declaration.declared_callables.contains_key(name))
             .cloned()
         {
             if !names.contains(&name) {
@@ -130,7 +130,14 @@ fn effective_function<'a>(
             })
         })
         .collect::<Vec<_>>();
-    let (selected, selected_result) = maximal.pop()?;
+    if maximal.is_empty() {
+        return None;
+    }
+    let selected_index = maximal
+        .iter()
+        .position(|(candidate, _)| !candidate.callable.owner_is_interface)
+        .unwrap_or(maximal.len() - 1);
+    let (selected, selected_result) = maximal.swap_remove(selected_index);
     maximal
         .iter()
         .all(|(_, result)| equivalent(*result, selected_result))
@@ -160,24 +167,41 @@ fn effective_property<'a>(
         .into_iter()
         .filter(|(candidate, _)| candidate.receiver_rank == nearest)
         .collect::<Vec<_>>();
+    let equivalent = |left, right| super::override_plans::equivalent(source, left, right);
     let mut maximal = nearest
         .iter()
         .copied()
         .filter(|(_, candidate_ty)| {
             !nearest.iter().copied().any(|(_, other_ty)| {
-                other_ty != *candidate_ty
-                    && crate::symbol_resolver::resolution_subtype(source, other_ty, *candidate_ty)
+                crate::symbol_resolver::resolution_subtype(source, other_ty, *candidate_ty)
+                    && !equivalent(other_ty, *candidate_ty)
             })
         })
         .collect::<Vec<_>>();
-    let (getter, getter_ty) = maximal.pop()?;
-    if !maximal.iter().all(|(_, ty)| *ty == getter_ty) {
+    if maximal.is_empty() {
         return None;
     }
-    let setter = nearest
+    let getter_index = maximal
+        .iter()
+        .position(|(candidate, _)| !candidate.getter.owner_is_interface)
+        .unwrap_or(maximal.len() - 1);
+    let (getter, getter_ty) = maximal.swap_remove(getter_index);
+    if !maximal.iter().all(|(_, ty)| equivalent(*ty, getter_ty)) {
+        return None;
+    }
+    let mut setters = nearest
         .into_iter()
-        .find(|(candidate, ty)| candidate.setter.is_some() && *ty == getter_ty)
+        .filter(|(candidate, ty)| candidate.setter.is_some() && equivalent(*ty, getter_ty))
         .map(|(candidate, _)| candidate);
+    let setter = setters
+        .clone()
+        .find(|candidate| {
+            candidate
+                .setter
+                .as_ref()
+                .is_some_and(|setter| !setter.owner_is_interface)
+        })
+        .or_else(|| setters.next());
     Some((getter, setter))
 }
 
@@ -487,20 +511,22 @@ pub(super) fn delegated_function_declaration(
             && function.flags.infix,
         declaration_owner: classifier_owner(function.callable.declaration_owner),
         platform: platform_member(&function.callable),
-        // An annotation whose class or retention a provider cannot report leaves the whole plan
-        // unresolved; signature finalization then fails the class declaration with a diagnostic
-        // rather than emitting a forwarder that quietly lacks the annotation.
+        // A compile-only annotation on a dependency declaration whose class is absent from the
+        // consumer's symbol source is omitted from the forwarder, matching kotlinc. When the
+        // annotation class is present, an unknown retention policy still leaves the plan
+        // unresolved rather than dropping it silently.
         annotations: match target {
             ResolvedFunctionOverrideTarget::Module(_) => Box::new([]),
             ResolvedFunctionOverrideTarget::External(_) => function
                 .callable
                 .annotation_applications
                 .iter()
-                .map(|application| {
+                .filter_map(|application| {
                     let classifier = source.classifier(application.annotation)?;
-                    let retention =
-                        super::annotation_applications::annotation_retention(None, &classifier)?;
-                    Some((application.clone(), retention))
+                    Some(
+                        super::annotation_applications::annotation_retention(None, &classifier)
+                            .map(|retention| (application.clone(), retention)),
+                    )
                 })
                 .collect::<Option<Vec<_>>>()?
                 .into(),

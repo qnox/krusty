@@ -98,7 +98,7 @@ impl<'a> BodyLowering<'a> {
     pub(in super::super) fn enum_entry_arguments(
         mut self,
         class: ClassId,
-        entries: &[(crate::ir::IrConstructorTarget, &[KlibIrExprId])],
+        entries: &[(crate::ir::IrConstructorTarget, &[Option<KlibIrExprId>])],
     ) -> Lowered<()> {
         if entries.len() != self.ir.classes[class as usize].enum_entries.len() {
             return Err(mismatch(
@@ -107,7 +107,7 @@ impl<'a> BodyLowering<'a> {
         }
         for (ordinal, &(constructor, arguments)) in entries.iter().enumerate() {
             let owner = &self.ir.classes[class as usize];
-            let parameters = if constructor.primary() {
+            let parameters: Vec<Ty> = if constructor.primary() {
                 owner
                     .ctor_args
                     .iter()
@@ -123,15 +123,20 @@ impl<'a> BodyLowering<'a> {
                     "an enum constant passes another number of arguments than its constructor takes",
                 ));
             }
-            let arguments = arguments
-                .iter()
-                .zip(&parameters)
-                .map(|(&argument, &ty)| self.operand(argument, ty))
-                .collect::<Lowered<Vec<_>>>()?;
+            let mut lowered = Vec::with_capacity(arguments.len());
+            let mut default_parameters = Vec::new();
+            for (index, (&argument, &ty)) in arguments.iter().zip(&parameters).enumerate() {
+                match argument {
+                    Some(argument) => lowered.push(self.operand(argument, ty)?),
+                    None => default_parameters
+                        .push(u32::try_from(index).expect("a parameter ordinal fits u32")),
+                }
+            }
             let entry = &mut self.ir.classes[class as usize].enum_entries[ordinal];
-            entry.args = arguments;
+            entry.args = lowered;
             entry.constructor = constructor;
             entry.constructor_parameter_types = parameters;
+            entry.default_parameters = default_parameters;
         }
         Ok(())
     }
@@ -226,12 +231,26 @@ impl<'a> BodyLowering<'a> {
         // The superclass constructor's arguments read the constructor's values, which this
         // initialization's frame numbers as the constructor does.
         if !plan.superclass_arguments.is_empty() {
-            let arguments = plan
-                .superclass_arguments
-                .iter()
-                .map(|&argument| self.expression(argument))
-                .collect::<Lowered<Vec<_>>>()?;
+            let params = self.ir.classes[plan.class as usize]
+                .super_ctor_params
+                .clone();
+            let mut arguments = Vec::with_capacity(plan.superclass_arguments.len());
+            let mut omitted = Vec::new();
+            for (ordinal, (argument, &ty)) in
+                plan.superclass_arguments.iter().zip(&params).enumerate()
+            {
+                arguments.push(match *argument {
+                    Some(argument) => self.expression(argument)?,
+                    None => self.omitted_argument(ordinal, ty, &mut omitted),
+                });
+            }
+            let classifier = self.ir.classes[plan.class as usize].fq_name_id();
             self.ir.classes[plan.class as usize].super_args = arguments;
+            if !omitted.is_empty() {
+                self.ir
+                    .super_constructor_default_arguments
+                    .insert(classifier, omitted);
+            }
         }
         let mut stmts = Vec::new();
         for step in &plan.steps {
@@ -262,6 +281,7 @@ impl<'a> BodyLowering<'a> {
             member.properties.clone(),
         ));
         self.reading_outer_instance(member.class, member.outer)
+            .designating_within(member.enclosing.clone())
     }
 
     /// An inner class's bodies read the outer class's `this` from the field its constructor

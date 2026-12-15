@@ -6,9 +6,10 @@
 //! Forwarding by dispatch rather than by calling the override is what keeps a further override
 //! reachable through the base: that subclass replaces the target slot, not the bridge.
 
+use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
 use krusty::types::Ty;
 
-use super::super::super::super::encode::{Function, HeapType, Module};
+use super::super::super::super::encode::{BlockType, Function, HeapType, Module};
 use super::super::super::super::objects::slot_field;
 use super::super::super::super::runtime::Runtime;
 use super::super::super::classes::{BridgedMember, FileClasses, OverrideBridge};
@@ -25,6 +26,10 @@ pub(super) fn define_override_bridges(
     for (bridge, function, ty) in &classes.bridges {
         let (function, ty) = (*function, *ty);
         let OverrideBridge { class, member } = bridge.clone();
+        let bridge = OverrideBridge {
+            class,
+            member: member.clone(),
+        };
         let (declared, implemented, target_slot, direct) = match member {
             BridgedMember::Method {
                 declared,
@@ -65,6 +70,29 @@ pub(super) fn define_override_bridges(
                     (parameters.to_vec(), result),
                     (implementation.params.clone(), implementation.ret),
                     Some(target_slot),
+                    Some(target),
+                )
+            }
+            BridgedMember::CheckedDependencyMethod {
+                parameters,
+                checks: _,
+                rejection: _,
+                result,
+                target_slot,
+                target,
+            } => {
+                let implementation = &ir.functions[target as usize];
+                if parameters.len() != implementation.params.len() {
+                    return Err(format!(
+                        "a checked bridge whose operands disagree with the member it overrides \
+                         (`{}`)",
+                        implementation.name
+                    ));
+                }
+                (
+                    (parameters.to_vec(), result),
+                    (implementation.params.clone(), implementation.ret),
+                    target_slot,
                     Some(target),
                 )
             }
@@ -122,11 +150,75 @@ pub(super) fn define_override_bridges(
             krusty::fx_hash::HashMap::default(),
             declared.1,
         );
+        // A checked bridge rejects an argument of another type than the override takes, either by
+        // casting or by answering a collection special bridge's neutral value.
+        if let BridgedMember::CheckedDependencyMethod {
+            checks, rejection, ..
+        } = &bridge.member
+        {
+            let declared_result =
+                super::super::super::interface_members::result_signature(declared.1)?;
+            for (index, &check) in checks.iter().enumerate() {
+                let slot = index as u32 + 1;
+                match check {
+                    BridgeArgumentCheck::None => {}
+                    BridgeArgumentCheck::Cast(tested) => {
+                        body.check_function_argument(slot, tested)?;
+                    }
+                    BridgeArgumentCheck::SpecialReject {
+                        tested,
+                        rejects_null,
+                    } => {
+                        let rejected = rejection
+                            .ok_or("a special bridge check without its rejection answer")?;
+                        if let Some(tested) = tested {
+                            let target = if rejects_null {
+                                tested.non_null()
+                            } else {
+                                Ty::nullable(tested)
+                            };
+                            if body.emit_argument_type_test(slot, target)? {
+                                body.code.if_(BlockType::Empty).else_();
+                                super::super::super::interface_members::emit_rejection(
+                                    &mut body.code,
+                                    rejected,
+                                    &declared_result,
+                                )
+                                .ok_or("a special bridge rejection incompatible with its result")?;
+                                body.code.end();
+                            }
+                        } else if rejects_null {
+                            body.code
+                                .local_get(slot)
+                                .ref_is_null()
+                                .if_(BlockType::Empty);
+                            super::super::super::interface_members::emit_rejection(
+                                &mut body.code,
+                                rejected,
+                                &declared_result,
+                            )
+                            .ok_or("a special bridge rejection incompatible with its result")?;
+                            body.code.end();
+                        }
+                    }
+                }
+            }
+        }
         body.code.local_get(0);
         for (index, (from, to)) in declared.0.iter().zip(&implemented.0).enumerate() {
             if *to == Ty::Unit {
                 // The operand is the `Unit` instance the implementation's slot receives.
                 body.unit_argument(*to);
+                continue;
+            }
+            if *to == Ty::Nothing {
+                // `Nothing` parameters are carried as `REFERENCE` (`parameter_carrier_of`),
+                // matching the erased declared operand without dropping it.
+                body.code.local_get(index as u32 + 1);
+                body.coerce_emitted_value(
+                    *from,
+                    Ty::nullable(Ty::obj_name(krusty::types::wk::any())),
+                )?;
                 continue;
             }
             body.code.local_get(index as u32 + 1);
@@ -154,7 +246,13 @@ pub(super) fn define_override_bridges(
                 body.code.call(direct);
             }
         }
-        body.coerce_emitted_value(implemented.1, declared.1)?;
+        if implemented.1 == Ty::Nothing {
+            // An override returning `Nothing` never returns normally, so the bridge's
+            // declared result follows an unreachable call.
+            body.code.unreachable();
+        } else {
+            body.coerce_emitted_value(implemented.1, declared.1)?;
+        }
         let (code, locals) = body.finish();
         module.define(function, Function { ty, locals, code });
     }

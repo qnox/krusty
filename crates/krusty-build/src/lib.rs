@@ -62,6 +62,7 @@ pub mod graph;
 #[cfg(test)]
 mod maven_verify_tests;
 pub mod model;
+pub mod parallel;
 pub mod store;
 
 pub use abi::{
@@ -69,7 +70,9 @@ pub use abi::{
 };
 pub use cache::{CacheKey, CacheKeyInputs, FileDigest};
 pub use compiler::KrustyCli;
-pub use digest::{digest_bytes, digest_contents, digest_file, digest_files, Digest, Hasher};
+pub use digest::{
+    digest_bytes, digest_contents, digest_debug, digest_file, digest_files, Digest, Hasher,
+};
 pub use driver::{BuildEnvironment, BuildReport, CompiledModule, Driver, Outcome, PublishedAbi};
 pub use gradle::{repository_plugin_project, GradleBuild, GradleError};
 pub use graph::{GraphError, ModuleGraph};

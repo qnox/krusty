@@ -814,7 +814,7 @@ mod class_formal_bound_tests {
             name: Some("Inner".to_owned()),
             access: ACC_PUBLIC,
         });
-        let classpath = std::rc::Rc::new(Classpath::new(Vec::new()));
+        let classpath = std::sync::Arc::new(Classpath::new(Vec::new()));
         classpath.set_stub_overlay(vec![
             ("header/Outer".to_owned(), outer_class.finish()),
             ("header/Outer$Inner".to_owned(), inner_class.finish()),

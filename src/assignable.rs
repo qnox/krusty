@@ -604,13 +604,27 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
                 // It does not make the regular function type a subtype of the suspend type.
                 && (a.suspend == b.suspend || (cx.allow_suspend_conversion && !a.suspend))
                 // Parameters are CONTRAVARIANT: the supertype function's parameter must be assignable to
-                // the subtype's (a function taking `Any` is-a function taking `String`).
+                // the subtype's (a function taking `Any` is-a function taking `String`). A function
+                // type is `FunctionN<in P…, out R>`, so a projected slot compares what it admits: a
+                // star or `out` parameter admits only `Nothing` (`(Int) -> R` is a `(*) -> R`).
                 && a.params
                     .iter()
                     .zip(b.params.iter())
-                    .all(|(sp, pp)| assignable_inner(cx, oracle, *pp, *sp))
-                // Return is COVARIANT.
-                && assignable_inner(cx, oracle, a.ret, b.ret)
+                    .all(|(sp, pp)| {
+                        assignable_inner(
+                            cx,
+                            oracle,
+                            pp.projection_write_ty(),
+                            sp.projection_write_ty(),
+                        )
+                    })
+                // Return is COVARIANT: a projected result reads as its bound.
+                && assignable_inner(
+                    cx,
+                    oracle,
+                    a.ret.projection_read_ty(),
+                    b.ret.projection_read_ty(),
+                )
         }
         // A function type projects onto `kotlin/Function<R>` with its own result as the
         // type argument, so the argument check applies: `() -> String` is not a `Function<Int>`.

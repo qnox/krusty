@@ -99,7 +99,7 @@ pub(super) struct LocalInitialize<'a> {
     pub(super) steps: Vec<InitializationStep<'a>>,
     pub(super) outer: Option<OuterInstance<'a>>,
     /// The arguments the constructor passes its superclass's constructor.
-    pub(super) superclass_arguments: Vec<KlibIrExprId>,
+    pub(super) superclass_arguments: Vec<Option<KlibIrExprId>>,
 }
 
 /// The field frame of one member of a file-local class.
@@ -112,6 +112,8 @@ pub(super) struct LocalMemberFields<'a> {
     /// The class's properties with a backing field: the property, then that field.
     pub(super) properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
     pub(super) outer: Option<OuterInstance<'a>>,
+    /// The storage of the class holding an inner class's instance, once it is materialized.
+    pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
 }
 
 /// Work a file-local class adds to the body queue.
@@ -164,6 +166,8 @@ pub(super) struct PreparedMember<'a> {
     pub(super) formals: Vec<(crate::types::TyParamName, Vec<Ty>)>,
     /// The runtime symbol the library binds this member to, when it declares one.
     pub(super) runtime_binding: Option<crate::ir::RuntimeBinding>,
+    /// Whether the member is declared without an implementation.
+    pub(super) is_abstract: bool,
 }
 
 /// An overridden member, joined by its checked dependency identity.
@@ -388,8 +392,11 @@ fn supertype_application(
         if view.non_null().kotlin_class_internal() != Some(owner) {
             return Err(mismatch("an applied supertype names another classifier"));
         }
-        if found.replace(view.non_null()).is_some() {
-            return Err(mismatch("an object repeats one overridden supertype"));
+        let view = view.non_null();
+        match found {
+            None => found = Some(view),
+            Some(existing) if existing == view => {}
+            Some(_) => return Err(mismatch("an object repeats one overridden supertype")),
         }
     }
     found.ok_or_else(|| mismatch("an override's declaring type is not a supertype of the object"))
@@ -409,6 +416,8 @@ struct AuthenticatedSupertypes {
     /// each with its classifier.
     local_interfaces: Vec<(KlibIrSignature, TypeName)>,
     superclass: Option<TypeName>,
+    /// The signature of the same-library superclass, when [`Self::superclass`] is one.
+    local_superclass: Option<KlibIrSignature>,
     library_superclass: Option<AdmittedInterface>,
 }
 
@@ -449,9 +458,13 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) members: Vec<PreparedMember<'a>>,
     /// An inner class's outer instance.
     pub(super) outer: Option<OuterInstance<'a>>,
+    /// The class holding an inner class's instance: its classifier, serialized declaration and
+    /// instance type.
+    pub(super) enclosing: Option<(TypeName, &'a KlibIrClass, Ty)>,
     /// The same-library superclass the constructor delegates to; `Any` otherwise.
     pub(super) superclass: Option<LocalSuperclass<'a>>,
     pub(super) open: bool,
+    pub(super) is_abstract: bool,
     /// How Kotlin names a top-level class private to its file: in its file's package, by its
     /// declared name. Any other file-local class has no name of its own here.
     pub(super) naming: Option<crate::ir::IrLocalClassNameProvenance>,
@@ -465,7 +478,7 @@ pub(super) struct PreparedLocalClass<'a> {
 /// argument it passes for each of its parameters.
 pub(super) struct LocalSuperclass<'a> {
     pub(super) constructor: SuperclassConstructor<'a>,
-    pub(super) arguments: Vec<KlibIrExprId>,
+    pub(super) arguments: Vec<Option<KlibIrExprId>>,
 }
 
 /// The constructor a same-library class's constructor delegates to.
@@ -953,6 +966,7 @@ fn prepare_interface<'a>(
         interfaces,
         local_interfaces,
         superclass,
+        local_superclass: _,
         library_superclass,
     } = authenticate_supertypes(source.bodies, source.module, arena, class, &types, &resolve)?;
     // Only an interface can be a supertype of an interface: a superclass of either kind is a
@@ -986,7 +1000,9 @@ fn prepare_interface<'a>(
         module: source.module,
         interfaces: &interfaces,
         local_interfaces: &[],
+        local_superclass: None,
         library_superclass: None,
+        supertypes: &supertypes,
     };
     let members = abstract_members(arena, class, &scope)?;
     let class_type_parameters = formals
@@ -1076,6 +1092,7 @@ fn prepare_abstract_member<'a>(
         installed_overrides,
         visibility: declaration_visibility(function.base.flags),
         runtime_binding: None,
+        is_abstract: true,
     })
 }
 
@@ -1185,9 +1202,6 @@ fn prepare_class<'a>(
         outer,
     } = declaration;
     let naming = file_private_naming(source.bodies, &key);
-    if declaration_modality(class.base.flags).is_abstract() {
-        return Err(unsupported("a non-public abstract class"));
-    }
     if !class.sealed_subclasses.is_empty() {
         return Err(unsupported("a non-public sealed class"));
     }
@@ -1241,6 +1255,7 @@ fn prepare_class<'a>(
         interfaces,
         local_interfaces,
         superclass,
+        local_superclass: local_superclass_signature,
         library_superclass,
     } = authenticate_supertypes(source.bodies, source.module, arena, class, &types, &resolve)?;
     let (local_interfaces, local_interface_names): (Vec<_>, Vec<_>) =
@@ -1270,7 +1285,9 @@ fn prepare_class<'a>(
         module: source.module,
         interfaces: &interfaces,
         local_interfaces: &local_interfaces,
+        local_superclass: local_superclass_signature.as_ref(),
         library_superclass: library_superclass.as_ref(),
+        supertypes: &supertypes,
     };
     let StoredMembers {
         mut fields,
@@ -1286,6 +1303,7 @@ fn prepare_class<'a>(
     // An inner class stores the outer instance its constructor receives first in a field after
     // its own, before the superclass constructor runs, and its members read the outer class's
     // `this` from there.
+    let mut enclosing = None;
     let outer_instance = match (outer, &function.dispatch_receiver) {
         (Some(outer), Some(receiver)) => {
             let ty = semantic_type_in(arena, &types, receiver.ty, &resolve)?;
@@ -1299,6 +1317,9 @@ fn prepare_class<'a>(
                 ));
             }
             let field = u32::try_from(fields.len()).expect("a field list fits u32");
+            if let Some(owner) = classifier_name(source.module, &outer.base.symbol.signature) {
+                enclosing = Some((owner, outer, ty));
+            }
             fields.push(IrField::new("this$0".to_owned(), ty).with_is_final(true));
             params.insert(0, ty);
             defaults.insert(0, false);
@@ -1399,8 +1420,10 @@ fn prepare_class<'a>(
         steps,
         members,
         outer: outer_instance,
+        enclosing,
         superclass,
         open: declaration_modality(class.base.flags) != KotlinModality::Final,
+        is_abstract: declaration_modality(class.base.flags).is_abstract(),
         naming,
         object,
         instance_annotations,
@@ -1504,14 +1527,6 @@ fn local_superclass<'a>(
             ))
         }
     };
-    let arguments = arguments
-        .into_iter()
-        .map(|argument| {
-            argument.ok_or(unsupported(
-                "a superclass delegation leaving a parameter to its default",
-            ))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(LocalSuperclass {
         constructor,
         arguments,
@@ -1530,6 +1545,7 @@ fn authenticate_supertypes(
     let mut interfaces = Vec::new();
     let mut local_interfaces = Vec::new();
     let mut superclass = None;
+    let mut local_superclass = None;
     let mut library_superclass = None;
     for supertype in &class.supertypes {
         let ty = semantic_type_in(arena, types, *supertype, resolve)?;
@@ -1554,6 +1570,7 @@ fn authenticate_supertypes(
             if superclass.replace(local).is_some() {
                 return Err(mismatch("a class lists two superclasses"));
             }
+            local_superclass = Some(classifier.signature.clone());
             supertypes.push(ty);
             continue;
         }
@@ -1603,6 +1620,7 @@ fn authenticate_supertypes(
         interfaces,
         local_interfaces,
         superclass,
+        local_superclass,
         library_superclass,
     })
 }
@@ -1625,7 +1643,39 @@ struct MemberScope<'a> {
     interfaces: &'a [AdmittedInterface],
     /// The non-public interfaces of the class's own library it implements, by signature.
     local_interfaces: &'a [KlibIrSignature],
+    /// The non-public class of the class's own library it extends, by signature.
+    local_superclass: Option<&'a KlibIrSignature>,
     library_superclass: Option<&'a AdmittedInterface>,
+    /// The supertypes written on the class, the same-library superclass's application among them.
+    supertypes: &'a [Ty],
+}
+
+impl MemberScope<'_> {
+    /// Whether `signature` is the same-library superclass or one of its same-library ancestors.
+    fn extends_local_class(&self, signature: &KlibIrSignature) -> bool {
+        let mut next = self.local_superclass.cloned();
+        while let Some(class) = next {
+            if class == *signature {
+                return true;
+            }
+            next = self
+                .bodies
+                .module_local_class(self.module, &class)
+                .and_then(|(arena, declared)| {
+                    declared.supertypes.iter().find_map(|supertype| {
+                        let KlibIrType::Simple { classifier, .. } = arena.ty(*supertype) else {
+                            return None;
+                        };
+                        let (_, ancestor) = self
+                            .bodies
+                            .module_local_class(self.module, &classifier.signature)?;
+                        (class_kind(ancestor.base.flags) == TypeKind::Class)
+                            .then(|| classifier.signature.clone())
+                    })
+                });
+        }
+        false
+    }
 }
 
 fn members_and_storage<'a>(
@@ -1708,6 +1758,8 @@ fn prepare_member<'a>(
                 &[][..],
                 Some(crate::ir::RuntimeBinding::Entry(symbol.to_owned())),
             ),
+            // An abstract member of an abstract class is a slot without an implementation.
+            None if declaration_modality(function.base.flags).is_abstract() => (&[][..], None),
             None => return Err(unsupported("a member of a non-public class without a body")),
         },
     };
@@ -1726,6 +1778,8 @@ fn prepare_member<'a>(
         installed_overrides,
         visibility: declaration_visibility(function.base.flags),
         runtime_binding,
+        is_abstract: function.body.is_none()
+            && declaration_modality(function.base.flags).is_abstract(),
     })
 }
 
@@ -1754,16 +1808,40 @@ fn member_overrides(
         // A member of a non-public interface the class implements is no published declaration:
         // it is the member the installed interface declares. A non-public interface extends no
         // other, so nothing further is overridden through it.
-        if let KlibIrSignature::FileLocal { .. } = symbol.signature {
+        if let KlibIrSignature::FileLocal { file, slot } = symbol.signature {
             let declaring = scope
                 .bodies
                 .module_class_declaring(scope.module, &symbol.signature)
                 .map(|(_, class)| &class.base.symbol.signature);
-            if !declaring.is_some_and(|interface| scope.local_interfaces.contains(interface)) {
-                return Err(unsupported("an override of a non-public declaration"));
-            }
-            if !installed.contains(&symbol.signature) {
-                installed.push(symbol.signature.clone());
+            match declaring {
+                Some(class)
+                    if scope.local_interfaces.contains(class)
+                        || scope.extends_local_class(class) =>
+                {
+                    if !installed.contains(&symbol.signature) {
+                        installed.push(symbol.signature.clone());
+                    }
+                }
+                // No class declares it: a fake override of a class private to its file, which
+                // inherits the declarations the closure names.
+                None => {
+                    let closure = scope
+                        .bodies
+                        .overridden_closure(
+                            scope.module,
+                            &crate::metadata::id_signature::KlibDeclarationSignature::FileLocal {
+                                file,
+                                slot,
+                            },
+                        )
+                        .map_err(|_| unsupported("an override of a non-public declaration"))?;
+                    for identity in closure {
+                        if !identities.contains(&identity) {
+                            identities.push(identity);
+                        }
+                    }
+                }
+                Some(_) => return Err(unsupported("an override of a non-public declaration")),
             }
             continue;
         }
@@ -1943,8 +2021,14 @@ fn member_overrides(
 /// Without that evidence only the written supertypes themselves are known.
 fn applied_supertypes(scope: &MemberScope<'_>) -> Vec<(TypeName, Ty)> {
     let mut supertypes = Vec::<(TypeName, Ty)>::new();
-    for written in scope.interfaces.iter().chain(scope.library_superclass) {
-        let root = Ty::obj_args_name(written.name, &written.arguments);
+    let local_roots = local_superclass_roots(scope);
+    let written = scope
+        .interfaces
+        .iter()
+        .chain(scope.library_superclass)
+        .map(|written| Ty::obj_args_name(written.name, &written.arguments))
+        .chain(local_roots);
+    for root in written {
         for (classifier, applied, _) in
             crate::assignable::applied_hierarchy_through(root, |_, applied| {
                 scope
@@ -1958,6 +2042,66 @@ fn applied_supertypes(scope: &MemberScope<'_>) -> Vec<(TypeName, Ty)> {
         }
     }
     supertypes
+}
+
+/// The published supertypes the same-library superclass chain of the class writes, at the
+/// application the class's own written superclass type reaches them with: the roots from which
+/// the checker's hierarchy continues. A same-library class is no root, for the calling
+/// compilation's model does not know it.
+fn local_superclass_roots(scope: &MemberScope<'_>) -> Vec<Ty> {
+    let mut roots = Vec::new();
+    let mut next = scope.local_superclass.cloned().and_then(|signature| {
+        let name = classifier_name(scope.module, &signature)?;
+        let applied =
+            scope.supertypes.iter().copied().find(
+                |ty| matches!(ty.non_null().kind(), TyKind::Obj(found, _) if found == name),
+            )?;
+        Some((signature, applied))
+    });
+    while let Some((signature, applied)) = next.take() {
+        let Some((arena, class)) = scope.bodies.module_local_class(scope.module, &signature) else {
+            break;
+        };
+        let Ok(ClassFormals { types, formals, .. }) =
+            class_formals(arena, class, None, scope.resolve)
+        else {
+            break;
+        };
+        let Some(arguments) = applied
+            .non_null()
+            .obj_parts()
+            .map(|(_, arguments)| arguments)
+        else {
+            break;
+        };
+        for supertype in &class.supertypes {
+            let Ok(declared) = semantic_type_in(arena, &types, *supertype, scope.resolve) else {
+                continue;
+            };
+            let Some(applied_supertype) =
+                substitute_local_supertypes(&formals, arguments, &[declared])
+                    .and_then(|substituted| substituted.first().copied())
+            else {
+                continue;
+            };
+            let KlibIrType::Simple { classifier, .. } = arena.ty(*supertype) else {
+                continue;
+            };
+            let is_local_class = scope
+                .bodies
+                .module_local_class(scope.module, &classifier.signature)
+                .is_some_and(|(_, local)| class_kind(local.base.flags) == TypeKind::Class);
+            if is_local_class {
+                next = Some((classifier.signature.clone(), applied_supertype));
+            } else if !matches!(
+                applied_supertype.non_null().kind(),
+                TyKind::Obj(name, _) if name == crate::types::wk::any()
+            ) {
+                roots.push(applied_supertype);
+            }
+        }
+    }
+    roots
 }
 
 fn bind_interface_parameters(
@@ -2245,6 +2389,7 @@ pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
     class.ctor_param_count = 0;
     class.explicit_param_stores = true;
     class.is_open = prepared.open;
+    class.is_abstract = prepared.is_abstract;
     if let Some(outer) = &prepared.outer {
         class.is_inner_class = true;
         class.constructor_prefix_count = 1;
@@ -2276,4 +2421,47 @@ pub(super) fn installed_interface(prepared: &PreparedLocalInterface<'_>) -> IrCl
             .extend(bounds.iter().map(|bound| (identity.clone(), *bound)));
     }
     class
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::type_name;
+
+    #[test]
+    fn supertype_application_allows_matching_diamond_and_rejects_conflict() {
+        let iface = type_name("fixture/Tag");
+        let left = type_name("fixture/Left");
+        let right_same = type_name("fixture/RightSame");
+        let right_conflict = type_name("fixture/RightConflict");
+        let tag_string = Ty::obj_args_name(iface, &[Ty::String]);
+        let tag_int = Ty::obj_args_name(iface, &[Ty::Int]);
+        let lookup = |candidate: Ty, owner: TypeName| {
+            if owner != iface {
+                return None;
+            }
+            match candidate.kotlin_class_internal() {
+                Some(name) if name == left || name == right_same => Some(tag_string),
+                Some(name) if name == right_conflict => Some(tag_int),
+                _ => None,
+            }
+        };
+
+        assert_eq!(
+            supertype_application(
+                &[Ty::obj_name(left), Ty::obj_name(right_same)],
+                iface,
+                &lookup
+            ),
+            Ok(tag_string),
+        );
+        assert_eq!(
+            supertype_application(
+                &[Ty::obj_name(left), Ty::obj_name(right_conflict)],
+                iface,
+                &lookup
+            ),
+            Err(mismatch("an object repeats one overridden supertype")),
+        );
+    }
 }

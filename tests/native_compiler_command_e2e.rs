@@ -450,11 +450,38 @@ fn a_multiplatform_source_set_compiles_its_fragments_into_one_program() {
         "compilerCommandFragments",
     );
 
+    assert_native_fragments(COMMON, NATIVE, "");
+}
+
+#[test]
+fn native_fragments_use_builtin_members_of_the_actual_typealias() {
+    if !native_compiler_available() {
+        return;
+    }
+    let source = include_str!("box_regressions/multimodule/actualAliasBuiltinCrossWidthMembers.kt");
+    let jvm_answer = super::fragment_arguments_e2e::builtin_alias_fragment_jvm_answer(source);
+    assert_eq!(jvm_answer, "OK");
+    let reference = common::kotlin_native_multimodule_outcome(source)
+        .expect("the kotlinc-native oracle runs the fixture");
+    assert!(
+        matches!(reference, common::NativeModulesOutcome::Answer(answer) if answer == jvm_answer),
+        "kotlinc-native must give the JVM kotlinc answer"
+    );
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let platform = format!("{}\nfun main() {{ println(box()) }}", platform.files[0].1);
+    assert_native_fragments(&common.files[0].1, &platform, &format!("{jvm_answer}\n"));
+}
+
+fn assert_native_fragments(common_text: &str, native_text: &str, expected: &str) {
     let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
     let common_source = scratch.join("common.kt");
     let native_source = scratch.join("native.kt");
-    std::fs::write(&common_source, COMMON).expect("write common.kt");
-    std::fs::write(&native_source, NATIVE).expect("write native.kt");
+    std::fs::write(&common_source, common_text).expect("write common.kt");
+    std::fs::write(&native_source, native_text).expect("write native.kt");
 
     let compiled = Command::new(common::krusty_binary())
         .args([
@@ -485,7 +512,177 @@ fn a_multiplatform_source_set_compiles_its_fragments_into_one_program() {
     );
     let run = common::run_freshly_written(&mut Command::new(scratch.join("app.kexe")))
         .expect("run the Native program");
-    assert_eq!(completed(run), (Some(0), String::new(), String::new()));
+    let (status, stdout, stderr) = completed(run);
+    assert_eq!(
+        (status, stdout.as_str(), stderr.as_str()),
+        (Some(0), expected, "")
+    );
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+const NUMERIC_CLASS_ANNOTATIONS: &str = "\
+package kotlin
+
+import kotlin.reflect.KClass
+
+@Target(AnnotationTarget.CLASS)
+@Retention(AnnotationRetention.SOURCE)
+annotation class NumericClass(vararg val actualizations: KClass<*>)
+";
+
+const NUMERIC_CLASS_COMMON: &str = "\
+import kotlinx.cinterop.convert
+
+@kotlin.NumericClass(Long::class)
+expect class NSInteger {
+    fun toLong(): Long
+}
+
+expect fun acceptNSInteger(num: NSInteger)
+expect fun getNSInteger(): NSInteger
+expect fun acceptLong(num: Long)
+
+var sum: Long = 0L
+
+@kotlin.NumericClass(UInt::class)
+expect value class SizeT {
+    fun toULong(): ULong
+}
+
+expect fun acceptSizeT(num: SizeT)
+expect fun getSize(): SizeT
+expect fun acceptULong(length: ULong)
+
+sealed class OverloadVariant {
+    data object NSInteger : OverloadVariant()
+    data object Long : OverloadVariant()
+    data object Int : OverloadVariant()
+}
+
+fun acceptNSIntegerOrInt(num: NSInteger) = OverloadVariant.NSInteger
+fun acceptNSIntegerOrInt(num: Int) = OverloadVariant.Int
+fun acceptLongOrInt(num: Long) = OverloadVariant.Long
+fun acceptLongOrInt(num: Int) = OverloadVariant.Int
+
+@OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+fun converted(): OverloadVariant = acceptNSIntegerOrInt(0.convert())
+
+fun common(): String {
+    acceptNSInteger(10)
+    acceptNSInteger(1_000_000_000_000L)
+    acceptLong(getNSInteger())
+    acceptULong(getSize())
+    acceptSizeT(30u)
+    val _ignore1: OverloadVariant.Int = acceptNSIntegerOrInt(20)
+    val _ignore2: OverloadVariant.Long = acceptLongOrInt(getNSInteger())
+    var a: NSInteger = 10
+    acceptNSInteger(a)
+    acceptLong(a)
+    var b: Long = getNSInteger()
+    acceptNSInteger(b)
+    var c: ULong = getSize()
+    acceptULong(c)
+    if (converted() !== OverloadVariant.NSInteger) return \"FAIL: convert\"
+    @OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+    val narrowed: UByte = 300.convert()
+    if (narrowed != 44.toUByte()) return \"FAIL: convert narrows to $narrowed\"
+    @OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+    val widened: Long = (-1).convert()
+    if (widened != -1L) return \"FAIL: convert widens to $widened\"
+    return if (sum == 1_000_000_000_120L) \"OK\" else \"FAIL: sum = $sum\"
+}
+";
+
+const NUMERIC_CLASS_NATIVE: &str = "\
+actual typealias NSInteger = Long
+actual fun acceptNSInteger(num: NSInteger) { sum += num }
+actual fun getNSInteger(): NSInteger = 10L
+actual fun acceptLong(num: Long) { sum += num }
+actual typealias SizeT = UInt
+actual fun acceptSizeT(num: SizeT) { sum += num.toLong() }
+actual fun getSize() = 20.toUInt()
+actual fun acceptULong(length: ULong) { sum += length.toLong() }
+
+fun main() {
+    val result = common()
+    if (result != \"OK\") throw IllegalStateException(result)
+}
+";
+
+/// `@kotlin.NumericClass` expect classes (KT-87284) actualized by builtin integers: the common
+/// fragment converts between the class and its actualizations, and the platform fragment's
+/// program runs those conversions as the builtin integers they actualize to.
+///
+/// kotlinc-native compiles the same three fragments first. Before Kotlin 2.5 it rejects the
+/// conversions, and krusty must reject the program with the same error blocks (message, position
+/// and order); from 2.5 both accept, link and run, and krusty's program must answer what
+/// kotlinc's does.
+#[test]
+fn numeric_class_conversions_run_as_the_builtin_integers_they_actualize() {
+    let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
+        return;
+    };
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let [annotations, common_source, native_source] = common::write_fixture_sources(
+        &scratch,
+        &[
+            ("annotations.kt", NUMERIC_CLASS_ANNOTATIONS),
+            ("common.kt", NUMERIC_CLASS_COMMON),
+            ("native.kt", NUMERIC_CLASS_NATIVE),
+        ],
+    )
+    .try_into()
+    .expect("three fragment files");
+    let arguments: Vec<std::ffi::OsString> = vec![
+        "-Xmulti-platform".into(),
+        "-Xexpect-actual-classes".into(),
+        "-Xallow-kotlin-package".into(),
+        "-XXLanguage:+AllowExpectValueClassesWithNoPrimaryConstructor".into(),
+        "-Xfragments=common,native".into(),
+        "-Xfragment-refines=native:common".into(),
+        format!("-Xfragment-sources=common:{}", annotations.display()).into(),
+        format!("-Xfragment-sources=common:{}", common_source.display()).into(),
+        format!("-Xfragment-sources=native:{}", native_source.display()).into(),
+        annotations.into_os_string(),
+        common_source.into_os_string(),
+        native_source.into_os_string(),
+    ];
+    let mut reference_args =
+        crate::reference_recording_support::kotlin_native_program_arguments(&root);
+    reference_args.extend(arguments.iter().cloned());
+    reference_args.extend(["-o".into(), scratch.join("reference").into_os_string()]);
+    let reference = common::kotlin_native_server::kotlinc_native(&root, &reference_args);
+    let compiled = Command::new(common::krusty_binary())
+        .arg("kotlinc-native")
+        .args(&arguments)
+        .arg("-o")
+        .arg(scratch.join("app"))
+        .output()
+        .expect("run krusty kotlinc-native");
+    let diagnostics = String::from_utf8_lossy(&compiled.stderr);
+    assert_eq!(
+        compiled.status.code(),
+        Some(reference.status),
+        "{diagnostics}"
+    );
+    assert_eq!(
+        common::reference_error_blocks_from(&diagnostics),
+        common::reference_error_blocks_from(&reference.stderr)
+    );
+    if reference.status == 0 {
+        let run = |program: &str| {
+            let path = scratch.join(format!("{program}.kexe"));
+            common::run_freshly_written(&mut Command::new(path))
+                .expect("run the independently linked Native program")
+        };
+        let expected = run("reference");
+        assert!(expected.status.success(), "{expected:?}");
+        let actual = run("app");
+        assert_eq!(completed(actual), completed(expected));
+    }
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
 

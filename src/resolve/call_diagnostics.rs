@@ -3,12 +3,12 @@
 use super::*;
 
 mod argument_completion;
+mod argument_mapping_rejections;
+mod only_input_types;
 mod rejection_plan;
 mod top_level_rejections;
 
-pub(super) use top_level_rejections::{
-    report_competing_missing_context, report_inapplicable_callable_candidates,
-};
+pub(super) use top_level_rejections::report_competing_missing_context;
 
 use rejection_plan::{
     MappedRejectionCandidate, MappedRejectionPlan, RejectedArgumentInput, RejectedArgumentSite,
@@ -358,6 +358,15 @@ impl Checker<'_> {
         ) {
             self.diags.sort_source_order_from(checkpoint);
             return Some(Ty::Error);
+        }
+        if let Some(result) = self.report_only_input_types_violation(
+            call,
+            candidate,
+            (Some(constraints.receiver), constraints.type_args),
+            (arg_tys, parameters),
+        ) {
+            self.diags.sort_source_order_from(checkpoint);
+            return Some(result);
         }
         if candidate.constructor_alias.is_some() {
             if let Some(result) = self.report_extension_receiver_type_mismatch(
@@ -1228,6 +1237,7 @@ impl Checker<'_> {
         let receiver_type_mismatch = candidate.is_extension()
             && declared_receiver.is_some_and(|declared| {
                 !self.receiver_is_assignable(constraints.receiver, declared)
+                    && !self.numeric_class_receiver_converts(constraints.receiver, declared)
             });
         let receiver_bound_mismatch = matches!(phase, ReceiverAdmissionPhase::AfterArguments)
             && candidate.is_extension()

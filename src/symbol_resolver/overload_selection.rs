@@ -3,6 +3,7 @@
 //! Ordinary calls normally need only selected/none/ambiguous. Diagnostics for conventions need
 //! the exact tied maximal declarations, in provider order, without repeating candidate lookup.
 
+use super::declaration_specificity::fixed_arity_then_fewer_omitted_defaults;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
 use super::separately_mapped_selection::{select_separately_mapped, SeparatelyMapped};
 use super::*;
@@ -340,15 +341,19 @@ fn prefer_non_vararg(
     let CandidateSelectionWithTies::Ambiguous(candidates) = selection else {
         return selection;
     };
-    let fixed = candidates
+    let fixed = |candidate: &FunctionInfo| candidate.call_sig.vararg_index.is_none();
+    let preferred = candidates
         .iter()
         .copied()
-        .filter(|candidate| candidate.call_sig.vararg_index.is_none())
+        .filter(|&candidate| {
+            !candidates.iter().any(|&other| {
+                fixed_arity_then_fewer_omitted_defaults(fixed(other), 0, fixed(candidate), 0)
+            })
+        })
         .collect::<Vec<_>>();
-    match fixed.len() {
-        0 => CandidateSelectionWithTies::Ambiguous(candidates),
-        1 => CandidateSelectionWithTies::Selected(fixed[0]),
-        _ => CandidateSelectionWithTies::Ambiguous(fixed),
+    match preferred.as_slice() {
+        [only] => CandidateSelectionWithTies::Selected(only),
+        _ => CandidateSelectionWithTies::Ambiguous(preferred),
     }
 }
 
@@ -774,7 +779,14 @@ fn select_separately_mapped_among(
             .position(|candidate| std::ptr::eq(candidate, o))
             .expect("a ranked receiver candidate is one of the family's declarations");
         let args = &calls[index].args;
-        if !generic_function_call_admits(src, o, binding_receiver, args, type_args) {
+        if !generic_function_call_admits(
+            src,
+            o,
+            binding_receiver,
+            args,
+            type_args,
+            ext.type_variables,
+        ) {
             continue;
         }
         let arg_tys = args.iter().map(CallArgKind::ty).collect::<Vec<_>>();
@@ -956,7 +968,14 @@ fn select_among_overloads(
             };
             params
         } else {
-            if !generic_function_call_admits(src, o, binding_receiver, args, type_args) {
+            if !generic_function_call_admits(
+                src,
+                o,
+                binding_receiver,
+                args,
+                type_args,
+                ext.type_variables,
+            ) {
                 crate::trace_compiler!(
                     "resolve",
                     "  drop {name} because inferred type arguments violate declared bounds"
@@ -1156,13 +1175,43 @@ pub(super) fn generic_function_call_admits(
     receiver: Ty,
     arguments: &[CallArgKind],
     type_args: &[Ty],
+    enclosing: &[crate::types::TyParamName],
 ) -> bool {
+    generic_call_admission(
+        src,
+        overload,
+        Some(receiver),
+        arguments,
+        type_args,
+        enclosing,
+    ) == CallAdmission::Admitted
+}
+
+/// What a function candidate's complete generic inference policy decides for a call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CallAdmission {
+    Admitted,
+    /// The call is otherwise applicable, but its solution for this `@OnlyInputTypes` formal is no
+    /// input of the call: kotlinc's `TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR`.
+    OnlyInputTypes(crate::types::TyParamName),
+    Rejected,
+}
+
+/// [`generic_function_call_admits`] with the reason a rejection is the `@OnlyInputTypes` policy.
+pub(crate) fn generic_call_admission(
+    src: &dyn SymbolSource,
+    overload: &FunctionInfo,
+    receiver: Option<Ty>,
+    arguments: &[CallArgKind],
+    type_args: &[Ty],
+    enclosing: &[crate::types::TyParamName],
+) -> CallAdmission {
     let signature = overload.semantic_signature();
     if !signature.admits_explicit_type_arguments(type_args.len()) {
-        return false;
+        return CallAdmission::Rejected;
     }
     let mut bindings = seeded_gsig_binds(&signature, type_args);
-    if let Some(declared_receiver) = signature.receiver {
+    if let (Some(declared_receiver), Some(receiver)) = (signature.receiver, receiver) {
         unify_receiver_from_symbols(src, declared_receiver, receiver, &mut bindings);
     }
     let receiver_bindings = bindings.clone();
@@ -1215,21 +1264,27 @@ pub(super) fn generic_function_call_admits(
         &mut bindings,
         inferred,
     );
-    apply_only_input_type_bindings(
-        OnlyInputCall {
-            source: src,
-            signature: &signature,
-            receiver: Some(receiver),
-            arguments: &only_input_actuals,
-            vararg_index: overload.call_sig.vararg_index,
-            expected_result: None,
-        },
-        &overload.call_sig.only_input_type_formals,
-        type_args,
-        &mut bindings,
-    ) && generic_bindings_satisfy_bounds(&signature, &bindings, |actual, bound| {
-        resolution_subtype(src, actual, bound)
-    })
+    let call = OnlyInputCall {
+        source: src,
+        signature: &signature,
+        receiver,
+        arguments: &only_input_actuals,
+        vararg_index: overload.call_sig.vararg_index,
+        expected_result: None,
+    };
+    let formals = &overload.call_sig.only_input_type_formals;
+    if let Some(formal) = only_input_types_violation(call, formals, type_args, &bindings) {
+        return CallAdmission::OnlyInputTypes(formal);
+    }
+    let subtype = |actual: Ty, bound: Ty| resolution_subtype(src, actual, bound);
+    if apply_only_input_type_bindings(call, formals, type_args, &mut bindings)
+        && (generic_bindings_satisfy_bounds(&signature, &bindings, subtype)
+            || generic_bound_failures_wait_on(&signature, &bindings, enclosing, subtype))
+    {
+        CallAdmission::Admitted
+    } else {
+        CallAdmission::Rejected
+    }
 }
 
 pub(super) fn generic_bounds_admit_slots(
@@ -1393,6 +1448,16 @@ pub(super) fn logical_call_params(
     arguments: &[CallArgKind],
     type_arguments: &[Ty],
 ) -> Vec<Ty> {
+    logical_call_parameters_and_bindings(source, overload, receiver, arguments, type_arguments).0
+}
+
+pub(super) fn logical_call_parameters_and_bindings(
+    source: &dyn SymbolSource,
+    overload: &FunctionInfo,
+    receiver: Ty,
+    arguments: &[CallArgKind],
+    type_arguments: &[Ty],
+) -> (Vec<Ty>, GSigBinds) {
     let signature = overload.semantic_signature();
     let mut bindings = seeded_gsig_binds(&signature, type_arguments);
     if let Some(declared_receiver) = signature.receiver {
@@ -1457,7 +1522,10 @@ pub(super) fn logical_call_params(
             )
         })
         .collect::<Vec<_>>();
-    parameters[overload.context_count.min(parameters.len())..].to_vec()
+    (
+        parameters[overload.context_count.min(parameters.len())..].to_vec(),
+        bindings,
+    )
 }
 
 /// Specialize a declaration for Kotlin's indexed-set operand convention. The final written operand
@@ -1594,6 +1662,7 @@ pub(crate) fn parameter_at_least_as_specific(
         || (left == arg.ty() && arg.adapts_integer_literal_to(right))
         || semantic_arg_assignable(src, &right, &left)
         || numeric_parameter_at_least_as_specific(left, right)
+        || crate::numeric_class::is_more_specific(src, left, right)
 }
 
 /// kotlinc's non-subtype numeric specificity. `specific` and `general` are parameter types.
@@ -1601,7 +1670,7 @@ pub(crate) fn parameter_at_least_as_specific(
 /// `Long?`, when both parameters are applicable.
 /// `nullable_numeric_specificity_matches_kotlinc_diagnostics` records kotlinc 2.4.21's complete
 /// diagnostic list for both directions.
-fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
+pub(super) fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
     let specific = specific.non_null();
     let general = general.non_null();
     if signed_integer(specific) && unsigned_integer(general) {
@@ -1674,13 +1743,46 @@ pub(super) fn distinct_source_declarations(left: &FunctionInfo, right: &Function
 /// declaration reached twice: distinct source declarations, or a library pair of which only one is
 /// a vararg (`listOf(element)` and `listOf(vararg elements)`), which the non-vararg tie-break
 /// decides, or of which only one declares type parameters of its own (`assertThat(Boolean)` and
-/// `assertThat(T : Comparable<*>)` at `T := Boolean`), which the generic tie-break decides. A copy of
-/// one declaration has the same type parameters wherever it is reached.
+/// `assertThat(T : Comparable<*>)` at `T := Boolean`), which the generic tie-break decides, or which
+/// declare different receivers (`AndCombinator<A>.and` and `AndCombinator<Tuple2<T1, T2>>.and`),
+/// which the declaration comparison decides. A copy of one declaration has the same type parameters
+/// and receiver wherever it is reached.
 fn distinct_overloads(left: &FunctionInfo, right: &FunctionInfo) -> bool {
     distinct_source_declarations(left, right)
         || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
         || left.semantic_signature().formals.is_empty()
             != right.semantic_signature().formals.is_empty()
+        || declared_receivers_differ(left, right)
+}
+
+/// Whether both are extensions and the receivers differ once each declaration's own
+/// type parameters are named by position: a copy of one declaration reached through another module
+/// has the same receiver over its own copies of the type parameters.
+fn declared_receivers_differ(left: &FunctionInfo, right: &FunctionInfo) -> bool {
+    use crate::libraries::FnKind;
+    if left.kind != FnKind::Extension || right.kind != FnKind::Extension {
+        return false;
+    }
+    let positional = |function: &FunctionInfo| {
+        let signature = function.semantic_signature();
+        let receiver = signature.receiver?;
+        let bindings = signature
+            .formals
+            .iter()
+            .enumerate()
+            .map(|(index, formal)| {
+                (
+                    crate::types::TyParamName::from(formal),
+                    Ty::ty_param(
+                        &format!("\0receiver-formal:{index}"),
+                        Ty::nullable(Ty::obj("kotlin/Any")),
+                    ),
+                )
+            })
+            .collect::<GSigBinds>();
+        Some(ty_subst(receiver, &bindings))
+    };
+    matches!((positional(left), positional(right)), (Some(left), Some(right)) if left != right)
 }
 
 fn source_aware_most_specific_with_ties<'a, I>(
@@ -1891,9 +1993,7 @@ fn receiver_argument_fits(
     if arg.is_omitted_default() || arg.constructible_as(*p) {
         return true;
     }
-    let sam = p.non_null().fun_arity().is_none()
-        && (arg.is_lambda_literal() || arg.function_type().is_some())
-        && sam_arg_matches(lib, src, *p, arg.function_type().unwrap_or(arg.ty()));
+    let sam = p.non_null().fun_arity().is_none() && sam_arg_matches(src, *p, arg);
     if arg.is_lambda_literal() && arg.ty() == Ty::Error {
         return untyped_lambda_pertinent(lib, src, *p);
     }
@@ -1911,7 +2011,23 @@ fn receiver_argument_fits(
         || arg.binds_result_to(src, *p)
 }
 
+/// The best candidates at one priority; declarations that the instantiated shapes leave tied are
+/// still ordered by their own declarations, as kotlinc ranks them.
 fn best_by_args_at_priority_with_ties<'a>(
+    lib: &dyn SemanticPlatform,
+    src: &dyn SymbolSource,
+    cands: &[(&'a FunctionInfo, Vec<Ty>)],
+    args: &[CallArgKind],
+) -> CandidateSelectionWithTies<&'a FunctionInfo> {
+    match instantiated_shape_selection(lib, src, cands, args) {
+        CandidateSelectionWithTies::Ambiguous(tied) => {
+            by_declaration_specificity(src, tied, args.len())
+        }
+        decided => decided,
+    }
+}
+
+fn instantiated_shape_selection<'a>(
     lib: &dyn SemanticPlatform,
     src: &dyn SymbolSource,
     cands: &[(&'a FunctionInfo, Vec<Ty>)],

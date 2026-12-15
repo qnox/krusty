@@ -63,6 +63,67 @@ pub(in crate::frontend) struct Counterparts<'a> {
     /// Each `expect` member as the declaration renderer shows it.
     pub(in crate::frontend) expect_members:
         &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, String>,
+    /// Each `expect` classifier's own name and shape, for an incompatibility with its `actual`.
+    pub(in crate::frontend) expect_classifiers:
+        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, ExpectClassifier>,
+    /// The type-parameter list and supertypes of each incompatible `expect` classifier.
+    pub(in crate::frontend) expect_headers: &'a crate::fx_hash::HashMap<
+        crate::fir::DeclarationId,
+        crate::fir::header::actualization::RenderedClassifierHeader,
+    >,
+}
+
+/// The syntactic half of an `expect` classifier's rendering. Its resolved half is the classifier's
+/// own record, looked up by identity.
+pub(in crate::frontend) struct ExpectClassifier {
+    name: String,
+    visibility: Visibility,
+    shape: ClassifierShape,
+}
+
+/// Every `expect` classifier of the source set, read while its syntax is live.
+pub(in crate::frontend) fn expect_classifiers(
+    files: &[File],
+    headers: &crate::fir::StreamedHeaderModule,
+) -> crate::fx_hash::HashMap<crate::fir::DeclarationId, ExpectClassifier> {
+    let mut classifiers = crate::fx_hash::HashMap::default();
+    for (index, file) in files.iter().enumerate() {
+        let identities =
+            headers.source_declarations(crate::fir::SourceFileId::from_raw(index as u32));
+        let companions = file
+            .decls
+            .iter()
+            .filter_map(|&owner| match file.decl(owner) {
+                Decl::Class(class) => class.companion,
+                Decl::Fun(_) | Decl::Property(_) => None,
+            })
+            .collect::<crate::fx_hash::HashSet<_>>();
+        for expectation in &file.expect_decls {
+            let Decl::Class(class) = file.decl(expectation.declaration) else {
+                continue;
+            };
+            let Some(stable) = file
+                .decls
+                .iter()
+                .position(|declaration| *declaration == expectation.declaration)
+                .and_then(|slot| identities.get(slot).copied())
+            else {
+                continue;
+            };
+            classifiers.insert(
+                stable,
+                ExpectClassifier {
+                    name: simple_name(&class.name).to_string(),
+                    visibility: class.visibility,
+                    shape: ClassifierShape::of(
+                        class,
+                        companions.contains(&expectation.declaration),
+                    ),
+                },
+            );
+        }
+    }
+    classifiers
 }
 
 /// One top-level `actual` declaration that actualizes nothing: where its diagnostic is reported —
@@ -764,6 +825,17 @@ pub(super) fn report(
                 }
             }) {
             Ok(None) => {}
+            Ok(Some(rendered))
+                if type_parameter_mismatch_expect(stable, counterparts).is_some() =>
+            {
+                match actual.incompatible_classifier(&rendered, counterparts) {
+                    Ok((name, message)) => diags.error_named(actual.name, name, message),
+                    Err(unreachable) => diags.error(
+                        actual.name,
+                        format!("internal error: this actual declaration {unreachable}"),
+                    ),
+                }
+            }
             Ok(Some(rendered)) => {
                 let listing = stable.map_or(Ok(String::new()), |stable| {
                     candidates::expect_listing(stable, counterparts.rejected, counterparts.written)
@@ -789,7 +861,12 @@ pub(super) fn report(
         // `fir::actualized_declaration_pairs`), so the owner's own outcome decides only the
         // owner's diagnostic — an unmatched member under a MATCHED owner is reported here just
         // the same, and so is every member of an owner whose own rendering could not be produced.
-        if let Target::Classifier { members, .. } = &actual.target {
+        // The members of a classifier that is not its `expect`'s counterpart are not compared with
+        // it, so none of them answers for an `expect` it was never measured against.
+        if let (Target::Classifier { members, .. }, None) = (
+            &actual.target,
+            type_parameter_mismatch_expect(stable, counterparts),
+        ) {
             report_members(
                 members,
                 actualized,
@@ -802,7 +879,65 @@ pub(super) fn report(
     }
 }
 
+/// The `expect` classifier this `actual` disagrees with on its type parameters.
+fn type_parameter_mismatch_expect(
+    stable: Option<crate::fir::DeclarationId>,
+    counterparts: &Counterparts<'_>,
+) -> Option<crate::fir::DeclarationId> {
+    candidates::type_parameter_counterpart(stable?, counterparts.rejected).map(|(expect, _)| expect)
+}
+
 impl UnmatchedActual {
+    /// The incompatibility between this classifier, already rendered as `actual`, and the
+    /// `expect` it declares another number of type parameters than.
+    fn incompatible_classifier(
+        &self,
+        actual: &str,
+        counterparts: &Counterparts<'_>,
+    ) -> Result<(crate::diag::DiagnosticName, String), &'static str> {
+        let (expect, mismatch) = self
+            .declaration
+            .and_then(|stable| {
+                candidates::type_parameter_counterpart(stable, counterparts.rejected)
+            })
+            .ok_or("has no incompatible counterpart")?;
+        let (name, reason) = match mismatch {
+            crate::fir::ShapeMismatch::TypeParameterVariance => (
+                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_VARIANCE,
+                "declaration-site variances of type parameters are different",
+            ),
+            _ => (
+                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_CLASS_TYPE_PARAMETER_COUNT,
+                "the number of type parameters is different",
+            ),
+        };
+        let written = counterparts
+            .expect_classifiers
+            .get(&expect)
+            .ok_or("has an expect counterpart whose syntax was not read")?;
+        let header = counterparts
+            .expect_headers
+            .get(&expect)
+            .ok_or("has an expect counterpart whose header could not be read back")?;
+        let supertypes = if header.supertypes.is_empty() {
+            written.shape.implicit_supertype(&written.name)
+        } else {
+            header.supertypes.join(", ")
+        };
+        let expect = format!(
+            "{} {} expect {} {}{} : {supertypes}",
+            visibility(written.visibility),
+            written.shape.modality(),
+            written.shape.keyword(),
+            written.name,
+            header.formals,
+        );
+        Ok((
+            name,
+            crate::diagnostic_wording::expect_actual_incompatible(&expect, actual, reason),
+        ))
+    }
+
     /// This declaration as the reference compiler's declaration renderer names it, or what about
     /// it could not be reached.
     ///
@@ -1152,6 +1287,16 @@ impl ClassifierShape {
         }
     }
 
+    /// The supertype Kotlin supplies a classifier that declares none: `Any`, or the superclass of
+    /// an enum or an annotation class.
+    fn implicit_supertype(&self, name: &str) -> String {
+        match self.kind {
+            crate::ast::ClassKind::Enum => format!("Enum<{name}>"),
+            crate::ast::ClassKind::Annotation => "Annotation".to_string(),
+            _ => "Any".to_string(),
+        }
+    }
+
     /// The modality slot. Kotlin's default is `final`, except that an interface is `abstract`
     /// unless it declares a stronger modality — `sealed interface` renders `sealed` (measured).
     fn modality(&self) -> &'static str {
@@ -1224,7 +1369,18 @@ fn render_classifier_subject(
     let names = signature
         .type_params()
         .iter()
-        .map(|parameter| crate::types::type_parameter_source_name(parameter).to_string())
+        .enumerate()
+        .map(|(index, parameter)| {
+            let variance = match signature.type_param_variances().get(index) {
+                Some(crate::types::TypeVariance::In) => "in ",
+                Some(crate::types::TypeVariance::Out) => "out ",
+                Some(crate::types::TypeVariance::Invariant) | None => "",
+            };
+            format!(
+                "{variance}{}",
+                crate::types::type_parameter_source_name(parameter)
+            )
+        })
         .collect::<Vec<_>>();
     let formals = type_parameters(&names, &|index| {
         signature
@@ -1241,8 +1397,9 @@ fn render_classifier_subject(
     // for an ordinary classifier, and the classifier's own superclass for an enum or an annotation
     // class, neither of which krusty models as a declared supertype.
     let supertypes = match shape.kind {
-        crate::ast::ClassKind::Enum => format!("Enum<{name}>"),
-        crate::ast::ClassKind::Annotation => "Annotation".to_string(),
+        crate::ast::ClassKind::Enum | crate::ast::ClassKind::Annotation => {
+            shape.implicit_supertype(name)
+        }
         _ => {
             let base = signature
                 .super_internal_name()
@@ -1265,7 +1422,7 @@ fn render_classifier_subject(
                 .map(Ty::source_name)
                 .collect::<Vec<_>>();
             if rendered.is_empty() {
-                "Any".to_string()
+                shape.implicit_supertype(name)
             } else {
                 rendered.join(", ")
             }

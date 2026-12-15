@@ -33,6 +33,7 @@ const SHARED_ARGUMENTS: &[&str] = &[
     "-Xfragment-friend-dependency",
     "-Xexpect-actual-classes",
     "-Xallow-kotlin-package",
+    "-Xbackend-threads",
     "-opt-in",
     "-Xopt-in",
 ];
@@ -204,6 +205,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.api_version = read.language_settings.api_version;
     options.libraries = libraries;
     options.plugins = read.plugins;
+    options.worker_threads = read.worker_threads;
     options.output = output;
     options.module_name = module_name;
     options.separate_fragment_libraries = read.separate_fragment_libraries.clone();
@@ -246,6 +248,37 @@ mod tests {
         expected.output = Some(PathBuf::from("out/app"));
         expected.module_name = Some("app".to_string());
         assert_eq!(*options, expected);
+    }
+
+    #[test]
+    fn backend_threads_is_read_as_kotlinc_native_reads_it() {
+        for line in [
+            "-Xbackend-threads=4 a.kt",
+            "-Xbackend-threads 0 a.kt",
+            "a.kt -Xbackend-threads=2",
+        ] {
+            assert!(
+                matches!(parse(&arguments(line)), Ok(Invocation::Compile(_))),
+                "{line}"
+            );
+        }
+        let threads = |line: &str| match parse(&arguments(line)) {
+            Ok(Invocation::Compile(options)) => options.worker_threads.map(|n| n.get()),
+            other => panic!("{line}: {other:?}"),
+        };
+        assert_eq!(threads("-Xbackend-threads=4 a.kt"), Some(4));
+        assert_eq!(threads("-Xbackend-threads 0 a.kt"), None);
+        assert_eq!(
+            parse(&arguments("-Xbackend-threads=-1 a.kt")),
+            Err("-Xbackend-threads value cannot be negative".to_string())
+        );
+        assert_eq!(
+            parse(&arguments("-Xbackend-threads=many a.kt")),
+            Err(
+                "cannot parse -Xbackend-threads value: \"many\". Please use an integer number"
+                    .to_string()
+            )
+        );
     }
 
     #[test]

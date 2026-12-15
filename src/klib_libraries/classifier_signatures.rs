@@ -20,6 +20,7 @@ use crate::types::{type_name, TypeName, Visibility};
 
 /// A constructor joined with the identity its library serialized it under and its validated
 /// parameter identities.
+#[derive(Clone)]
 pub(super) struct SignedConstructor {
     pub(super) declaration: KotlinConstructor,
     pub(super) signature: KlibPublicIdSignature,
@@ -29,6 +30,7 @@ pub(super) struct SignedConstructor {
 }
 
 /// A class joined with its identity, its validated shape, and its signed members.
+#[derive(Clone)]
 pub(super) struct SignedClassifier {
     /// Authenticated serialization container facts, retained for inherited reference signing.
     pub(super) signature: KlibPublicIdSignature,
@@ -42,6 +44,7 @@ pub(super) struct SignedClassifier {
     pub(super) module: Option<String>,
     pub(super) modality: KotlinModality,
     pub(super) is_value: bool,
+    pub(super) is_external: bool,
     /// A value class's components: the value parameters its primary constructor declares, read
     /// before a private constructor leaves the published candidates. Empty for any other class.
     pub(super) value_class_components: Box<[String]>,
@@ -320,6 +323,7 @@ pub(super) fn sign_package_classes(
                 module: module.map(str::to_owned),
                 modality: class.modality,
                 is_value: crate::metadata::semantic::class_is_value(class.metadata_flags),
+                is_external: crate::metadata::semantic::class_is_external(class.metadata_flags),
                 value_class_components,
                 primary_constructor,
                 type_parameters,

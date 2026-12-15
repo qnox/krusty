@@ -10,12 +10,17 @@ pub type AnnoRetention = crate::types::AnnotationRetention;
 
 /// A resolved JVM annotation value (`element_value`, JVMS §4.7.16.1) — an annotation argument folded to
 /// the constant the class file encodes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AnnoValue {
     /// A primitive/`String` constant (encoded by tag `B`/`C`/`D`/`F`/`I`/`J`/`S`/`Z`/`s`).
     Const(IrConst),
-    /// An enum constant `(enum_type_internal, const_name)` — tag `e`.
-    Enum(TypeName, String),
+    /// An enum constant — tag `e`.
+    Enum {
+        classifier: TypeName,
+        name: String,
+        /// The expect enum bound in source when the target realizes a different classifier.
+        metadata_classifier: Option<TypeName>,
+    },
     /// A class literal `T::class` — tag `c` (its exact type descriptor). The semantic type keeps
     /// array dimensions and component identity until the backend encoding boundary.
     Class(Ty),
@@ -23,6 +28,16 @@ pub enum AnnoValue {
     Annotation(AppliedAnnotation),
     /// An array `[…]` — tag `[`.
     Array(Vec<AnnoValue>),
+}
+
+impl AnnoValue {
+    pub fn enum_entry(classifier: TypeName, name: String) -> Self {
+        Self::Enum {
+            classifier,
+            name,
+            metadata_classifier: None,
+        }
+    }
 }
 
 /// User annotations on one field. Retention remains a semantic fact on each annotation; the backend
@@ -36,7 +51,7 @@ pub struct FieldAnnotations {
 /// One retained annotation application on a declaration. The application payload stays independent
 /// of retention so nested annotation values can reuse [`AppliedAnnotation`] without inventing a
 /// declaration-retention fact for the nested value.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RetainedAnnotation {
     pub retention: AnnoRetention,
     pub annotation: AppliedAnnotation,
@@ -67,13 +82,18 @@ pub struct PackagePropertyAnnotations {
     pub field: DeclarationAnnotations,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeclarationAnnotations {
     retained: Vec<RetainedAnnotation>,
     /// The identities of checked SOURCE applications. They still belong to this declaration
     /// although their payload is absent from class files and Kotlin metadata; a backend may map one
     /// to a physical modifier (`@Synchronized`). Erased optional expectations have no carrier.
     source_applications: Vec<TypeName>,
+    /// Every checked application of any retention, in the order the declaration states them,
+    /// with its payload: what a KLIB records, since kotlinc's IR keeps SOURCE applications.
+    /// Applications of an erased optional expectation and ones a compiler plugin attached after
+    /// checking are not among them.
+    declared_in_order: Vec<AppliedAnnotation>,
     /// The declaration also carried non-SOURCE `@OptionalExpectation` applications with no actual
     /// on this platform. kotlinc removes them from IR with their `expect` classes, so no class
     /// file or metadata record names them, yet the declaration's metadata flags still report
@@ -113,6 +133,7 @@ impl DeclarationAnnotations {
         Self {
             retained: annotations,
             source_applications: Vec::new(),
+            declared_in_order: Vec::new(),
             erased_optional_expectations: false,
             suppressed_source_application: false,
             lowered: 0,
@@ -130,6 +151,17 @@ impl DeclarationAnnotations {
             annotations.record_checked(checked.retention, annotation, checked.facts);
         }
         annotations
+    }
+
+    /// Partition frontend-checked annotation applications into declaration retention buckets.
+    pub fn from_checked_applications<'a>(
+        applications: impl IntoIterator<Item = &'a crate::types::AppliedAnnotation>,
+    ) -> Self {
+        Self::from_checked(
+            applications
+                .into_iter()
+                .map(|checked| (checked, AppliedAnnotation::from(checked))),
+        )
     }
 
     /// Folded module declaration applications, paired with the checker's retained policy proof.
@@ -153,6 +185,9 @@ impl DeclarationAnnotations {
         annotation: AppliedAnnotation,
         facts: crate::types::AnnotationSemanticFacts,
     ) {
+        if !facts.optional_expectation {
+            self.declared_in_order.push(annotation.clone());
+        }
         if retention == AnnoRetention::Source {
             if !facts.optional_expectation {
                 self.source_applications.push(annotation.internal);
@@ -187,6 +222,11 @@ impl DeclarationAnnotations {
     /// Whether ordinary SOURCE presence survives independently of its dropped payload.
     pub fn has_source_application(&self) -> bool {
         !self.source_applications.is_empty()
+    }
+
+    /// Checked SOURCE-retained annotation classifiers on this declaration, in source order.
+    pub fn source_applications(&self) -> &[TypeName] {
+        &self.source_applications
     }
 
     /// Whether a checked application of `annotation`, of any retention, is written on the
@@ -228,6 +268,30 @@ impl DeclarationAnnotations {
 
     pub(super) fn iter_mut(&mut self) -> std::slice::IterMut<'_, RetainedAnnotation> {
         self.retained.iter_mut()
+    }
+
+    /// The classes `@Throws` lists, in written order. The annotation is SOURCE-retained, so the JVM
+    /// backend reads it from the declared applications, not the retained ones.
+    pub fn thrown_classes(&self) -> impl Iterator<Item = Ty> + '_ {
+        let throws = crate::types::type_name("kotlin/jvm/Throws");
+        self.declared_in_order
+            .iter()
+            .filter(move |application| application.internal == throws)
+            .flat_map(|application| &application.values)
+            .filter(|(element, _)| element == "exceptionClasses")
+            .flat_map(|(_, value)| match value {
+                AnnoValue::Array(items) => items.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|item| match item {
+                AnnoValue::Class(class) => Some(*class),
+                _ => None,
+            })
+    }
+
+    /// The checked applications of every retention in declaration order, as a KLIB records them.
+    pub fn declared_applications(&self) -> &[AppliedAnnotation] {
+        &self.declared_in_order
     }
 
     /// Applied annotation payloads in declaration order, independent of the physical retention
@@ -302,7 +366,7 @@ impl From<&crate::types::AnnotationValue> for AnnoValue {
             AnnotationValue::Char(value) => AnnoValue::Const(IrConst::Char(*value)),
             AnnotationValue::String(value) => AnnoValue::Const(IrConst::String(value.clone())),
             AnnotationValue::Enum(internal, constant) => {
-                AnnoValue::Enum(*internal, constant.clone())
+                AnnoValue::enum_entry(*internal, constant.clone())
             }
             AnnotationValue::Class(ty) => AnnoValue::Class(*ty),
             AnnotationValue::Annotation {
@@ -320,6 +384,21 @@ impl From<&crate::types::AnnotationValue> for AnnoValue {
             AnnotationValue::Array(values) => {
                 AnnoValue::Array(values.iter().map(AnnoValue::from).collect())
             }
+        }
+    }
+}
+
+/// A checked source annotation application, as the applied annotation the backends encode.
+impl From<&crate::types::AppliedAnnotation> for AppliedAnnotation {
+    fn from(annotation: &crate::types::AppliedAnnotation) -> Self {
+        Self {
+            internal: annotation.internal,
+            written_order: Some(annotation.written.order.clone()),
+            values: annotation
+                .values
+                .iter()
+                .map(|(name, value)| (name.clone(), AnnoValue::from(value)))
+                .collect(),
         }
     }
 }
@@ -344,7 +423,7 @@ impl From<&crate::types::ResolvedAnnotation> for AppliedAnnotation {
 }
 
 /// An applied annotation (`@Anno(...)`) to encode into a `RuntimeVisibleAnnotations` attribute.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AppliedAnnotation {
     /// The annotation type's internal name (`Anno`).
     pub internal: TypeName,

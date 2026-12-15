@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -727,7 +727,7 @@ pub fn run_plan(plan: &ModulePlan) -> ModuleReport {
         .collect::<Vec<_>>();
 
     let missing_classpath_entries = plan.classpath.iter().filter(|path| !path.exists()).count();
-    let classpath = Rc::new(Classpath::new(plan.classpath.clone()));
+    let classpath = Arc::new(Classpath::new(plan.classpath.clone()));
     classpath.prepare_for_source_analysis();
     let mut features = LangFeatures::new();
     for feature in &plan.language_features {

@@ -1658,6 +1658,10 @@ impl super::Emitter<'_> {
                 );
             }
             IrExpr::UnitInstance => {
+                if self.has_retained_mapped_inline_unit_line(e) {
+                    self.mark_expression_start(e, code);
+                    code.nop();
+                }
                 let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
                 code.getstatic(f, 1);
             }
@@ -1730,23 +1734,7 @@ impl super::Emitter<'_> {
                 }
             }
             IrExpr::LateinitCheck { operand, name } => {
-                // A `lateinit var` local read: throw `UninitializedPropertyAccessException` while the slot
-                // is still null. Same guard as the member-field lateinit read (`dup; ifnonnull L; ldc
-                // name; invokestatic throwUninitializedPropertyAccessException; L:`).
-                self.emit_value(*operand, code);
-                code.dup();
-                let lbl = code.new_label();
-                code.ifnonnull(lbl);
-                code.push_string(name, self.cw);
-                let m = self.cw.methodref(
-                    "kotlin/jvm/internal/Intrinsics",
-                    "throwUninitializedPropertyAccessException",
-                    "(Ljava/lang/String;)V",
-                );
-                code.invokestatic(m, 1, 0);
-                // `value_ty` already yields the JVM type of the operand (a reference here); the surviving
-                // (non-null) value is on the stack at the branch target.
-                self.bind(lbl, code);
+                self.emit_lateinit_local_read(*operand, name, false, code);
             }
             IrExpr::Throw { operand } => {
                 self.emit_value(*operand, code);

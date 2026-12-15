@@ -5,7 +5,7 @@
 //! compile successfully into something other than what it asks kotlinc for.
 
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::features::CompilationTarget;
 use krusty::jvm::classpath::Classpath;
@@ -15,7 +15,7 @@ use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
 use krusty::plugins::cli::PluginConfig;
 pub use krusty::plugins::command_line::PluginResolution;
-use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes, StringConcatMode};
+use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes, StringConcatMode, WhenExpressionMode};
 use krusty_jvm::JvmBackend;
 
 use crate::kotlinc_arguments::{self, Catalog, Disposition, Lifecycle, Origin, ValueKind};
@@ -186,6 +186,10 @@ pub struct Options {
     /// derives the JVM target from it. A release other than the selected JDK's own is read from
     /// that release's signatures in the JDK's `lib/ct.sym` (see [`Options::compilation_inputs`]).
     pub jdk_release: Option<u16>,
+    /// `-Xbackend-threads=<n>`: how many threads the compilation spends on a module's files once
+    /// their signatures are final. `None` is one per core the process may use, which is also what
+    /// kotlinc's `0` asks for. The classes and diagnostics are the same for any number.
+    pub worker_threads: Option<std::num::NonZeroUsize>,
     /// The compiler-plugin switches (`-Xplugin`, `-P`, `-Xcompiler-plugin`), resolved against krusty's
     /// extension registry by [`Options::resolve_plugins`].
     pub plugins: PluginConfig,
@@ -213,6 +217,7 @@ pub struct Options {
     pub assertions: Option<String>,
     /// `-Xstring-concat`: how a string concatenation is built.
     pub string_concat: StringConcatMode,
+    pub when_expressions: WhenExpressionMode,
     /// `-Xuse-inline-scopes-numbers` (kotlinc's `USE_INLINE_SCOPES_NUMBERS` configuration): name
     /// inlined locals by their inline scope's number instead of `$iv` suffixes.
     pub inline_scopes_numbers: bool,
@@ -273,6 +278,7 @@ impl Default for Options {
             jvm_target_major: None,
             jvm_enable_preview: false,
             jdk_release: None,
+            worker_threads: None,
             kotlin_reference_version: None,
             quirk_fixes: krusty::kotlin_version::QuirkFixes::NONE,
             metadata_version: None,
@@ -288,6 +294,7 @@ impl Default for Options {
             return_value_checker: None,
             assertions: None,
             string_concat: StringConcatMode::default(),
+            when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
             opt_in: Vec::new(),
             suppress_version_warnings: false,
@@ -587,6 +594,9 @@ fn read(
         .language_settings
         .features
         .has("JvmInlineScopesNumbers");
+    if let Some(warning) = arguments::when_expressions_warning(&opts) {
+        opts.warnings.push(warning);
+    }
     // kotlinc reports a repeated source root after the configuration warnings.
     opts.warnings.append(&mut duplicate_roots);
     opts
@@ -632,6 +642,20 @@ impl Options {
 
     /// Resolve the requested compiler plugins ([`krusty::plugins::command_line::resolve`]).
     pub fn resolve_plugins(&self, classpath: &[PathBuf]) -> PluginResolution {
+        self.resolve_plugins_with(classpath, false)
+    }
+
+    /// Resolve the requested compiler plugins with krusty's out-of-process module-IR plugin host
+    /// enabled ([`krusty::plugins::command_line::resolve_with_module_ir_host`]).
+    pub fn resolve_plugins_with_module_ir_host(&self, classpath: &[PathBuf]) -> PluginResolution {
+        self.resolve_plugins_with(classpath, true)
+    }
+
+    fn resolve_plugins_with(
+        &self,
+        classpath: &[PathBuf],
+        module_ir_host: bool,
+    ) -> PluginResolution {
         let classpath = classpath
             .iter()
             .map(|entry| entry.display().to_string())
@@ -641,12 +665,21 @@ impl Options {
             .map(ToString::to_string)
             .collect::<Vec<_>>();
         let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
-        krusty::plugins::command_line::resolve(
-            &self.plugins,
-            &classpath,
-            &self.module_name,
-            &reproduced_releases,
-        )
+        if module_ir_host {
+            krusty::plugins::command_line::resolve_with_module_ir_host(
+                &self.plugins,
+                &classpath,
+                &self.module_name,
+                &reproduced_releases,
+            )
+        } else {
+            krusty::plugins::command_line::resolve(
+                &self.plugins,
+                &classpath,
+                &self.module_name,
+                &reproduced_releases,
+            )
+        }
     }
 }
 
@@ -727,7 +760,7 @@ impl Options {
     /// The JVM backend this command line selects, emitting against `classpath`. The `krusty`
     /// executable and every in-process compile that runs under a parsed command line build their
     /// backend here, so the two cannot select different output shapes from the same arguments.
-    pub fn jvm_backend(&self, classpath: Rc<Classpath>) -> JvmBackend {
+    pub fn jvm_backend(&self, classpath: Arc<Classpath>) -> JvmBackend {
         // The selected source-language level stamps `@kotlin.Metadata` and `.kotlin_module`, as
         // kotlinc does; the internal metadata override is kept separate for controlled emission
         // comparisons.
@@ -741,6 +774,7 @@ impl Options {
             .with_java_parameters(self.java_parameters)
             .with_lambda_modes(self.lambda_modes)
             .with_string_concat(self.string_concat)
+            .with_when_expressions(self.when_expressions)
             .with_inline_scopes_numbers(self.inline_scopes_numbers)
             .with_param_assertions(!self.no_param_assertions)
             .with_call_assertions(!self.no_call_assertions)
@@ -924,8 +958,8 @@ Common options (kotlinc-compatible):
   -Xlambdas=indy|class  emit lambdas through LambdaMetafactory, or as kotlin.jvm.internal.Lambda
                         classes
   -Xsam-conversions=indy|class emit SAM conversions through LambdaMetafactory or as classes
-  -Xplugin=<jar>,<jar>  compiler plugins; kotlinx.serialization runs as krusty's native pass,
-                        any other plugin is an error (krusty cannot run FIR/IR plugin jars)
+  -Xplugin=<jar>,<jar>  compiler plugins; built-in plugins run natively and unknown IR
+                        plugins run via the JVM plugin host
   -P plugin:<id>:<key>=<value>
                         pass an option to a plugin
   -Xkotlin-reference-version=<v>
@@ -1189,6 +1223,37 @@ mod tests {
         assert_eq!(parsed.sources, vec!["x.kt".to_string()]);
     }
 
+    /// `-Xcollection-literals`, `-Xcontext-sensitive-resolution`, and
+    /// `-Xexplicit-context-arguments` name modeled features; each defaults off here and enables its
+    /// feature without leaving an ignored or refused flag.
+    #[test]
+    fn modeled_25_language_flags_enable_their_features() {
+        for (flag, feature) in [
+            ("-Xcollection-literals", "CollectionLiterals"),
+            (
+                "-Xcontext-sensitive-resolution",
+                "ContextSensitiveResolutionUsingExpectedType",
+            ),
+            ("-Xexplicit-context-arguments", "ExplicitContextArguments"),
+        ] {
+            assert!(
+                !parse_args(&["x.kt"])
+                    .language_settings
+                    .features
+                    .has(feature),
+                "{feature} must default off"
+            );
+            let parsed = parse_args(&[flag, "x.kt"]);
+            assert!(parsed.ignored.is_empty(), "{flag}: {:?}", parsed.ignored);
+            assert!(parsed.errors.is_empty(), "{flag}: {:?}", parsed.errors);
+            assert!(
+                parsed.language_settings.features.has(feature),
+                "{flag} must enable {feature}"
+            );
+            assert_eq!(parsed.sources, vec!["x.kt".to_string()]);
+        }
+    }
+
     #[test]
     fn name_based_destructuring_only_syntax_is_modeled_not_ignored() {
         let parsed = parse_args(&["-Xname-based-destructuring=only-syntax", "x.kt"]);
@@ -1320,6 +1385,40 @@ mod tests {
         }
     }
 
+    /// kotlinc reads `-Xbackend-threads` as a thread count, with `0` for one per core.
+    #[test]
+    fn backend_threads_sets_the_worker_thread_count() {
+        let threads = |args: &[&str]| parse_args(args).worker_threads.map(|n| n.get());
+        assert_eq!(threads(&["x.kt"]), None);
+        assert_eq!(threads(&["-Xbackend-threads=3", "x.kt"]), Some(3));
+        assert_eq!(threads(&["-Xbackend-threads=0", "x.kt"]), None);
+        // The last occurrence wins, as for every single-valued kotlinc argument.
+        assert_eq!(
+            threads(&["-Xbackend-threads=3", "-Xbackend-threads=0", "x.kt"]),
+            None
+        );
+    }
+
+    /// kotlinc's own words for a value that is not a thread count (measured on 2.5.0).
+    #[test]
+    fn backend_threads_rejects_what_kotlinc_rejects() {
+        for (value, error) in [
+            (
+                "x",
+                "cannot parse -Xbackend-threads value: \"x\". Please use an integer number",
+            ),
+            (
+                "",
+                "cannot parse -Xbackend-threads value: \"\". Please use an integer number",
+            ),
+            ("-1", "-Xbackend-threads value cannot be negative"),
+        ] {
+            let opts = parse_args(&[&format!("-Xbackend-threads={value}"), "x.kt"]);
+            assert_eq!(opts.errors, [error], "-Xbackend-threads={value}");
+            assert_eq!(opts.worker_threads, None);
+        }
+    }
+
     #[test]
     fn jvm_default_defaults_to_kotlincs_own_default() {
         use krusty_jvm::ir_emit::JvmDefaultMode;
@@ -1434,14 +1533,26 @@ mod tests {
     }
 
     #[test]
-    fn when_expressions_selects_inline_only() {
+    fn when_expressions_modes_follow_the_target() {
+        let inline = parse_args(&["-jvm-target", "25", "-Xwhen-expressions=inline", "x.kt"]);
+        assert_eq!(inline.when_expressions, WhenExpressionMode::Inline);
+        assert!(inline.errors.is_empty());
+        assert!(inline.warnings.is_empty());
+
+        let indy = parse_args(&["-jvm-target", "21", "-Xwhen-expressions=indy", "x.kt"]);
+        assert_eq!(indy.when_expressions, WhenExpressionMode::Indy);
+        assert!(indy.errors.is_empty());
+        assert!(indy.warnings.is_empty());
+
+        let below_21 = parse_args(&["-jvm-target", "17", "-Xwhen-expressions=indy", "x.kt"]);
+        assert!(below_21.errors.is_empty());
         assert_eq!(
-            parse_args(&["-Xwhen-expressions=inline", "x.kt"]).errors,
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            parse_args(&["-Xwhen-expressions=indy", "x.kt"]).errors,
-            vec!["-Xwhen-expressions=indy selects an output shape krusty does not emit"]
+            below_21.warnings,
+            [CliWarning {
+                name: Some(krusty::diag::names::COMPILER_ARGUMENTS_WARNING),
+                leveled: true,
+                message: "`-Xwhen-expressions=indy` does nothing with JVM target `17`.".into(),
+            }]
         );
         assert_eq!(
             parse_args(&["-Xwhen-expressions=sideways", "x.kt"]).errors,
@@ -2772,5 +2883,70 @@ mod tests {
     #[test]
     fn default_module_name_is_main() {
         assert_eq!(parse_args(&["f.kt"]).module_name, "main");
+    }
+
+    #[test]
+    fn module_ir_host_resolution_forwards_unknown_jars_and_validates_errors() {
+        let dir = scratch("hosted_plugin_cli");
+        let jar = jar_declaring(
+            &dir,
+            "widget-plugin.jar",
+            REGISTRAR_SERVICE,
+            &["org.example.widget.WidgetRegistrar"],
+        );
+        let resolution = parse_args(&[
+            &format!("-Xplugin={jar}"),
+            "-P",
+            "plugin:org.example.widget:mode=strict",
+            "f.kt",
+        ])
+        .resolve_plugins_with_module_ir_host(&[]);
+        assert!(resolution.errors.is_empty(), "{:?}", resolution.errors);
+        assert_eq!(resolution.hosted_jars.len(), 1);
+        assert_eq!(resolution.hosted_jars[0].jar, jar);
+        assert_eq!(
+            resolution.hosted_jars[0].registrars,
+            vec!["org.example.widget.WidgetRegistrar"]
+        );
+        assert_eq!(
+            resolution.hosted_options,
+            vec!["plugin:org.example.widget:mode=strict"]
+        );
+        assert_eq!(
+            resolution.notes,
+            vec![PluginDiagnostic::HostedModuleIr { jar }.message()]
+        );
+
+        let junk = dir.join("not-a-jar.jar");
+        std::fs::write(&junk, b"junk").unwrap();
+        let junk_str = junk.display().to_string();
+        let junk_res = parse_args(&[&format!("-Xplugin={junk_str}"), "f.kt"])
+            .resolve_plugins_with_module_ir_host(&[]);
+        assert!(junk_res.hosted_jars.is_empty());
+        assert_eq!(
+            junk_res.errors,
+            vec![PluginDiagnostic::Unsupported { plugin: junk_str }.message()]
+        );
+
+        let ksp = builtin_plugin_jar(&dir, "ksp.jar", krusty::plugins::cli::KSP_PLUGIN_ID);
+        let ksp_res = parse_args(&[&format!("-Xplugin={ksp}"), "f.kt"])
+            .resolve_plugins_with_module_ir_host(&[]);
+        assert_eq!(
+            ksp_res.errors,
+            vec![PluginDiagnostic::HostUnavailable {
+                plugin_id: krusty::plugins::cli::KSP_PLUGIN_ID.to_string(),
+            }
+            .message()]
+        );
+
+        let orphan_opt = parse_args(&["-P", "plugin:org.example.widget:mode=strict", "f.kt"])
+            .resolve_plugins_with_module_ir_host(&[]);
+        assert_eq!(
+            orphan_opt.errors,
+            vec![PluginDiagnostic::Unsupported {
+                plugin: "plugin id 'org.example.widget'".to_string(),
+            }
+            .message()]
+        );
     }
 }

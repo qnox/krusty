@@ -359,7 +359,7 @@ fn two_suspension_points() -> MethodNode {
 
 const F: NamedFunction = NamedFunction {
     owner: "AKt",
-    continuation_class: "AKt$f$1",
+    continuation_class: Some("AKt$f$1"),
     source_file: "A.kt",
     line_number: Some(3),
     completion_slot: 1,
@@ -419,7 +419,7 @@ const ONE: &str = "(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;";
 
 const B: NamedFunction = NamedFunction {
     owner: "BKt",
-    continuation_class: "BKt$stack$1",
+    continuation_class: Some("BKt$stack$1"),
     source_file: "B.kt",
     line_number: Some(3),
     completion_slot: 1,
@@ -656,7 +656,7 @@ fn a_value_on_the_stack_across_a_suspension_point_is_spilled() {
 fn a_suspension_point_in_constructor_arguments_moves_the_allocation_after_it() {
     let function = NamedFunction {
         owner: "CKt",
-        continuation_class: "CKt$ctor$1",
+        continuation_class: Some("CKt$ctor$1"),
         source_file: "C.kt",
         line_number: Some(3),
         completion_slot: 1,
@@ -1264,4 +1264,34 @@ fn a_lambda_body_must_be_an_instance_invoke_suspend() {
             "a suspend lambda body that is not an instance `invokeSuspend(Object): Object`"
         ))
     );
+}
+
+#[test]
+fn pop2_of_a_category_2_value_above_an_uninitialized_object_is_accepted() {
+    let mut body = Body::new(0x0009, "f", "(Z)V", 1);
+    let end = body.method.new_label();
+    body.insn(Insn::Type {
+        op: NEW,
+        class: "C".to_string(),
+    })
+    .op(DUP)
+    .op(LCONST_0)
+    .var(ILOAD, 0)
+    .insn(Insn::Jump {
+        op: IFEQ,
+        target: end,
+    })
+    .op(POP2)
+    .op(POP)
+    .op(POP)
+    .op(RETURN);
+    body.method.nodes.push(Node::Label(end));
+    body.op(POP2)
+        .call(INVOKESPECIAL, "C", "<init>", "()V")
+        .op(POP)
+        .op(RETURN);
+
+    let mut editable = super::super::insn_list::EditableMethod::new(body.method);
+    super::uninitialized_stores::process_uninitialized_stores(&mut editable)
+        .expect("pop2 of a Long above an uninitialized reference only pops the Long");
 }
