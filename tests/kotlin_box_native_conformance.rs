@@ -1927,6 +1927,14 @@ fn native_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
 }
 
 #[test]
+fn native_classifies_read_object_initializer_target_members_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/dependencyObjectInitTargetMember.kt"),
+        "nativeDependencyObjectInitTargetMember",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_generic_classes_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryGenericClasses.kt"),

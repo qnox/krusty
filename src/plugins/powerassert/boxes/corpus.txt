@@ -1,0 +1,7 @@
+# The Power-Assert compiler plugin's box corpus descriptor. See src/conformance/plugin_corpus.rs for
+# the format; the shared harness discovers this file and runs the cases that name its directive.
+# krusty runs the reference plugin through its plugin host and applies the module IR it returns.
+plugin = powerassert
+directive = WITH_POWER_ASSERT
+plugin-jar = maven-kotlin:org.jetbrains.kotlin:kotlin-power-assert-compiler-plugin-embeddable
+plugin-option = org.jetbrains.kotlin.powerassert:function=kotlin.require

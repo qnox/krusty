@@ -36509,12 +36509,10 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // Function types are assignable by arity — both lower to the same `FunctionN`; parameter and
-        // return variance is handled by erasure/boxing at the JVM level (the call still recovers the
-        // declared return type from `expected`).
+        // Function types of one arity are related by their parameters and result, not by arity alone.
         if let (TyKind::Fun(e), TyKind::Fun(a)) = (expected.kind(), actual.kind()) {
             if e.params.len() == a.params.len() {
-                if self.function_value_needs_conversion(ctx, e, a) {
+                if self.function_value_is_rejected(ctx, expected, actual, e, a) {
                     self.report_assignability_error(declared_expected, declared_actual, span, ctx);
                 }
                 return;
@@ -38264,7 +38262,7 @@ impl<'a> Checker<'a> {
                         .unwrap_or_else(|| unshaped_lambdas::untyped_ty(&uninferrable, i))
                 })
                 .collect();
-            let ret = self.lambda_ret_ty(scope, e, bret, unit_from_exits);
+            let ret = self.lambda_ret_ty(scope, e, body, bret, unit_from_exits);
             // A `suspend { … }` literal (the parser marked it) is a suspend function type —
             // `suspend () -> Unit` erases to `Function1` at runtime (trailing `Continuation`),
             // exactly like a declared `suspend (…) -> …` type.
