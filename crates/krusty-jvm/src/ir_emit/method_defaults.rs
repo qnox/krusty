@@ -331,6 +331,43 @@ pub(super) fn emit_primitive_box_if_needed(
     }
 }
 
+/// Whether `expr` already ends in a value-class `box-impl` (or its null-safe wrapper).
+/// kotlinc treats boxing an unboxed value class into a reference supertype default slot as
+/// the coercion itself and emits no trailing `checkcast` before storing the slot.
+fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
+    match ir.expr(expr) {
+        IrExpr::Call { callee, .. } => match callee.as_ref() {
+            Callee::ValueClassAdapter {
+                adapter: krusty::ir::ValueClassAdapter::Box,
+                ..
+            } => true,
+            Callee::Static { name, .. } => name == "box-impl",
+            _ => false,
+        },
+        IrExpr::Block {
+            value: Some(value), ..
+        } => is_value_class_box_result(ir, *value),
+        IrExpr::When { branches, .. } => {
+            ir.jvm_value_class_null_guards.contains(&expr) || is_when_box_result(ir, branches)
+        }
+        _ => false,
+    }
+}
+
+fn is_when_box_result(ir: &IrFile, branches: &[(Option<ExprId>, ExprId)]) -> bool {
+    let mut has_box = false;
+    for &(_, value) in branches {
+        if matches!(ir.expr(value), IrExpr::Const(krusty::ir::IrConst::Null)) {
+            continue;
+        }
+        if !is_value_class_box_result(ir, value) {
+            return false;
+        }
+        has_box = true;
+    }
+    has_box
+}
+
 /// Narrow a default value to its parameter slot when the value's class is a proper subtype.
 fn emit_default_store_narrowing(
     cw: &mut ClassWriter,
@@ -491,19 +528,23 @@ pub(super) fn emit_default_param_overwrites(
                 emitter.emit_value(*expression, code);
                 ir_ty_to_jvm(&emitter.value_ty(*expression))
             });
-            if crate::default_parameter_representation::scalar_stub_value_class(
-                emitter.ir, produced, ty,
-            )
-            .is_some()
-            {
+            let boxed_value_class =
+                crate::default_parameter_representation::scalar_stub_value_class(
+                    emitter.ir, produced, ty,
+                )
+                .is_some();
+            if boxed_value_class {
                 emit_box_impl(emitter.ir, emitter.cw, &ty, code);
             } else {
                 emit_primitive_box_if_needed(emitter.cw, produced, ty, code);
             }
             // A lambda class, or a `String` stored into `CharSequence`, is narrower than the
-            // slot. kotlinc `checkcast`s to the slot's class; `Object` needs none, and `null`
-            // is already that type.
-            emit_default_store_narrowing(emitter.cw, produced, ty, code);
+            // slot. kotlinc `checkcast`s to the slot's class; `Object` needs none, `null`
+            // is already that type, and a value-class `box-impl` directly coerces into its
+            // reference supertype slot without a trailing `checkcast`.
+            if !boxed_value_class && !is_value_class_box_result(emitter.ir, *expression) {
+                emit_default_store_narrowing(emitter.cw, produced, ty, code);
+            }
             store(ty, slot, code);
             code.bind(skip);
         }
@@ -773,6 +814,10 @@ fn release_default_stub_suffix(
             .frame
             .leave(FrameKey::Parameter((parameter_count + mask) as u16));
     }
+    // The body starts in the first mask slot, so the leases over the mask and marker slots no
+    // longer bound where it is laid out.
+    let first = emitter.frame.size();
+    emitter.temporaries.hand_back_from(first);
 }
 
 /// Expression roots emitted inside a `$default` stub: the default-parameter initializers,
@@ -1063,5 +1108,111 @@ mod catch_marker_tests {
             value: None,
         });
         assert!(body_has_reified_markers(&ir, wrapper));
+    }
+}
+
+#[cfg(test)]
+mod default_store_tests {
+    use super::is_value_class_box_result;
+    use krusty::ir::{
+        Callee, IrConst, IrExpr, IrFile, IrWhenOrigin, NullCheck, NullCheckSite, ValueClassAdapter,
+    };
+    use krusty::libraries::InlineKind;
+    use krusty::types::type_name;
+
+    #[test]
+    fn recognizes_value_class_box_results_and_skips_other_expressions() {
+        let mut ir = IrFile::default();
+        let owner = type_name("Z");
+        let unit = ir.add_expr(IrExpr::UnitInstance);
+        let null = ir.add_expr(IrExpr::Const(IrConst::Null));
+
+        let box_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::ValueClassAdapter {
+                adapter: ValueClassAdapter::Box,
+                owner,
+            }),
+            dispatch_receiver: None,
+            args: vec![unit],
+        });
+        assert!(is_value_class_box_result(&ir, box_call));
+
+        let realized_box_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner,
+                name: "box-impl".to_string(),
+                descriptor: "(I)LZ;".to_string(),
+                inline: InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: vec![unit],
+        });
+        assert!(is_value_class_box_result(&ir, realized_box_call));
+
+        let other_static_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner,
+                name: "other".to_string(),
+                descriptor: "(I)LZ;".to_string(),
+                inline: InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: vec![unit],
+        });
+        assert!(!is_value_class_box_result(&ir, other_static_call));
+
+        let null_guard = ir.add_expr(IrExpr::When {
+            branches: vec![(None, null)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        ir.jvm_value_class_null_guards.insert(null_guard);
+        let null_guard_block = ir.add_expr(IrExpr::Block {
+            stmts: vec![unit],
+            value: Some(null_guard),
+        });
+        assert!(is_value_class_box_result(&ir, null_guard_block));
+
+        let unbox_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::ValueClassAdapter {
+                adapter: ValueClassAdapter::Unbox,
+                owner,
+            }),
+            dispatch_receiver: Some(unit),
+            args: Vec::new(),
+        });
+        assert!(!is_value_class_box_result(&ir, unbox_call));
+
+        let plain_when = ir.add_expr(IrExpr::When {
+            branches: vec![(None, null)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(!is_value_class_box_result(&ir, plain_when));
+
+        let when_all_box = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(unit), box_call), (None, realized_box_call)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(is_value_class_box_result(&ir, when_all_box));
+
+        let when_box_or_null = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(unit), box_call), (None, null)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(is_value_class_box_result(&ir, when_box_or_null));
+
+        let when_mixed_non_box = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(unit), box_call), (None, other_static_call)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(!is_value_class_box_result(&ir, when_mixed_non_box));
+
+        let not_null = ir.add_expr(IrExpr::NotNullAssert {
+            operand: unit,
+            check: NullCheck::Named {
+                message: "v!!".to_string(),
+                site: NullCheckSite::Value,
+            },
+        });
+        assert!(!is_value_class_box_result(&ir, not_null));
     }
 }

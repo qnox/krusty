@@ -124,11 +124,7 @@ fn a_mutable_extension_receiver_property_still_declines() {
 fun take(value: String): String = value\n\
 fun Yaml.expand(): String = if (ref != null) take(ref) else \"none\"\n";
     let result = common::compiler_diagnostics(&[("Main.kt", MAIN)], &[]);
-    // Both compilers reject at the same position. They WORD it differently: kotlinc explains why the
-    // smart cast is impossible, while krusty reports the resulting type mismatch. That gap is
-    // general — krusty has no `mutable property that could be mutated concurrently` wording for any
-    // receiver — and predates this change, so it is recorded exactly rather than papered over with a
-    // substring match. Converging the wording is its own diagnostic-parity change.
+    // Both compilers reject at the same position with the same wording.
     assert_eq!(
         common::compiler_errors(&result.krusty_stdout),
         [],
@@ -140,7 +136,8 @@ fun Yaml.expand(): String = if (ref != null) take(ref) else \"none\"\n";
             file: "Main.kt".to_string(),
             line: 3,
             column: 51,
-            message: "argument type mismatch: actual type is 'String?', but 'String' was expected."
+            message: "smart cast to 'String' is impossible, because 'ref' is a mutable property \
+                      that could be mutated concurrently."
                 .to_string(),
         }]
     );

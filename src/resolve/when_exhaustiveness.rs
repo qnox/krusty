@@ -109,6 +109,15 @@ impl Checker<'_> {
                     // tests, not values to compare with the subject through `==`.
                     let is_predicate = condition.is_predicate();
                     let ct = match (subj_ty, is_predicate) {
+                        // A call's result is typed as an `==` operand is: the subject's type
+                        // binds it only where the call can take that expectation, so a generic
+                        // `run { "yes" }` stays `String`. Literals and names keep the expectation
+                        // the plans below are recorded against.
+                        (Some(subject), false)
+                            if matches!(self.file.expr(cnd), Expr::Call { .. }) =>
+                        {
+                            self.equality_operand_type(cond_scope, subject, cnd)
+                        }
                         (Some(subject), false) => self.expr_expected(cond_scope, cnd, subject),
                         _ => self.expr(cond_scope, cnd),
                     };
