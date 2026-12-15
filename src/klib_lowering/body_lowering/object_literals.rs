@@ -109,6 +109,8 @@ pub(super) struct ObjectMember {
     owner: TypeName,
     params: Vec<Ty>,
     ret: Ty,
+    /// The property this member is the getter of, recorded from its declaration.
+    property: Option<Box<str>>,
 }
 
 impl ObjectMember {
@@ -150,12 +152,9 @@ impl<'a> BodyLowering<'a> {
         getter: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Option<super::EmittedProperty> {
         let member = self.object_members.get(getter)?;
-        let name = self.ir.functions[member.fun as usize]
-            .name
-            .strip_prefix("<get-")?
-            .strip_suffix('>')?;
+        let name = member.property.clone()?;
         Some(super::EmittedProperty {
-            name: name.into(),
+            name,
             getter: member.fun,
             owner: Ty::obj_name(member.owner),
             ret: member.ret,
@@ -1056,8 +1055,8 @@ impl<'a> BodyLowering<'a> {
         // Every member is declared before any body is lowered, so a body calls the members the
         // object declares, its properties' accessors included, as it calls any function.
         let mut declared = HashMap::default();
-        for member in &class.members {
-            let functions: Vec<_> = match member {
+        for member_kind in &class.members {
+            let functions: Vec<_> = match member_kind {
                 KlibIrMember::Function(id) if !self.arena.function(*id).constructor => vec![*id],
                 KlibIrMember::Property(property) => property
                     .getter
@@ -1069,7 +1068,12 @@ impl<'a> BodyLowering<'a> {
             };
             for id in functions {
                 let function = self.arena.function(id);
-                let member = self.declare_member(function, owner)?;
+                let mut member = self.declare_member(function, owner)?;
+                if let KlibIrMember::Property(property) = member_kind {
+                    if property.getter == Some(id) {
+                        member.property = Some(property.name.as_str().into());
+                    }
+                }
                 self.object_members
                     .insert(function.base.symbol.signature.clone(), member.clone());
                 declared.insert(id, member);
@@ -1179,6 +1183,7 @@ impl<'a> BodyLowering<'a> {
             owner,
             params,
             ret,
+            property: None,
         })
     }
 
