@@ -348,9 +348,10 @@ enum BridgeRealization {
 /// Emit one planned bridge in kotlinc's form. A special bridge whose implementation result
 /// erases to a narrower JVM reference than the overridden declaration's is two methods: the special
 /// bridge at the implementation's result (`final HashSet<String> keySet()`, `final Integer
-/// get(Object)`) and a bridge at the erased descriptor. For a type-safe function the erased one
-/// is a final synthetic copy of the special body and comes first; for a renamed property getter
-/// it is an ordinary bridge to the special one, after it.
+/// get(Object)`, `final String remove(int)`) and a bridge at the erased descriptor. For a
+/// type-safe function the erased one is a final synthetic copy of the special body and comes first;
+/// for a renamed property getter or renamed function it is an ordinary bridge to the special one,
+/// after it.
 fn emit_planned_bridge(
     class: &ClassBridges<'_>,
     cw: &mut ClassWriter,
@@ -415,7 +416,10 @@ fn emit_planned_bridge(
             None,
             BridgeRealization::Planned,
         );
-    } else if narrower_result && b.kind == krusty::ir::BridgeKind::PropertyGetter {
+    } else if narrower_result
+        && (b.kind == krusty::ir::BridgeKind::PropertyGetter
+            || (b.kind == krusty::ir::BridgeKind::Function && b.barrier_plan.is_none()))
+    {
         emit_bridge(
             class,
             cw,
@@ -428,6 +432,7 @@ fn emit_planned_bridge(
             special: false,
             target_name: Some(b.name.clone()),
             target_ret: Some(b.concrete_ret),
+            concrete_params: b.erased_params.clone(),
             concrete_ret: b.erased_ret,
             ..b.clone()
         };
@@ -515,28 +520,31 @@ fn emit_bridge(
         (ir_ty_to_jvm(&b.erased_ret), ir_ty_to_jvm(&b.concrete_ret))
     };
     let erased_desc = method_descriptor(&ep, er);
-    // A special bridge carries its result's generic signature: a type-safe member's, or a renamed
-    // property getter's (`keySet()Ljava/util/Set<Ljava/lang/String;>;`).
+    // A special bridge carries its result's generic signature: a type-safe member's, a renamed
+    // property getter's (`keySet()Ljava/util/Set<Ljava/lang/String;>;`), or a renamed function's
+    // (`remove(I)Ljava/util/List<Ljava/lang/String;>;`).
     let signature = (realization != BridgeRealization::ErasedCopy
         && b.special
-        && (b.collection_barrier.is_some() || b.kind == krusty::ir::BridgeKind::PropertyGetter))
-        .then(|| {
-            let formatter = JvmSignatureFormatter::with_symbols(ir, signature_symbols, run);
-            if b.concrete_ret.mentions_ty_param()
-                || b.erased_params.iter().any(|ty| ty.mentions_ty_param())
-            {
-                formatter.method_positions(&b.erased_params, &b.concrete_ret)
-            } else {
-                super::method_signatures::method_parameterized_sig(
-                    &formatter,
-                    &b.erased_params,
-                    &b.concrete_ret,
-                    None,
-                )
-            }
-        })
-        .flatten()
-        .filter(|signature| signature != &erased_desc);
+        && (b.collection_barrier.is_some()
+            || b.kind == krusty::ir::BridgeKind::PropertyGetter
+            || (b.kind == krusty::ir::BridgeKind::Function && b.barrier_plan.is_none())))
+    .then(|| {
+        let formatter = JvmSignatureFormatter::with_symbols(ir, signature_symbols, run);
+        if b.concrete_ret.mentions_ty_param()
+            || b.erased_params.iter().any(|ty| ty.mentions_ty_param())
+        {
+            formatter.method_positions(&b.erased_params, &b.concrete_ret)
+        } else {
+            super::method_signatures::method_parameterized_sig(
+                &formatter,
+                &b.erased_params,
+                &b.concrete_ret,
+                None,
+            )
+        }
+    })
+    .flatten()
+    .filter(|signature| signature != &erased_desc);
     // A bridge whose (name, descriptor) already names a REAL method on this class would be a
     // duplicate (`ClassFormatError`) — e.g. an interface getter `getX()T` overridden with the SAME
     // type differs from the impl only by a spurious nullability/representation detail. Skip it; the
@@ -722,7 +730,10 @@ fn emit_bridge(
             code.invokevirtual(m, argw, slot_words(tr) as i32);
         }
     }
-    if b.target_ret.is_some() && tr != cr {
+    if b.target_ret.is_some()
+        && tr != cr
+        && krusty::jvm::names::instanceof_internal_name(cr) != "java/lang/Object"
+    {
         // A CPS target returns Object while this bridge must recover a reference value-class
         // carrier before `box-impl`. Scalar carriers arrive already boxed and never take this path.
         debug_assert!(tr.is_reference() && cr.is_reference());
