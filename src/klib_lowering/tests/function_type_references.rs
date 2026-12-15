@@ -2,14 +2,17 @@
 //! forwarding wrapper, as one typed as the reflective function type is.
 
 use super::demo_package::{demo, Body, T};
-use super::{base, local_symbol, public_symbol};
+use super::{base, local_symbol, public_symbol, validated};
+use crate::ir::IrExpr;
 use crate::klib_lowering::callable_references::declaration_reference;
+use crate::klib_lowering::DependencyBodyUnit;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrFunction, KlibIrParameter, KlibIrStatement,
     KlibIrType, KlibIrTypeArgument, KlibIrVariance,
 };
 use crate::metadata::klib_ir::KlibIrSymbolKind;
+use crate::types::Ty;
 
 /// A rich reference to the `demo` function `g(Int): Int`, typed as the class `family` of one
 /// parameter, whose wrapper forwards its parameter.
