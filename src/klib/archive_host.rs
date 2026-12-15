@@ -18,17 +18,8 @@ pub trait ArchiveHost: Send + Sync {
     /// The SHA-256 digest of `bytes`.
     fn sha256(&self, bytes: &[u8]) -> [u8; 32];
 
-    /// [`Self::inflate`] for several streams, each with its uncompressed size, answered in order.
-    /// A host whose inflater is asynchronous overrides this to run them concurrently and suspend
-    /// once.
-    fn inflate_many(&self, streams: &[(&[u8], usize)]) -> Vec<io::Result<Vec<u8>>> {
-        streams
-            .iter()
-            .map(|(deflated, size)| self.inflate(deflated, *size))
-            .collect()
-    }
-
-    /// [`Self::sha256`] for several inputs, answered in order.
+    /// [`Self::sha256`] for several inputs, answered in order. A host whose hash is asynchronous
+    /// overrides this to run them concurrently and suspend once.
     fn sha256_many(&self, inputs: &[&[u8]]) -> Vec<[u8; 32]> {
         inputs.iter().map(|bytes| self.sha256(bytes)).collect()
     }
