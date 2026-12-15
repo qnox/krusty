@@ -354,7 +354,7 @@ fn a_load_removed_with_a_null_check_does_not_keep_its_temporary_alive() {
 #[test]
 fn a_store_followed_by_its_only_load_leaves_the_value_on_the_stack() {
     let code = Code::new(&[aload(0), astore(1), aload(1), op(ARETURN)]);
-    let expected = code.insns(&[aload(0), op(ARETURN)]);
+    let expected = code.insns(&[aload(0), op(NOP), op(NOP), op(ARETURN)]);
     assert_eq!(code.run(), Some(expected));
 }
 
@@ -374,6 +374,8 @@ fn a_null_check_kotlinc_cannot_match_does_not_hold_back_the_temporaries() {
     ]);
     let expected = code.insns(&[
         aload(0),
+        op(NOP),
+        op(NOP),
         jump(IFNONNULL, 6),
         op(ICONST_0),
         op(IRETURN),
@@ -406,6 +408,8 @@ fn a_protected_start_past_a_removed_instruction_is_not_the_null_targets_own() {
     .handler(8, 10, 10);
     let expected = code.insns(&[
         aload(0),
+        op(NOP),
+        op(NOP),
         jump(IFNONNULL, 6),
         op(ICONST_0),
         op(IRETURN),
@@ -422,7 +426,7 @@ fn a_protected_start_past_a_removed_instruction_is_not_the_null_targets_own() {
 #[test]
 fn a_line_mark_between_store_and_load_does_not_intervene() {
     let code = Code::new(&[aload(0), astore(1), aload(1), op(ARETURN)]).line(2);
-    let expected = code.insns(&[aload(0), op(ARETURN)]);
+    let expected = code.insns(&[aload(0), op(NOP), op(NOP), op(ARETURN)]);
     assert_eq!(code.run(), Some(expected));
 }
 
@@ -663,7 +667,7 @@ fn a_safe_call_exposed_by_nop_cleanup_is_rewritten_whole() {
 fn a_wide_temporary_keeps_its_two_word_value_on_the_stack() {
     // lconst_0; lstore_1; lload_1; lreturn
     let code = Code::new(&[op(LCONST_0), var(0x37, 1), var(0x16, 1), op(LRETURN)]);
-    let expected = code.insns(&[op(LCONST_0), op(LRETURN)]);
+    let expected = code.insns(&[op(LCONST_0), op(NOP), op(NOP), op(LRETURN)]);
     assert_eq!(code.run(), Some(expected));
 }
 
@@ -721,6 +725,8 @@ fn a_value_checked_non_null_stays_on_the_stack_for_its_target() {
     ]);
     let expected = code.insns(&[
         aload(0),
+        op(NOP),
+        op(NOP),
         op(DUP),
         jump(IFNONNULL, 6),
         op(POP),
@@ -765,6 +771,8 @@ fn a_post_coroutine_safe_call_folds_its_generated_receiver_across_the_selector_l
     .line(4);
     let expected = code.insns(&[
         aload(0),
+        op(NOP),
+        op(NOP),
         op(DUP),
         jump(IFNULL, 7),
         call("suspendCall"),
@@ -858,6 +866,8 @@ fn null_checks_sharing_a_target_all_keep_their_values() {
         op(DUP),
         jump(IFNULL, 10),
         call("next"),
+        op(NOP),
+        op(NOP),
         op(DUP),
         jump(IFNULL, 10),
         call("name"),
@@ -921,6 +931,8 @@ fn an_unused_preserved_label_does_not_keep_the_safe_call_temporary() {
         op(ICONST_0),
         jump(IFEQ, 2),
         aload(0),
+        op(NOP),
+        op(NOP),
         op(DUP),
         jump(IFNULL, 9),
         op(ATHROW),
@@ -943,6 +955,8 @@ fn an_athrow_without_an_int_jump_still_keeps_the_value_on_the_stack() {
     ]);
     let expected = code.insns(&[
         aload(0),
+        op(NOP),
+        op(NOP),
         op(DUP),
         jump(IFNULL, 6),
         op(ATHROW),
@@ -967,6 +981,8 @@ fn an_int_jump_without_an_int_constant_still_folds_the_throwing_safe_call() {
     let expected = code.insns(&[
         aload(0),
         jump(IFEQ, 2),
+        op(NOP),
+        op(NOP),
         op(DUP),
         jump(IFNULL, 7),
         op(ATHROW),
@@ -996,6 +1012,8 @@ fn a_live_continuation_still_folds_when_the_method_has_an_int_jump() {
         op(ICONST_0),
         jump(IFEQ, 2),
         aload(0),
+        op(NOP),
+        op(NOP),
         op(DUP),
         jump(IFNULL, 9),
         call("touch"),
@@ -1139,6 +1157,8 @@ fn a_label_standing_after_the_null_target_lands_after_its_pop() {
         folded.method.instructions().cloned().collect::<Vec<_>>(),
         vec![
             Insn::Var { op: 0x19, slot: 0 },
+            Insn::Op(NOP),
+            Insn::Op(NOP),
             Insn::Op(DUP),
             Insn::Jump {
                 op: IFNULL,
