@@ -946,10 +946,13 @@ jobs:
           source scripts/quiet-test-binary.sh
           phase_log_prefix=e2e
           export KRUSTY_BIN="$PWD/krusty"
+          # The suite process has exited, so only each test's own kotlinc host (about 1.5 GiB) and the
+          # host's idle memory are reserved. `support::runtime` provisions the jars once per process,
+          # so parallel tests do not download them side by side.
           ignored_tests="$(./e2e-bin plugin_host_compiler_e2e:: --ignored --list --format=terse)"
           printf '%s\n' "$ignored_tests"
           grep -q ': test$' <<< "$ignored_tests"
-          run_test_binary plugin-host-compiler "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin plugin_host_compiler_e2e:: --include-ignored --test-threads=1
+          run_test_binary plugin-host-compiler "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin plugin_host_compiler_e2e:: --include-ignored --test-threads="$(bash scripts/memory-workers.sh 1536 2048)"
       - *save-plugin-host-runtime
       - &save-maven-deps
         name: check for new Maven artifacts
