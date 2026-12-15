@@ -1329,6 +1329,12 @@ kt_boolean kt_ktype_is_marked_nullable(KRef self);
 kt_int kt_render_double(kt_double value, char *out);
 kt_int kt_render_float(kt_float value, char *out);
 
+/* Kotlin/Native `FloatingPointParser` seams: parse an unsigned decimal digit string `digits`
+   multiplied by `10^exponent` to the exact IEEE-754 round-to-nearest-ties-to-even `Double` or
+   `Float`. Defined in `krusty_fp.c`. */
+kt_double kt_parse_double_impl(KRef digits, kt_int exponent);
+kt_float  kt_parse_float_impl(KRef digits, kt_int exponent);
+
 KRef kt_box_byte(kt_byte value);
 KRef kt_box_short(kt_short value);
 KRef kt_box_int(kt_int value);
