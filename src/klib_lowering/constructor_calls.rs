@@ -11,6 +11,7 @@ use crate::libraries::{
     ExternalCallableKind, KlibBodyCallable, KlibBodyClassParameters, KlibDependencyCallable,
     ParamFlags,
 };
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrExprId, KlibIrFunction, KlibIrMemberAccess, KlibIrNullability,
     KlibIrType,
@@ -46,31 +47,6 @@ pub(super) fn require_constructor_kind(
         ));
     }
     Ok(())
-}
-
-/// Whether the serialized parameter type `serialized` is the declared one `declared`. A compiler
-/// plugin can widen a function type of a constructor before serializing it (Compose adds
-/// `Composer` and `Int` before the result of a `@Composable` function type), which metadata still
-/// states as written; compiled-entry pairing proves the declaration's identity by mangling.
-fn parameter_agrees(declared: crate::types::Ty, serialized: crate::types::Ty) -> bool {
-    use crate::types::TyKind;
-    if declared == serialized {
-        return true;
-    }
-    let (TyKind::Fun(declared_signature), TyKind::Fun(serialized_signature)) =
-        (declared.non_null().kind(), serialized.non_null().kind())
-    else {
-        return false;
-    };
-    declared.is_nullable() == serialized.is_nullable()
-        && declared_signature.context_count == serialized_signature.context_count
-        && declared_signature.has_receiver == serialized_signature.has_receiver
-        && declared_signature.suspend == serialized_signature.suspend
-        && declared_signature.ret == serialized_signature.ret
-        && serialized_signature.params.len() > declared_signature.params.len()
-        && serialized_signature
-            .params
-            .starts_with(&declared_signature.params)
 }
 
 pub(super) fn authenticate(
@@ -124,15 +100,29 @@ pub(super) fn authenticate(
         ));
     }
     let defaults = declaration.defaults;
+    let compiled_parameters = header
+        .contract
+        .compiled_constructor_parameters(selected.signature());
+    if compiled_parameters.is_some_and(|parameters| parameters.len() != selected.params().len()) {
+        return Err(mismatch(
+            "the provider's compiled constructor parameter count disagrees with its declaration",
+        ));
+    }
     let mut symbols = HashSet::default();
     let mut varargs = VarargParameters::default();
     for (index, parameter) in function.regular_parameters.iter().enumerate() {
         let ty = semantic_type(header.arena, &header.types, parameter.ty)?;
+        let expected_type = match compiled_parameters {
+            Some(parameters) => {
+                parameters[index] == KlibIrSignatureType::read(header.arena, parameter.ty)
+            }
+            None => ty == selected.params()[index],
+        };
         if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
             || !symbols.insert(&parameter.base.symbol)
             || selected.parameter_identities()[index]
                 != ResolvedParameterIdentity::Source(parameter.name.as_str().into())
-            || !parameter_agrees(selected.params()[index], ty)
+            || !expected_type
             || parameter.default_value.is_some() != defaults[index]
         {
             return Err(mismatch(

@@ -18,13 +18,14 @@ use std::borrow::Borrow;
 use std::sync::{Arc, OnceLock};
 
 use crate::fx_hash::{HashMap, HashSet};
-use crate::libraries::function_classifiers;
+use crate::libraries::{function_classifiers, CompiledConstructorEntry};
 use crate::metadata::id_signature::{
     compiled_constructor_signature, compiled_function_signature, constructor_signature,
     package_function_signature, CompiledSignatureTypes, KlibDeclarationPath, KlibPublicIdSignature,
     MetadataContainer, SignatureTree, SignatureType, TypeView,
 };
 use crate::metadata::klib_ir::semantic_types::annotation_classifier;
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrFunction, KlibIrNullability,
     KlibIrType, KlibIrTypeArgument, KlibIrTypeId, KlibIrVariance,
@@ -205,7 +206,7 @@ impl CompiledEntries {
         &self,
         container: MetadataContainer<'_>,
         constructors: &[KotlinConstructor],
-    ) -> Result<Vec<Option<KlibPublicIdSignature>>, PairingError> {
+    ) -> Result<Vec<Option<CompiledConstructorEntry>>, PairingError> {
         let Some(library) = &self.library else {
             return Ok(constructors.iter().map(|_| None).collect());
         };
@@ -232,7 +233,7 @@ impl CompiledEntries {
             .filter(|(_, declared)| **declared)
             .map(|(source, _)| source.clone())
             .collect();
-        let mut candidates: Vec<Vec<KlibPublicIdSignature>> = constructors
+        let mut candidates: Vec<Vec<CompiledConstructorEntry>> = constructors
             .iter()
             .zip(&sources)
             .zip(&settled)
@@ -244,7 +245,7 @@ impl CompiledEntries {
                 }
             })
             .collect();
-        let mut entries: Vec<Option<KlibPublicIdSignature>> =
+        let mut entries: Vec<Option<CompiledConstructorEntry>> =
             constructors.iter().map(|_| None).collect();
         // A candidate only one constructor can be is that constructor's; the others give it up.
         while let Some(index) =
@@ -253,7 +254,7 @@ impl CompiledEntries {
             let entry = candidates[index].remove(0);
             for (other, others) in candidates.iter_mut().enumerate() {
                 if other != index {
-                    others.retain(|candidate| *candidate != entry);
+                    others.retain(|candidate| candidate.signature != entry.signature);
                 }
             }
             settled[index] = true;
@@ -281,23 +282,26 @@ impl Library {
         constructor: &KotlinConstructor,
         source: &KlibPublicIdSignature,
         taken: &HashSet<KlibPublicIdSignature>,
-    ) -> Vec<KlibPublicIdSignature> {
+    ) -> Vec<CompiledConstructorEntry> {
         self.functions_at(source)
             .iter()
             .filter(|candidate| !taken.contains(*candidate))
-            .filter(|candidate| {
-                self.trees
-                    .function(&KlibIrSignature::Public((*candidate).clone()))
-                    .and_then(|(arena, function)| {
-                        compiled_constructor_parameters(constructor, arena, function)
-                    })
-                    .and_then(|parameters| {
-                        compiled_constructor_signature(container, constructor, &parameters).ok()
-                    })
-                    .as_ref()
-                    == Some(*candidate)
+            .filter_map(|candidate| {
+                let (arena, function) = self
+                    .trees
+                    .function(&KlibIrSignature::Public(candidate.clone()))?;
+                let types = compiled_constructor_parameters(constructor, arena, function)?;
+                let signature =
+                    compiled_constructor_signature(container, constructor, &types).ok()?;
+                (&signature == candidate).then(|| CompiledConstructorEntry {
+                    signature,
+                    parameters: function
+                        .regular_parameters
+                        .iter()
+                        .map(|parameter| KlibIrSignatureType::read(arena, parameter.ty))
+                        .collect(),
+                })
             })
-            .cloned()
             .collect()
     }
 
