@@ -51,6 +51,7 @@ mod representation;
 mod result_tail_boxing;
 mod return_unboxing;
 mod sam_names;
+mod sole_property_concat;
 mod source_call_parameters;
 mod substitution_coercions;
 mod suspend_results;
@@ -92,6 +93,7 @@ pub(crate) use representation::{
     is_boxed_value_class, provider_default_stub_value_class_box, type_operation_internal_name,
 };
 use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
+use sole_property_concat::property_has_erased_generic_slot;
 use suspend_results::{record_suspend_results, suspend_result_representation};
 use tail_boxing::{
     box_lambda_tail, box_nullable_vc_tail, box_ref_tail, box_tail, restore_boxed_suspension_tails,
@@ -159,6 +161,7 @@ type FieldGetters = HashMap<(u32, u32), Ty>;
 pub(crate) fn lower_value_classes(
     ir: &mut IrFile,
     classifiers: &krusty::backend::CheckedBackendClassifiers<'_>,
+    callables: &krusty::backend::CheckedBackendCallables,
     module: ModuleValueClasses<'_>,
     // The static each of this file's value classes realizes an inherited interface default with.
     inherited_default_statics: &InheritedDefaultStatics,
@@ -2476,6 +2479,7 @@ pub(crate) fn lower_value_classes(
         }
     }
     append_inline_body_scopes(ir, &mut bodies, &slot_types, &inline_own_parameters);
+    sole_property_concat::keep_erased_parts(ir, callables, &sole_property_coercions, &under);
     for (root, slots) in &bodies {
         let root = *root;
         let repr_ctx = ReprCtx {
@@ -4074,16 +4078,6 @@ fn prop_access(
         erase(&result, under)
     };
     IrExpr::type_op(krusty::ir::IrTypeOp::ImplicitCoercion, inner, target)
-}
-
-/// Whether this value class's declared property crosses a generic JVM slot. The declaration's
-/// underlying type owns that fact; the recursively erased carrier alone cannot distinguish
-/// `R<T>.value: T` from `Outer.inner: Inner` when both ultimately erase to `Object`.
-fn property_has_erased_generic_slot(class: TypeName, declared: Ty, under: &Under) -> bool {
-    declared.mentions_ty_param()
-        && under
-            .get(&class)
-            .is_some_and(|carrier| erase(carrier, under).is_erased_top())
 }
 
 /// Whether the lambda `impl_fn` was SAM-converted to a method whose DECLARED return is the very value
