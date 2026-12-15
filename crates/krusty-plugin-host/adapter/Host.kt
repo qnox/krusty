@@ -34,7 +34,7 @@ import kotlin.system.exitProcess
  * the real stdout for frames. The protocol is `crates/krusty-plugin-host/src/protocol.rs`; keep the
  * two in step and bump [PROTOCOL] on any change.
  */
-const val PROTOCOL = 10
+const val PROTOCOL = 11
 
 private const val HELLO = 0
 private const val LOAD = 1
@@ -98,8 +98,9 @@ private fun serve() {
         when (val tag = request.readByte().toInt()) {
             LOAD -> {
                 val entries = request.readList { readString() }
+                val registrars = request.readList { readString() }
                 val options = request.readList { readString() }
-                val reply = answer { load(entries, options) }
+                val reply = answer { load(entries, registrars, options) }
                 send(frames) { reply.write(this) }
             }
             UNLOAD -> {
@@ -285,13 +286,15 @@ private var current: PluginSet? = null
  * before: one class loader for the classpath, and one configuration, made the way kotlinc makes it,
  * whose extension storage every registrar shares, so a registrar sees what those before it
  * registered. The command-line processors the classpath declares read [options] (each a `-P` value,
- * `plugin:<id>:<key>=<value>`) into the configuration first. Each registrar is reported with what
- * it added to the storage.
+ * `plugin:<id>:<key>=<value>`) into the configuration first. When [registrars] is non-empty, only
+ * registrars whose class name appears in [registrars] are registered (and any missing name is
+ * refused); otherwise every `CompilerPluginRegistrar` declared on the classpath is registered. Each
+ * registrar is reported with what it added to the storage.
  *
  * The resources registrars register belong to the loaded set and are disposed, and the class loader
  * closed, when the set is unloaded or replaced, when the host stops, or at once when loading fails.
  */
-private fun load(entries: List<String>, options: List<String>): Reply {
+private fun load(entries: List<String>, registrars: List<String>, options: List<String>): Reply {
     unload()
     for (entry in entries) checkEntry(File(entry))
     val loader = URLClassLoader(
@@ -308,7 +311,20 @@ private fun load(entries: List<String>, options: List<String>): Reply {
         refuseLegacyRegistrars(loader)
         val processors = ServiceLoader.load(CommandLineProcessor::class.java, loader).toList()
         processCompilerPluginsOptions(configuration, options, processors)
-        val plugins = ServiceLoader.load(CompilerPluginRegistrar::class.java, loader).map { registrar ->
+        val available = ServiceLoader.load(CompilerPluginRegistrar::class.java, loader).toList()
+        val selected = if (registrars.isEmpty()) {
+            available
+        } else {
+            val allowed = registrars.toSet()
+            val matched = available.filter { it.javaClass.name in allowed }
+            val found = matched.map { it.javaClass.name }.toSet()
+            val missing = registrars.filter { it !in found }
+            if (missing.isNotEmpty()) {
+                throw Refused("the plugin classpath does not declare the requested registrar(s): ${missing.joinToString(", ")}")
+            }
+            matched
+        }
+        val plugins = selected.map { registrar ->
             val before = counts(shared)
             val firBefore = shared.registeredExtensions[FirExtensionRegistrarAdapter].orEmpty().size
             with(registrar) { shared.registerExtensions(configuration) }
