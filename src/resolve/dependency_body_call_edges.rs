@@ -188,6 +188,12 @@ impl BodyGraph {
                 let Some((external, realization)) =
                     source.external_callable_by_dependency(&identity)
                 else {
+                    // A constructor of a class private to its library has no provider declaration:
+                    // its delegation to a public superclass constructor is the one edge to that
+                    // declaration, which the class's initialization walks read from.
+                    pending.extend(crate::klib_lowering::delegated_superclass_constructor(
+                        bodies, &identity,
+                    ));
                     continue;
                 };
                 if realization.dependency_callable.as_ref() != Some(&identity) {

@@ -507,6 +507,7 @@ mod type_parameter_owners;
 use type_parameter_owners::ty_param_names_into;
 mod checked_source_results;
 mod cyclic_upper_bounds;
+mod equality_operand;
 mod resolved_bound_view;
 mod type_argument_arity;
 mod uninferred_call_results;
@@ -588,8 +589,8 @@ use streaming_signature_bridge::*;
 pub(crate) use streaming_signature_bridge::{
     extract_source_contract_candidates, finalize_streamed_top_level_conflicts,
     finalized_streamed_signature_index, install_streamed_anonymous_capture_declarations,
-    install_streamed_plugin_declarations, publish_checked_default_local_signatures,
-    publish_checked_inline_local_signatures, publish_checked_local_signatures_in_pass_two_root,
+    publish_checked_default_local_signatures, publish_checked_inline_local_signatures,
+    publish_checked_local_signatures_in_pass_two_root,
 };
 #[cfg(test)]
 pub(crate) use streaming_signature_bridge::{
@@ -35473,10 +35474,10 @@ impl<'a> Checker<'a> {
                 .map(|path| self.lookup_intersection_narrowing(scope, &path))
                 .is_some_and(|constituents| constituents.contains(&actual));
         // A narrowing shadow carries the same runtime slot as its declaration. Record the chosen
-        // parameter view when that slot's declared type would not have been applicable on its own,
-        // at the selected call boundary: later incidental checks of the same parser expression may
-        // restore its shared expression-type cache, but cannot invalidate the selected overload.
-        let selected_local_projection = self.expr_access_path(argument).and_then(|path| {
+        // parameter view at the selected call boundary when the declared type would not apply on
+        // its own (`flow_read_path` excludes `Expr::As`, which already produces its target type);
+        // later incidental checks may restore the shared type cache without altering this call.
+        let selected_local_projection = self.flow_read_path(argument).and_then(|path| {
             let scope::PathRoot::Value(identity) = path.root else {
                 return None;
             };
@@ -36509,12 +36510,10 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // Function types are assignable by arity — both lower to the same `FunctionN`; parameter and
-        // return variance is handled by erasure/boxing at the JVM level (the call still recovers the
-        // declared return type from `expected`).
+        // Function types of one arity are related by their parameters and result, not by arity alone.
         if let (TyKind::Fun(e), TyKind::Fun(a)) = (expected.kind(), actual.kind()) {
             if e.params.len() == a.params.len() {
-                if self.function_value_needs_conversion(ctx, e, a) {
+                if self.function_value_is_rejected(ctx, expected, actual, e, a) {
                     self.report_assignability_error(declared_expected, declared_actual, span, ctx);
                 }
                 return;
@@ -38264,7 +38263,7 @@ impl<'a> Checker<'a> {
                         .unwrap_or_else(|| unshaped_lambdas::untyped_ty(&uninferrable, i))
                 })
                 .collect();
-            let ret = self.lambda_ret_ty(scope, e, bret, unit_from_exits);
+            let ret = self.lambda_ret_ty(scope, e, body, bret, unit_from_exits);
             // A `suspend { … }` literal (the parser marked it) is a suspend function type —
             // `suspend () -> Unit` erases to `Function1` at runtime (trailing `Continuation`),
             // exactly like a declared `suspend (…) -> …` type.
@@ -40404,56 +40403,10 @@ impl<'a> Checker<'a> {
             let eager_rhs = self.evaluated_cast_scope(scope, lhs);
             let scope = eager_rhs.as_ref().unwrap_or(scope);
             let equality = matches!(op, BinOp::Eq | BinOp::Ne);
-            fn contains_bottom_evidence(ty: Ty) -> bool {
-                match ty.kind() {
-                    TyKind::Nothing | TyKind::Null => true,
-                    TyKind::Nullable(inner)
-                    | TyKind::PlatformNullable(inner)
-                    | TyKind::MutabilityFlexible(inner)
-                    | TyKind::InProjection(inner)
-                    | TyKind::OutProjection(inner)
-                    | TyKind::StarProjection(inner) => contains_bottom_evidence(inner),
-                    TyKind::Obj(_, arguments) => {
-                        arguments.iter().copied().any(contains_bottom_evidence)
-                    }
-                    TyKind::Fun(function) => {
-                        function
-                            .params
-                            .iter()
-                            .copied()
-                            .any(contains_bottom_evidence)
-                            || contains_bottom_evidence(function.ret)
-                    }
-                    _ => false,
-                }
-            }
-            let rt = if equality
-                && lt != Ty::Error
-                && !lt.mentions_pending()
-                && self
-                    .file
-                    .language
-                    .context_sensitive_resolution_using_expected_type
-                && matches!(self.file.expr(rhs), Expr::Name(_))
-            {
-                self.expr_expected(scope, rhs, lt)
+            let rt = if equality && lt != Ty::Error {
+                self.equality_operand_type(scope, lt, rhs)
             } else {
-                let provisional = self.expr(scope, rhs);
-                if equality
-                    && lt != Ty::Error
-                    && !lt.mentions_pending()
-                    && self.call_result_can_bind_expected(rhs, lt)
-                    && (self.unbound_contextual_result_signature(rhs).is_some()
-                        || contains_bottom_evidence(provisional))
-                {
-                    // Generic construction is bidirectional in equality without the context-sensitive
-                    // name feature (`known == Box(null)` solves `Box<T : Any>`): probe the generic
-                    // signature, then commit the left operand's type as the result expectation. Bare
-                    // enum entries and nested classifier names stay gated by that feature.
-                    self.expr_expected(scope, rhs, lt)
-                } else {
-                    provisional
-                }
+                self.expr(scope, rhs)
             };
             if equality {
                 let ty = self.check_equality_expression(scope, e, op, [(lhs, lt), (rhs, rt)]);

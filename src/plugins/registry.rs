@@ -134,44 +134,52 @@ impl OptionSetting {
 
 /// The service files through which a jar declares a compiler plugin to kotlinc's `ServiceLoader`:
 /// the current `CompilerPluginRegistrar`, and the legacy `ComponentRegistrar` that KSP1 still uses.
-const REGISTRAR_SERVICES: [&str; 2] = [
-    "META-INF/services/org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar",
-    "META-INF/services/org.jetbrains.kotlin.compiler.plugin.ComponentRegistrar",
-];
+const K2_REGISTRAR_SERVICE: &str =
+    "META-INF/services/org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar";
+const LEGACY_REGISTRAR_SERVICE: &str =
+    "META-INF/services/org.jetbrains.kotlin.compiler.plugin.ComponentRegistrar";
+
+fn parse_registrar_entries(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|line| line.split('#').next().unwrap_or_default().trim())
+        .filter(|class| !class.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+fn declared_registrars_by_kind(entry: &str) -> Option<(Vec<String>, Vec<String>)> {
+    use std::io::Read;
+    let path = std::path::Path::new(entry);
+    let mut k2_services = String::new();
+    let mut legacy_services = String::new();
+    if path.is_dir() {
+        if let Ok(text) = std::fs::read_to_string(path.join(K2_REGISTRAR_SERVICE)) {
+            k2_services = text;
+        }
+        if let Ok(text) = std::fs::read_to_string(path.join(LEGACY_REGISTRAR_SERVICE)) {
+            legacy_services = text;
+        }
+    } else {
+        let mut archive = crate::archive::open_file(std::fs::File::open(path).ok()?).ok()?;
+        if let Ok(mut file) = archive.by_name(K2_REGISTRAR_SERVICE) {
+            file.read_to_string(&mut k2_services).ok()?;
+        }
+        if let Ok(mut file) = archive.by_name(LEGACY_REGISTRAR_SERVICE) {
+            file.read_to_string(&mut legacy_services).ok()?;
+        };
+    }
+    Some((
+        parse_registrar_entries(&k2_services),
+        parse_registrar_entries(&legacy_services),
+    ))
+}
 
 /// The registrar classes a plugin classpath entry (a jar or a directory) declares, or `None` when it
 /// cannot be read as either. An entry that declares none holds no plugin — a plugin's dependency, say —
 /// and kotlinc loads nothing from it.
 pub fn declared_registrars(entry: &str) -> Option<Vec<String>> {
-    use std::io::Read;
-    let path = std::path::Path::new(entry);
-    let mut services = Vec::new();
-    if path.is_dir() {
-        for service in REGISTRAR_SERVICES {
-            if let Ok(text) = std::fs::read_to_string(path.join(service)) {
-                services.push(text);
-            }
-        }
-    } else {
-        let mut archive = crate::archive::open_file(std::fs::File::open(path).ok()?).ok()?;
-        for service in REGISTRAR_SERVICES {
-            let Ok(mut file) = archive.by_name(service) else {
-                continue;
-            };
-            let mut text = String::new();
-            file.read_to_string(&mut text).ok()?;
-            services.push(text);
-        }
-    }
-    Some(
-        services
-            .iter()
-            .flat_map(|text| text.lines())
-            .map(|line| line.split('#').next().unwrap_or_default().trim())
-            .filter(|class| !class.is_empty())
-            .map(String::from)
-            .collect(),
-    )
+    let (k2, legacy) = declared_registrars_by_kind(entry)?;
+    Some(k2.into_iter().chain(legacy).collect())
 }
 
 /// The release a plugin classpath entry declares as its manifest's `Implementation-Version`, e.g.
@@ -433,6 +441,9 @@ pub struct Resolved {
     /// The plugin jars, in request order, that declare a plugin neither reimplemented nor
     /// substituted: the driver's module-IR host loads them. Empty where the driver runs no such host.
     pub hosted_jars: Vec<HostedJar>,
+    /// Legacy `-P plugin:<id>:<key>=<value>` options destined for the hosted jars (excluding
+    /// options whose plugin id belongs to a registered native/builtin extension).
+    pub hosted_options: Vec<String>,
     pub diagnostics: Vec<PluginDiagnostic>,
 }
 
@@ -690,16 +701,26 @@ impl PluginRegistry {
                     native,
                     ksp_active: false,
                     hosted_jars: Vec::new(),
+                    hosted_options: Vec::new(),
                     diagnostics: vec![PluginDiagnostic::UnparsedOrderConstraint { message }],
                 };
             }
         };
         let mut ksp_active = false;
         let mut diagnostics = Vec::new();
-        let jars = act
+        let jar_registrars = act
             .config
             .all_plugin_jars()
-            .map(|jar| (jar, declared_registrars(jar)))
+            .map(|jar| (jar, declared_registrars_by_kind(jar)))
+            .collect::<Vec<_>>();
+        let jars = jar_registrars
+            .iter()
+            .map(|(jar, by_kind)| {
+                let flat = by_kind
+                    .as_ref()
+                    .map(|(k2, legacy)| k2.iter().chain(legacy).cloned().collect());
+                (*jar, flat)
+            })
             .collect::<Vec<_>>();
         // kotlinc orders the loaded plugins, and rejects a cycle among them, before it processes any
         // plugin's options, so a cycle is the compilation's only error.
@@ -711,6 +732,7 @@ impl PluginRegistry {
                         native,
                         ksp_active,
                         hosted_jars: Vec::new(),
+                        hosted_options: Vec::new(),
                         diagnostics: vec![PluginDiagnostic::OrderCycle(cycle)],
                     };
                 }
@@ -816,8 +838,8 @@ impl PluginRegistry {
         // can neither run nor substitute, and one that cannot be read is a plugin krusty cannot even
         // identify — fail rather than silently mis-compile.
         let mut hosted_jars = Vec::new();
-        for (jar, registrars) in &jars {
-            let unknown: Option<Vec<String>> = registrars.as_ref().map(|registrars| {
+        for (jar, by_kind) in &jar_registrars {
+            let filter_unknown = |registrars: &[String]| -> Vec<String> {
                 registrars
                     .iter()
                     .filter(|registrar| {
@@ -828,16 +850,29 @@ impl PluginRegistry {
                     })
                     .cloned()
                     .collect()
-            });
-            if unknown.as_ref().is_some_and(|unknown| unknown.is_empty()) {
+            };
+            let unknown_k2 = by_kind.as_ref().map(|(k2, _)| filter_unknown(k2));
+            let unknown_legacy = by_kind.as_ref().map(|(_, legacy)| filter_unknown(legacy));
+            if unknown_k2
+                .as_ref()
+                .zip(unknown_legacy.as_ref())
+                .is_some_and(|(k2, legacy)| k2.is_empty() && legacy.is_empty())
+            {
                 continue;
             }
-            // A jar the driver's module-IR host can run is one krusty read: it declared a registrar
-            // no extension answers to. One that cannot be read has nothing for a host to load.
-            if let Some(unknown) = unknown.filter(|_| act.module_ir_host) {
+            // A jar the driver's K2 module-IR host can run must be readable, declare at least one
+            // unknown K2 `CompilerPluginRegistrar`, and carry no keyless `-Xcompiler-plugin`
+            // options that the legacy `-P` host interface cannot address. Legacy K1-only
+            // `ComponentRegistrar` jars stay unsupported rather than being forwarded to the K2 host.
+            let has_modern_options = act.config.compiler_plugins.iter().any(|spec| {
+                !spec.options.is_empty() && spec.classpath.iter().any(|entry| entry == jar)
+            });
+            if let Some(registrars) =
+                unknown_k2.filter(|k2| act.module_ir_host && !has_modern_options && !k2.is_empty())
+            {
                 hosted_jars.push(HostedJar {
                     jar: jar.to_string(),
-                    registrars: unknown,
+                    registrars,
                 });
                 diagnostics.push(PluginDiagnostic::HostedModuleIr {
                     jar: jar.to_string(),
@@ -850,16 +885,28 @@ impl PluginRegistry {
         }
 
         // ...and a plugin activated purely via `-P plugin:<id>:…` (no jar) for an UNregistered id is
-        // equally unsupported — a plugin wired only by id must not slip through silently.
-        let mut flagged_ids: Vec<&str> = Vec::new();
-        for opt in &act.config.options {
-            let known = self.extensions.iter().any(|e| e.plugin_id == opt.id);
-            if !known && !flagged_ids.contains(&opt.id.as_str()) {
-                flagged_ids.push(&opt.id);
-                diagnostics.push(PluginDiagnostic::Unsupported {
-                    plugin: format!("plugin id '{}'", opt.id),
-                });
+        // equally unsupported — except when a module-IR host will validate options against the
+        // hosted jars it loads.
+        let mut hosted_options = Vec::new();
+        if !act.module_ir_host || hosted_jars.is_empty() {
+            let mut flagged_ids: Vec<&str> = Vec::new();
+            for opt in &act.config.options {
+                let known = self.extensions.iter().any(|e| e.plugin_id == opt.id);
+                if !known && !flagged_ids.contains(&opt.id.as_str()) {
+                    flagged_ids.push(&opt.id);
+                    diagnostics.push(PluginDiagnostic::Unsupported {
+                        plugin: format!("plugin id '{}'", opt.id),
+                    });
+                }
             }
+        } else {
+            hosted_options = act
+                .config
+                .options
+                .iter()
+                .filter(|opt| !self.extensions.iter().any(|e| e.plugin_id == opt.id))
+                .map(|opt| format!("plugin:{}:{}={}", opt.id, opt.key, opt.value))
+                .collect();
         }
 
         native.enabled.sort_by_key(|enabled| {
@@ -873,6 +920,7 @@ impl PluginRegistry {
             native,
             ksp_active,
             hosted_jars,
+            hosted_options,
             diagnostics,
         }
     }
@@ -930,7 +978,7 @@ mod tests {
             .expect("a builtin extension")
     }
 
-    const LEGACY_SERVICE: &str = REGISTRAR_SERVICES[1];
+    const LEGACY_SERVICE: &str = LEGACY_REGISTRAR_SERVICE;
 
     /// A fresh directory for one test's plugin jars.
     fn scratch() -> std::path::PathBuf {
@@ -990,7 +1038,7 @@ mod tests {
 
     /// A plugin jar declaring `registrars` the current way.
     fn plugin_jar(file_name: &str, registrars: &[&str]) -> String {
-        jar_declaring(file_name, REGISTRAR_SERVICES[0], registrars)
+        jar_declaring(file_name, K2_REGISTRAR_SERVICE, registrars)
     }
 
     /// A plugin no registry entry answers to: a neutral stand-in for any third-party FIR/IR plugin.
@@ -1137,7 +1185,7 @@ mod tests {
     fn a_plugin_jar_of_a_supported_release_is_substituted() {
         let jar = released_jar_declaring(
             "allopen-compiler-plugin-2.4.21.jar",
-            REGISTRAR_SERVICES[0],
+            K2_REGISTRAR_SERVICE,
             &[registrar_of(ALLOPEN_PLUGIN_ID)],
             Some("2.4.21-release-377"),
         );
@@ -1158,7 +1206,7 @@ mod tests {
         for release in ["2.4.10-release-377", "2.4.21-dev-123", "2.3.0"] {
             let jar = released_jar_declaring(
                 "kotlin-serialization-compiler-plugin.jar",
-                REGISTRAR_SERVICES[0],
+                K2_REGISTRAR_SERVICE,
                 &[registrar_of(SERIALIZATION_PLUGIN_ID)],
                 Some(release),
             );
@@ -1526,6 +1574,93 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_driver_with_a_module_ir_host_allows_plugin_options_when_hosted_jars_are_present() {
+        let jar = plugin_jar("power-assert.jar", &[WIDGET_REGISTRAR]);
+        let c = cfg(&[
+            &format!("-Xplugin={jar}"),
+            "-P",
+            "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
+        ]);
+        let act = Activation {
+            module_ir_host: true,
+            ..activation(&c, &[])
+        };
+        let resolved = PluginRegistry::with_builtins().resolve(&act);
+        assert_eq!(
+            resolved.hosted_jars,
+            vec![HostedJar {
+                jar: jar.clone(),
+                registrars: vec![WIDGET_REGISTRAR.to_string()],
+            }]
+        );
+        assert_eq!(
+            resolved.hosted_options,
+            vec!["plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require".to_string()]
+        );
+        assert_eq!(
+            resolved.diagnostics,
+            vec![PluginDiagnostic::HostedModuleIr { jar }]
+        );
+        assert!(!resolved.has_errors());
+    }
+
+    #[test]
+    fn mixed_native_and_hosted_options_forward_only_unregistered_plugin_options_and_refuse_modern_options(
+    ) {
+        let ser_jar = plugin_jar("ser.jar", &[registrar_of(SERIALIZATION_PLUGIN_ID)]);
+        let host_jar = plugin_jar("widget-host.jar", &[WIDGET_REGISTRAR]);
+        let mixed = cfg(&[
+            &format!("-Xplugin={ser_jar},{host_jar}"),
+            "-P",
+            &format!("plugin:{SERIALIZATION_PLUGIN_ID}:disableIntrinsic=true"),
+            "-P",
+            "plugin:org.jetbrains.kotlin.powerassert:functions=kotlin.require",
+        ]);
+        let resolved = PluginRegistry::with_builtins().resolve(&Activation {
+            module_ir_host: true,
+            ..activation(&mixed, &[])
+        });
+        assert_eq!(
+            resolved.hosted_options,
+            vec!["plugin:org.jetbrains.kotlin.powerassert:functions=kotlin.require".to_string()]
+        );
+        assert!(!resolved.has_errors());
+
+        let modern = cfg(&[&format!("-Xcompiler-plugin={host_jar}=key=val")]);
+        let modern_resolved = PluginRegistry::with_builtins().resolve(&Activation {
+            module_ir_host: true,
+            ..activation(&modern, &[])
+        });
+        assert!(modern_resolved.hosted_jars.is_empty());
+        assert!(modern_resolved.hosted_options.is_empty());
+        assert_eq!(
+            modern_resolved.diagnostics,
+            vec![PluginDiagnostic::Unsupported { plugin: host_jar }]
+        );
+    }
+
+    #[test]
+    fn a_driver_with_a_module_ir_host_still_rejects_unknown_plugin_options_without_hosted_jars() {
+        let c = cfg(&[
+            "-P",
+            "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
+        ]);
+        let act = Activation {
+            module_ir_host: true,
+            ..activation(&c, &[])
+        };
+        let resolved = PluginRegistry::with_builtins().resolve(&act);
+        assert!(resolved.hosted_jars.is_empty());
+        assert_eq!(
+            resolved.diagnostics,
+            vec![PluginDiagnostic::Unsupported {
+                plugin: "plugin id 'org.jetbrains.kotlin.powerassert'".to_string(),
+            }]
+        );
+        assert!(resolved.has_errors());
+    }
+
     /// kotlinc finds a plugin through the registrar its jar declares, whatever the file is called; so
     /// does krusty. A jar named like the serialization plugin but declaring another registrar is that
     /// other plugin, and the serialization registrar in a jar of any name is serialization.
@@ -1701,7 +1836,7 @@ mod tests {
         );
 
         let dir = scratch();
-        let service = dir.join(REGISTRAR_SERVICES[0]);
+        let service = dir.join(K2_REGISTRAR_SERVICE);
         std::fs::create_dir_all(service.parent().expect("a services directory"))
             .expect("create the services directory");
         std::fs::write(&service, "p.FromDir # trailing comment\n").expect("write the service file");
@@ -1942,5 +2077,68 @@ mod tests {
             .filter(|d| matches!(d, PluginDiagnostic::Unsupported { .. }))
             .count();
         assert_eq!(unsupported, 1);
+    }
+
+    #[test]
+    fn legacy_only_and_dual_mode_unknown_jars_route_k2_only_under_module_ir_host() {
+        use std::io::Write;
+        let legacy_jar = jar_declaring("legacy-only.jar", LEGACY_SERVICE, &[WIDGET_REGISTRAR]);
+        let legacy_cfg = cfg(&[
+            &format!("-Xplugin={legacy_jar}"),
+            "-P",
+            "plugin:org.example.widget:mode=strict",
+        ]);
+        let legacy_resolved = PluginRegistry::with_builtins().resolve(&Activation {
+            module_ir_host: true,
+            ..activation(&legacy_cfg, &[])
+        });
+        assert!(legacy_resolved.hosted_jars.is_empty());
+        assert!(legacy_resolved.hosted_options.is_empty());
+        assert_eq!(
+            legacy_resolved.diagnostics,
+            vec![
+                PluginDiagnostic::Unsupported { plugin: legacy_jar },
+                PluginDiagnostic::Unsupported {
+                    plugin: "plugin id 'org.example.widget'".to_string(),
+                },
+            ]
+        );
+
+        let dual_path = scratch().join("dual-mode.jar");
+        let mut archive =
+            zip::ZipWriter::new(std::fs::File::create(&dual_path).expect("create dual jar"));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        archive
+            .start_file(K2_REGISTRAR_SERVICE, options)
+            .expect("start K2 service");
+        archive
+            .write_all(b"org.example.dual.K2Registrar\n")
+            .expect("write K2 service");
+        archive
+            .start_file(LEGACY_REGISTRAR_SERVICE, options)
+            .expect("start legacy service");
+        archive
+            .write_all(b"org.example.dual.LegacyRegistrar\n")
+            .expect("write legacy service");
+        archive.finish().expect("finish dual jar");
+        let dual_jar = dual_path.to_string_lossy().into_owned();
+        let dual_cfg = cfg(&[&format!("-Xplugin={dual_jar}")]);
+        let dual_resolved = PluginRegistry::with_builtins().resolve(&Activation {
+            module_ir_host: true,
+            ..activation(&dual_cfg, &[])
+        });
+        assert_eq!(
+            dual_resolved.hosted_jars,
+            vec![HostedJar {
+                jar: dual_jar.clone(),
+                registrars: vec!["org.example.dual.K2Registrar".to_string()],
+            }]
+        );
+        assert_eq!(
+            dual_resolved.diagnostics,
+            vec![PluginDiagnostic::HostedModuleIr { jar: dual_jar }]
+        );
+        assert!(!dual_resolved.has_errors());
     }
 }
