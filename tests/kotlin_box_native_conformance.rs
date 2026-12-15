@@ -395,6 +395,22 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_library_private_class_delegation_leaves_superclass_defaults() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyDelegatesToSuperclassDefaults.kt");
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyDelegatesToSuperclassDefaults",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyDelegatesToSuperclassDefaults"),
+        Outcome::Pass,
+        "a private class's delegation must take the superclass constructor's defaults"
+    );
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
