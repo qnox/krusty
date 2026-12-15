@@ -37,6 +37,9 @@ static const uint32_t kt_list_offsets[] = {offsetof(KList, elements)};
 
 static const KType *const kt_iterable_bases[] = {&kt_type_iterable_interface};
 static const KType *const kt_iterator_bases[] = {&kt_type_iterator_interface};
+static const KType *const kt_mutable_list_iterator_bases[] = {
+    &kt_type_list_iterator_interface, &kt_type_mutable_iterator_interface,
+    &kt_type_iterator_interface};
 static const KType *const kt_mutable_iterable_bases[] = {&kt_type_iterable_interface};
 static const KType *const kt_collection_bases[] = {&kt_type_iterable_interface};
 static const KType *const kt_mutable_collection_bases[] = {
@@ -50,6 +53,9 @@ static const KType *const kt_mutable_list_bases[] = {
 
 KT_ROOT_INTERFACE(kt_type_iterator_interface, "Iterator")
 KT_INTERFACE(kt_type_list_iterator_interface, "ListIterator", kt_iterator_bases)
+KT_INTERFACE(kt_type_mutable_iterator_interface, "MutableIterator", kt_iterator_bases)
+KT_INTERFACE(kt_type_mutable_list_iterator_interface, "MutableListIterator",
+             kt_mutable_list_iterator_bases)
 KT_ROOT_INTERFACE(kt_type_iterable_interface, "Iterable")
 KT_INTERFACE(kt_type_mutable_iterable_interface, "MutableIterable", kt_mutable_iterable_bases)
 KT_INTERFACE(kt_type_collection_interface, "Collection", kt_collection_bases)
@@ -75,6 +81,9 @@ static const KType *const kt_mutable_list_interfaces[] = {
 static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface};
 static const KType *const kt_list_iterator_interfaces[] = {&kt_type_list_iterator_interface,
                                                            &kt_type_iterator_interface};
+static const KType *const kt_mutable_list_iterator_interfaces[] = {
+    &kt_type_mutable_list_iterator_interface, &kt_type_list_iterator_interface,
+    &kt_type_mutable_iterator_interface, &kt_type_iterator_interface};
 
 static kt_boolean kt_list_equals(KRef self, KRef other);
 static kt_int kt_list_hash_code(KRef self);
@@ -307,7 +316,7 @@ const KType kt_type_list_iterator = {KT_ANONYMOUS("kotlin.collections.Iterator")
 /* `ArrayList.iterator()` and `listIterator()` answer the same `Itr`, which is a `ListIterator`. */
 static const KType kt_type_array_list_iterator = {
     KT_NAMED("kotlin.collections.ArrayList.", "Itr"),
-    KT_LIST_ITERATOR_TYPE(kt_list_iterator_interfaces)};
+    KT_LIST_ITERATOR_TYPE(kt_mutable_list_iterator_interfaces)};
 /* The `listIterator()` of a read-only list, which is a `ListIterator` and not a mutable one. */
 static const KType kt_type_read_only_list_iterator = {
     KT_ANONYMOUS("kotlin.collections.ListIterator"),
@@ -1112,6 +1121,22 @@ kt_boolean kt_mutable_collection_remove(KRef self, KRef value) {
     }
     return kt_is_writable_list(self) ? kt_mutable_list_remove(self, value)
                                     : kt_set_remove(self, value);
+}
+
+kt_boolean kt_mutable_collection_remove_all(KRef self, KRef elements) {
+    if (kt_read_only_list(self)) {
+        return false;
+    }
+    return kt_is_writable_list(self) ? kt_mutable_list_remove_all(self, elements)
+                                    : kt_set_remove_all(self, elements);
+}
+
+kt_boolean kt_mutable_collection_retain_all(KRef self, KRef elements) {
+    if (kt_read_only_list(self)) {
+        return false;
+    }
+    return kt_is_writable_list(self) ? kt_mutable_list_retain_all(self, elements)
+                                    : kt_set_retain_all(self, elements);
 }
 
 void kt_mutable_collection_clear(KRef self) {
