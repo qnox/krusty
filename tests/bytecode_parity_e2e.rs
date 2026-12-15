@@ -2211,3 +2211,13 @@ fn generic_value_class_primitive_bounded_defaults_match_kotlinc() {
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn open_end_range_uses_exact_until_overloads() {
+    let source = include_str!("box_regressions/openEndRangeNarrowOverloads.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("OpenEndRangeNarrowOverloads.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "OpenEndRangeNarrowOverloads");
+}
