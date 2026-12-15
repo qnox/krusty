@@ -14,6 +14,11 @@
 
 use super::*;
 
+pub(super) enum CallExpectationMatch {
+    Absent,
+    Matched(Result<Box<[Option<crate::fir::ResolvedTy>]>, crate::fir::DiagnosticId>),
+}
+
 pub(super) struct MappedTopLevelSelection {
     pub(super) selected: crate::libraries::FunctionInfo,
     pub(super) value_parameters: Vec<Ty>,
