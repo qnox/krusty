@@ -410,15 +410,18 @@ pub(crate) fn publish_stable_declaration_metadata(
                 // authoritative Pass-2 body unit. Never attach the provisional legacy hierarchy to
                 // a declaration whose semantic header was deliberately deferred.
                 index.classifier_header(declaration)?;
+                let self_ty = index.classifier_self_type(declaration)?;
+                let classifier = self_ty.obj_internal()?;
                 Some((
                     declaration,
-                    table.applied_hierarchy(index.classifier_self_type(declaration)?),
+                    table.applied_hierarchy(self_ty),
+                    table.superclass_chain(classifier),
                 ))
             })
         })
         .collect::<Vec<_>>();
-    for (declaration, hierarchy) in classifier_hierarchies {
-        index.publish_classifier_hierarchy(declaration, hierarchy);
+    for (declaration, hierarchy, superclass_chain) in classifier_hierarchies {
+        index.publish_classifier_hierarchy(declaration, hierarchy, superclass_chain);
     }
     publish_declared_spellings(index, table);
     for class in table.class_declarations() {

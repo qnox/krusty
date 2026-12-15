@@ -129,9 +129,31 @@ pub(super) fn emitted_inherited_default_targets(
         })
 }
 
+/// The dependency interface defaults the emitted bodies of `ir` enter through a `super` call: the
+/// call runs the body of the declaration it selected, an emitted use no dispatch record names.
+pub(super) fn emitted_super_default_targets(
+    ir: &IrFile,
+) -> impl Iterator<Item = crate::fir::ExternalCallableId> + '_ {
+    crate::ir::emitted_body_roots(ir)
+        .into_iter()
+        .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
+        .filter_map(|expression| match ir.expr(expression) {
+            IrExpr::Call { callee, .. } => match &**callee {
+                Callee::Super {
+                    declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::External(target)),
+                    ..
+                } => Some(*target),
+                _ => None,
+            },
+            _ => None,
+        })
+}
+
 /// The declarations a unit's closure freezes.
 pub(super) struct FrozenClosure {
     pub(super) declarations: Vec<(crate::fir::ExternalCallableId, ExternalCallableRealization)>,
+    pub(super) js_externals:
+        HashMap<KlibDependencyCallable, crate::klib_lowering::js_externals::JsExternalDeclaration>,
     /// Edges that authorize a provider call of a member realized outside the unit. Function edges
     /// are the ones the checker froze. An accessor has no function-hierarchy edge; the closure's
     /// empty edge is the authorization the provider call consumes.
@@ -180,6 +202,7 @@ pub(super) fn declarations(
     // Each callee, with the materialized class whose member's body calls it.
     let root_objects = roots.objects;
     let mut visited = HashSet::default();
+    let mut js_externals = HashMap::default();
     let mut authorized_member_edges = HashMap::default();
     let mut indices_bounds = HashMap::default();
     let mut state = ClosureState {
@@ -279,6 +302,44 @@ pub(super) fn declarations(
             && platform
                 .external_callable_by_dependency(&identity)
                 .is_none();
+        // A synthetic accessor the library generated for an inline function is a member of its
+        // class that the metadata does not publish. It is emitted with the class its owner
+        // names, whose private members its body reaches.
+        if bodies.is_synthetic_accessor(&identity)
+            && platform
+                .external_callable_by_dependency(&identity)
+                .is_none()
+            && !externals.contains_key(&identity)
+        {
+            let owner = synthetic_accessor_owner(platform, bodies, &identity);
+            // The class is materialized with the accessor, which reads its private members.
+            if let Some(class) = &owner {
+                if !state
+                    .private_member_classes
+                    .iter()
+                    .any(|known| known.classifier == class.classifier)
+                {
+                    state.private_member_classes.push(class.clone());
+                }
+            }
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            state.pending.extend(
+                emitted
+                    .callables
+                    .iter()
+                    .cloned()
+                    .map(|callee| (callee, owner.clone())),
+            );
+            read_values(
+                platform,
+                bodies,
+                capabilities.callees,
+                &emitted.objects,
+                &mut state,
+            )?;
+            hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
+            continue;
+        }
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
         {
@@ -358,6 +419,18 @@ pub(super) fn declarations(
         let selected = realization
             .klib_body_callable()
             .ok_or("a dependency provider has no KLIB body contract")?;
+        if capabilities.target_imports_js_externals && !externals.contains_key(&identity) {
+            if let Some(contract) = crate::klib_lowering::js_externals::authenticate(
+                platform, bodies, selected,
+            )
+            .map_err(|reason| {
+                format!("an invalid KLIB JavaScript external declaration {identity:?}: {reason:?}")
+            })? {
+                js_externals.insert(identity, contract);
+                state.declarations.push((declaration_target, realization));
+                continue;
+            }
+        }
         // An enum class's implicit `values`, `valueOf` or `entries` is realized by the common
         // enum realization of its class, which the unit builds from the class's initialization.
         if let Some(class) = implicit_enum_member_class(platform, selected) {
@@ -675,6 +748,7 @@ pub(super) fn declarations(
     }
     Ok(FrozenClosure {
         declarations: state.declarations,
+        js_externals,
         authorized_member_edges,
         indices_bounds,
         read_classes: state.read_classes,
@@ -800,8 +874,35 @@ fn read_class(
     walk_declared_instances(platform, bodies, facts, class, state)
 }
 
-/// Walk the initialization of the object `class` once: the object is materialized with every
-/// member dispatch reaches, and the declarations its members override are named.
+/// The class contract of the class that declares the synthetic accessor `identity`.
+fn synthetic_accessor_owner(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Option<crate::libraries::KlibBodyClassContract> {
+    let (_, declaring) = declaring_class(bodies, identity)?;
+    platform.klib_body_class_contract(declaring)
+}
+
+/// The serialized class that declares the member `identity`, with its classifier.
+fn declaring_class<'b>(
+    bodies: &'b KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Option<(
+    &'b crate::metadata::klib_ir::tree::KlibIrClass,
+    crate::types::TypeName,
+)> {
+    let crate::klib_libraries::LocatedMember::One { class, .. } = bodies.member_owner(identity)
+    else {
+        return None;
+    };
+    let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &class.base.symbol.signature
+    else {
+        return None;
+    };
+    Some((class, crate::klib_lowering::object_classifier(signature)?))
+}
+
 /// The materialized class declaring `identity`, a private member called from a member of `caller`.
 /// Kotlin makes a private member visible anywhere inside its declaring class, and a private member
 /// of a companion object anywhere inside the class containing that companion, so the caller may be
@@ -815,15 +916,34 @@ fn private_member_class(
     if crate::klib_lowering::is_private_class_member(bodies, identity, &caller) {
         return Some(caller);
     }
-    let crate::klib_libraries::LocatedMember::One { class, .. } = bodies.member_owner(identity)
-    else {
-        return None;
-    };
-    let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &class.base.symbol.signature
-    else {
-        return None;
-    };
-    let declaring = crate::klib_lowering::object_classifier(signature)?;
+    let (class, declaring) = declaring_class(bodies, identity)?;
+    // An internal member, or a member of an internal class, is called by any body of its library,
+    // not only inside its declaring class.
+    let private = bodies.function(identity).is_some_and(|(_, function)| {
+        crate::metadata::semantic::declaration_visibility(function.base.flags)
+            == crate::types::Visibility::Private
+    });
+    if !private {
+        // A class a compiler plugin added to the library's IR has no provider record.
+        return platform
+            .klib_body_class_contract(declaring)
+            .or_else(|| {
+                let crate::metadata::klib_ir::KlibIrSignature::Public(signature) =
+                    &class.base.symbol.signature
+                else {
+                    return None;
+                };
+                crate::klib_lowering::serialized_class_contract(
+                    bodies,
+                    &identity.module,
+                    signature,
+                    declaring,
+                )
+            })
+            .filter(|class| {
+                crate::klib_lowering::is_private_class_member(bodies, identity, class)
+            });
+    }
     let scope = if crate::metadata::semantic::class_is_companion(class.base.flags) {
         declaring.nested_owner()?
     } else {
@@ -1187,16 +1307,22 @@ pub(super) fn ordinary_roots<'a>(
     // A class of this file inherits a dependency interface's default and does not override it, so
     // its dispatch record calls that default's body. The body is an emitted use of the class, not
     // of an expression, and dispatches statically from the record.
-    let mut defaults = emitted_inherited_default_targets(&source.ir).collect::<Vec<_>>();
+    let mut defaults = emitted_inherited_default_targets(&source.ir)
+        .chain(emitted_super_default_targets(&source.ir))
+        .collect::<Vec<_>>();
     defaults.sort_unstable_by_key(|target| target.raw());
     defaults.dedup();
     for target in defaults {
-        let Some(selected) = source
+        let frozen = source
             .callables
             .callable(target)
-            .ok_or("an inherited dependency default has no frozen fact")?
-            .klib_body_callable()
-        else {
+            .ok_or("an inherited dependency default has no frozen fact")?;
+        // Only an interface default runs from a library body through a `super` call; a class
+        // member (`kotlin.Any`, `kotlin.Throwable`) is realized by the target.
+        if !frozen.owner_is_interface {
+            continue;
+        }
+        let Some(selected) = frozen.klib_body_callable() else {
             continue;
         };
         if intrinsics.get(selected.identity()).is_none()

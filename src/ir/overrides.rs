@@ -35,6 +35,90 @@ pub struct IrPropertyOverride {
     pub depth: u32,
 }
 
+impl IrPropertyOverride {
+    /// Lower a checked Pass-1 property override edge into common-IR form.
+    pub fn from_resolved(edge: &crate::fir::ResolvedPropertyOverride) -> Self {
+        Self {
+            implementation: edge.implementation,
+            implementation_getter: None,
+            implementation_setter: None,
+            implementation_owner: edge.implementation_owner,
+            overridden: edge.overridden,
+            overridden_owner: edge.overridden_owner,
+            overridden_is_interface: edge.overridden_is_interface,
+            name: edge.name.to_string(),
+            declared_type: edge.declared_type.get(),
+            applied_type: edge.applied_type.get(),
+            implementation_type: edge.implementation_type.get(),
+            declared_receiver: edge.declared_receiver.map(crate::fir::ResolvedTy::get),
+            implementation_receiver: edge
+                .implementation_receiver
+                .map(crate::fir::ResolvedTy::get),
+            declared_contexts: edge.declared_contexts.iter().map(|ty| ty.get()).collect(),
+            implementation_contexts: edge
+                .implementation_contexts
+                .iter()
+                .map(|ty| ty.get())
+                .collect(),
+            declared_context_identities: edge.declared_context_identities.clone(),
+            overridden_setter_value: edge.overridden_setter_value.clone(),
+            implementation_mutable: edge.implementation_mutable,
+            has_kotlin_superclass_override: edge.has_kotlin_superclass_override,
+            depth: edge.depth,
+        }
+    }
+
+    /// Build the common-IR override edges for a delegated interface property forwarder.
+    pub fn from_delegated_property(
+        implementation_owner: TypeName,
+        property: &crate::fir::ResolvedDelegatedProperty,
+        implementation_getter: Option<FunId>,
+        implementation_setter: Option<FunId>,
+    ) -> Vec<Self> {
+        let Some(first) = property.overridden.first() else {
+            return Vec::new();
+        };
+        let implementation = first.target;
+        let ty = property.ty.get();
+        let extension_receiver = property
+            .getter
+            .extension_receiver_parameter
+            .and_then(|position| property.getter.parameters.get(position as usize))
+            .map(|receiver| receiver.get());
+        let name = property.name.to_string();
+        let implementation_mutable = property.setter.is_some();
+        property
+            .overridden
+            .iter()
+            .map(|overridden| Self {
+                // As for a delegated function, the forwarders realize this exact interface
+                // declaration; `implementation_getter` names their generated body. One generated
+                // property can also replace a concrete superclass declaration.
+                implementation,
+                implementation_getter,
+                implementation_setter,
+                implementation_owner,
+                overridden: overridden.target,
+                overridden_owner: overridden.owner,
+                overridden_is_interface: overridden.interface,
+                name: name.clone(),
+                declared_type: overridden.ty.get(),
+                applied_type: overridden.applied_ty.get(),
+                implementation_type: ty,
+                declared_receiver: overridden.receiver.map(crate::fir::ResolvedTy::get),
+                implementation_receiver: extension_receiver,
+                declared_contexts: Vec::new(),
+                implementation_contexts: Vec::new(),
+                declared_context_identities: Vec::new(),
+                overridden_setter_value: overridden.setter_value.clone(),
+                implementation_mutable,
+                has_kotlin_superclass_override: false,
+                depth: overridden.depth,
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IrFunctionOverride {
     pub implementation: crate::fir::ResolvedFunctionOverrideTarget,
@@ -66,6 +150,96 @@ pub struct IrFunctionOverride {
     pub depth: u32,
 }
 
+impl IrFunctionOverride {
+    /// Lower a checked Pass-1 function override edge into common-IR form.
+    pub fn from_resolved(edge: &crate::fir::ResolvedFunctionOverride) -> Self {
+        Self {
+            implementation: edge.implementation,
+            implementation_function: None,
+            implementation_owner: edge.implementation_owner,
+            overridden: edge.overridden,
+            overridden_owner: edge.overridden_owner,
+            overridden_semantic_role: edge.overridden_semantic_role,
+            collection_barrier: edge.collection_barrier,
+            overridden_is_interface: edge.overridden_is_interface,
+            name: edge.name.to_string(),
+            declared_parameters: edge.declared_parameters.iter().map(|ty| ty.get()).collect(),
+            declared_result: edge.declared_result.get(),
+            applied_parameters: edge.applied_parameters.iter().map(|ty| ty.get()).collect(),
+            applied_result: edge.applied_result.get(),
+            implementation_parameters: edge
+                .implementation_parameters
+                .iter()
+                .map(|ty| ty.get())
+                .collect(),
+            implementation_parameter_identities: edge.implementation_parameter_identities.to_vec(),
+            overridden_parameter_identities: edge.overridden_parameter_identities.to_vec(),
+            implementation_result: edge.implementation_result.get(),
+            suspend: edge.suspend,
+            has_kotlin_superclass_override: edge.has_kotlin_superclass_override,
+            depth: edge.depth,
+        }
+    }
+
+    /// Build the common-IR override edges for a delegated interface function forwarder.
+    pub fn from_delegated_function(
+        implementation_owner: TypeName,
+        member: &crate::fir::ResolvedDelegatedFunction,
+        implementation_function: Option<FunId>,
+    ) -> Vec<Self> {
+        let Some(first) = member.overridden.first() else {
+            return Vec::new();
+        };
+        let implementation = first.target;
+        let name = member.name.to_string();
+        let implementation_parameters: Vec<Ty> = member
+            .call
+            .parameters
+            .iter()
+            .map(|parameter| parameter.get())
+            .collect();
+        let implementation_result = member.call.result.get();
+        let implementation_parameter_identities = member.parameter_identities.to_vec();
+        let suspend = member.call.suspend;
+        member
+            .overridden
+            .iter()
+            .map(|overridden| Self {
+                // The forwarder semantically realizes this exact interface declaration;
+                // `implementation_function` names its generated common-IR body.
+                implementation,
+                implementation_function,
+                implementation_owner,
+                overridden: overridden.target,
+                overridden_owner: overridden.owner,
+                overridden_semantic_role: overridden.semantic_role,
+                collection_barrier: overridden.collection_barrier,
+                overridden_is_interface: overridden.interface,
+                name: name.clone(),
+                declared_parameters: overridden
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect(),
+                declared_result: overridden.result.get(),
+                applied_parameters: overridden
+                    .applied_parameters
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect(),
+                applied_result: overridden.applied_result.get(),
+                implementation_parameters: implementation_parameters.clone(),
+                implementation_parameter_identities: implementation_parameter_identities.clone(),
+                overridden_parameter_identities: overridden.parameter_identities.to_vec(),
+                implementation_result,
+                suspend,
+                has_kotlin_superclass_override: overridden.has_kotlin_superclass_override,
+                depth: 0,
+            })
+            .collect()
+    }
+}
+
 impl IrFile {
     /// Whether `function` is the common-IR body of an `interface by` forwarder.
     ///
@@ -84,6 +258,12 @@ impl IrFile {
     /// `equals`/`hashCode`/`toString`, each with the `Any` member it overrides, by the frontend's
     /// override edges. The structural trio common lowering generates is not one of them: a value
     /// class generates exactly the `Any` members its source does not override.
+    pub fn superclass_chain(&self, class: TypeName) -> &[TypeName] {
+        self.superclass_chains
+            .get(&class)
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub fn any_member_overrides(
         &self,
         owner: TypeName,

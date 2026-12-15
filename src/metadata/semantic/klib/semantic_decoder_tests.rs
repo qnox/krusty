@@ -1,6 +1,6 @@
 //! Exact wire fixtures for the KLIB semantic declaration decoder.
 
-use super::super::parse_package_fragment_checked;
+use super::super::{parse_package_fragment_checked, semantic_ty, KotlinType};
 
 fn varint(out: &mut Vec<u8>, mut value: u64) {
     loop {
@@ -158,6 +158,44 @@ fn first_nullable_is_part_of_the_selected_semantic_type_table() {
     assert_eq!(package.functions.len(), 1);
     assert_eq!(package.functions[0].ret.internal(), Some("kotlin/String"));
     assert!(package.functions[0].ret.nullable());
+}
+
+#[test]
+fn dynamic_type_uses_its_explicit_flexible_capability() {
+    let (mut strings, qnames) = kotlin_types(&["Nothing", "Any"]);
+    strings.push("kotlin.DynamicType");
+    let mut lower = class_type(1);
+    int_field(&mut lower, 8, 0);
+    let upper = class_type(2);
+    let table = type_table(std::slice::from_ref(&upper), Some(0));
+    let decode = |ty: &[u8], table: &[u8]| {
+        parse_package_fragment_checked(&fragment(
+            &strings,
+            &qnames,
+            &package_with_function(&function_with_return(Some(ty), None), Some(table)),
+        ))
+        .map(|package| package.functions.into_iter().next().unwrap().ret)
+    };
+
+    let ordinary = decode(&lower, &table).unwrap();
+    assert_eq!(ordinary.internal(), Some("kotlin/Nothing"));
+    assert!(ordinary.nullable());
+
+    int_field(&mut lower, 4, 5);
+    let dynamic = decode(&lower, &table).unwrap();
+    assert_eq!(dynamic, KotlinType::Dynamic);
+    assert_eq!(dynamic.render(), "dynamic");
+    assert_eq!(
+        semantic_ty(&dynamic, &Default::default()),
+        semantic_ty(&ordinary, &Default::default()),
+    );
+
+    let error = decode(&lower, &type_table(&[upper], None)).unwrap_err();
+    assert_eq!(error.offset, 0);
+    assert_eq!(
+        error.detail,
+        "dynamic type in function return type requires kotlin.Nothing and kotlin.Any? bounds",
+    );
 }
 
 #[test]
