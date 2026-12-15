@@ -724,7 +724,12 @@ jobs:
   # the pool that built it. Coverage runs it instrumented every night (.github/workflows/coverage.yml).
   e2e:
     needs: [build-tool-bins]
-    runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['e2e'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    # GitHub's 4-CPU runner has 15.6 GiB, which holds the e2e process (4.5 to 5.7 GiB resident) and
+    # four test threads: 12 to 21 minutes. The self-hosted 4-CPU, 7.6 GiB runners hold one thread
+    # (scripts/memory-workers.sh), which takes 40 to 75 minutes on the self-hosted runners,
+    # and the queue cancelled three merge-queue runs there at about 60 minutes. The route answer is
+    # not read for this job until the process fits the self-hosted pool with two threads.
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
