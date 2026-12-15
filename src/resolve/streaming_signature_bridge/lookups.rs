@@ -298,6 +298,7 @@ impl ProductionSignatureSemantics<'_> {
                     scope.owner,
                     scope.source,
                     reference.span,
+                    None,
                     crate::diag::DiagnosticIdentity::classifier_access(reference.span, internal),
                     super::super::inaccessible_classifier_message(&reference.name, &denial),
                 );
@@ -557,6 +558,7 @@ impl ProductionSignatureSemantics<'_> {
                 scope.owner,
                 scope.source,
                 span,
+                None,
                 identity,
                 message,
             );

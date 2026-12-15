@@ -32236,9 +32236,8 @@ impl<'a> Checker<'a> {
                 body_local_class,
                 &mut props,
             );
-            let methods: Vec<&FunDecl> = cl.methods.iter().collect();
             let mut deferred_results = override_results::DeferredOverrideResults::default();
-            self.check_conflicting_member_overloads(d, current_owner, &methods);
+            self.check_conflicting_member_declarations(d, current_owner, cl);
             if let Some(internal) = current_owner {
                 // An `override` member must match one complete invariant input signature in the
                 // declaration hierarchy. HIDDEN declarations remain eligible here even though the

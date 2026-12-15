@@ -137,18 +137,25 @@ fn analyze(
     }
 }
 
-/// Report the cycles among a declaration's type `parameters`, from its written bounds (`owner`
-/// name, written span and the declaring parameter's span) beside the resolved type of each bound.
-/// `identities` are the declaration's own type-parameter identities in declaration order. `record`
-/// receives each report; the result says, per bound, whether it closes a cycle and so must
-/// constrain nothing.
+/// Kind of upper-bound diagnostic reported for a declaration's type parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UpperBoundDiagnostic {
+    Cyclic,
+    Array,
+}
+
+/// Report cyclic and array upper bounds among a declaration's type `parameters`, from its written
+/// bounds (`owner` name, written span and the declaring parameter's span) beside the resolved type
+/// of each bound. `identities` are the declaration's own type-parameter identities in declaration
+/// order. `record` receives each report; the result says, per bound, whether it closes a cycle and
+/// so must constrain nothing.
 pub(super) fn report<'a>(
     parameters: &[String],
     written: impl Iterator<Item = (&'a str, Span, Span)>,
     resolved: &[Ty],
     identities: &[&str],
     at_classifier_bound: bool,
-    record: &mut dyn FnMut(Span, String),
+    record: &mut dyn FnMut(UpperBoundDiagnostic, Span, String),
 ) -> Vec<bool> {
     let bounds = written
         .zip(resolved)
@@ -161,9 +168,43 @@ pub(super) fn report<'a>(
         .collect::<Vec<_>>();
     let analysis = analyze(parameters, &bounds, identities, at_classifier_bound);
     for (span, message) in analysis.reports {
-        record(span, message);
+        record(UpperBoundDiagnostic::Cyclic, span, message);
     }
+    report_array_upper_bounds(
+        parameters,
+        bounds.iter().map(|bound| (bound.owner, bound.owner_span)),
+        resolved,
+        &mut |span, message| record(UpperBoundDiagnostic::Array, span, message),
+    );
     analysis.cyclic
+}
+
+/// Report `UPPER_BOUND_CANNOT_BE_ARRAY` at each type parameter whose written upper bound resolved
+/// to a non-unsigned reference or primitive array, once per offending parameter in declaration
+/// order.
+fn report_array_upper_bounds<'a>(
+    parameters: &[String],
+    bounds: impl IntoIterator<Item = (&'a str, Span)>,
+    resolved: &[Ty],
+    emit: &mut impl FnMut(Span, String),
+) {
+    let mut offending = vec![None::<Span>; parameters.len()];
+    for ((owner, owner_span), &ty) in bounds.into_iter().zip(resolved) {
+        let non_null = ty.non_null();
+        if !non_null.is_array() || non_null.is_unsigned_array() {
+            continue;
+        }
+        let Some(ordinal) = parameters.iter().position(|name| name == owner) else {
+            continue;
+        };
+        offending[ordinal].get_or_insert(owner_span);
+    }
+    for span in offending.into_iter().flatten() {
+        emit(
+            span,
+            "Upper bound of type parameter cannot be an array.".to_string(),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -206,5 +247,45 @@ mod tests {
         let found = find(&names(&["T", "U"]), &[edge(0, 1)]);
         assert!(found.closing.iter().all(Option::is_none));
         assert_eq!(found.members, [None, None]);
+    }
+
+    #[test]
+    fn array_upper_bound_reports_reference_and_primitive_arrays_once_per_parameter() {
+        let params = names(&["A", "B", "C", "D"]);
+        let span_a = Span::new(10, 20);
+        let span_b = Span::new(30, 40);
+        let span_c = Span::new(50, 60);
+        let span_d = Span::new(70, 80);
+        let written = [
+            ("A", span_a),
+            ("A", Span::new(90, 100)),
+            ("B", span_b),
+            ("C", span_c),
+            ("D", span_d),
+        ];
+        let resolved = [
+            Ty::array(Ty::nullable(Ty::obj("kotlin/Any"))),
+            Ty::array(Ty::String),
+            Ty::nullable(Ty::obj("kotlin/IntArray")),
+            Ty::obj("kotlin/UIntArray"),
+            Ty::obj_args("kotlin/collections/List", &[Ty::obj("kotlin/Any")]),
+        ];
+        let mut reported = Vec::new();
+        report_array_upper_bounds(&params, written, &resolved, &mut |span, msg| {
+            reported.push((span, msg));
+        });
+        assert_eq!(
+            reported,
+            vec![
+                (
+                    span_a,
+                    "Upper bound of type parameter cannot be an array.".to_string()
+                ),
+                (
+                    span_b,
+                    "Upper bound of type parameter cannot be an array.".to_string()
+                ),
+            ]
+        );
     }
 }

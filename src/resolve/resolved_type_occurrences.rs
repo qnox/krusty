@@ -94,12 +94,16 @@ impl Checker<'_> {
             written,
             identities,
             !callable_bounds,
-            &mut |span, message| {
-                diags.error_named(
-                    span,
-                    crate::diag::names::CYCLIC_GENERIC_UPPER_BOUND,
-                    message,
-                )
+            &mut |kind, span, message| {
+                let name = match kind {
+                    super::cyclic_upper_bounds::UpperBoundDiagnostic::Cyclic => {
+                        crate::diag::names::CYCLIC_GENERIC_UPPER_BOUND
+                    }
+                    super::cyclic_upper_bounds::UpperBoundDiagnostic::Array => {
+                        crate::diag::names::UPPER_BOUND_CANNOT_BE_ARRAY
+                    }
+                };
+                diags.error_named(span, name, message)
             },
         )
     }

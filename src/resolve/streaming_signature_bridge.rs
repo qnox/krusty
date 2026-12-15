@@ -761,6 +761,7 @@ impl ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         source: crate::fir::SourceFileId,
         span: Span,
+        name: Option<crate::diag::DiagnosticName>,
         identity: crate::diag::DiagnosticIdentity,
         message: String,
     ) -> crate::fir::DiagnosticId {
@@ -776,6 +777,7 @@ impl ProductionSignatureSemantics<'_> {
             declaration,
             file,
             span,
+            name,
             message,
             identity,
         ));

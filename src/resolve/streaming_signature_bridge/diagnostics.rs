@@ -50,10 +50,12 @@ impl ProductionSignatureDiagnostic {
         declaration: crate::fir::DeclarationId,
         file: u32,
         span: Span,
+        name: Option<crate::diag::DiagnosticName>,
         message: String,
         identity: crate::diag::DiagnosticIdentity,
     ) -> Self {
         Self {
+            name,
             identity: Some(identity),
             unconditional: true,
             ..Self::conditional(declaration, file, span, message)

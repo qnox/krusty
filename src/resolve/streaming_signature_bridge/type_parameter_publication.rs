@@ -139,12 +139,22 @@ pub(super) fn symbolic(
             types,
             identities,
             is_classifier,
-            &mut |span, message| {
-                let identity = DiagnosticIdentity::CyclicUpperBound { reference: span };
+            &mut |kind, span, message| {
+                let (name, identity) = match kind {
+                    super::super::cyclic_upper_bounds::UpperBoundDiagnostic::Cyclic => (
+                        None,
+                        DiagnosticIdentity::CyclicUpperBound { reference: span },
+                    ),
+                    super::super::cyclic_upper_bounds::UpperBoundDiagnostic::Array => (
+                        Some(crate::diag::names::UPPER_BOUND_CANNOT_BE_ARRAY),
+                        DiagnosticIdentity::ArrayUpperBound { parameter: span },
+                    ),
+                };
                 semantics.record_unconditional_diagnostic_at(
                     declaration,
                     source,
                     span,
+                    name,
                     identity,
                     message,
                 );

@@ -331,43 +331,21 @@ impl ProductionSignatureSemantics<'_> {
         crate::fir::ResolvedTy,
         Option<crate::fir::ResolvedTypeAbbreviation>,
     )> {
-        let (formals, expansion) = (alias.formals.as_slice(), alias.expansion);
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
-        let mut bindings = crate::symbol_resolver::GSigBinds::default();
-        crate::symbol_resolver::unify_ty(expansion, underlying_result, &mut bindings);
-        if let (Some(argument), Some(sam)) = (
-            argument,
-            crate::symbol_resolver::semantic_sam_signature(&source, expansion),
-        ) {
-            let parameter = Ty::fun_with_shape(
-                sam.params,
-                sam.ret,
-                sam.context_count,
-                sam.has_receiver,
-                sam.suspend,
-            );
-            crate::symbol_resolver::unify_ty(parameter, argument, &mut bindings);
-        }
-        if let Some(expected) = expected.filter(|expected| !expected.is_ty_param()) {
-            crate::symbol_resolver::unify_ty(expansion, expected, &mut bindings);
-        }
-        if formals.iter().any(|formal| {
-            super::super::ty_mentions_param(expansion, std::slice::from_ref(formal))
-                && !bindings.contains_key(formal.as_str())
-        }) {
-            return None;
-        }
-        let result = crate::fir::ResolvedTy::new(crate::symbol_resolver::ty_subst_keep_unbound(
-            expansion, &bindings,
-        ))
-        .ok()?;
+        let (result, inferred_arguments) =
+            crate::symbol_resolver::selected_constructor::bind_alias_constructor_result(
+                &source,
+                &alias.formals,
+                alias.expansion,
+                underlying_result,
+                argument,
+                expected,
+            )?;
+        let result = crate::fir::ResolvedTy::new(result).ok()?;
         // Explicit arguments were applied to the expansion already; the call fixed the rest.
         let arguments = if alias.explicit_arguments.is_empty() {
-            formals
-                .iter()
-                .map(|formal| bindings.get(formal.as_str()).copied())
-                .collect::<Option<Box<[Ty]>>>()
+            inferred_arguments
         } else {
             Some(alias.explicit_arguments.clone().into_boxed_slice())
         };

@@ -84,6 +84,7 @@ impl ProductionSignatureSemantics<'_> {
                 scope.owner,
                 scope.source,
                 callee,
+                None,
                 crate::diag::DiagnosticIdentity::classifier_access(callee, superclass),
                 super::super::inaccessible_classifier_message(&display, &denial),
             );

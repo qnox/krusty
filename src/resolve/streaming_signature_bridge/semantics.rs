@@ -1780,6 +1780,26 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             refresh_typed_postponed,
             qualified || bare_bounded_parameter,
         ) {
+            if !qualified
+                && super::postponed_calls::call_expectation_lookup_required(
+                    arguments,
+                    refresh_typed_postponed,
+                    true,
+                )
+            {
+                if let Ok(expectations) = self.bare_member_call_expectations(
+                    scope,
+                    spelling,
+                    arguments,
+                    &resolved_type_arguments,
+                    trailing_lambda,
+                    refresh_typed_postponed,
+                    expected.map(crate::fir::ResolvedTy::get),
+                    demand,
+                ) {
+                    return Ok(expectations);
+                }
+            }
             return Ok(vec![None; arguments.len()].into_boxed_slice());
         }
         if qualified {
