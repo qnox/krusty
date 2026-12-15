@@ -172,9 +172,9 @@ impl BodyLowering<'_> {
     /// to a non-null reference type and as a coercion to a nullable or primitive one: a counted
     /// loop's inlined `Any?` element read back as `Int` is such a coercion. An implicit cast can
     /// also remove nullability while widening to a supertype of the non-null value. One of a
-    /// primitive value from its nullable type is a coercion. One to another application of a
-    /// supertype classifier of it is the upcast to the classifier. Any other implicit cast
-    /// declines.
+    /// primitive value from its nullable type is a coercion, and so is one between numeric
+    /// primitive types. One to another application of a supertype classifier of it is the upcast to
+    /// the classifier. Any other implicit cast declines.
     fn implicit_cast(&mut self, target: Ty, argument: KlibIrExprId, ty: Ty) -> Lowered<ExprId> {
         if target != ty {
             return Err(mismatch("an implicit cast is typed apart from its target"));
@@ -216,6 +216,8 @@ impl BodyLowering<'_> {
             } else {
                 IrTypeOp::ImplicitCoercion
             }
+        } else if actual.is_numeric() && target.is_numeric() {
+            IrTypeOp::ImplicitCoercion
         } else {
             return self
                 .retyped_supertype_arguments(arg, actual, target)

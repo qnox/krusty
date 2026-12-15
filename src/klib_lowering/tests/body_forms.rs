@@ -1283,6 +1283,45 @@ fn an_implicit_cast_of_a_nullable_value_to_a_non_null_supertype() {
 }
 
 #[test]
+fn an_implicit_cast_of_a_primitive_to_another_numeric_primitive_coerces_it() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    let cases: [(&'static [T], T, Ty); 2] = [
+        (&[T::Int], T::Double, Ty::Double),
+        (&[T::Double], T::Float, Ty::Float),
+    ];
+    for (params, to, target) in cases {
+        let demo = demo(&[("f", params, to)], move |_, body| {
+            let value = body.param(0);
+            let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, to);
+            Some(vec![body.ret(cast)])
+        });
+        let mut unit = DependencyBodyUnit::default();
+        demo.lower(&mut unit, "f", &[])
+            .expect("a numeric implicit cast lowers directly to a coercion");
+        let ir = unit.ir();
+        validated(ir);
+        let returned = ir
+            .exprs
+            .iter()
+            .find_map(|expr| match expr {
+                IrExpr::Return(Some(value)) => Some(*value),
+                _ => None,
+            })
+            .expect("the function returns the converted parameter");
+        assert!(matches!(
+            ir.expr(returned),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                type_operand,
+                ..
+            } if *type_operand == target
+        ));
+        assert_eq!(ir.checked_type(returned), Some(target));
+    }
+}
+
+#[test]
 fn an_implicit_cast_of_null_to_a_nullable_type_adds_nothing() {
     let demo = demo(&[("f", &[], T::NullableString)], |_, body| {
         let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
