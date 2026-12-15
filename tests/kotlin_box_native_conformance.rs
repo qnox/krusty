@@ -411,6 +411,22 @@ fn native_library_private_class_delegation_leaves_superclass_defaults() {
 }
 
 #[test]
+fn native_library_body_runs_a_restricted_suspension_lambda() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyRunsRestrictedSuspensionLambda.kt");
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyRunsRestrictedSuspensionLambda",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyRunsRestrictedSuspensionLambda"),
+        Outcome::Pass,
+        "a library body must run a lambda whose receiver restricts suspension"
+    );
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
