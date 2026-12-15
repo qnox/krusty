@@ -2,7 +2,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::diag::Span;
 use krusty::jvm::classpath::Classpath;
@@ -58,7 +58,7 @@ impl MaterializedSource {
 
 /// Prefer an attached source file and otherwise render a declaration stub.
 pub fn materialize(
-    classpath: &Rc<Classpath>,
+    classpath: &Arc<Classpath>,
     internal: &str,
     member_name: &str,
     member_descriptor: &str,
@@ -76,7 +76,7 @@ pub fn materialize(
 }
 
 pub(crate) fn materialize_with_libraries(
-    classpath: &Rc<Classpath>,
+    classpath: &Arc<Classpath>,
     libraries: &JvmLibraries,
     internal: &str,
     member_name: &str,

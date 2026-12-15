@@ -352,6 +352,7 @@ pub(super) fn build_continuation_class(
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,
+        has_unimplemented_abstract_members: false,
         is_open: false,
         superclass: krusty::types::type_name(CONTINUATION_IMPL),
         super_arg_prelude: Vec::new(),

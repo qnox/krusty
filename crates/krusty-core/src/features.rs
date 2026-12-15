@@ -253,6 +253,7 @@ const MODELED_FEATURES: &[&str] = &[
     "BareArrayClassLiteral",
     "CallableReferencesToContextual",
     "CheckOptInOnPureEnumEntries",
+    "CollectionLiterals",
     "ConcurrentMapPurelyImplemented",
     "ContextParameters",
     "ContextReceivers",
@@ -270,9 +271,11 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidArrayOfNothingInLhsOfClassLiteral",
     "ForbidExternalEnumEntriesAndPrimaryConstructorProperties",
     "ForbidJavaClassPropertyReferences",
+    "ForbidNonLiteralStringArgumentsForCompilerRequiredAnnotationParameters",
     "ForbidNonTopLevelEagerInitialization",
     "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
     "ForbidSamConstructorCallsWithMissingDependencySupertype",
+    "ForbidTypeAliasToCompilerRequiredAnnotation",
     "ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds",
     "ForbidUselessTypeArgumentsIn25",
     "ForbidUselessTypeArgumentsIn26",
@@ -861,6 +864,12 @@ mod tests {
         assert!(LangFeatures::models("FullValueClasses"));
         assert!(LangFeatures::models(
             "AllowEagerSupertypeAccessibilityChecks"
+        ));
+        assert!(LangFeatures::models(
+            "ForbidNonLiteralStringArgumentsForCompilerRequiredAnnotationParameters"
+        ));
+        assert!(LangFeatures::models(
+            "ForbidTypeAliasToCompilerRequiredAnnotation"
         ));
         assert!(!LangFeatures::models("JsStaticInInterface"));
     }

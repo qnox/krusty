@@ -147,13 +147,37 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         self.map.values().map(|(value, _)| value)
     }
 
-    /// Remove one entry. Its heap record is left stale and discarded by the ordinary eviction walk.
+    /// Remove one entry. Its heap record is left stale: the eviction walk discards it once the cache
+    /// is full, and a cache that keeps being emptied this way, and so never fills, rebuilds the heap
+    /// from its live entries whenever stale records reach twice the cap.
     pub fn remove<Q>(&mut self, k: &Q) -> Option<V>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.map.remove(k).map(|(value, _)| value)
+        let (value, _) = self.map.remove(k)?;
+        if self.recency.len() >= 2 * self.cap {
+            self.recency = self
+                .map
+                .iter()
+                .map(|(key, (_, tick))| {
+                    Reverse(Recency {
+                        tick: *tick,
+                        key: key.clone(),
+                    })
+                })
+                .collect();
+        }
+        Some(value)
+    }
+
+    /// Keep the entries whose key `keep` accepts. A removed entry's heap record goes with it: the
+    /// eviction walk reaches records only once the cache is full, which a cache that keeps being
+    /// emptied this way never is.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        self.map.retain(|key, _| keep(key));
+        self.recency
+            .retain(|Reverse(record)| self.map.contains_key(&record.key));
     }
 
     /// Remove every entry.
@@ -216,6 +240,30 @@ mod tests {
     }
 
     #[test]
+    fn removing_from_a_cache_that_never_fills_keeps_the_heap_bounded() {
+        let mut c = LruCache::new_fixed(4);
+        for key in 0..10_000 {
+            c.insert(key, key);
+            assert_eq!(c.remove(&key), Some(key));
+        }
+        assert!(c.is_empty());
+        assert!(c.recency.len() <= 8, "{} heap records", c.recency.len());
+        // Live entries survive a rebuild and keep their order.
+        c.insert(1, 1);
+        c.insert(2, 2);
+        for key in 10..20 {
+            c.insert(key, key);
+            assert_eq!(c.remove(&key), Some(key));
+        }
+        assert_eq!(c.get(&1), Some(&1));
+        c.insert(3, 3);
+        c.insert(4, 4);
+        c.insert(5, 5);
+        assert_eq!(c.get(&2), None);
+        assert_eq!(c.get(&1), Some(&1));
+    }
+
+    #[test]
     fn mutable_access_refreshes_recency() {
         let mut c = LruCache::new_fixed(2);
         c.insert("a", 1);
@@ -223,6 +271,24 @@ mod tests {
         *c.get_mut(&"a").unwrap() = 10;
         c.insert("c", 3);
         assert_eq!(c.get(&"a"), Some(&10));
+        assert_eq!(c.get(&"b"), None);
+    }
+
+    #[test]
+    fn retain_drops_the_refused_keys_and_eviction_goes_on_as_before() {
+        let mut c = LruCache::new_fixed(2);
+        c.insert("a", 1);
+        c.insert("b", 2);
+        c.retain(|key| *key != "a");
+        assert_eq!(c.get(&"a"), None);
+        assert_eq!(c.get(&"b"), Some(&2));
+        // The dropped key's record is gone with it, however far the cache is from full.
+        assert_eq!(c.recency.len(), 1);
+        // A live entry keeps its place.
+        c.insert("c", 3);
+        assert_eq!(c.get(&"b"), Some(&2));
+        assert_eq!(c.get(&"c"), Some(&3));
+        c.insert("d", 4);
         assert_eq!(c.get(&"b"), None);
     }
 

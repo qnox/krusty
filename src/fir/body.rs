@@ -27,8 +27,10 @@ pub(crate) use class_captures::{
     ClassBodyContext, ClassCaptureBinding, ClassReceiverCaptureSource,
 };
 mod lifting_sites;
+mod local_annotations;
 mod local_type_parameters;
 pub use lifting_sites::{FirLiftingSite, FirLiftingStep};
+pub use local_annotations::FirLocalFunctionAnnotations;
 pub use local_type_parameters::FirLocalTypeParameter;
 mod origins;
 pub use origins::{Origin, OriginStore, SyntheticOriginKind};
@@ -65,9 +67,9 @@ use crate::types::{Ty, TypeName};
 
 use super::capture::{FirCapture, FirCaptureSource, FirImplicitReceiverCapture};
 use super::header::{
-    next_id, BodyOwnerId, CallableId, ControlTargetId, DeclarationId, FirExprId,
-    FirPlatformNarrowingId, FirSamConversionId, FirStatementId, LocalCallableId, LocalValueId,
-    OriginId, PropertyId, SourceFileId, TypeParameterId,
+    next_id, BodyOwnerId, CallableId, ControlTargetId, DeclarationId, FirCastParameterNamesId,
+    FirExprId, FirPlatformNarrowingId, FirSamConversionId, FirStatementId, LocalCallableId,
+    LocalValueId, OriginId, PropertyId, SourceFileId, TypeParameterId,
 };
 use super::identities::ExternalCallableId;
 use super::inline_body::FirInlineBodyPlan;
@@ -103,6 +105,8 @@ pub struct FirSamConversion {
     pub source_suspend: bool,
     /// The selected declaration requires the object-method dispatch path, not an ordinary slot.
     pub requires_object_dispatch: bool,
+    /// The converted type applies an intersection type as an argument.
+    pub intersection_argument: bool,
     /// The distinct own results of the declarations the selected method overrides, unspecialized.
     pub overridden_results: Box<[ResolvedTy]>,
     pub dispatch_methods: Box<[FirSamMethodFrame]>,
@@ -250,6 +254,13 @@ pub enum FirCallArgument {
     },
 }
 
+/// An intrinsic's selected declaration, as the ordinary call a library keeps.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FirKeptCall {
+    pub target: FirCallTarget,
+    pub substitutions: Box<[FirTypeSubstitution]>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FirIntrinsic {
     /// The exact `kotlin.assert` declaration selected by resolution. Its operands remain lazy until
@@ -271,6 +282,8 @@ pub enum FirIntrinsic {
     },
     PrimitiveCompare {
         operand: ResolvedTy,
+        /// A comparison of operands whose source types select the direct primitive operator.
+        direct_relational: bool,
     },
     CoroutineContext,
     /// The selected stdlib coroutine primitive. Its function block is checked as an ordinary
@@ -280,6 +293,10 @@ pub enum FirIntrinsic {
     /// named after it.
     SuspendCoroutineUninterceptedOrReturn {
         callee: Box<str>,
+        /// The selected declaration as an ordinary call. A compilation that writes a library keeps
+        /// the primitive a call, as kotlinc serializes it, and the program linking the library
+        /// realizes it.
+        kept_call: Option<Box<FirKeptCall>>,
     },
     UnsignedToString {
         source: ResolvedTy,
@@ -351,6 +368,9 @@ pub enum FirCallTarget {
         /// The selected declaration carries `@IntrinsicConstEvaluation`: with constant operands,
         /// its call is a compile-time constant whose operation `semantic_role` names.
         intrinsic_const: bool,
+        /// The selected declaration is a numeric step or conversion, recognized from its exact
+        /// signature where the call was selected; common lowering folds it on a constant receiver.
+        numeric_unary: Option<crate::types::ConstUnaryNumeric>,
         /// Exact identities of the declarations the selected declaration overrides, as the member
         /// hierarchy proved them. Lowering freezes them with the stable dependency identity, so a
         /// target keys a specially implemented language declaration on them, never on the call.
@@ -476,7 +496,12 @@ pub struct FirCall {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LocalBinding {
     pub(crate) value: LocalValueId,
+    /// Storage/IR type of the binding (`componentN()` return type for immutable positional
+    /// destructuring, declared type otherwise).
     pub(crate) ty: ResolvedTy,
+    /// Source-declared type of the binding, used to detect smart casts separately from reads of
+    /// a wider explicit type annotation.
+    pub(crate) declared_ty: ResolvedTy,
     /// A `var` (or `lateinit var`): the binding can be reassigned after it is read.
     pub(crate) mutable: bool,
     pub(crate) lateinit: bool,
@@ -731,6 +756,9 @@ pub struct FirCastPlan {
     /// The operand's type and `T` erase to one classifier, as for an `is` test: the cast changes
     /// only type arguments or nullability.
     pub same_erased_upper_bound: bool,
+    /// The parameter names the target's function types were written with, interned in the body
+    /// ([`FirBody::cast_parameter_names`]); `None` when the target spells none.
+    pub parameter_names: Option<FirCastParameterNamesId>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no
@@ -784,7 +812,12 @@ pub enum FirCallableReferenceBinding {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FirCallableReferenceTarget {
-    Module(CallableId),
+    Module {
+        callable: CallableId,
+        /// The selected vararg array when its element is specialized by a bound receiver's
+        /// classifier's applied type arguments.
+        bound_member_vararg: Option<ResolvedTy>,
+    },
     /// Reference to an exact compiler-supplied Kotlin array-factory declaration. The provider tag
     /// proves the declaration identity; these checked semantic types are the complete construction
     /// plan, so common lowering never reopens lookup or asks a backend for a nonexistent method.
@@ -851,14 +884,17 @@ pub enum FirCallableReferenceTarget {
 
 impl From<CallableId> for FirCallableReferenceTarget {
     fn from(target: CallableId) -> Self {
-        Self::Module(target)
+        Self::Module {
+            callable: target,
+            bound_member_vararg: None,
+        }
     }
 }
 
 impl FirCallableReferenceTarget {
     pub const fn module(&self) -> Option<CallableId> {
         match self {
-            Self::Module(target) => Some(*target),
+            Self::Module { callable, .. } => Some(*callable),
             Self::ArrayFactory { .. }
             | Self::Constructor { .. }
             | Self::External { .. }
@@ -868,7 +904,7 @@ impl FirCallableReferenceTarget {
 
     fn storage_payload_bytes(&self) -> usize {
         match self {
-            Self::Module(_) => 0,
+            Self::Module { .. } => 0,
             Self::ArrayFactory { parameters, .. } => {
                 (2 + parameters.len()) * std::mem::size_of::<ResolvedTy>()
             }
@@ -910,6 +946,10 @@ pub enum FirAdaptedReferenceArgument {
         /// before binding the vararg's element type to it (KT-90169). The input is still
         /// collected, but the reference reports no vararg conversion.
         mapped_whole: bool,
+        /// Whether any target parameter up to and including this vararg parameter declares a default
+        /// argument: kotlinc 2.4 (`!ConstructorReferenceReportsVarargConversion`) stops checking for
+        /// vararg conversion once it encounters a defaulted parameter.
+        default_at_or_before: bool,
         /// The declaration's vararg parameter type under the reference's specialization, which a
         /// collected vararg is built as.
         array_type: ResolvedTy,
@@ -947,16 +987,22 @@ impl FirReferenceAdaptation {
     }
 
     /// Whether the reference reports a vararg conversion: it collects inputs into a vararg that
-    /// kotlinc's argument mapping did not take as the whole array.
-    pub fn vararg_conversion(&self) -> bool {
+    /// kotlinc's argument mapping did not take as the whole array. Prior to
+    /// `reports_empty_and_after_default` (`!ConstructorReferenceReportsVarargConversion`), kotlinc
+    /// omits the flag when no arguments are collected or when a default parameter occurs at or
+    /// before the vararg parameter.
+    pub fn vararg_conversion(&self, reports_empty_and_after_default: bool) -> bool {
         self.arguments.iter().any(|argument| {
             matches!(
                 argument,
                 FirAdaptedReferenceArgument::Vararg {
+                    values,
                     whole_array: false,
                     mapped_whole: false,
+                    default_at_or_before,
                     ..
-                }
+                } if reports_empty_and_after_default
+                    || (!values.is_empty() && !*default_at_or_before)
             )
         })
     }
@@ -1344,10 +1390,10 @@ pub enum FirExprKind {
         /// The nullable operand is the source's left one; source order is evaluation order.
         nullable_first: bool,
     },
-    /// Kotlin numeric equality between two nullable scalar values. Both operands are evaluated,
-    /// nulls compare structurally, and two present values are unboxed and promoted to `comparison`
-    /// before IEEE primitive equality. The checker fixes every type; lowering only expands control
-    /// flow and conversions.
+    /// Kotlin numeric equality between two nullable scalar values. Same-primitive non-floating
+    /// pairs (`Int?`, `Long?`, `Byte?`, `Short?`) lower directly to structural equality (after
+    /// `safe_numeric_conversion` when promoted to `Int?`). Floating and mixed-type pairs expand
+    /// null handling and conversions to `comparison` before IEEE/primitive equality.
     NullableNumericComparison {
         operation: FirBinaryOperation,
         lhs: FirExprId,
@@ -1491,6 +1537,7 @@ pub enum FirIteratorReceiver {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FirIteratorCall {
     pub target: FirCallTarget,
+    pub substitutions: Box<[FirTypeSubstitution]>,
     pub receiver: FirIteratorReceiver,
     /// Checker-selected implicit context operands for this convention call. Iterator protocol
     /// calls have no source value arguments, but their declarations may have context parameters.
@@ -1566,6 +1613,7 @@ pub enum FirStatementKind {
         declaration: BodyLocalCallableDeclarationId,
         callable: LocalCallableId,
         suspend: bool,
+        operator: bool,
         /// The source declared this local function `tailrec`. Carried like `suspend` because it is
         /// a fact about the DECLARATION that lowering needs and cannot recover from the body: a
         /// self-call in a tail position looks the same whether or not the author asked for the
@@ -1672,6 +1720,7 @@ pub struct FirBody {
     context_receiver_types: Vec<ResolvedTy>,
     context_parameter_kinds: Vec<crate::types::ContextParameterKind>,
     type_parameters: Box<[FirLocalTypeParameter]>,
+    local_annotations: Option<Box<FirLocalFunctionAnnotations>>,
     /// Declaration-owned inline semantics, in physical parameter order. The checker publishes
     /// this once; common lowering copies it without consulting declaration headers or types.
     inline_parameter_modifiers: Vec<crate::types::InlineParameterModifier>,
@@ -1694,6 +1743,7 @@ pub struct FirBody {
     capture_parameters: Box<[FirCaptureParameter]>,
     sam_conversions: Vec<FirSamConversion>,
     platform_narrowings: Vec<FirPlatformNarrowing>,
+    cast_parameter_names: Vec<crate::ir::CastParameterNames>,
     control_targets: Vec<FirControlTarget>,
     expressions: Vec<FirExpr>,
     statements: Vec<FirStatement>,
@@ -1751,6 +1801,7 @@ impl FirBody {
             context_receiver_types: Vec::new(),
             context_parameter_kinds: Vec::new(),
             type_parameters: Box::default(),
+            local_annotations: None,
             inline_parameter_modifiers: Vec::new(),
             inline_expansion_modes: Vec::new(),
             spliced_inline_parameters: Vec::new(),
@@ -1764,6 +1815,7 @@ impl FirBody {
             capture_parameters: Box::default(),
             sam_conversions: Vec::new(),
             platform_narrowings: Vec::new(),
+            cast_parameter_names: Vec::new(),
             control_targets: Vec::new(),
             expressions: Vec::new(),
             statements: Vec::new(),
@@ -2088,6 +2140,25 @@ impl FirBody {
         ));
         self.platform_narrowings.push(narrowing);
         id
+    }
+
+    pub fn add_cast_parameter_names(
+        &mut self,
+        names: crate::ir::CastParameterNames,
+    ) -> FirCastParameterNamesId {
+        let id = FirCastParameterNamesId::from_raw(next_id(
+            self.cast_parameter_names.len(),
+            "body-local cast parameter names",
+        ));
+        self.cast_parameter_names.push(names);
+        id
+    }
+
+    pub fn cast_parameter_names(
+        &self,
+        id: FirCastParameterNamesId,
+    ) -> Option<&crate::ir::CastParameterNames> {
+        self.cast_parameter_names.get(id.raw() as usize)
     }
 
     pub fn platform_narrowing(&self, id: FirPlatformNarrowingId) -> Option<&FirPlatformNarrowing> {
@@ -2606,6 +2677,18 @@ impl FirBody {
         &self,
         callables: &mut crate::fx_hash::HashSet<CallableId>,
     ) {
+        if let Some(plan) = &self.property_delegate {
+            for call in plan
+                .provide_delegate
+                .iter()
+                .chain(std::iter::once(&plan.get_value))
+                .chain(plan.set_value.iter())
+            {
+                if let Some(callable) = call.target.module() {
+                    callables.insert(callable);
+                }
+            }
+        }
         // A local delegated-property convention is a selected semantic call even though its use
         // is represented by `LocalDelegateAccess`, not by an expression-level `FirCall`. Retained
         // inline bodies must publish these dependencies before their accessor plans are lowered in
@@ -2768,6 +2851,7 @@ impl FirBody {
             + self.default_values.len() * std::mem::size_of::<FirDefaultValue>()
             + self.context_receiver_types.len() * std::mem::size_of::<ResolvedTy>()
             + self.type_parameter_payload_bytes()
+            + self.local_annotations_payload_bytes()
             + self.captures.len() * std::mem::size_of::<FirCapture>()
             + self.capture_declaration_ordinals.len() * std::mem::size_of::<u32>()
             + self.capture_parameters.len() * std::mem::size_of::<FirCaptureParameter>()
@@ -2797,6 +2881,7 @@ impl FirBody {
                             .sum::<usize>()
                 })
                 .sum::<usize>()
+            + self.cast_parameter_names.len() * std::mem::size_of::<crate::ir::CastParameterNames>()
             + self.platform_narrowings.len() * std::mem::size_of::<FirPlatformNarrowing>()
             + self
                 .platform_narrowings

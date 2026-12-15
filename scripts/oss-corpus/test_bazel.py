@@ -221,7 +221,7 @@ if not krusty and os.environ.get('FAKE_BAZEL_REFERENCE_EXIT'):
 
 
 class Runner(unittest.TestCase):
-    def run_project(self, work, **env):
+    def run_project(self, work, **overrides):
         """Runs `run.sh` on a one-commit project with two targets, a fake `bazel.cmd` and a pinned
         further checkout; returns the result and the krusty binary and call log it used."""
         repo = Path(work, 'upstream')
@@ -262,7 +262,11 @@ class Runner(unittest.TestCase):
         # A KRUSTY_BINARY the caller exports must not reach the reference build: the integration's
         # repository rule reads the whole client environment.
         env = dict(os.environ, CORPUS_PROJECTS=str(projects), CORPUS_BAZEL=str(Path(work, 'bazel')),
-                   FAKE_BAZEL_CALLS=str(calls), KRUSTY_BINARY=str(krusty), **env)
+                   FAKE_BAZEL_CALLS=str(calls), KRUSTY_BINARY=str(krusty))
+        # Only a test that names a sampler samples.
+        env.pop('CORPUS_PERF', None)
+        env.pop('CORPUS_FLAMEGRAPH', None)
+        env.update(overrides)
         result = subprocess.run(['bash', str(HERE / 'run.sh'), 'p', f'{work}/corpus', str(krusty),
                                  '/nonexistent/repository', '0'], env=env, capture_output=True, text=True)
         return result, krusty, calls
@@ -293,6 +297,39 @@ class Runner(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(work, 'corpus/logs').iterdir()), [
                 'STATUS', 'p.kotlinc.compilations.tsv', 'p.kotlinc.log', 'p.kotlinc.metrics.json',
                 'p.krusty.compilations.tsv', 'p.krusty.log', 'p.krusty.metrics.json', 'p.warmup.log'])
+
+    def test_the_krusty_build_is_sampled_by_the_name_its_workers_run_under(self):
+        with tempfile.TemporaryDirectory() as work:
+            # `perf record` runs until interrupted (a background job starts with SIGINT ignored, so
+            # it installs its own handler); `perf script` prints the one sample there is, which is
+            # of a `krusty.bin` process, only when it is asked for the processes of that name.
+            perf = Path(work, 'perf')
+            perf.write_text('#!/usr/bin/env python3\n'
+                            'import signal, sys\n'
+                            "if sys.argv[1] == 'record':\n"
+                            '    signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n'
+                            '    signal.pause()\n'
+                            "if sys.argv[sys.argv.index('--comms') + 1] == 'krusty.bin':\n"
+                            "    sys.stdout.write('krusty.bin 1 cycles:\\n\\t1 main+0x1 (/x/krusty.bin)\\n\\n')\n")
+            perf.chmod(0o755)
+            flamegraph = Path(work, 'flamegraph')
+            flamegraph.write_text('#!/bin/sh\necho "<svg>$2</svg>"\n')
+            flamegraph.chmod(0o755)
+            result, _, _ = self.run_project(work, CORPUS_PERF=str(perf), CORPUS_FLAMEGRAPH=str(flamegraph))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            data = json.loads(Path(work, 'corpus/out/p/compare.json').read_text())
+            self.assertEqual(data['hotspots'], dict(samples=1, functions=[dict(function='main', self=1, total=1)]))
+            self.assertEqual(Path(work, 'corpus/logs/p.krusty.folded').read_text(), 'main 1\n')
+            self.assertEqual(Path(work, 'corpus/logs/p.krusty.svg').read_text(), '<svg>p: krusty</svg>\n')
+            self.assertFalse(Path(work, 'corpus/p.perf.data').exists())
+
+    def test_an_unsampled_krusty_build_reports_no_hotspots(self):
+        with tempfile.TemporaryDirectory() as work:
+            result, _, _ = self.run_project(work)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            data = json.loads(Path(work, 'corpus/out/p/compare.json').read_text())
+            self.assertIsNone(data['hotspots'])
+            self.assertFalse(Path(work, 'corpus/logs/p.krusty.folded').exists())
 
     def test_a_failed_reference_build_is_compared_and_then_fails_the_run(self):
         with tempfile.TemporaryDirectory() as work:
@@ -326,6 +363,86 @@ class Runner(unittest.TestCase):
             self.assertRegex(target, r'^//[^:\s]*:[^:\s]+$')
         integration = HERE.parents[1] / (bazel / 'integration').read_text().strip()
         self.assertTrue(list(integration.glob('*.patch')), integration)
+
+    def test_jps_handoff_marks_krusty_compile_as_fallback_and_not_built(self):
+        with tempfile.TemporaryDirectory() as work:
+            name = 'p'
+            out, logs, checkout = Path(work, 'out', name), Path(work, 'logs'), Path(work, 'src', name)
+            checkout.mkdir(parents=True)
+            Path(checkout, 'A.kt').write_text('fun a() = 1\n')
+            targets = [
+                '//cli:cli',
+                '//cli:cli [for tool]',
+                '//err:err',
+                '//ice:ice',
+                '//unsup:unsup',
+                '//ok:ok',
+            ]
+            manifest(logs / f'{name}.kotlinc.compilations.tsv', [
+                ('//cli:cli', f'{BIN}/cli/cli.jar', 'JvmCompile', 3.0, 0, ''),
+                ('//cli:cli [for tool]', f'{TOOL_BIN}/cli/cli.jar', 'JvmCompile', 3.0, 0, ''),
+                ('//err:err', f'{BIN}/err/err.jar', 'JvmCompile', 3.0, 0, ''),
+                ('//ice:ice', f'{BIN}/ice/ice.jar', 'JvmCompile', 3.0, 0, ''),
+                ('//unsup:unsup', f'{BIN}/unsup/unsup.jar', 'JvmCompile', 3.0, 0, ''),
+                ('//ok:ok', f'{BIN}/ok/ok.jar', 'JvmCompile', 3.0, 0, ''),
+            ])
+            manifest(logs / f'{name}.krusty.compilations.tsv', [
+                ('//cli:cli', f'{BIN}/cli/cli.jar', 'KrustyCompile', 2.0, 0, ''),
+                ('//cli:cli [for tool]', f'{TOOL_BIN}/cli/cli.jar', 'KrustyCompile', 2.0, 0, ''),
+                ('//err:err', f'{BIN}/err/err.jar', 'KrustyCompile', 2.0, 0, ''),
+                ('//ice:ice', f'{BIN}/ice/ice.jar', 'KrustyCompile', 2.0, 0, ''),
+                ('//unsup:unsup', f'{BIN}/unsup/unsup.jar', 'KrustyCompile', 2.0, 0, ''),
+                ('//ok:ok', f'{BIN}/ok/ok.jar', 'KrustyCompile', 1.0, 0, ''),
+            ])
+            for target in targets:
+                if target == '//cli:cli [for tool]':
+                    rel_kotlinc = out / 'kotlinc' / 'k8-opt-exec/bin/cli/cli.jar'
+                    rel_krusty = out / 'krusty' / 'k8-opt-exec/bin/cli/cli.jar'
+                else:
+                    pkg, tgt = target[2:].split(':')
+                    rel_kotlinc = out / 'kotlinc' / OUT / pkg / f'{tgt}.jar'
+                    rel_krusty = out / 'krusty' / OUT / pkg / f'{tgt}.jar'
+                jar(rel_kotlinc, {f'{target}/A.class': b'same'})
+                jar(rel_krusty, {f'{target}/A.class': b'same'})
+            (logs / f'{name}.krusty.log').write_text(
+                'INFO: From compile //cli:cli with krusty (kt: 1, java: 0):\n'
+                "krusty: target 'this target' is left to the JPS builder: krusty rejects the command line\n"
+                'krusty: unsupported by krusty: --warn error\n'
+                'INFO: From compile //cli:cli with krusty (kt: 1, java: 0) [for tool]:\n'
+                "krusty: target 'this target' is left to the JPS builder: krusty rejects the command line\n"
+                'krusty: unsupported by krusty: --x_explicit_api strict\n'
+                'INFO: From compile //err:err with krusty (kt: 2, java: 0):\n'
+                "krusty: target 'this target' is left to the JPS builder: krusty reported errors\n"
+                f'{checkout}/err/E.kt:3:5: error: unresolved reference\n'
+                'INFO: From compile //ice:ice with krusty:\n'
+                "krusty: target 'this target' is left to the JPS builder: krusty failed with an internal error\n"
+                "thread 'worker' panicked at src/foo.rs:10:1: boom\n"
+                'INFO: From compile //unsup:unsup with krusty (kt: 1, java: 0):\n'
+                "krusty: target 'this target' is left to the JPS builder: krusty does not implement everything the target uses\n"
+                'krusty: unsupported by krusty: some feature\n'
+                '[100 / 200] compiling next target\n'
+            )
+            for mode in ('kotlinc', 'krusty'):
+                (logs / f'{name}.{mode}.metrics.json').write_text(json.dumps(dict(
+                    exit=0, wall_seconds=10.0, cpu_seconds=20.0,
+                    peak_rss_mb=dict(total=100, gradle=0, kotlin_daemon=50, krusty=20, other=30))))
+            rows, _ = bazel_compare.compare(work, name)
+        by_task = {row['task']: row for row in rows}
+        self.assertEqual(by_task['//cli:cli']['built'], False)
+        self.assertEqual(by_task['//cli:cli']['identical'], 0)
+        self.assertEqual(by_task['//cli:cli']['fallback'], 'krusty rejects the command line (--warn error)')
+        self.assertEqual(by_task['//cli:cli [for tool]']['built'], False)
+        self.assertEqual(by_task['//cli:cli [for tool]']['fallback'], 'krusty rejects the command line (--x_explicit_api strict)')
+        self.assertEqual(by_task['//err:err']['fallback'], 'krusty reported errors')
+        self.assertEqual(by_task['//err:err']['error'], 'err/E.kt:3:5: error: unresolved reference')
+        self.assertEqual(by_task['//ice:ice']['fallback'], 'krusty failed with an internal error')
+        self.assertIn('panicked at src/foo.rs:10:1', by_task['//ice:ice']['error'])
+        self.assertEqual(by_task['//unsup:unsup']['fallback'], 'krusty does not implement everything the target uses')
+        self.assertEqual(by_task['//unsup:unsup']['error'], 'krusty: unsupported by krusty: some feature')
+        self.assertEqual(by_task['//ok:ok']['built'], True)
+        self.assertEqual(by_task['//ok:ok']['identical'], 1)
+        data = dict(name=name, loc=dict(kotlin=1, java=0), rows=rows)
+        self.assertEqual(summarize.outcomes(data), {'built': 1, 'refused': 2, 'errors': 1, 'internal': 1, 'unsupported': 1})
 
 
 if __name__ == '__main__':

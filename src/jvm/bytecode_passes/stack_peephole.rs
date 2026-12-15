@@ -7,17 +7,18 @@
 //! - a pure push or `dup`, then `pop`: both become `nop`; `dup_x1`, then `pop`: `swap`;
 //! - a two-word pure push or `dup2`, then `pop2`: both become `nop`; so do two one-word pushes
 //!   (or `dup`s) followed by `pop2`;
-//! - two one-word pure pushes, then `swap`: the pushes trade places and the `swap` goes;
+//! - two one-word pure pushes, then `swap`: the pushes trade places and the `swap` goes, unless a
+//!   local variable's scope starts or ends between them (an inline frame's end);
 //! - `iconst_0`/`iconst_1`, then `i2l`: `lconst_0`/`lconst_1`;
 //! - `Intrinsics.compare(Int, Int)` followed by a zero comparison: compare the inputs directly.
 //!
 //! A pure push is a constant, a local load, a one-word or two-word `ldc`, or `Unit.INSTANCE`. The
 //! `nop`s this leaves go the way kotlinc's `nop` cleanup takes them (see
-//! [`super::redundant_nops::required_nops`]).
+//! [`super::redundant_nops::remove_selected`]).
 
 use std::collections::BTreeSet;
 
-use super::redundant_nops::required_nops;
+use super::redundant_nops::remove_selected;
 use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
 
 const NOP: u8 = 0x00;
@@ -118,6 +119,13 @@ fn insn(nodes: &[Node], at: usize) -> &Insn {
 /// Apply kotlinc's peephole rules to `method`; `true` when anything changed.
 pub(crate) fn optimize(method: &mut MethodNode) -> bool {
     let merges = merge_points(method);
+    let mut scopes = merges.clone();
+    scopes.extend(
+        method
+            .local_variables
+            .iter()
+            .flat_map(|local| [local.start, local.end]),
+    );
     let nodes = &mut method.nodes;
     let mut made_nops: BTreeSet<usize> = BTreeSet::new();
     let mut set = |nodes: &mut Vec<Node>, at: usize, insn: Insn| {
@@ -188,10 +196,10 @@ pub(crate) fn optimize(method: &mut MethodNode) -> bool {
                     }
                 }
                 Insn::Op(SWAP) => {
-                    let Some(second) = previous_meaningful(nodes, &merges, at) else {
+                    let Some(second) = previous_meaningful(nodes, &scopes, at) else {
                         continue;
                     };
-                    let Some(first) = previous_meaningful(nodes, &merges, second) else {
+                    let Some(first) = previous_meaningful(nodes, &scopes, second) else {
                         continue;
                     };
                     let (a, b) = (insn(nodes, first).clone(), insn(nodes, second).clone());
@@ -248,21 +256,14 @@ pub(crate) fn optimize(method: &mut MethodNode) -> bool {
     if !changed {
         return false;
     }
-    let required = required_nops(method);
-    let mut removed: Vec<usize> = made_nops
-        .into_iter()
-        .filter(|&at| method.nodes[at] == Node::Insn(Insn::Op(NOP)) && !required.contains(&at))
-        .collect();
-    removed.sort_unstable();
-    for &at in removed.iter().rev() {
-        method.nodes.remove(at);
-    }
+    remove_selected(method, &made_nops);
     true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jvm::method_node::LocalVariable;
 
     const RETURN: u8 = 0xb1;
     const PUTFIELD: u8 = 0xb5;
@@ -348,6 +349,22 @@ mod tests {
     }
 
     #[test]
+    fn only_nops_created_by_the_peephole_are_removed() {
+        let insns = [
+            Insn::Op(NOP),
+            Insn::Op(ICONST_0),
+            Insn::Op(POP),
+            Insn::Op(RETURN),
+        ];
+        let mut original = body(&ok(&insns), &[]);
+        let mut expected = original.method.nodes.clone();
+        expected.retain(|node| !matches!(node, Node::Insn(Insn::Op(ICONST_0 | POP))));
+
+        assert!(optimize(&mut original.method));
+        assert_eq!(original.method.nodes, expected);
+    }
+
+    #[test]
     fn a_discarded_unit_instance_disappears() {
         let insns = [
             var(ALOAD, 0),
@@ -414,6 +431,27 @@ mod tests {
             body(&ok(&insns), &[]).run(),
             Some(vec![var(ALOAD, 1), var(ALOAD, 0), Insn::Op(PUTFIELD)])
         );
+    }
+
+    #[test]
+    fn a_swap_after_the_end_of_a_local_variable_scope_keeps_its_pushes() {
+        // The inline frame's variable ends between the result and the restored operand, which is
+        // where kotlinc's peephole stops: the `swap` stays.
+        let insns = [
+            var(ALOAD, 1),
+            var(ALOAD, 0),
+            Insn::Op(SWAP),
+            Insn::Op(PUTFIELD),
+        ];
+        let mut body = body(&ok(&insns), &[]);
+        body.method.local_variables.push(LocalVariable {
+            name: "$i$a$-run".into(),
+            desc: "I".into(),
+            start: body.labels[0],
+            end: body.labels[1],
+            slot: 2,
+        });
+        assert_eq!(body.run(), None);
     }
 
     #[test]

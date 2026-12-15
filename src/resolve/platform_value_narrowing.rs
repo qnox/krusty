@@ -23,6 +23,29 @@ pub enum PlatformNarrowing {
     Argument,
 }
 
+/// The applied and declared types of one selected parameter.
+pub(super) struct ParameterTypeExpectation {
+    pub(super) expected: Ty,
+    pub(super) declared: Ty,
+    /// The declaration carries a non-null Java enhancement. It does not impose a Kotlin
+    /// runtime assertion on a value passed directly to it.
+    pub(super) enhanced: bool,
+    /// The unapplied callback declaration before receiver substitution, used for rigid Java SAM
+    /// lambda parameters.
+    pub(super) callback_declaration: Option<Ty>,
+}
+
+impl ParameterTypeExpectation {
+    pub(super) fn new(expected: Ty, declared: Ty) -> Self {
+        Self {
+            expected,
+            declared,
+            enhanced: false,
+            callback_declaration: None,
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Record that `e`'s PLATFORM type is committed to a declared non-null `expected` here.
     ///
@@ -46,6 +69,11 @@ impl Checker<'_> {
         position: PlatformNarrowing,
     ) {
         if !self.expr_types[e.0 as usize].is_platform_nullable() && !self.has_enhanced_result(e) {
+            return;
+        }
+        // A read of a compile-time constant is replaced by its value, which is never `null`, so
+        // there is nothing to guard.
+        if self.resolved_constants.contains_key(&e) {
             return;
         }
         if expected_type_rejects_null(expected) {

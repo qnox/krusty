@@ -98,6 +98,13 @@ pub(in super::super) fn plan(
             .filter(|(_, capture)| {
                 substituted_inline_lambdas.contains(capture)
                     && !anonymous_owned_substitution_edges.contains(&(copy, **capture))
+                    // Direct capture splicing does not own a suspend lambda's continuation-carrying
+                    // invoke shape; retain it as an ordinary closure capture for both source and
+                    // dependency template closures.
+                    && !matches!(
+                        ir.expr(**capture),
+                        IrExpr::Lambda { impl_fn, .. } if ir.suspend_funs.contains(impl_fn)
+                    )
             })
             .map(|(parameter, &lambda)| InlineCapture { parameter, lambda })
             .collect::<Vec<_>>();
@@ -1235,6 +1242,7 @@ fn splice_captured_lambda_invocation(
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
             implementation: impl_fn,
             depth: 0,
+            default_entry: false,
         },
     );
     declarations.push(marker);
@@ -1798,6 +1806,7 @@ fn remap_provenance(
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth,
+            default_entry,
         } => replacements
             .get(&implementation)
             .copied()
@@ -1805,6 +1814,7 @@ fn remap_provenance(
                 |implementation| crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
                     implementation,
                     depth,
+                    default_entry,
                 },
             ),
         crate::ir::IrDebugLocalProvenance::DestructuredParameterComponent { .. }
@@ -1813,7 +1823,9 @@ fn remap_provenance(
         | crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | crate::ir::IrDebugLocalProvenance::DeadDefaultBranch
-        | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker => None,
+        | crate::ir::IrDebugLocalProvenance::DefaultLambdaBranch
+        | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker
+        | crate::ir::IrDebugLocalProvenance::AccessorFrameMarker { .. } => None,
     }
 }
 

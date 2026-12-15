@@ -26,7 +26,10 @@ use crate::types::Ty;
 
 use super::header::Direction;
 use super::membership_calls::{ComparableMembership, IndicesBound, IndicesMembership};
-use super::{constant_bound, integral_value, CounterLoopStyle, HeaderInlining, Realizer};
+use super::{
+    constant_bound, converted_constant, unsigned_widening, CounterLoopStyle, HeaderInlining,
+    Realizer,
+};
 
 /// A checked membership test in a range literal, compared in `comparison`.
 pub(super) struct Membership {
@@ -435,7 +438,12 @@ impl Realizer<'_> {
         {
             return operand;
         }
-        if let Some(constant) = constant_bound(self.ir, operand) {
+        // An unsigned constant is not folded: kotlinc converts it with the inline member like any
+        // other unsigned operand.
+        let widening = (self.inlining == HeaderInlining::Kotlinc)
+            .then(|| unsigned_widening(self.ir, operand, target).cloned())
+            .flatten();
+        if let Some(constant) = constant_bound(self.ir, operand).filter(|_| widening.is_none()) {
             if let Some(converted) = converted_constant(&constant, target) {
                 let converted = self.add_checked(IrExpr::Const(converted), target);
                 return self.derived_constant(operand, converted);
@@ -443,6 +451,9 @@ impl Realizer<'_> {
         }
         if ty == Some(target) {
             return operand;
+        }
+        if let Some(widening) = widening {
+            return self.widen_unsigned_operand(operand, &widening);
         }
         self.add_checked(
             IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, target),
@@ -521,23 +532,13 @@ impl Realizer<'_> {
     }
 }
 
-/// A numeric constant as the same value of `target`.
-fn converted_constant(constant: &IrConst, target: Ty) -> Option<IrConst> {
-    let floating = match *constant {
-        IrConst::Float(value) => Some(f64::from(value)),
-        IrConst::Double(value) => Some(value),
-        _ => None,
-    };
-    let integral = integral_value(constant);
-    Some(match target {
-        Ty::Int => IrConst::Int(integral? as i32),
-        Ty::Long => IrConst::Long(integral?),
-        Ty::Char => IrConst::Char(integral? as u16),
-        Ty::Float => IrConst::Float(match floating {
-            Some(value) => value as f32,
-            None => integral? as f32,
-        }),
-        Ty::Double => IrConst::Double(floating.or_else(|| integral.map(|v| v as f64))?),
-        _ => return None,
-    })
+/// The conversions a scalar membership's operands take, in the order they are cast.
+pub(super) fn unsigned_conversions(
+    ir: &crate::ir::IrFile,
+    membership: &Membership,
+) -> Vec<super::IrRuntimeFunction> {
+    [membership.value, membership.start, membership.end]
+        .into_iter()
+        .filter_map(|operand| unsigned_widening(ir, operand, membership.comparison).cloned())
+        .collect()
 }

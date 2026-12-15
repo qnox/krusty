@@ -56,6 +56,32 @@ impl SelectedValue {
 }
 
 impl ProductionSignatureSemantics<'_> {
+    /// Capture storage visible from a compact inferred member signature. Pass-1 capture discovery
+    /// has already selected the lexical value and its semantic type; evaluating the dependency
+    /// must consume that fact directly instead of pretending the generated field is a Kotlin
+    /// property and reopening member lookup.
+    pub(super) fn enclosing_capture_type(
+        &self,
+        scope: crate::fir::SignatureScope,
+        spelling: &str,
+    ) -> Option<Ty> {
+        let mut current = Some(scope.owner);
+        while let Some(declaration) = current {
+            let anchor = self.headers.declarations.anchor(declaration)?;
+            if anchor.kind == crate::fir::DeclarationKind::Classifier {
+                if let Some(capture) = self
+                    .classifier_signature(declaration)
+                    .and_then(|classifier| classifier.declared_props.get(spelling))
+                    .filter(|property| !property.source_visible)
+                {
+                    return Some(capture.ty);
+                }
+            }
+            current = anchor.owner;
+        }
+        None
+    }
+
     /// A value read through the member selection that recorded its declared alias at `origin`.
     fn selected_value(
         &self,
@@ -374,7 +400,7 @@ impl ProductionSignatureSemantics<'_> {
                         let result_alias =
                             signature.result_alias().filter(|alias| alias.is_closed());
                         return self
-                            .apply_demanded_member(receiver, member, &signature, &[], &[])
+                            .apply_demanded_member(scope, receiver, member, &signature, &[], &[])
                             .map(|result| SelectedValue {
                                 result_alias,
                                 ..SelectedValue::plain(result)

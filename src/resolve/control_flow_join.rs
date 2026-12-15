@@ -264,7 +264,11 @@ impl Checker<'_> {
     /// `Tagged`, which has no single denotable type, while a later `Third` removes `Tagged` and
     /// leaves the denotable `Source<CharSequence>`. Intersect all applied hierarchies together
     /// before choosing one read projection, and retain multiple final facets as lexical flow facts.
-    fn joined_edge_reads(&self, reads: &[Ty], intersections: &[&[Ty]]) -> (Option<Ty>, Vec<Ty>) {
+    pub(super) fn joined_edge_reads(
+        &self,
+        reads: &[Ty],
+        intersections: &[&[Ty]],
+    ) -> (Option<Ty>, Vec<Ty>) {
         if reads
             .iter()
             .any(|ty| *ty == Ty::Error || ty.mentions_pending())

@@ -247,6 +247,46 @@ fn a_broken_source_fails_the_action() {
     );
 }
 
+/// What a persistent worker answers to `requests`, sent as bazel sends the requests of a worker it
+/// does not multiplex: the next one once the one before it is answered. The worker runs the
+/// requests it holds together, so requests that write the same outputs are not sent together.
+fn worker_responses(requests: &str) -> String {
+    responses_of(
+        std::process::Command::new(common::krusty_binary()).arg("--persistent_worker"),
+        requests,
+    )
+}
+
+/// [`worker_responses`] of the worker `worker` starts.
+fn responses_of(worker: &mut std::process::Command, requests: &str) -> String {
+    use std::io::{BufRead, Write};
+    let mut child = worker
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start worker");
+    let mut stdin = child.stdin.take().expect("worker stdin");
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("worker stdout"));
+    let mut responses = String::new();
+    for request in requests.lines() {
+        writeln!(stdin, "{request}").expect("send a request");
+        stdin.flush().expect("send a request");
+        assert_ne!(
+            stdout.read_line(&mut responses).expect("read a response"),
+            0,
+            "the worker answers every request"
+        );
+    }
+    drop(stdin);
+    // Nothing is left to answer, and the worker ends with its input.
+    assert_eq!(
+        stdout.read_line(&mut responses).expect("read to the end"),
+        0
+    );
+    assert!(child.wait().expect("worker exit").success());
+    responses
+}
+
 /// The PERSISTENT WORKER, driven exactly as bazel drives it: line-delimited JSON work requests on
 /// stdin, one response per request on stdout, from a single reused process.
 ///
@@ -303,27 +343,14 @@ fn the_persistent_worker_serves_intellijs_argument_surface() {
         cri = cri.display()
     );
 
-    let mut child = std::process::Command::new(common::krusty_binary())
-        .arg("--persistent_worker")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("start worker");
-    use std::io::Write;
-    child
-        .stdin
-        .take()
-        .expect("worker stdin")
-        .write_all(requests.as_bytes())
-        .expect("send requests");
-    let output = child.wait_with_output().expect("worker exit");
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = worker_responses(&requests);
     let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
     assert_eq!(
         lines,
         [
             r#"{"exitCode":0,"output":"","requestId":1}"#,
-            r#"{"exitCode":0,"output":"","requestId":2}"#,
+            // What the forwarded option makes the compilation print reaches the response.
+            r#"{"exitCode":0,"output":"warning: the argument '-Xjvm-default' is deprecated since Kotlin 2.2.0. It will be removed in one of the future releases. Use `-jvm-default` instead.\n","requestId":2}"#,
             r#"{"exitCode":1,"output":"krusty: malformed work request: --java-count 4, but --srcs lists 0 Java source(s)","requestId":3}"#,
             r#"{"exitCode":0,"output":"","requestId":4}"#,
             r#"{"exitCode":0,"output":"","requestId":5}"#,
@@ -382,6 +409,69 @@ fn the_persistent_worker_serves_intellijs_argument_surface() {
     );
 }
 
+/// What a compilation prints belongs to its request. The worker answers with it in the response,
+/// which bazel shows with the action, and writes nothing to its own standard error: that is one
+/// stream for every request the worker is serving, kept in a log nobody is shown.
+#[test]
+fn the_persistent_worker_answers_with_what_a_compilation_prints() {
+    use std::io::Write;
+
+    let dir = workspace("worker-prints");
+    let source = dir.join("F.kt");
+    std::fs::write(&source, "fun f() = 1\n").expect("write source");
+    // Diagnostics name a file under the working directory by its path from there.
+    let here = std::env::current_dir().expect("working directory");
+    let location = source.strip_prefix(&here).unwrap_or(&source).display();
+    let printed = format!(
+        "{location}:1:1: warning: visibility must be specified in explicit API mode.\n\
+         fun f() = 1\n\
+         ^^^^^\n\
+         {location}:1:5: warning: return type must be specified in explicit API mode.\n\
+         fun f() = 1\n    ^\n"
+    );
+
+    // The same compilation as a command line prints the warnings to standard error.
+    let command_line = std::process::Command::new(common::krusty_binary())
+        .arg("-Xexplicit-api=warning")
+        .arg("-d")
+        .arg(dir.join("command-line.jar"))
+        .arg(&source)
+        .output()
+        .expect("run krusty");
+    assert!(command_line.status.success());
+    assert_eq!(String::from_utf8_lossy(&command_line.stderr), printed);
+
+    let mut worker = std::process::Command::new(common::krusty_binary())
+        .arg("--persistent_worker")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start worker");
+    let json = |text: &str| {
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    };
+    writeln!(
+        worker.stdin.take().expect("worker stdin"),
+        r#"{{"arguments":["--kotlinc-arg","-Xexplicit-api=warning","--srcs","{}","--out","{}"],"requestId":1}}"#,
+        json(&source.to_string_lossy()),
+        json(&dir.join("worker.jar").to_string_lossy()),
+    )
+    .expect("send the request");
+    let answered = worker.wait_with_output().expect("worker exit");
+    assert!(answered.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&answered.stdout),
+        format!(
+            "{{\"exitCode\":0,\"output\":\"{}\",\"requestId\":1}}\n",
+            json(&printed)
+        )
+    );
+    assert_eq!(String::from_utf8_lossy(&answered.stderr), "");
+}
+
 /// A mixed target, as intellij-community's builder compiles it: the Kotlin reads the Java as
 /// declarations, javac compiles the Java against the Kotlin classes, and both land in one jar.
 /// Each half calls the other, so neither compiles alone.
@@ -437,26 +527,15 @@ fn the_persistent_worker_compiles_a_mixed_kotlin_and_java_target() {
         jar = jar.display(),
         broken_jar = broken_jar.display(),
     );
-    let mut child = std::process::Command::new(common::krusty_binary())
+    let mut worker = std::process::Command::new(common::krusty_binary());
+    worker
         .arg("--persistent_worker")
         .env("JAVA_HOME", common::java_home())
         // The JDK prints a "Picked up" line for each of these, which is the machine's, not javac's.
         .env_remove("JAVA_TOOL_OPTIONS")
         .env_remove("_JAVA_OPTIONS")
-        .env_remove("JDK_JAVA_OPTIONS")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("start worker");
-    use std::io::Write;
-    child
-        .stdin
-        .take()
-        .expect("worker stdin")
-        .write_all(requests.as_bytes())
-        .expect("send requests");
-    let output = child.wait_with_output().expect("worker exit");
-    let text = String::from_utf8_lossy(&output.stdout);
+        .env_remove("JDK_JAVA_OPTIONS");
+    let text = responses_of(&mut worker, &requests);
     let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
     // javac's own report of the broken source, whole, after the Kotlin half compiled.
     let javac_report = format!(
@@ -516,5 +595,515 @@ fn the_persistent_worker_compiles_a_mixed_kotlin_and_java_target() {
     assert_eq!(
         common::run_box(&classes, "demo.MixedKt", &[stdlib]).as_deref(),
         Some("OK")
+    );
+}
+
+/// `--abi-out` filters Java classes to their ABI surface (`IJAR_COMPLIANT`) while keeping Kotlin
+/// classes intact, so a downstream consumer compiles without unexported private dependencies
+/// (for example `CollectionFactory.adaptStrategy` in `intellij-community`).
+#[test]
+fn the_persistent_worker_filters_java_classes_in_the_abi_jar() {
+    let dir = workspace("worker-java-abi");
+    let (ann_dir, _) = common::javac_compile(
+        &[(
+            "NotNull.java".to_string(),
+            concat!(
+                "package org.jetbrains.annotations;\n",
+                "import java.lang.annotation.*;\n",
+                "@Target({ElementType.METHOD, ElementType.FIELD, ElementType.PARAMETER, ElementType.TYPE_USE})\n",
+                "@Retention(RetentionPolicy.CLASS)\n",
+                "public @interface NotNull {}\n",
+            )
+            .to_string(),
+        )],
+        &[],
+    )
+    .expect("compile annotation dependency");
+    let (ext_dir, _) = common::javac_compile(
+        &[
+            (
+                "Hash.java".to_string(),
+                "package ext;\npublic interface Hash {\n  interface Strategy<K> {}\n}\n"
+                    .to_string(),
+            ),
+            (
+                "HashingStrategy.java".to_string(),
+                "package ext;\npublic interface HashingStrategy<K> {}\n".to_string(),
+            ),
+        ],
+        &[],
+    )
+    .expect("compile unexported dependency");
+
+    let kotlin = dir.join("Helper.kt");
+    std::fs::write(&kotlin, "package demo\nfun helper(): String = \"ok\"\n").expect("write kotlin");
+    let java = dir.join("CollectionFactory.java");
+    std::fs::write(
+        &java,
+        concat!(
+            "package demo;\n",
+            "import ext.Hash;\n",
+            "import ext.HashingStrategy;\n",
+            "import org.jetbrains.annotations.NotNull;\n",
+            "public class CollectionFactory {\n",
+            "  private static int secretField;\n",
+            "  static { secretField = 1; }\n",
+            "  private static @NotNull <K> Hash.Strategy<K> adaptStrategy(@NotNull HashingStrategy<? super K> s) {\n",
+            "    return new Hash.Strategy<K>() {};\n",
+            "  }\n",
+            "  public static void use() {}\n",
+            "}\n",
+        ),
+    )
+    .expect("write java");
+
+    let jar = dir.join("demo.jar");
+    let abi_jar = dir.join("demo.abi.jar");
+    let stdlib = common::stdlib_jar();
+    let request = format!(
+        concat!(
+            r#"{{"arguments":["--kotlin_module_name","intellij.demo","--jvm_target","17","#,
+            r#""--srcs","{kotlin}","{java}","#,
+            r#""--cp","{stdlib}","{ann}","{ext}","#,
+            r#""--out","{jar}","--abi-out","{abi}","--java-count","1"],"requestId":1}}"#,
+            "\n",
+        ),
+        kotlin = kotlin.display(),
+        java = java.display(),
+        stdlib = stdlib.display(),
+        ann = ann_dir.display(),
+        ext = ext_dir.display(),
+        jar = jar.display(),
+        abi = abi_jar.display(),
+    );
+
+    let mut child = std::process::Command::new(common::krusty_binary())
+        .arg("--persistent_worker")
+        .env("JAVA_HOME", common::java_home())
+        .env_remove("JAVA_TOOL_OPTIONS")
+        .env_remove("_JAVA_OPTIONS")
+        .env_remove("JDK_JAVA_OPTIONS")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start worker");
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .expect("worker stdin")
+        .write_all(request.as_bytes())
+        .expect("send request");
+    let output = child.wait_with_output().expect("worker exit");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        text.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>(),
+        [r#"{"exitCode":0,"output":"","requestId":1}"#],
+        "unexpected worker response: {text}"
+    );
+
+    let mut full_entries = jar_entries(&jar);
+    full_entries.sort();
+    assert_eq!(
+        full_entries,
+        [
+            "META-INF/MANIFEST.MF",
+            "META-INF/intellij.demo.kotlin_module",
+            "demo/CollectionFactory$1.class",
+            "demo/CollectionFactory.class",
+            "demo/HelperKt.class",
+        ]
+    );
+    let mut abi_entries = jar_entries(&abi_jar);
+    abi_entries.sort();
+    assert_eq!(
+        abi_entries,
+        [
+            "META-INF/MANIFEST.MF",
+            "META-INF/intellij.demo.kotlin_module",
+            "demo/CollectionFactory.class",
+            "demo/HelperKt.class",
+        ]
+    );
+
+    let abi_javap = common::javap(&[
+        "-p",
+        "-v",
+        "-classpath",
+        &abi_jar.to_string_lossy(),
+        "demo.CollectionFactory",
+    ])
+    .expect("inspect filtered ABI class");
+    let (_, abi_members) = abi_javap
+        .split_once("\n{\n")
+        .unwrap_or_else(|| panic!("expected class body in javap output: {abi_javap}"));
+    assert!(!abi_members.contains("secretField"), "{abi_javap}");
+    assert!(!abi_members.contains("adaptStrategy"), "{abi_javap}");
+    assert!(!abi_members.contains("<clinit>"), "{abi_javap}");
+    assert!(!abi_members.contains("Code:"), "{abi_javap}");
+    assert!(
+        abi_members.contains("public static void use();"),
+        "{abi_javap}"
+    );
+
+    // Downstream javac (including JDK 25 when available) compiles against `demo.abi.jar` + `ann`
+    // without `ext` on the classpath; compiling against the unfiltered `jar` on JDK 25 fails with
+    // `Cannot attach type annotations ... to CollectionFactory.adaptStrategy`.
+    let jdks = common::jdk_homes::available_jdks(&[25]);
+    let target = common::JavacTarget {
+        home: jdks.get(&25).cloned(),
+        release: None,
+        preview: false,
+    };
+    let (consumer_dir, _) = common::javac_compile_on(
+        &target,
+        &[(
+            "Consumer.java".to_string(),
+            concat!(
+                "package consumer;\n",
+                "import static demo.CollectionFactory.*;\n",
+                "public class Consumer {\n",
+                "  void run() { use(); }\n",
+                "}\n",
+            )
+            .to_string(),
+        )],
+        &[abi_jar, ann_dir],
+        &[],
+        &[],
+    )
+    .expect("downstream javac compiles against filtered ABI jar without unexported ext deps");
+    let _ = std::fs::remove_dir_all(consumer_dir.parent().unwrap());
+}
+
+/// Real `kotlinc`, `javac`, and `javap` must read `.abi.jar` entries compiled from Java classes
+/// containing `invokedynamic` / `BootstrapMethods` (string concatenation, lambdas, anonymous enum
+/// subclasses, and Java records) without crashing ASM `ClassReader.readBootstrapMethodsAttribute`.
+#[test]
+fn the_persistent_worker_abi_jar_with_invokedynamic_is_readable_by_kotlinc_and_javac() {
+    use std::io::Write;
+    let dir = workspace("worker-java-abi-invokedynamic");
+    let (ann_dir, _) = common::javac_compile(
+        &[(
+            "NotNull.java".to_string(),
+            concat!(
+                "package org.jetbrains.annotations;\n",
+                "import java.lang.annotation.*;\n",
+                "@Target({ElementType.METHOD, ElementType.FIELD, ElementType.PARAMETER, ElementType.TYPE_USE})\n",
+                "@Retention(RetentionPolicy.CLASS)\n",
+                "public @interface NotNull {}\n",
+            )
+            .to_string(),
+        )],
+        &[],
+    )
+    .expect("compile annotation dependency");
+    let (ext_dir, _) = common::javac_compile(
+        &[(
+            "InternalType.java".to_string(),
+            "package ext;\npublic interface InternalType {}\n".to_string(),
+        )],
+        &[],
+    )
+    .expect("compile unexported dependency");
+
+    let kotlin = dir.join("Helper.kt");
+    std::fs::write(&kotlin, "package demo\nfun helper(): String = \"ok\"\n").expect("write kotlin");
+    let segment = dir.join("Segment.java");
+    std::fs::write(
+        &segment,
+        concat!(
+            "package demo;\n",
+            "import ext.InternalType;\n",
+            "import java.util.function.Supplier;\n",
+            "import org.jetbrains.annotations.NotNull;\n",
+            "public interface Segment {\n",
+            "  default @NotNull String describe(int x) { return \"seg:\" + x; }\n",
+            "  default Supplier<String> supplier() { return () -> describe(1); }\n",
+            "  private static void helper(@NotNull InternalType x) {}\n",
+            "}\n",
+        ),
+    )
+    .expect("write Segment.java");
+    let loading_state = dir.join("LoadingState.java");
+    std::fs::write(
+        &loading_state,
+        concat!(
+            "package demo;\n",
+            "import ext.InternalType;\n",
+            "import java.util.function.Supplier;\n",
+            "public enum LoadingState {\n",
+            "  A { @Override public String label() { return \"a:\" + ordinal(); } },\n",
+            "  B { @Override public String label() { return \"b\"; } };\n",
+            "  private static int secret;\n",
+            "  private static InternalType hidden() { return null; }\n",
+            "  public abstract String label();\n",
+            "  public static Supplier<String> lazyLabel(LoadingState s) { return () -> s.label() + \"!\"; }\n",
+            "}\n",
+        ),
+    )
+    .expect("write LoadingState.java");
+    let build_env = dir.join("BuildEnv.java");
+    std::fs::write(
+        &build_env,
+        concat!(
+            "package demo;\n",
+            "import ext.InternalType;\n",
+            "public record BuildEnv(int id, String name) {\n",
+            "  private static InternalType secret() { return null; }\n",
+            "}\n",
+        ),
+    )
+    .expect("write BuildEnv.java");
+
+    let jar = dir.join("demo.jar");
+    let abi_jar = dir.join("demo.abi.jar");
+    let stdlib = common::stdlib_jar();
+    let request = format!(
+        concat!(
+            r#"{{"arguments":["--kotlin_module_name","intellij.demo","--jvm_target","17","#,
+            r#""--srcs","{kotlin}","{segment}","{loading_state}","{build_env}","#,
+            r#""--cp","{stdlib}","{ann}","{ext}","#,
+            r#""--out","{jar}","--abi-out","{abi}","--java-count","3"],"requestId":1}}"#,
+            "\n",
+        ),
+        kotlin = kotlin.display(),
+        segment = segment.display(),
+        loading_state = loading_state.display(),
+        build_env = build_env.display(),
+        stdlib = stdlib.display(),
+        ann = ann_dir.display(),
+        ext = ext_dir.display(),
+        jar = jar.display(),
+        abi = abi_jar.display(),
+    );
+
+    let mut child = std::process::Command::new(common::krusty_binary())
+        .arg("--persistent_worker")
+        .env("JAVA_HOME", common::java_home())
+        .env_remove("JAVA_TOOL_OPTIONS")
+        .env_remove("_JAVA_OPTIONS")
+        .env_remove("JDK_JAVA_OPTIONS")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start worker");
+    child
+        .stdin
+        .take()
+        .expect("worker stdin")
+        .write_all(request.as_bytes())
+        .expect("send request");
+    let output = child.wait_with_output().expect("worker exit");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        text.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>(),
+        [r#"{"exitCode":0,"output":"","requestId":1}"#],
+        "unexpected worker response: {text}"
+    );
+
+    let mut abi_entries = jar_entries(&abi_jar);
+    abi_entries.sort();
+    assert_eq!(
+        abi_entries,
+        [
+            "META-INF/MANIFEST.MF",
+            "META-INF/intellij.demo.kotlin_module",
+            "demo/BuildEnv.class",
+            "demo/HelperKt.class",
+            "demo/LoadingState.class",
+            "demo/Segment.class",
+        ]
+    );
+
+    let abi_javap = common::javap(&[
+        "-p",
+        "-v",
+        "-classpath",
+        &abi_jar.to_string_lossy(),
+        "demo.Segment",
+        "demo.LoadingState",
+        "demo.BuildEnv",
+    ])
+    .expect("inspect filtered ABI classes with javap");
+    assert!(!abi_javap.contains("\nBootstrapMethods:"), "{abi_javap}");
+    assert!(!abi_javap.contains("InvokeDynamic"), "{abi_javap}");
+    assert!(!abi_javap.contains("\n    Code:"), "{abi_javap}");
+    assert!(!abi_javap.contains("ACC_PRIVATE"), "{abi_javap}");
+
+    // Downstream real kotlinc must compile against `demo.abi.jar` + `ann` without `ext`.
+    let kt_consumer = dir.join("KotlinConsumer.kt");
+    std::fs::write(
+        &kt_consumer,
+        concat!(
+            "package consumer\n",
+            "import demo.BuildEnv\n",
+            "import demo.LoadingState\n",
+            "import demo.Segment\n",
+            "class Impl : Segment\n",
+            "fun run(): String = Impl().describe(1) + LoadingState.A.label() + LoadingState.lazyLabel(LoadingState.A).get() + BuildEnv(1, \"ok\").name()\n",
+        ),
+    )
+    .expect("write KotlinConsumer.kt");
+    let kt_classpath =
+        std::env::join_paths([abi_jar.as_path(), ann_dir.as_path(), stdlib.as_path()])
+            .expect("join kotlinc classpath");
+    let kt_out = dir.join("consumer-kt.jar");
+    let (kt_code, kt_stderr) = common::kotlinc_server::kotlinc_compile_unrecorded(&[
+        "-classpath".to_string(),
+        kt_classpath.to_string_lossy().into_owned(),
+        "-d".to_string(),
+        kt_out.display().to_string(),
+        kt_consumer.display().to_string(),
+    ])
+    .expect("reference kotlinc is provisioned");
+    assert_eq!(
+        kt_code, 0,
+        "kotlinc failed reading filtered ABI jar:\n{kt_stderr}"
+    );
+    assert!(
+        kt_stderr.trim().is_empty(),
+        "unexpected kotlinc diagnostics:\n{kt_stderr}"
+    );
+
+    // Downstream javac (including JDK 25 when available) must also compile against `demo.abi.jar`.
+    let jdks = common::jdk_homes::available_jdks(&[25]);
+    let target = common::JavacTarget {
+        home: jdks.get(&25).cloned(),
+        release: None,
+        preview: false,
+    };
+    let (consumer_dir, _) = common::javac_compile_on(
+        &target,
+        &[(
+            "JavaConsumer.java".to_string(),
+            concat!(
+                "package consumer;\n",
+                "import demo.*;\n",
+                "public class JavaConsumer implements Segment {\n",
+                "  String run() {\n",
+                "    return describe(1) + LoadingState.A.label() + LoadingState.lazyLabel(LoadingState.B).get() + new BuildEnv(1, \"ok\").name();\n",
+                "  }\n",
+                "}\n",
+            )
+            .to_string(),
+        )],
+        &[abi_jar, ann_dir],
+        &[],
+        &[],
+    )
+    .expect("downstream javac compiles against filtered ABI jar without unexported ext deps");
+    let _ = std::fs::remove_dir_all(consumer_dir.parent().unwrap());
+}
+
+#[test]
+fn the_persistent_worker_handles_concurrent_mixed_requests() {
+    use std::io::Write;
+    let dir = workspace("worker-concurrent-mixed");
+    let first_dir = dir.join("first");
+    let second_dir = dir.join("second");
+    std::fs::create_dir_all(&first_dir).expect("create first dir");
+    std::fs::create_dir_all(&second_dir).expect("create second dir");
+
+    let kt1 = first_dir.join("One.kt");
+    std::fs::write(&kt1, "package one\nfun greet(): String = JavaOne.hello()\n")
+        .expect("write One.kt");
+    let j1 = first_dir.join("JavaOne.java");
+    std::fs::write(
+        &j1,
+        "package one;\npublic class JavaOne { public static String hello() { return \"one\"; } }\n",
+    )
+    .expect("write JavaOne.java");
+    let jar1 = first_dir.join("one.jar");
+    let abi1 = first_dir.join("one.abi.jar");
+
+    let kt2 = second_dir.join("Two.kt");
+    std::fs::write(&kt2, "package two\nfun greet(): String = JavaTwo.hello()\n")
+        .expect("write Two.kt");
+    let j2 = second_dir.join("JavaTwo.java");
+    std::fs::write(
+        &j2,
+        "package two;\npublic class JavaTwo { public static String hello() { return \"two\"; } }\n",
+    )
+    .expect("write JavaTwo.java");
+    let jar2 = second_dir.join("two.jar");
+    let abi2 = second_dir.join("two.abi.jar");
+
+    let stdlib = common::stdlib_jar();
+    let requests = format!(
+        concat!(
+            r#"{{"arguments":["--kotlin_module_name","mod.one","--jvm_target","17","--srcs","{kt1}","{j1}","--cp","{stdlib}","--out","{jar1}","--abi-out","{abi1}","--java-count","1"],"requestId":11}}"#,
+            "\n",
+            r#"{{"arguments":["--kotlin_module_name","mod.two","--jvm_target","17","--srcs","{kt2}","{j2}","--cp","{stdlib}","--out","{jar2}","--abi-out","{abi2}","--java-count","1"],"requestId":22}}"#,
+            "\n",
+        ),
+        kt1 = kt1.display(),
+        j1 = j1.display(),
+        jar1 = jar1.display(),
+        abi1 = abi1.display(),
+        kt2 = kt2.display(),
+        j2 = j2.display(),
+        jar2 = jar2.display(),
+        abi2 = abi2.display(),
+        stdlib = stdlib.display(),
+    );
+
+    let mut worker = std::process::Command::new(common::krusty_binary());
+    worker
+        .arg("--persistent_worker")
+        .env("JAVA_HOME", common::java_home())
+        .env_remove("JAVA_TOOL_OPTIONS")
+        .env_remove("_JAVA_OPTIONS")
+        .env_remove("JDK_JAVA_OPTIONS")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut child = worker.spawn().expect("start worker");
+    {
+        let mut stdin = child.stdin.take().expect("worker stdin");
+        stdin
+            .write_all(requests.as_bytes())
+            .expect("send both requests simultaneously");
+    }
+    let output = child.wait_with_output().expect("worker exit");
+    assert!(
+        output.status.success(),
+        "worker exited {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            r#"{"exitCode":0,"output":"","requestId":11}"#,
+            r#"{"exitCode":0,"output":"","requestId":22}"#,
+        ],
+        "expected both concurrent requests to succeed: {text}"
+    );
+    assert!(jar1.is_file() && abi1.is_file());
+    assert!(jar2.is_file() && abi2.is_file());
+    let mut entries1 = jar_entries(&jar1);
+    entries1.sort();
+    assert_eq!(
+        entries1,
+        [
+            "META-INF/MANIFEST.MF",
+            "META-INF/mod.one.kotlin_module",
+            "one/JavaOne.class",
+            "one/OneKt.class",
+        ]
+    );
+    let mut entries2 = jar_entries(&jar2);
+    entries2.sort();
+    assert_eq!(
+        entries2,
+        [
+            "META-INF/MANIFEST.MF",
+            "META-INF/mod.two.kotlin_module",
+            "two/JavaTwo.class",
+            "two/TwoKt.class",
+        ]
     );
 }

@@ -97,11 +97,106 @@ pub struct IrLocalClassNameProvenance {
     pub parents: Box<[EnclosingDeclaration]>,
 }
 
+/// Appends `.parent` segments and the class's own `.name` (or `.<no name provided>`)
+/// to `path`.
+pub fn push_declaration_tail(
+    path: &mut String,
+    provenance: &IrLocalClassNameProvenance,
+    parents: &[EnclosingDeclaration],
+) {
+    for parent in parents {
+        path.push('.');
+        push_declaration_name(path, parent);
+    }
+    path.push('.');
+    match provenance.ordinal {
+        Some(_) => path.push_str("<no name provided>"),
+        None => path.push_str(
+            provenance
+                .segments
+                .last()
+                .expect("a named local class carries its source name"),
+        ),
+    }
+}
+
+/// Resolves the dotted lexical-owner prefix of a local classifier, delegating same-file class
+/// owners to `class_owner` so callers share the external-owner and package prefix rules while
+/// keeping their own per-owner name representation.
+pub fn local_class_owner_prefix(
+    provenance: &IrLocalClassNameProvenance,
+    class_owner: impl FnOnce(ClassId) -> Option<String>,
+) -> Option<String> {
+    match provenance.lexical_owner {
+        Some(IrLocalClassOwner::Class(owner)) => class_owner(owner),
+        Some(IrLocalClassOwner::External(owner)) => Some(member_type_names(owner).0),
+        None => {
+            let package = provenance.source.package();
+            Some(if package == TypeName::ROOT {
+                String::new()
+            } else {
+                member_type_names(package).0
+            })
+        }
+    }
+}
+
+/// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
+/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a source lambda, or the source name.
+pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
+    match declaration {
+        EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
+            path.push_str(name)
+        }
+        EnclosingDeclaration::Getter(property) => {
+            path.push_str("<get-");
+            path.push_str(property);
+            path.push('>');
+        }
+        EnclosingDeclaration::Setter(property) => {
+            path.push_str("<set-");
+            path.push_str(property);
+            path.push('>');
+        }
+        EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
+        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
+        EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
+    }
+}
+
+/// Returns `(qualified, simple)` dotted names for a member classifier or package path (`name`),
+/// preserving `$` or `.` inside nested segments.
+pub fn member_type_names(name: TypeName) -> (String, String) {
+    let mut nested = Vec::new();
+    let mut outer = name;
+    while let Some(owner) = outer.nested_owner() {
+        nested.push(
+            outer
+                .nested_segment_within(owner)
+                .unwrap_or_else(|| outer.nested_segment_ref()),
+        );
+        outer = owner;
+    }
+    let simple = nested
+        .first()
+        .copied()
+        .unwrap_or_else(|| outer.segment_ref())
+        .to_string();
+    // Boundary conversion: the package path is spelled with `/` in the name tree.
+    let mut qualified = outer.render().replace('/', ".");
+    for segment in nested.iter().rev() {
+        qualified.push('.');
+        qualified.push_str(segment);
+    }
+    (qualified, simple)
+}
+
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
 pub(crate) struct IdentityRemap<'a> {
     classifiers: &'a HashMap<TypeName, TypeName>,
+    actualizing_expects: bool,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
     carriers: &'a HashMap<String, Ty>,
 }
@@ -111,6 +206,7 @@ impl<'a> IdentityRemap<'a> {
         static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
         Self {
             classifiers,
+            actualizing_expects: false,
             carriers: NO_CARRIERS.get_or_init(HashMap::default),
         }
     }
@@ -124,6 +220,7 @@ impl<'a> IdentityRemap<'a> {
             std::sync::OnceLock::new();
         Self {
             classifiers: NO_CLASSIFIERS.get_or_init(HashMap::default),
+            actualizing_expects: false,
             carriers,
         }
     }
@@ -344,6 +441,14 @@ fn property_reference_target(
             name(owner, names);
             resolved_ty(property_type, names);
         }
+        crate::fir::FirPropertyReferenceTarget::Emitted {
+            reflection_owner,
+            property_type,
+            ..
+        } => {
+            resolved_ty(reflection_owner, names);
+            resolved_ty(property_type, names);
+        }
         crate::fir::FirPropertyReferenceTarget::External {
             reflection_owner,
             getter,
@@ -492,6 +597,17 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         | IrCheckedOperation::BackingFieldWrite { .. } => return,
     };
     checked_substitutions(substitutions, names);
+}
+
+fn intrinsic_suspension_point(
+    point: &mut super::IrIntrinsicSuspensionPoint,
+    names: &IdentityRemap<'_>,
+) {
+    point.result = ty(point.result, names);
+    if let Some(kept) = point.kept_call.as_deref_mut() {
+        kept.ret = ty(kept.ret, names);
+        checked_substitutions(&mut kept.substitutions, names);
+    }
 }
 
 fn checked_substitutions(substitutions: &mut [IrCheckedSubstitution], names: &IdentityRemap<'_>) {
@@ -880,7 +996,17 @@ fn remap_expression_class_ids(expression: &mut IrExpr, classes: &HashMap<ClassId
 
 fn annotation_value(value: &mut super::AnnoValue, names: &IdentityRemap<'_>) {
     match value {
-        super::AnnoValue::Enum(classifier, _) => name(classifier, names),
+        super::AnnoValue::Enum {
+            classifier,
+            metadata_classifier,
+            ..
+        } => {
+            let original = *classifier;
+            name(classifier, names);
+            if names.actualizing_expects && *classifier != original {
+                metadata_classifier.get_or_insert(original);
+            }
+        }
         super::AnnoValue::Class(classifier) => *classifier = ty(*classifier, names),
         super::AnnoValue::Annotation(annotation) => annotation_application(annotation, names),
         super::AnnoValue::Array(values) => values
@@ -1160,43 +1286,7 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
         }
     }
     if let Some(reference) = &mut class.func_ref {
-        reference
-            .owner_class
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .call_owner
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference.reflection_target_ret_ty = reference
-            .reflection_target_ret_ty
-            .map(|value| ty(value, names));
-        if let Some(parameters) = &mut reference.reflection_target_param_tys {
-            tys(parameters, names);
-        }
-        tys(&mut reference.param_tys, names);
-        reference.ret_ty = ty(reference.ret_ty, names);
-        tys(&mut reference.target_param_tys, names);
-        reference.target_ret_ty = ty(reference.target_ret_ty, names);
-        reference.function_type = ty(reference.function_type, names);
-        reference
-            .unbox_params
-            .iter_mut()
-            .flatten()
-            .for_each(|value| name(value, names));
-        reference
-            .box_ret
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .staticbound_recv_unbox
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .bound_context_unbox
-            .iter_mut()
-            .flatten()
-            .for_each(|value| name(&mut value.value_class, names));
+        func_ref(reference, names);
     }
     for bridge in &mut class.bridges {
         bridge
@@ -1266,10 +1356,58 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
             .box_ret
             .iter_mut()
             .for_each(|value| name(value, names));
+        if let Some(delegate) = &mut lambda.function_delegate {
+            func_ref(&mut delegate.reference, names);
+            delegate
+                .bound_field_boxes
+                .iter_mut()
+                .flatten()
+                .for_each(|boxed| name(&mut boxed.value_class, names));
+        }
     }
     if let Some(wrapper) = &mut class.sam_wrapper {
         name(&mut wrapper.interface, names);
     }
+}
+
+fn func_ref(reference: &mut super::FuncRef, names: &IdentityRemap<'_>) {
+    reference
+        .owner_class
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .call_owner
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference.reflection_target_ret_ty = reference
+        .reflection_target_ret_ty
+        .map(|value| ty(value, names));
+    if let Some(parameters) = &mut reference.reflection_target_param_tys {
+        tys(parameters, names);
+    }
+    tys(&mut reference.param_tys, names);
+    reference.ret_ty = ty(reference.ret_ty, names);
+    tys(&mut reference.target_param_tys, names);
+    reference.target_ret_ty = ty(reference.target_ret_ty, names);
+    reference.function_type = ty(reference.function_type, names);
+    reference
+        .unbox_params
+        .iter_mut()
+        .flatten()
+        .for_each(|value| name(value, names));
+    reference
+        .box_ret
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .staticbound_recv_unbox
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .bound_context_unbox
+        .iter_mut()
+        .flatten()
+        .for_each(|value| name(&mut value.value_class, names));
 }
 
 /// The exact classifier remap, applied to a class's declaration record.
@@ -1310,6 +1448,12 @@ impl super::IrFile {
     /// The map is exact and declaration-produced; this operation performs no spelling lookup.
     pub fn remap_classifier_identities(&mut self, names: &HashMap<TypeName, TypeName>) {
         self.remap_identities(&IdentityRemap::classifiers(names));
+    }
+
+    pub(super) fn actualize_classifier_identities(&mut self, names: &HashMap<TypeName, TypeName>) {
+        let mut remap = IdentityRemap::classifiers(names);
+        remap.actualizing_expects = true;
+        self.remap_identities(&remap);
     }
 
     /// Give every occurrence of each type parameter in `carriers` the bound a target selected for
@@ -1458,6 +1602,11 @@ impl super::IrFile {
             for classifier in hierarchy {
                 name(&mut classifier.classifier, names);
                 classifier.applied = ty(classifier.applied, names);
+            }
+        }
+        for chain in self.superclass_chains.values_mut() {
+            for superclass in chain {
+                name(superclass, names);
             }
         }
         for overrides in self.property_overrides.values_mut() {
@@ -1627,7 +1776,7 @@ impl super::IrFile {
             }
         }
         for point in self.intrinsic_suspension_points.values_mut() {
-            point.result = ty(point.result, names);
+            intrinsic_suspension_point(point, names);
         }
         for (classifier, _) in self.jvm_suspend_impl_bodies.values_mut() {
             name(classifier, names);
@@ -1751,6 +1900,7 @@ impl super::IrFile {
 
         remap_keyed(&mut self.referenced_module_classifiers, names);
         remap_keyed(&mut self.classifier_hierarchies, names);
+        remap_keyed(&mut self.superclass_chains, names);
         remap_keyed(&mut self.property_overrides, names);
         remap_keyed(&mut self.function_overrides, names);
         remap_keyed(&mut self.inherited_defaults, names);
@@ -1853,7 +2003,7 @@ fn remap_expression_facts(ir: &mut super::IrFile, expression: ExprId, names: &Id
         operation.carrier = ty(operation.carrier, names);
     }
     if let Some(point) = ir.intrinsic_suspension_points.get_mut(&expression) {
-        point.result = ty(point.result, names);
+        intrinsic_suspension_point(point, names);
     }
     if let Some(splice) = ir.inline_property_access.splices.get_mut(&expression) {
         for substitution in &mut splice.substitutions {
@@ -2177,6 +2327,7 @@ mod tests {
                 suspend: false,
                 source_suspend: false,
                 requires_object_dispatch: true,
+                class_realization: false,
                 overridden_results: vec![source_ty],
                 dispatch_methods: vec![crate::ir::IrSamMethodFrame {
                     method: Some(IrSamMethod::External(
@@ -2226,6 +2377,7 @@ mod tests {
         let mut range = IrCheckedOperation::RangeLoop {
             variable: 0,
             variable_name: None,
+            destructuring_container: false,
             counter: source_ty,
             source: IrProgressionSource::Step {
                 nested: Box::new(IrProgressionSource::Literal {

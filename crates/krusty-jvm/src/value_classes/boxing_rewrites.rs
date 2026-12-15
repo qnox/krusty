@@ -5,6 +5,30 @@
 
 use super::*;
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum BoxOp {
+    Box(TypeName),
+    BoxNull(TypeName),
+    Unbox(TypeName),
+    UnboxNull(TypeName),
+    Narrow(TypeName),
+    /// Render a non-null unboxed value as text through its class's static `toString-impl`.
+    StringOf(TypeName),
+    /// Render a nullable unboxed value as text: `"null"` when null, else `toString-impl`.
+    StringOfNull(TypeName),
+}
+
+impl BoxOp {
+    /// Unbox a `value_class` box, null-safely where the value may be null.
+    pub(super) fn unbox(value_class: TypeName, nullable: bool) -> Self {
+        if nullable {
+            Self::UnboxNull(value_class)
+        } else {
+            Self::Unbox(value_class)
+        }
+    }
+}
+
 /// Replace the unboxed value at `id` with `X.toString-impl(value)`.
 pub(super) fn to_string_wrap(ir: &mut IrFile, id: ExprId, x: TypeName, under: &Under) {
     let new_id = clone_below_representation_wrapper(ir, id);
@@ -21,6 +45,61 @@ pub(super) fn to_string_wrap(ir: &mut IrFile, id: ExprId, x: TypeName, under: &U
     };
     ir.set_physical_type(id, Ty::String);
     // The part is still a value-class operand: its text is appended as that type, not as a String.
+    ir.set_logical_type(id, Ty::obj_name(x));
+}
+
+/// Null-safe `toString-impl`: replace the expr at `id` with
+/// `{ tmp = <orig>; if (tmp === null) "null" else X.toString-impl(tmp) }`.
+/// Leaving the `When` out of `ir.null_guards` lets the temporary/null-check fold rewrite it to
+/// kotlinc's `dup; ifnonnull L; pop; ldc "null"; goto E; L: invokestatic X.toString-impl`.
+pub(super) fn to_string_wrap_nullable(
+    ir: &mut IrFile,
+    id: ExprId,
+    x: TypeName,
+    under: &Under,
+    slot: u32,
+) {
+    let nullable_carrier = ir.physical_type(id).is_some_and(|ty| ty.is_nullable());
+    let orig_id = clone_below_representation_wrapper(ir, id);
+    let u = under.get(&x).map(|t| erase(t, under)).unwrap_or(Ty::Error);
+    let var = ir.add_expr(IrExpr::Variable {
+        index: slot,
+        ty: if nullable_carrier { Ty::nullable(u) } else { u },
+        init: Some(orig_id),
+        named: false,
+    });
+    let get_for_test = ir.add_expr(IrExpr::GetValue(slot));
+    let null = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Null));
+    let is_null = ir.add_expr(IrExpr::primitive_bin_op(
+        krusty::ir::IrBinOp::RefEq,
+        get_for_test,
+        null,
+    ));
+    let null_text = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::String("null".into())));
+    let get_for_call = ir.add_expr(IrExpr::GetValue(slot));
+    let rendered = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::Static {
+            owner: x,
+            name: "toString-impl".to_string(),
+            descriptor: format!("({})Ljava/lang/String;", desc(&u)),
+            inline: InlineKind::None,
+        }),
+        dispatch_receiver: None,
+        args: vec![get_for_call],
+    });
+    let when = ir.add_expr(IrExpr::When {
+        branches: vec![(Some(is_null), null_text), (None, rendered)],
+        origin: krusty::ir::IrWhenOrigin::Synthesized,
+    });
+    ir.set_physical_type(when, Ty::String);
+    ir.exprs[id as usize] = IrExpr::Block {
+        stmts: vec![var],
+        value: Some(when),
+    };
+    ir.set_physical_type(id, Ty::String);
+    // Keep the non-null value class as logical type (matching `to_string_wrap` and
+    // `synth_members.rs:1228`) so single `"$x"` skips `String.valueOf` and `StringBuilder`
+    // selects `append(Object)` while JVM 9+ `indy` sees physical `String`.
     ir.set_logical_type(id, Ty::obj_name(x));
 }
 

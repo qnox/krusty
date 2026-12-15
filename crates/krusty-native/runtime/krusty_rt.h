@@ -191,6 +191,10 @@ typedef struct KObjectHeader {
 #define KT_SLOT_EQUALS 0u    /* kt_boolean (*)(KRef self, KRef other) */
 #define KT_SLOT_HASH_CODE 1u /* kt_int (*)(KRef self) */
 #define KT_SLOT_TO_STRING 2u /* KRef (*)(KRef self) — a kotlin.String */
+/* The two slots after `Any`'s in the vtable of every `Throwable` and of every class extending one:
+   the getters of `message` and `cause`, which a class of the program may override. */
+#define KT_SLOT_THROWABLE_MESSAGE 3u /* KRef (*)(KRef self) — a kotlin.String, or NULL */
+#define KT_SLOT_THROWABLE_CAUSE 4u   /* KRef (*)(KRef self) — a kotlin.Throwable, or NULL */
 /* ---- memory ---------------------------------------------------------------------------------- */
 
 /* Record where the program's stack begins, and attach the calling thread as the first one that
@@ -470,6 +474,8 @@ extern const KType kt_type_kmutable_property2;
    has instances of its own; each lists its own bases. */
 extern const KType kt_type_iterator_interface;
 extern const KType kt_type_list_iterator_interface;
+extern const KType kt_type_mutable_iterator_interface;
+extern const KType kt_type_mutable_list_iterator_interface;
 extern const KType kt_type_iterable_interface;
 extern const KType kt_type_mutable_iterable_interface;
 extern const KType kt_type_collection_interface;
@@ -536,6 +542,8 @@ kt_boolean kt_collection_contains_all(KRef self, KRef elements);
    clears through to its map); a read-only list throws `UnsupportedOperationException`. */
 kt_boolean kt_mutable_collection_add(KRef self, KRef value);
 kt_boolean kt_mutable_collection_remove(KRef self, KRef value);
+kt_boolean kt_mutable_collection_remove_all(KRef self, KRef elements);
+kt_boolean kt_mutable_collection_retain_all(KRef self, KRef elements);
 void kt_mutable_collection_clear(KRef self);
 kt_boolean kt_mutable_collection_add_all(KRef self, KRef elements);
 kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements);
@@ -661,15 +669,6 @@ KRef kt_iterable_last_matching(KRef iterable, KRef predicate);
 KRef kt_iterable_fold(KRef iterable, KRef initial, KRef operation);
 void kt_iterable_for_each_indexed(KRef iterable, KRef action);
 KRef kt_iterable_to_list(KRef iterable);
-/* `list.sortWith(comparator)` in place, and `xs.sortedWith(comparator)` answering a new list. The
-   comparator is an ordinary function value of two arguments — a `Comparator` this runtime makes is
-   a `Function2`, nothing but its one member ever being asked of it — so the comparison goes through
-   the same invoke slot every function value declares. STABLE, as Kotlin's are. */
-void kt_list_sort_with(KRef list, KRef comparator);
-/* `comparator.compare(a, b)` written out by a program: the same invoke the sort makes, with the
-   boxed answer unwrapped to the `Int` the call site asked for. */
-kt_int kt_comparator_compare(KRef comparator, KRef left, KRef right);
-KRef kt_iterable_sorted_with(KRef iterable, KRef comparator);
 KRef kt_iterable_reversed(KRef iterable);
 kt_int kt_iterable_index_of(KRef iterable, KRef value);
 kt_boolean kt_iterable_contains(KRef iterable, KRef value);
@@ -684,21 +683,6 @@ kt_double kt_iterable_sum_of_double(KRef iterable, KRef selector);
    from the declaration's physical parameter, as it is for `plusAssign`. */
 KRef kt_iterable_plus_element(KRef iterable, KRef element);
 KRef kt_iterable_plus_all(KRef iterable, KRef tail);
-
-/* ---- lazy ---------------------------------------------------------------------------------- */
-
-/* `by lazy { … }`: the initializer until it has run, the value afterwards, and the one bit that
-   says which. The initializer is dropped once it has run, as Kotlin's own `SynchronizedLazyImpl`
-   does — it is no longer reachable from the program, so keeping it would keep its captures alive
-   for nothing.
-
-   Single-threaded for now: this target has no threads, and Kotlin's default mode synchronizes. When
-   threads arrive, this is where that lock goes. */
-extern const KType kt_type_lazy;
-
-KRef kt_lazy_of(KRef initializer);
-KRef kt_lazy_value(KRef lazy);
-kt_boolean kt_lazy_is_initialized(KRef lazy);
 
 /* ---- pairs --------------------------------------------------------------------------------- */
 
@@ -823,6 +807,8 @@ kt_long kt_range_iterator_next(KRef iterator);
 /* Defaults, callable directly for `super.toString()` and friends. */
 kt_boolean kt_any_equals(KRef self, KRef other);
 kt_int kt_any_hash_code(KRef self);
+/* The standard library's `identityHashCode`, by the symbol its `@GCUnsafeCall` names. */
+kt_int Kotlin_Any_hashCode(KRef self);
 KRef kt_any_to_string(KRef self);
 
 /* `a.equals(b)` and `a.hashCode()` through the receiver's vtable; null-safe in Kotlin's sense
@@ -1032,11 +1018,13 @@ KRef kt_string_builder_with_text(KRef text);
 /* `sb.append(value)`, answering the RECEIVER so a chain of them reads as one expression. The value
    is rendered the way `"$value"` would render it, through its own `toString`. */
 KRef kt_string_builder_append(KRef self, KRef value);
+KRef kt_string_builder_append_chars(KRef self, KRef chars);
 
 /* `sb.appendLine(value)` and `sb.appendLine()`. The line separator is `\n` on every target, which
    is what Kotlin specifies rather than the platform's. When the value's `toString` throws, neither
    the value nor the newline is added. */
 KRef kt_string_builder_append_line(KRef self, KRef value);
+KRef kt_string_builder_append_line_chars(KRef self, KRef chars);
 KRef kt_string_builder_append_new_line(KRef self);
 
 /* `sb.append(value, startIndex, endIndex)`: the UTF-16 units of `value ?: "null"` in that range,
@@ -1049,6 +1037,10 @@ KRef kt_string_builder_append_range(KRef self, KRef value, KRef start_index, KRe
    receiver; an index outside `0..length` raises with the builder unchanged. */
 KRef kt_string_builder_insert(KRef self, kt_int index, KRef value);
 KRef kt_string_builder_insert_chars(KRef self, kt_int index, KRef chars);
+
+/* `sb.deleteAt(index)`: the UTF-16 unit at `index` removed, answering the receiver; an index outside
+   `0 until length` raises with the builder unchanged. */
+KRef kt_string_builder_delete_at(KRef self, kt_int index);
 
 /* `sb.setLength(n)`, by UTF-16 unit as Kotlin counts: shorter truncates, longer pads with NUL. */
 void kt_string_builder_set_length(KRef self, kt_int length);
@@ -1092,6 +1084,9 @@ KRef kt_hash_map_new(void);
 KRef kt_hash_set_new(void);
 KRef kt_hash_map_with_capacity(kt_int capacity);
 KRef kt_hash_set_with_capacity(kt_int capacity);
+KRef kt_hash_set_build(KRef self);
+kt_boolean kt_set_check_mutable(KRef self);
+KRef kt_hash_map_build(KRef self);
 /* `emptyMap()` and `emptySet()`, and so `mapOf()` and `setOf()`: the one read-only `EmptyMap` and
    `EmptySet`, the same object on every call. Neither is a `MutableMap` or `MutableSet`, so no
    member that writes is ever handed one. */
@@ -1133,6 +1128,8 @@ KRef kt_map_entries(KRef self);
 kt_boolean kt_set_contains(KRef self, KRef value);
 kt_boolean kt_set_add(KRef self, KRef value);
 kt_boolean kt_set_remove(KRef self, KRef value);
+kt_boolean kt_set_remove_all(KRef self, KRef elements);
+kt_boolean kt_set_retain_all(KRef self, KRef elements);
 
 /* An entry's halves, read from its map: `ConcurrentModificationException` once the map has changed
    structurally since the entry was handed out. */

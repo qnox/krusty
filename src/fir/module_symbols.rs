@@ -997,6 +997,7 @@ impl<'a> StreamedModuleSymbols<'a> {
         function.visibility = header.visibility;
         function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
         function.call_sig = call_sig;
+        function.call_sig.only_input_type_formals = self.only_input_type_formals(declaration);
         function.default_values = vec![None; parameter_count];
         function.context_count = context_count;
         function.source_file = self
@@ -1005,6 +1006,21 @@ impl<'a> StreamedModuleSymbols<'a> {
             .map(|anchor| anchor.source.raw());
         function.stable_declaration = Some(declaration);
         Some(function)
+    }
+
+    /// The declaration's type parameters written `@kotlin.internal.OnlyInputTypes`, as the call policy
+    /// every provider exposes.
+    fn only_input_type_formals(&self, declaration: DeclarationId) -> Vec<String> {
+        (0..)
+            .map_while(|ordinal| self.index.type_parameter(declaration, ordinal))
+            .filter(|&parameter| {
+                self.index
+                    .type_parameter_header(parameter)
+                    .is_some_and(|header| header.flags.is_only_input_types())
+            })
+            .filter_map(|parameter| self.index.type_parameter_semantic_name(parameter))
+            .map(str::to_owned)
+            .collect()
     }
 
     fn declaration_formals(
@@ -1291,6 +1307,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             function.generic_sig = generic_sig.clone();
             function.projected_return_hazard = behavior.projected_return_hazard;
             function.call_sig = call_sig.clone();
+            function.call_sig.only_input_type_formals = self.only_input_type_formals(declaration);
             function.default_values = vec![None; parameters.len()];
             function.context_count = context_count;
             function.source_file = self
@@ -1708,6 +1725,11 @@ impl<'a> StreamedModuleSymbols<'a> {
             }
             let mut callable =
                 Self::semantic_callable(name, realized_parameters, result, receiver, context_count);
+            if associated_classifier.is_none() {
+                callable.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                    declaration_package,
+                ));
+            }
             callable.suspend = header.flags.has(DeclarationFlags::SUSPEND);
             callable.is_abstract = header.flags.has(DeclarationFlags::ABSTRACT);
             callable.inline =
@@ -1757,6 +1779,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             function.generic_sig = generic_sig;
             function.projected_return_hazard = behavior.projected_return_hazard;
             function.call_sig = call_sig;
+            function.call_sig.only_input_type_formals = self.only_input_type_formals(declaration);
             function.default_values = vec![None; parameters.len()];
             function.context_count = context_count;
             function.source_file = Some(anchor.source.raw());
@@ -1876,12 +1899,25 @@ impl<'a> StreamedModuleSymbols<'a> {
                 receiver,
                 context_count,
             );
+            if associated_classifier.is_none() {
+                getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                    declaration_package,
+                ));
+            }
             getter.result_alias = signature.result_alias();
             let mut setter = property.mutable.then(|| {
                 let mut parameters = getter_parameters.clone();
                 parameters.push(stored_value_ty(public_ty));
                 let setter_name = crate::names::property_setter_name(name);
-                Self::semantic_callable(&setter_name, parameters, Ty::Unit, receiver, context_count)
+                let mut setter = Self::semantic_callable(
+                    &setter_name,
+                    parameters,
+                    Ty::Unit,
+                    receiver,
+                    context_count,
+                );
+                setter.declaration_owner = getter.declaration_owner;
+                setter
             });
             if !formals.is_empty() {
                 let generic = GenericSig {
@@ -1968,6 +2004,15 @@ impl<'a> StreamedModuleSymbols<'a> {
 }
 
 impl SymbolSource for StreamedModuleSymbols<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        let classifier = self.classifier(internal)?;
+        let annotations = match classifier.stable_declaration {
+            Some(stable) => self.index.declaration_applied_annotations(stable),
+            None => &classifier.annotations,
+        };
+        crate::numeric_class::actualizations_of(annotations)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -2011,7 +2056,7 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
         self.index.source_package_child_exists(parent, name)
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         let ordinary_classifier = namespace.existing_classifier(name).filter(|internal| {
             self.index
                 .classifier_in_source(*internal, self.source_file)
@@ -2078,7 +2123,7 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
                 overloads: properties.overloads,
             },
         );
-        std::rc::Rc::new(ResolvedSymbols {
+        std::sync::Arc::new(ResolvedSymbols {
             builtin_classifier: false,
             classifier_name: stable_classifier_name,
             classifier_declaration: type_alias

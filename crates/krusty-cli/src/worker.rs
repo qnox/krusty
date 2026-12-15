@@ -16,30 +16,34 @@
 //! ([`java_compilation`]), and both land in the one jar.
 //!
 //! What krusty CANNOT do here is stated as a failed work response rather than a silently wrong jar:
-//! a target with source jars or a `module-info.java` is refused, and krusty produces no reduced ABI
-//! jar, so `--abi-out` receives a copy of the full jar.
+//! a target with source jars or a `module-info.java` is refused. `--abi-out` strips Java-compiled
+//! classes to their ABI surface (`java_abi`) while keeping Kotlin classes intact.
 //! `--resources` groups (`strip_prefix:add_prefix:file`) are copied into the output jar after the
 //! classes, under the same entry names the module jar uses.
 
 use std::borrow::Cow;
-use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use krusty_jvm::ir_emit::JvmDefaultMode;
 
+use crate::request_stream::Answer;
+
+pub mod java_abi;
 pub mod java_compilation;
 mod jps_handoff;
 
+pub use java_abi::write_abi_jar;
 pub use java_compilation::JavaCompilation;
-pub use jps_handoff::{FailureKind, Handoff, WorkFailure};
+pub use jps_handoff::{FailureKind, Handoff, JpsBuilder, WorkFailure};
 
 /// One compilation the worker was asked to perform, in krusty's terms.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct WorkUnit {
     /// The jar to write (`--out`).
     pub output_jar: PathBuf,
-    /// A copy of the output jar (`--abi-out`). krusty emits no reduced ABI jar; a consumer that
-    /// compiles against this one therefore rebuilds on any change, not only on ABI changes.
+    /// The ABI jar to write (`--abi-out`). Java classes are filtered to their ABI surface while
+    /// Kotlin classes and metadata are kept intact.
     pub abi_jar: Option<PathBuf>,
     /// Incremental-compilation state file (`--kotlin-cri-out`). krusty keeps no such state, but the
     /// file is a declared action output, so it must exist or bazel fails the action.
@@ -501,12 +505,27 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
                 }
                 index += 2;
             }
-            "--plugin-id" | "--plugin-classpath" => {
-                // A compiler plugin changes what is emitted, and krusty does not load bazel-supplied
-                // plugin jars. Refusing keeps a plugin's output from silently going missing.
-                return Err(Refusal::Unsupported(format!(
-                    "{flag}: krusty does not load compiler plugins supplied by the build"
-                )));
+            // The build's plugin id carries nothing krusty reads: a plugin is identified by the
+            // registrar its jar declares, as for `-Xplugin`.
+            "--plugin-id" => {
+                value_of(index, flag)?;
+                index += 2;
+            }
+            // The jars of one plugin, joined by `:` (`builder-args.bzl`). They are handed to krusty as
+            // `-Xplugin`, which activates the native implementation the jar declares and reports a
+            // jar it has none for as an unsupported compiler plugin rather than compiling without it.
+            "--plugin-classpath" => {
+                let value = value_of(index, flag)?;
+                let jars = value
+                    .split(':')
+                    .filter(|jar| !jar.is_empty())
+                    .collect::<Vec<_>>();
+                if jars.is_empty() {
+                    return Err(Refusal::Malformed(format!("{flag} requires a jar")));
+                }
+                unit.kotlinc_args
+                    .push(format!("-Xplugin={}", jars.join(",")));
+                index += 2;
             }
             // `--reduced-classpath-mode true` (and the `--direct-dependencies` list that accompanies
             // it) narrow what the builder puts on the classpath. Ignoring the optimization is safe:
@@ -525,7 +544,7 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
                 unit.inert.push(flag.to_string());
                 index += 1;
                 // Plugin order is a list. Consume all entries rather than meeting them as stray
-                // arguments; any actual plugin is refused by the plugin flags above.
+                // arguments. The plugins a request names run in krusty's own order.
                 while index < arguments.len() && !arguments[index].starts_with("--") {
                     index += 1;
                 }
@@ -839,11 +858,17 @@ pub struct WorkResponse {
 }
 
 /// Serve one request. Returns the response bazel should receive. A request krusty does not
-/// compile is handed to the JPS builder when `setup` names one, and fails otherwise.
+/// compile is handed to the JPS builder when `setup` names one, and fails otherwise. `builder` is
+/// that builder as the worker's earlier requests left it; requests handed to it take turns.
+///
+/// `compile` answers with what the compilation printed, its warnings and notes. They belong to
+/// this request, so they travel in its response: the worker's standard error is one stream for
+/// every request it serves at once, which bazel keeps in the worker's log and shows nobody.
 pub fn serve(
     request: &WorkRequest,
     setup: &WorkerSetup,
-    compile: &dyn Fn(WorkUnit) -> Result<(), WorkFailure>,
+    builder: &Mutex<JpsBuilder>,
+    compile: &dyn Fn(WorkUnit) -> Result<String, WorkFailure>,
 ) -> WorkResponse {
     let arguments = match expand_flagfiles(&request.arguments) {
         Ok(arguments) => arguments,
@@ -876,10 +901,10 @@ pub fn serve(
                 .splice(0..0, setup.kotlinc_args.iter().cloned());
             let label = unit.target_label.clone();
             match compile(unit) {
-                Ok(()) => {
+                Ok(printed) => {
                     return WorkResponse {
                         exit_code: 0,
-                        output: note,
+                        output: format!("{note}{printed}"),
                         request_id: request.request_id,
                     }
                 }
@@ -893,52 +918,70 @@ pub fn serve(
         ),
     };
     match &setup.handoff {
-        Some(handoff) => handoff.compile(request, label.as_deref(), &failure, &note),
+        Some(handoff) => {
+            let mut builder = builder.lock().unwrap_or_else(PoisonError::into_inner);
+            handoff.compile(&mut builder, request, label.as_deref(), &failure, &note)
+        }
         None => WorkResponse {
             exit_code: 1,
-            output: format!("{note}{}", failure.report),
+            output: format!("{note}{}{}", failure.printed, failure.report),
             request_id: request.request_id,
         },
     }
 }
 
-/// Read work requests until stdin closes, one JSON object per line.
-pub fn run(
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    setup: &WorkerSetup,
-    compile: &dyn Fn(WorkUnit) -> Result<(), WorkFailure>,
-) -> std::io::Result<()> {
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if input.read_line(&mut line)? == 0 {
-            return Ok(());
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        let response = match serde_json::from_str::<WorkRequest>(&line) {
-            // A cancellation for a request already finished is answered, not compiled: this worker
-            // serves one request at a time, so there is never work in flight to stop.
-            Ok(request) if request.cancel => WorkResponse {
-                exit_code: 0,
-                output: String::new(),
-                request_id: request.request_id,
-            },
-            Ok(request) => serve(&request, setup, compile),
+/// Compiles one translated work request and answers with what the compilation printed.
+pub type Compile = Arc<dyn Fn(WorkUnit) -> Result<String, WorkFailure> + Send + Sync>;
+
+/// What the requests of one worker share.
+pub struct Serving {
+    setup: WorkerSetup,
+    compile: Compile,
+    builder: Mutex<JpsBuilder>,
+}
+
+impl Serving {
+    pub fn new(setup: WorkerSetup, compile: Compile) -> Arc<Serving> {
+        Arc::new(Serving {
+            setup,
+            compile,
+            builder: Mutex::default(),
+        })
+    }
+
+    /// Read `line`, one JSON object, as a work request for `request_stream::serve`: the answer
+    /// is its response, one JSON object. A request runs as a job of its own, so a worker bazel
+    /// multiplexes compiles its requests together, and one it does not is asked for one at a
+    /// time and serves one at a time.
+    ///
+    /// A line that is not a request is answered, not fatal. Bazel's worker protocol requires
+    /// exactly one `WorkResponse` per non-cancelling `WorkRequest`, and krusty does not abort
+    /// running requests, so any cancellation (whether the request is still running or already
+    /// finished) produces no response of its own.
+    pub fn accept(self: &Arc<Serving>, line: &str) -> Option<Answer> {
+        let render =
+            |response: &WorkResponse| serde_json::to_string(response).expect("render response");
+        let response = match serde_json::from_str::<WorkRequest>(line) {
+            Ok(request) if request.cancel => return None,
+            Ok(request) => {
+                let serving = Arc::clone(self);
+                return Some(Box::new(move || {
+                    let response = serve(
+                        &request,
+                        &serving.setup,
+                        &serving.builder,
+                        &*serving.compile,
+                    );
+                    render(&response)
+                }));
+            }
             Err(error) => WorkResponse {
                 exit_code: 1,
                 output: format!("krusty: unreadable work request: {error}"),
                 request_id: 0,
             },
         };
-        writeln!(
-            output,
-            "{}",
-            serde_json::to_string(&response).expect("render response")
-        )?;
-        output.flush()?;
+        Some(Box::new(move || render(&response)))
     }
 }
 
@@ -1386,20 +1429,66 @@ mod tests {
     }
 
     #[test]
-    fn source_jars_and_plugins_are_refused() {
+    fn source_jars_are_refused() {
+        let arguments = args(&[
+            "--srcs",
+            "A.kt",
+            "--src-jars",
+            "gen.srcjar",
+            "--out",
+            "o.jar",
+        ]);
+        assert!(
+            matches!(translate(&arguments).unwrap_err(), Refusal::Unsupported(_)),
+            "{arguments:?}"
+        );
+    }
+
+    /// A plugin's jars reach krusty as `-Xplugin`, one switch per plugin with the jars joined by
+    /// `,` (kotlinc splits the value on `,` only), so krusty's own registry decides whether it
+    /// implements the plugin.
+    #[test]
+    fn a_build_supplied_plugin_is_handed_to_krusty_as_xplugin() {
+        let unit = translate(&args(&[
+            "--plugin-id",
+            "org.jetbrains.kotlin.kotlin-serialization-compiler-plugin",
+            "--plugin-classpath",
+            "a/serialization.jar:b/embeddable.jar",
+            "--plugin-id",
+            "org.jetbrains.kotlin.kotlin-compose-compiler-plugin",
+            "--plugin-classpath",
+            "c/compose.jar",
+            "--srcs",
+            "A.kt",
+            "--out",
+            "o.jar",
+        ]))
+        .unwrap();
+        assert_eq!(
+            unit.kotlinc_args,
+            vec![
+                "-Xplugin=a/serialization.jar,b/embeddable.jar".to_string(),
+                "-Xplugin=c/compose.jar".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plugin_without_jars_or_an_id_value_is_malformed() {
         for arguments in [
             args(&[
+                "--plugin-classpath",
+                ":",
                 "--srcs",
                 "A.kt",
-                "--src-jars",
-                "gen.srcjar",
                 "--out",
                 "o.jar",
             ]),
-            args(&["--srcs", "A.kt", "--plugin-id", "compose", "--out", "o.jar"]),
+            args(&["--plugin-classpath", "--srcs", "A.kt", "--out", "o.jar"]),
+            args(&["--plugin-id", "--srcs", "A.kt", "--out", "o.jar"]),
         ] {
             assert!(
-                matches!(translate(&arguments).unwrap_err(), Refusal::Unsupported(_)),
+                matches!(translate(&arguments).unwrap_err(), Refusal::Malformed(_)),
                 "{arguments:?}"
             );
         }
@@ -1947,7 +2036,12 @@ mod tests {
             request_id: 4,
             cancel: false,
         };
-        let response = serve(&request, &WorkerSetup::default(), &|_unit| Ok(()));
+        let response = serve(
+            &request,
+            &WorkerSetup::default(),
+            &Mutex::default(),
+            &|_unit| Ok(String::new()),
+        );
         assert_eq!(
             response,
             WorkResponse {
@@ -1973,7 +2067,12 @@ mod tests {
             request_id: 5,
             cancel: false,
         };
-        let response = serve(&request, &WorkerSetup::default(), &|_unit| Ok(()));
+        let response = serve(
+            &request,
+            &WorkerSetup::default(),
+            &Mutex::default(),
+            &|_unit| Ok(String::new()),
+        );
         assert_eq!(
             response,
             WorkResponse {
@@ -2002,7 +2101,12 @@ mod tests {
             request_id: 6,
             cancel: false,
         };
-        let response = serve(&request, &WorkerSetup::default(), &|_unit| Ok(()));
+        let response = serve(
+            &request,
+            &WorkerSetup::default(),
+            &Mutex::default(),
+            &|_unit| Ok(String::new()),
+        );
         assert_eq!(
             response,
             WorkResponse {
@@ -2049,6 +2153,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What a worker answers to `requests`, each request run when it is read.
+    fn answered(requests: &[u8], compile: Compile) -> String {
+        let serving = Serving::new(WorkerSetup::default(), compile);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        crate::request_stream::serve(
+            &mut std::io::BufReader::new(requests),
+            &output,
+            &|line| Ok(serving.accept(line)),
+            &|job| job(),
+        )
+        .expect("worker loop");
+        let output = output.lock().unwrap().clone();
+        String::from_utf8(output).expect("text responses")
+    }
+
+    /// Cancellation requests (whether in-flight or late after completion) never produce a
+    /// duplicate response for `requestId`: the running request's own response is the one answer.
+    #[test]
+    fn a_cancellation_never_gives_an_id_a_second_response() {
+        let serving = Serving::new(WorkerSetup::default(), Arc::new(|_unit| Ok(String::new())));
+        let request = r#"{"arguments":["--srcs","A.kt","--out","o.jar"],"requestId":7}"#;
+        let cancel = r#"{"cancel":true,"requestId":7}"#;
+        let running = serving.accept(request).expect("a request is answered");
+        assert!(serving.accept(cancel).is_none());
+        let finished = running();
+        assert!(finished.contains("\"requestId\":7"), "{finished}");
+        assert!(serving.accept(cancel).is_none());
+    }
+
     /// The protocol loop: one JSON object per line in, one per line out, request ids preserved.
     #[test]
     fn the_protocol_round_trips_requests() {
@@ -2058,20 +2191,65 @@ mod tests {
             r#"{"arguments":["--srcs","B.kts","--out","o.jar"],"requestId":8}"#,
             "\n",
         );
-        let mut output = Vec::new();
-        run(
-            &mut std::io::BufReader::new(requests.as_bytes()),
-            &mut output,
-            &WorkerSetup::default(),
-            &|_unit| Ok(()),
-        )
-        .expect("worker loop");
-        let lines: Vec<&str> = std::str::from_utf8(&output).unwrap().lines().collect();
+        let output = answered(requests.as_bytes(), Arc::new(|_unit| Ok(String::new())));
+        let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 2, "one response per request: {lines:?}");
         assert!(lines[0].contains("\"exitCode\":0") && lines[0].contains("\"requestId\":7"));
         // The refusal is a FAILED response, not a crash: bazel reports the action, the worker lives.
         assert!(lines[1].contains("\"exitCode\":1") && lines[1].contains("\"requestId\":8"));
         assert!(lines[1].contains("only .kt and .java sources"));
+    }
+
+    /// What a compilation printed follows the worker's own notes in its response, and precedes
+    /// the report of a compilation that failed.
+    #[test]
+    fn a_response_carries_what_the_compilation_printed() {
+        let request = WorkRequest {
+            arguments: args(&[
+                "--x_explicit_api",
+                "disable",
+                "--srcs",
+                "A.kt",
+                "--out",
+                "o.jar",
+            ]),
+            request_id: 9,
+            ..WorkRequest::default()
+        };
+        let served = |compile: &dyn Fn(WorkUnit) -> Result<String, WorkFailure>| {
+            serve(
+                &request,
+                &WorkerSetup::default(),
+                &Mutex::default(),
+                compile,
+            )
+        };
+        assert_eq!(
+            served(&|_unit| Ok("A.kt:1:1: warning: w\n".to_string())),
+            WorkResponse {
+                exit_code: 0,
+                output: "krusty: no effect on output: --x_explicit_api disable\n\
+                         A.kt:1:1: warning: w\n"
+                    .to_string(),
+                request_id: 9,
+            }
+        );
+        assert_eq!(
+            served(&|_unit| {
+                Err(
+                    WorkFailure::new(FailureKind::Errors, "A.kt:2:1: error: e\n")
+                        .after("A.kt:1:1: warning: w\n".to_string()),
+                )
+            }),
+            WorkResponse {
+                exit_code: 1,
+                output: "krusty: no effect on output: --x_explicit_api disable\n\
+                         A.kt:1:1: warning: w\n\
+                         A.kt:2:1: error: e\n"
+                    .to_string(),
+                request_id: 9,
+            }
+        );
     }
 
     /// A compile failure is reported through the response, and the worker keeps serving.
@@ -2083,15 +2261,11 @@ mod tests {
             r#"{"arguments":["--srcs","A.kt","--out","o.jar"],"requestId":2}"#,
             "\n",
         );
-        let mut output = Vec::new();
-        run(
-            &mut std::io::BufReader::new(requests.as_bytes()),
-            &mut output,
-            &WorkerSetup::default(),
-            &|_unit| Err(WorkFailure::new(FailureKind::Errors, "two errors")),
-        )
-        .expect("worker loop");
-        let lines: Vec<&str> = std::str::from_utf8(&output).unwrap().lines().collect();
+        let output = answered(
+            requests.as_bytes(),
+            Arc::new(|_unit| Err(WorkFailure::new(FailureKind::Errors, "two errors"))),
+        );
+        let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 2);
         assert!(lines.iter().all(|line| line.contains("\"exitCode\":1")));
         assert!(lines[1].contains("two errors"));
@@ -2156,9 +2330,9 @@ mod tests {
             kotlinc_args: args(&["-no-stdlib"]),
             handoff: None,
         };
-        let response = serve(&request, &setup, &|unit| {
+        let response = serve(&request, &setup, &Mutex::default(), &|unit| {
             assert_eq!(unit.kotlinc_args, args(&["-no-stdlib", "-progressive"]));
-            Ok(())
+            Ok(String::new())
         });
         assert_eq!(response.exit_code, 0, "{}", response.output);
     }
@@ -2175,13 +2349,17 @@ mod tests {
                     args(&[
                         "sh",
                         "-c",
-                        r"cat >/dev/null; printf '\012\010\000\022\006built\n'",
+                        r#"while n=$(dd bs=1 count=1 2>/dev/null | od -An -tu1 | tr -d ' ') && [ -n "$n" ]; do
+                            dd bs=1 count=$n >/dev/null 2>&1
+                            printf '\012\010\000\022\006built\n'
+                        done"#,
                     ]),
                     Vec::new(),
                 )
                 .unwrap(),
             ),
         };
+        let builder = Mutex::<JpsBuilder>::default();
         let failing = WorkRequest {
             arguments: args(&[
                 "--srcs",
@@ -2194,7 +2372,7 @@ mod tests {
             request_id: 3,
             ..WorkRequest::default()
         };
-        let response = serve(&failing, &setup, &|_unit| {
+        let response = serve(&failing, &setup, &builder, &|_unit| {
             Err(WorkFailure::new(
                 FailureKind::Unimplemented,
                 "A.kt:1:1: error: e\n",
@@ -2214,7 +2392,7 @@ mod tests {
             arguments: args(&["--srcs", "B.kts", "--out", "o.jar"]),
             ..WorkRequest::default()
         };
-        let response = serve(&rejected, &setup, &|_unit| Ok(()));
+        let response = serve(&rejected, &setup, &builder, &|_unit| Ok(String::new()));
         assert_eq!(
             response,
             WorkResponse {
@@ -2231,15 +2409,8 @@ mod tests {
 
     #[test]
     fn an_unreadable_request_is_answered_not_fatal() {
-        let mut output = Vec::new();
-        run(
-            &mut std::io::BufReader::new(&b"not json\n"[..]),
-            &mut output,
-            &WorkerSetup::default(),
-            &|_unit| Ok(()),
-        )
-        .expect("worker loop");
-        let text = String::from_utf8(output).unwrap();
+        let output = answered(&b"not json\n"[..], Arc::new(|_unit| Ok(String::new())));
+        let text = output;
         assert!(text.contains("\"exitCode\":1"), "{text}");
         assert!(text.contains("unreadable work request"));
     }

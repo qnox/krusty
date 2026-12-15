@@ -10,7 +10,7 @@
 //! `GlobOracle.java` and the JDK's `release` record) and every input.
 //!
 //! stdout and stderr are kept as written. Nothing is removed from them but the line a JVM prints on
-//! stderr for `JAVA_TOOL_OPTIONS`, which is the environment's, not the reference's.
+//! stderr to announce a JVM options variable, which is the environment's, not the reference's.
 //!
 //! A cached entry is replayed. A miss fails, naming the case, unless the reference may run:
 //! `KRUSTY_TOOLCHAIN_RUN_MISSING=1` (CI) runs it for a missing entry, and `KRUSTY_RECORD=1` runs it
@@ -33,8 +33,6 @@ pub struct Output {
 /// The entry format, part of every entry's directory, so an entry of another format is a miss.
 const FORMAT: &str = "3";
 const MAGIC: &[u8] = b"krusty-toolchain oracle 3\n";
-/// What a JVM prints on its own when `JAVA_TOOL_OPTIONS` is set.
-const JAVA_TOOL_OPTIONS_LINE: &[u8] = b"Picked up JAVA_TOOL_OPTIONS: ";
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -94,6 +92,7 @@ impl Reference<'_> {
         let record = flag("KRUSTY_RECORD");
         if !record {
             if let Ok(bytes) = std::fs::read(&path) {
+                mark_used(&path);
                 return decode(&bytes)
                     .unwrap_or_else(|| panic!("{}: not a cached oracle entry", path.display()));
             }
@@ -140,17 +139,28 @@ pub fn run_captured(mut command: Command, directory: &Path) -> Output {
         root: directory.display().to_string(),
         code: ran.status.code().expect("the reference exits with a code"),
         stdout: ran.stdout,
-        stderr: without_java_tool_options(&ran.stderr),
+        stderr: without_launcher_banners(&ran.stderr),
     }
 }
 
-fn without_java_tool_options(output: &[u8]) -> Vec<u8> {
+fn without_launcher_banners(output: &[u8]) -> Vec<u8> {
     output
         .split_inclusive(|&byte| byte == b'\n')
-        .filter(|line| !line.starts_with(JAVA_TOOL_OPTIONS_LINE))
+        .filter(|line| {
+            !krusty_test_support::jvm_launcher_banner::is_launcher_banner(&String::from_utf8_lossy(
+                line,
+            ))
+        })
         .flatten()
         .copied()
         .collect()
+}
+
+/// Stamp an oracle entry as read now so incremental pruning retains active entries.
+fn mark_used(path: &Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
 }
 
 fn store(path: &Path, output: &Output) {
@@ -197,4 +207,38 @@ fn decode(bytes: &[u8]) -> Option<Output> {
         stdout,
         stderr,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mark_used;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn mark_used_refreshes_entry_mtime() {
+        let dir = std::env::temp_dir().join(format!(
+            "krusty-oracle-mark-used-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("sample.oracle");
+        std::fs::write(&entry, b"oracle").unwrap();
+
+        let old = SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&entry)
+            .unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        let before = std::fs::metadata(&entry).unwrap().modified().unwrap();
+
+        mark_used(&entry);
+        let after = std::fs::metadata(&entry).unwrap().modified().unwrap();
+        assert!(after > before);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

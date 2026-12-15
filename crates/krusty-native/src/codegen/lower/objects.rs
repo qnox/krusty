@@ -121,6 +121,9 @@ pub(super) fn any_member(symbol: &str) -> Option<(Vec<Ty>, Ty)> {
         // `Throwable.toString()`, which every class declared under one of the runtime's exception
         // types inherits — the qualified name, and `: message` after it when there is one.
         "kt_throwable_to_string" => (vec![any()], any()),
+        // `Throwable.message` and `Throwable.cause`, the two accessors that follow `Any`'s three in
+        // the table of every runtime exception class.
+        "kt_throwable_message" | "kt_throwable_cause" => (vec![any()], any()),
         _ => return None,
     })
 }
@@ -341,6 +344,7 @@ impl<'a> FileLowering<'a> {
                         | Slot::ValueBridge { .. }
                         | Slot::Bridge { .. }
                         | Slot::DeclaredBridge { .. }
+                        | Slot::LaidOutBridge { .. }
                         | Slot::FunctionBridge { .. }
                         | Slot::AccessorBridge { .. }
                 )
@@ -405,6 +409,26 @@ impl<'a> FileLowering<'a> {
                     &format!("kt_declared_bridge_{target}_{target_slot}"),
                     &params,
                     *result,
+                )?;
+                self.accessors.insert(slot, id);
+                continue;
+            }
+            if let Slot::LaidOutBridge {
+                declared,
+                declared_result,
+                ..
+            } = &slot
+            {
+                // The INTERFACE's signature, which is what a caller through its table passes and
+                // reads.
+                let mut params = vec![any()];
+                params.extend(declared.iter().copied());
+                let id = self.declare_slot_function(
+                    &slot,
+                    &owners,
+                    &format!("kt_laid_out_bridge_{}", self.accessors.len()),
+                    &params,
+                    *declared_result,
                 )?;
                 self.accessors.insert(slot, id);
                 continue;
@@ -813,6 +837,7 @@ impl<'a> FileLowering<'a> {
                 | Slot::ValueBridge { .. }
                 | Slot::Bridge { .. }
                 | Slot::DeclaredBridge { .. }
+                | Slot::LaidOutBridge { .. }
                 | Slot::FunctionBridge { .. }
                 | Slot::AccessorBridge { .. } => self.accessors[slot],
             });
@@ -836,8 +861,10 @@ impl<'a> FileLowering<'a> {
             .ok_or("an interface default with no module-wide carriers")?;
         let mut params = vec![any()];
         params.extend_from_slice(parameters);
-        let symbol =
-            super::super::super::symbols::module_function_symbol(self.module_name, callable);
+        let symbol = super::super::super::symbols::module_function_symbol(
+            self.program_module_name,
+            callable,
+        );
         self.import(&symbol, &params, result)
     }
 
@@ -1458,7 +1485,25 @@ impl<'a> FileLowering<'a> {
                 (parameters, *result),
                 (&forwarded, forwarded_ret),
                 super::object_entries::BridgeTarget::Slot(*target_slot),
+                &[],
                 &format!("bridge to `{}`", self.ir.functions[*target as usize].name),
+                id,
+            );
+        }
+        if let Slot::LaidOutBridge {
+            declared,
+            declared_result,
+            implemented,
+            implemented_result,
+            target_slot,
+        } = slot
+        {
+            return self.define_converting_bridge(
+                (declared, *declared_result),
+                (implemented, *implemented_result),
+                super::object_entries::BridgeTarget::Slot(*target_slot),
+                &[],
+                "bridge to a member of a superclass of another file",
                 id,
             );
         }
@@ -2899,7 +2944,7 @@ impl BodyLowering<'_, '_, '_> {
             );
         }
         let instance = krusty::backend::instance_links::InstanceEntry::Constructor {
-            module: self.file.module_name.into(),
+            module: self.file.program_module_name.into(),
             declaration: constructor,
         };
         let Some(symbol) = self.file.dependency_instances.get(&instance) else {

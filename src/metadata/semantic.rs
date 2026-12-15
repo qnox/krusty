@@ -175,6 +175,7 @@ pub struct KotlinMember {
 }
 
 /// One Kotlin function: a top-level one, or a member of the class that lists it.
+#[derive(Clone)]
 pub struct KotlinFunction {
     pub name: String,
     pub receiver: Option<KotlinType>,
@@ -242,7 +243,7 @@ pub struct KotlinTypeAlias {
 }
 
 /// One property's independently declared getter or setter, before target realization.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KotlinAccessorModifiers {
     pub visibility: Visibility,
     pub modality: KotlinModality,
@@ -251,6 +252,8 @@ pub struct KotlinAccessorModifiers {
     pub is_external: bool,
     /// This accessor's own annotation identities, not the property's annotations.
     pub annotations: Vec<crate::types::TypeName>,
+    /// The same annotations with their declaration arguments, for provider normalization.
+    pub annotation_applications: Vec<AnnotationApplication>,
 }
 
 impl KotlinAccessorModifiers {
@@ -263,11 +266,13 @@ impl KotlinAccessorModifiers {
             is_inline: false,
             is_external: false,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
         }
     }
 }
 
 /// One Kotlin property: a top-level one, or a member of the class that lists it.
+#[derive(Clone)]
 pub struct KotlinProperty {
     pub name: String,
     pub receiver: Option<KotlinType>,
@@ -310,6 +315,7 @@ pub struct KotlinProperty {
     pub read_stability: crate::libraries::PropertyReadStability,
 }
 
+#[derive(Clone)]
 pub struct KotlinConstructor {
     /// The class's primary constructor rather than a secondary one.
     pub is_primary: bool,
@@ -477,6 +483,11 @@ pub(crate) fn class_is_companion(flags: u64) -> bool {
 /// Class flag `IS_INNER` (bit 9): an `inner class`, whose instance holds its outer one.
 pub(crate) fn class_is_inner(flags: u64) -> bool {
     flags & (1 << 9) != 0
+}
+
+/// Class flag `IS_EXTERNAL_CLASS` (bit 11).
+pub(crate) fn class_is_external(flags: u64) -> bool {
+    flags & (1 << 11) != 0
 }
 
 /// Class flag `IS_DATA` (bit 10): a `data class` or `data object`.

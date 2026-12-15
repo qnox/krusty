@@ -134,6 +134,8 @@ mod tests {
                 "resolve",
                 "trace_compiler",
                 "types",
+                // The driver alone decides which of a module's files run at once.
+                "worker_pool",
             ],
         );
     }
@@ -200,6 +202,11 @@ mod tests {
         // `language_version` and `language_settings` are the public language and API version
         // surface, the same kind of boundary as `kotlin_version`. `native` is in budget as `jvm`
         // is: `krusty cinterop` builds a Native interop library through `native::cinterop`.
+        // `worker_pool` is the process's one pool of threads. A krusty process that serves
+        // requests runs them on it, so that requests and the batches inside each compilation
+        // share the same fixed threads.
+        // `plugin_ir_apply` owns module-IR plugin session emission driven out-of-process by
+        // `krusty-cli` through `krusty-plugin-host`.
         assert_allowed_external_crate_modules_in_tree(
             "crates/krusty-cli/src",
             &[
@@ -212,8 +219,10 @@ mod tests {
                 "language_settings",
                 "language_version",
                 "native",
+                "plugin_ir_apply",
                 "plugins",
                 "source",
+                "worker_pool",
             ],
         );
     }
@@ -353,7 +362,10 @@ mod tests {
             } else {
                 assert_allowed_crate_modules_in_file
             };
-            if path.ends_with("java_stub.rs") {
+            if path.ends_with("java_stub.rs") || path.starts_with(source_path("src/jvm/java_stub"))
+            {
+                // The Java stub unit as a whole reads the Java source model it stubs, including
+                // its constant-link resolution in `java_stub/constant_links.rs`.
                 let mut allowed = allowed.to_vec();
                 allowed.push("java_source");
                 check(&path, &allowed);
@@ -885,12 +897,14 @@ mod tests {
                 assert_allowed_crate_modules_in_file(&path, &budget);
             } else if path == source_path("src/klib_libraries/shared_trees.rs")
                 || path == source_path("src/klib_libraries/shared_libraries.rs")
+                || path == source_path("src/klib_libraries/shared_signed.rs")
             {
-                // Decoded archive trees and the builds of whole input sets stay resident in the
-                // count-bounded cache the JVM classpath also uses for its per-entry facts. `lru`
-                // is a leaf container, not a layer.
+                // Decoded archive trees, signed archive fragments and the builds of whole input
+                // sets stay resident in the byte-bounded cache, and the prepared-inline selections
+                // in the count-bounded one the JVM classpath also uses for its per-entry facts.
+                // Both are leaf containers, not layers.
                 let mut budget = provider.to_vec();
-                budget.push("lru");
+                budget.extend(["lru", "weighted_lru"]);
                 assert_allowed_crate_modules_in_file(&path, &budget);
             } else {
                 assert_allowed_crate_modules_in_file(&path, &provider);
@@ -1289,6 +1303,29 @@ mod tests {
     }
 
     #[test]
+    fn the_plugin_ir_apply_bridges_plugin_ir_and_common_ir() {
+        let allowed = [
+            "assignable",
+            "backend",
+            "compiler",
+            "diag",
+            "fir",
+            "fir_lower",
+            "frontend",
+            "ir",
+            "kt_string",
+            "libraries",
+            "plugin_ir",
+            "resolve",
+            "symbol_resolver",
+            "symbol_source",
+            "types",
+        ];
+        assert_allowed_crate_modules("src/plugin_ir_apply.rs", &allowed);
+        assert_allowed_crate_modules_in_tree("src/plugin_ir_apply", &allowed);
+    }
+
+    #[test]
     fn the_analysis_round_reads_only_the_parsed_declarations() {
         // It lists a module's declarations as positions: the outline of each parsed file and the
         // offsets kotlinc measures. It resolves nothing and reaches no backend.
@@ -1375,6 +1412,7 @@ mod tests {
                 "frontend",
                 // Compiler plugins consume this public projection of the module's checked FIR.
                 "plugin_ir",
+                "plugin_ir_apply",
                 "ir",
                 "js",
                 "jvm",
@@ -1483,13 +1521,14 @@ mod tests {
         }
         let text = fs::read_to_string(path)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
-        // `fx_hash` is the standard hash map and set with a fixed hasher, and `archive` opens a zip
-        // file: using either is no more a dependency on another compiler layer than using
-        // `std::collections` or the `zip` crate is.
+        // `fx_hash` is the standard hash map and set with a fixed hasher, `archive` opens a zip
+        // file, and `worker_cells` is interior mutability threads can share: using any of them is
+        // no more a dependency on another compiler layer than using `std::collections`, the `zip`
+        // crate or `std::cell` is.
         let allowed: BTreeSet<_> = allowed
             .iter()
             .copied()
-            .chain(["fx_hash", "archive"])
+            .chain(["fx_hash", "archive", "worker_cells"])
             .collect();
         let actual = crate_modules(&text);
         let offenders: Vec<_> = actual

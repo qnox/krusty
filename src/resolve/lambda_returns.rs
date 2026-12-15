@@ -441,12 +441,20 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         lambda: ExprId,
+        body: ExprId,
         tail: Ty,
         coerce_return_to_unit: bool,
     ) -> Ty {
         match self.file.anon_fun_ret.get(&lambda.0).cloned() {
             Some(declared) => self.type_ref_ty(scope, &declared),
             None if coerce_return_to_unit => Ty::Unit,
+            // The body is a `return` that was already reported as prohibited. Its result is not a
+            // returned value of the function, so the function keeps the body's own type however
+            // many times the literal is typed.
+            None if self.returns_in_implicit_expression_body(lambda, body) => {
+                self.lambda_returns.take_returned_type(lambda);
+                tail
+            }
             None => match self.lambda_returns.take_returned_type(lambda) {
                 None => tail,
                 Some(returned) if tail == Ty::Nothing => returned,
@@ -484,14 +492,21 @@ impl Checker<'_> {
 
     /// kotlinc forbids `return` as the whole body of an anonymous function that has an expression
     /// body and no declared return type.
+    fn returns_in_implicit_expression_body(&self, lambda: ExprId, body: ExprId) -> bool {
+        self.file.anon_fun_expression_bodies.contains(&lambda.0)
+            && !self.file.anon_fun_ret.contains_key(&lambda.0)
+            && matches!(
+                self.file
+                    .expr(super::conditional_branch::branch_value_expression(
+                        self.file, body
+                    )),
+                Expr::Return { .. }
+            )
+    }
+
     fn report_return_in_implicit_expression_body(&mut self, lambda: ExprId, body: ExprId) {
-        if !self.file.anon_fun_expression_bodies.contains(&lambda.0)
-            || self.file.anon_fun_ret.contains_key(&lambda.0)
-        {
-            return;
-        }
-        let result = super::conditional_branch::branch_value_expression(self.file, body);
-        if matches!(self.file.expr(result), Expr::Return { .. }) {
+        if self.returns_in_implicit_expression_body(lambda, body) {
+            let result = super::conditional_branch::branch_value_expression(self.file, body);
             self.diags.error(
                 self.span(result),
                 "returns are prohibited in functions with expression body and without explicit return type. Use block body '{...}' or add an explicit return type.".to_string(),
@@ -587,7 +602,7 @@ impl Checker<'_> {
         result_constraint: LambdaResultConstraint,
     ) -> Ty {
         let has_value_returns = self.lambda_returns.returned_type(lambda).is_some();
-        let inferred = self.lambda_ret_ty(scope, lambda, tail, coerce_to_unit);
+        let inferred = self.lambda_ret_ty(scope, lambda, body, tail, coerce_to_unit);
         let inferred = if !coerce_to_unit
             && result_constraint.is_open()
             && !self.file.anon_fun_ret.contains_key(&lambda.0)
@@ -709,8 +724,8 @@ impl Checker<'_> {
             || signature
                 .params
                 .iter()
-                .zip(sam.params.iter())
-                .any(|(checked, expected)| !same_enhanced_sam_input(*checked, *expected))
+                .zip(sam.argument_parameters())
+                .any(|(&checked, expected)| !same_enhanced_sam_input(checked, expected))
             || signature.context_count != sam.context_count
             || signature.has_receiver != sam.has_receiver
             || signature.suspend != sam.suspend

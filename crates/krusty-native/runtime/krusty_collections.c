@@ -37,6 +37,9 @@ static const uint32_t kt_list_offsets[] = {offsetof(KList, elements)};
 
 static const KType *const kt_iterable_bases[] = {&kt_type_iterable_interface};
 static const KType *const kt_iterator_bases[] = {&kt_type_iterator_interface};
+static const KType *const kt_mutable_list_iterator_bases[] = {
+    &kt_type_list_iterator_interface, &kt_type_mutable_iterator_interface,
+    &kt_type_iterator_interface};
 static const KType *const kt_mutable_iterable_bases[] = {&kt_type_iterable_interface};
 static const KType *const kt_collection_bases[] = {&kt_type_iterable_interface};
 static const KType *const kt_mutable_collection_bases[] = {
@@ -50,6 +53,9 @@ static const KType *const kt_mutable_list_bases[] = {
 
 KT_ROOT_INTERFACE(kt_type_iterator_interface, "Iterator")
 KT_INTERFACE(kt_type_list_iterator_interface, "ListIterator", kt_iterator_bases)
+KT_INTERFACE(kt_type_mutable_iterator_interface, "MutableIterator", kt_iterator_bases)
+KT_INTERFACE(kt_type_mutable_list_iterator_interface, "MutableListIterator",
+             kt_mutable_list_iterator_bases)
 KT_ROOT_INTERFACE(kt_type_iterable_interface, "Iterable")
 KT_INTERFACE(kt_type_mutable_iterable_interface, "MutableIterable", kt_mutable_iterable_bases)
 KT_INTERFACE(kt_type_collection_interface, "Collection", kt_collection_bases)
@@ -75,6 +81,9 @@ static const KType *const kt_mutable_list_interfaces[] = {
 static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface};
 static const KType *const kt_list_iterator_interfaces[] = {&kt_type_list_iterator_interface,
                                                            &kt_type_iterator_interface};
+static const KType *const kt_mutable_list_iterator_interfaces[] = {
+    &kt_type_mutable_list_iterator_interface, &kt_type_list_iterator_interface,
+    &kt_type_mutable_iterator_interface, &kt_type_iterator_interface};
 
 static kt_boolean kt_list_equals(KRef self, KRef other);
 static kt_int kt_list_hash_code(KRef self);
@@ -307,7 +316,7 @@ const KType kt_type_list_iterator = {KT_ANONYMOUS("kotlin.collections.Iterator")
 /* `ArrayList.iterator()` and `listIterator()` answer the same `Itr`, which is a `ListIterator`. */
 static const KType kt_type_array_list_iterator = {
     KT_NAMED("kotlin.collections.ArrayList.", "Itr"),
-    KT_LIST_ITERATOR_TYPE(kt_list_iterator_interfaces)};
+    KT_LIST_ITERATOR_TYPE(kt_mutable_list_iterator_interfaces)};
 /* The `listIterator()` of a read-only list, which is a `ListIterator` and not a mutable one. */
 static const KType kt_type_read_only_list_iterator = {
     KT_ANONYMOUS("kotlin.collections.ListIterator"),
@@ -1114,6 +1123,22 @@ kt_boolean kt_mutable_collection_remove(KRef self, KRef value) {
                                     : kt_set_remove(self, value);
 }
 
+kt_boolean kt_mutable_collection_remove_all(KRef self, KRef elements) {
+    if (kt_read_only_list(self)) {
+        return false;
+    }
+    return kt_is_writable_list(self) ? kt_mutable_list_remove_all(self, elements)
+                                    : kt_set_remove_all(self, elements);
+}
+
+kt_boolean kt_mutable_collection_retain_all(KRef self, KRef elements) {
+    if (kt_read_only_list(self)) {
+        return false;
+    }
+    return kt_is_writable_list(self) ? kt_mutable_list_retain_all(self, elements)
+                                    : kt_set_retain_all(self, elements);
+}
+
 void kt_mutable_collection_clear(KRef self) {
     if (kt_read_only_list(self)) {
         return;
@@ -1135,6 +1160,9 @@ static kt_boolean kt_collection_add_all(KRef self, KRef elements, kt_boolean rea
         kt_int before = kt_list_size(self);
         kt_list_append_all(self, elements, read_first);
         return !kt_raised() && kt_list_size(self) != before;
+    }
+    if (!kt_set_check_mutable(self)) {
+        return false;
     }
     kt_boolean changed = false;
     KRef iterator = kt_iterable_iterator(elements);
@@ -2217,61 +2245,6 @@ static KRef kt_invoke_two(KRef function, KRef first, KRef second) {
     return kt_itf__1_function_2(function, first, second);
 }
 
-/* `list.sortWith(comparator)` / `xs.sortedWith(comparator)`. The comparator is an ordinary
-   function value of two arguments — a `Comparator` this runtime makes is a `Function2`, because
-   nothing but its one member is ever asked of it — so the comparison goes through the same invoke
-   slot every function value declares, and its answer arrives BOXED.
-
-   An INSERTION sort, which is stable, and stability is observable: Kotlin's `sortWith` promises it,
-   so two elements the comparator calls equal keep the order they were in. It is quadratic, and the
-   corpus's lists are small; a merge sort would need a scratch buffer this has no reason to allocate
-   yet. The comparison can collect — it is emitted code — and nothing here holds a raw element
-   pointer across one: each step re-reads through the list. */
-kt_int kt_comparator_compare(KRef comparator, KRef left, KRef right) {
-    KRef answer = kt_invoke_two(comparator, left, right);
-    /* A comparator that THREW answered nothing too, and that is the program's exception, which its
-       caller must see; the zero is no ordering and the sort below stops on it. */
-    if (kt_raised()) {
-        return 0;
-    }
-    if (answer == NULL) {
-        KT_FAIL("krusty: a comparator answered nothing\n");
-    }
-    return kt_unbox_int(answer);
-}
-
-void kt_list_sort_with(KRef list, KRef comparator) {
-    kt_int size = kt_list_size(list);
-    /* Kotlin/Native's `sortWith` writes every element of a list of two or more back through its
-       iterator, so a built list refuses the sort even when it is already in order. */
-    if (size > 1 && kt_mutable_list_refuses_write(list)) {
-        return;
-    }
-    for (kt_int at = 1; at < size; at++) {
-        kt_int hole = at;
-        while (hole > 0) {
-            KRef previous = kt_list_get(list, hole - 1);
-            KRef current = kt_list_get(list, hole);
-            kt_int order = kt_comparator_compare(comparator, previous, current);
-            if (kt_raised()) {
-                return;
-            }
-            if (order <= 0) {
-                break;
-            }
-            (void)kt_mutable_list_set(list, hole - 1, current);
-            if (kt_raised()) {
-                return;
-            }
-            (void)kt_mutable_list_set(list, hole, previous);
-            if (kt_raised()) {
-                return;
-            }
-            hole--;
-        }
-    }
-}
-
 /* Whether a predicate answered true for an element. The answer arrives BOXED, because a function
    value's `invoke` hands back a reference whatever its declared return type is.
 
@@ -2581,29 +2554,6 @@ static KRef kt_iterable_snapshot(KRef iterable, kt_boolean reversed) {
 KRef kt_iterable_to_list(KRef iterable) { return kt_iterable_snapshot(iterable, 0); }
 
 KRef kt_iterable_reversed(KRef iterable) { return kt_iterable_snapshot(iterable, 1); }
-
-/* `xs.sortedWith(comparator)`: a new list, the receiver untouched. Sorted while the list is still
-   the GROWING shape `kt_mutable_list_set` writes through, and frozen afterwards — a frozen list has
-   no `size` beside its elements and is not the same object to write into. */
-KRef kt_iterable_sorted_with(KRef iterable, KRef comparator) {
-    KRef growing = kt_mutable_list_new();
-    KRef iterator = kt_iterable_iterator(iterable);
-    while (kt_more(iterator)) {
-        KRef element = kt_iterator_next(iterator);
-        if (kt_raised()) {
-            return NULL;
-        }
-        (void)kt_mutable_list_add(growing, element);
-    }
-    if (kt_raised()) {
-        return NULL;
-    }
-    kt_list_sort_with(growing, comparator);
-    if (kt_raised()) {
-        return NULL;
-    }
-    return kt_frozen(growing, 0);
-}
 
 /* `value in xs` and `xs.indexOf(value)` over an ITERABLE. Elements are compared with `equals`, as
    Kotlin's own are — the list form already does, and a range's is the same question asked of the

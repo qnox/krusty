@@ -425,41 +425,15 @@ fn materialize_delegation(
                         .insert(setter, origin(overridden.declaration_owner, platform));
                 }
                 let implementation_owner = ir.classes[class as usize].fq_name;
-                let implementation = property
-                    .overridden
-                    .first()
-                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?
-                    .target;
-                for overridden in &property.overridden {
-                    ir.property_overrides
-                        .entry(implementation_owner)
-                        .or_default()
-                        .push(crate::ir::IrPropertyOverride {
-                            // As for a delegated function, the forwarders realize this exact interface
-                            // declaration; `implementation_getter` names their generated body. One
-                            // generated property can also replace a concrete superclass declaration.
-                            implementation,
-                            implementation_getter: Some(getter),
-                            implementation_setter: setter,
-                            implementation_owner,
-                            overridden: overridden.target,
-                            overridden_owner: overridden.owner,
-                            overridden_is_interface: overridden.interface,
-                            name: name.clone(),
-                            declared_type: overridden.ty.get(),
-                            applied_type: overridden.applied_ty.get(),
-                            implementation_type: ty,
-                            declared_receiver: overridden.receiver.map(crate::fir::ResolvedTy::get),
-                            implementation_receiver: extension_receiver,
-                            declared_contexts: Vec::new(),
-                            implementation_contexts: Vec::new(),
-                            declared_context_identities: Vec::new(),
-                            overridden_setter_value: overridden.setter_value.clone(),
-                            implementation_mutable: setter.is_some(),
-                            has_kotlin_superclass_override: false,
-                            depth: overridden.depth,
-                        });
-                }
+                ir.property_overrides
+                    .entry(implementation_owner)
+                    .or_default()
+                    .extend(crate::ir::IrPropertyOverride::from_delegated_property(
+                        implementation_owner,
+                        property,
+                        Some(getter),
+                        setter,
+                    ));
                 let type_params = ir_type_parameters(&property.type_parameters);
                 if !type_params.is_empty() {
                     for accessor in std::iter::once(getter).chain(setter) {
@@ -689,54 +663,14 @@ pub(super) fn add_function_forwarder(
         ir.declared_parameters_mut(function).context_count = receiver as usize;
     }
     let implementation_owner = ir.classes[class as usize].fq_name;
-    let implementation = member
-        .overridden
-        .first()
-        .map(|declaration| declaration.target)
-        .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
-    let edges = ir
-        .function_overrides
+    ir.function_overrides
         .entry(implementation_owner)
-        .or_default();
-    for overridden in &member.overridden {
-        edges.push(crate::ir::IrFunctionOverride {
-            // The forwarder semantically realizes this exact interface declaration;
-            // `implementation_function` names its generated common-IR body.
-            implementation,
-            implementation_function: Some(function),
+        .or_default()
+        .extend(crate::ir::IrFunctionOverride::from_delegated_function(
             implementation_owner,
-            overridden: overridden.target,
-            overridden_owner: overridden.owner,
-            overridden_semantic_role: overridden.semantic_role,
-            collection_barrier: overridden.collection_barrier,
-            overridden_is_interface: overridden.interface,
-            name: member.name.to_string(),
-            declared_parameters: overridden
-                .parameters
-                .iter()
-                .map(|parameter| parameter.get())
-                .collect(),
-            declared_result: overridden.result.get(),
-            applied_parameters: overridden
-                .applied_parameters
-                .iter()
-                .map(|parameter| parameter.get())
-                .collect(),
-            applied_result: overridden.applied_result.get(),
-            implementation_parameters: member
-                .call
-                .parameters
-                .iter()
-                .map(|parameter| parameter.get())
-                .collect(),
-            implementation_parameter_identities: member.parameter_identities.to_vec(),
-            overridden_parameter_identities: overridden.parameter_identities.to_vec(),
-            implementation_result: member.call.result.get(),
-            suspend: member.call.suspend,
-            has_kotlin_superclass_override: overridden.has_kotlin_superclass_override,
-            depth: 0,
-        });
-    }
+            member,
+            Some(function),
+        ));
     if member.call.suspend {
         ir.suspend_funs.push(function);
     }

@@ -18,7 +18,7 @@ mod declaration_identity_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use references::referenced_dependencies;
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use std::collections::hash_map::Entry;
 
 pub use crate::fir::BuiltinImplementation;
@@ -108,6 +108,9 @@ pub struct BackendCallableFact {
     pub dependency_callable: Option<KlibDependencyCallable>,
     /// Exact Native C entry the selected interop declaration's provider authenticated.
     pub direct_c_function: Option<DirectCFunction>,
+    /// The interop struct member the selected accessor reads or writes in place, authenticated
+    /// by the provider.
+    pub struct_member: Option<crate::libraries::CStructMember>,
     /// Frozen KLIB-only receiver contract for an associated companion extension body.
     pub klib_body_companion_receiver: Option<KlibBodyCompanionReceiver>,
     pub klib_body_type_parameters: Box<[Ty]>,
@@ -411,6 +414,7 @@ mod tests {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -877,6 +881,7 @@ mod tests {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -961,6 +966,9 @@ pub struct CheckedBackendCallables {
     callables: HashMap<ExternalCallableId, BackendCallableFact>,
     /// SAM slot headers never grant executable dependency or export obligations.
     sam_declarations: HashMap<ExternalCallableId, BackendCallableFact>,
+    /// Declaration headers of external overrides on sibling-file source superclasses:
+    /// used only to plan superclass bridge signatures, never executable dependency roots.
+    superclass_override_declarations: HashMap<ExternalCallableId, BackendCallableFact>,
     /// Header-only declaration identities never participate in executable dependency closure.
     member_declarations: HashMap<ExternalCallableId, KlibDependencyCallable>,
     /// The method headers of dependency members a target compares by signature only (a member
@@ -1136,7 +1144,91 @@ impl CheckedBackendCallables {
                 .ok_or(DependencyFactError::UnknownCallable(identity))
         })?;
         facts.freeze_member_headers(ir, provider)?;
+        facts.freeze_superclass_override_declarations(ir, provider, classifiers)?;
         Ok(facts)
+    }
+
+    fn freeze_superclass_override_declarations(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+        classifiers: &super::CheckedBackendClassifiers<'_>,
+    ) -> Result<(), DependencyFactError> {
+        use crate::fir::{
+            InheritedDefaultBody, ResolvedDelegatedMember, ResolvedFunctionOverrideTarget,
+            ResolvedPropertyOverrideTarget,
+        };
+        let local_classes: HashSet<TypeName> =
+            ir.classes.iter().map(|class| class.fq_name).collect();
+        let mut seen = HashSet::default();
+        let mut identities = Vec::new();
+        for class in &ir.classes {
+            for &superclass in ir.superclass_chain(class.fq_name) {
+                if local_classes.contains(&superclass) || !seen.insert(superclass) {
+                    continue;
+                }
+                let Some(members) = classifiers.module().source_class_members(superclass) else {
+                    continue;
+                };
+                for edge in &members.function_overrides {
+                    for target in [edge.implementation, edge.overridden] {
+                        if let ResolvedFunctionOverrideTarget::External(identity) = target {
+                            identities.push(identity);
+                        }
+                    }
+                }
+                for edge in &members.property_overrides {
+                    for target in [edge.implementation, edge.overridden] {
+                        if let ResolvedPropertyOverrideTarget::External(identity) = target {
+                            identities.push(identity);
+                        }
+                    }
+                }
+                for delegation in &members.interface_delegations {
+                    for member in &delegation.members {
+                        match member {
+                            ResolvedDelegatedMember::Function(function) => {
+                                for overridden in &function.overridden {
+                                    if let ResolvedFunctionOverrideTarget::External(identity) =
+                                        overridden.target
+                                    {
+                                        identities.push(identity);
+                                    }
+                                }
+                            }
+                            ResolvedDelegatedMember::Property(property) => {
+                                for overridden in &property.overridden {
+                                    if let ResolvedPropertyOverrideTarget::External(identity) =
+                                        overridden.target
+                                    {
+                                        identities.push(identity);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for default in &members.inherited_defaults {
+                    if let InheritedDefaultBody::DependencyInterfaceMethod(identity)
+                    | InheritedDefaultBody::DependencyHolder(identity) = default.body
+                    {
+                        identities.push(identity);
+                    }
+                }
+            }
+        }
+        let mut callable = |identity| provider.external_callable(identity);
+        for identity in identities {
+            if self.callables.contains_key(&identity) {
+                continue;
+            }
+            Self::freeze_callable_in(
+                &mut self.superclass_override_declarations,
+                identity,
+                &mut callable,
+            )?;
+        }
+        Ok(())
     }
 
     /// Freeze the header of every dependency member of the file's member slots that the file does
@@ -1290,6 +1382,9 @@ impl CheckedBackendCallables {
         self.freeze_callables(dependencies.orderings, |identity| {
             provider.external_callable(identity)
         })?;
+        self.freeze_callables(dependencies.conversions, |identity| {
+            provider.external_callable(identity)
+        })?;
         for size in dependencies.sizes {
             self.freeze_property(size, provider)?;
         }
@@ -1440,6 +1535,67 @@ impl CheckedBackendCallables {
         self.freeze_callables(identities, provider)
     }
 
+    /// Freeze one external callable selected by a module-IR plugin.
+    pub(crate) fn freeze_plugin_external_callable(
+        &mut self,
+        identity: ExternalCallableId,
+        provider: &dyn SymbolSource,
+    ) -> Result<(), DependencyFactError> {
+        if self.callables.contains_key(&identity) {
+            return Ok(());
+        }
+        self.freeze_callable(identity, &mut |id| provider.external_callable(id))?;
+        Ok(())
+    }
+
+    /// Freeze one external property selected by a module-IR plugin, returning its getter and
+    /// optional setter callable identities.
+    pub(crate) fn freeze_plugin_external_property(
+        &mut self,
+        property: ExternalPropertyId,
+        provider: &dyn SymbolSource,
+    ) -> Result<(ExternalCallableId, Option<ExternalCallableId>), DependencyFactError> {
+        if !self.properties.contains_key(&property) {
+            self.freeze_property(property, provider)?;
+        }
+        let fact = self
+            .properties
+            .get(&property)
+            .ok_or(DependencyFactError::UnknownProperty(property))?;
+        Ok((fact.getter, fact.setter))
+    }
+
+    /// Freeze any newly introduced dependency callables and properties referenced in `ir` (for
+    /// example after expanding an inline dependency template during plugin IR decoding), returning
+    /// every referenced callable identity (including property accessors).
+    pub(crate) fn freeze_plugin_ir_dependencies(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+    ) -> Result<Vec<ExternalCallableId>, DependencyFactError> {
+        let referenced = references::referenced_dependencies(ir);
+        let mut callables =
+            Vec::with_capacity(referenced.callables.len() + referenced.properties.len() * 2);
+        for &identity in &referenced.callables {
+            callables.push(identity);
+        }
+        self.freeze_callables(referenced.callables, &mut |id| {
+            provider.external_callable(id)
+        })?;
+        for property in referenced.properties {
+            if !self.properties.contains_key(&property) {
+                self.freeze_property(property, provider)?;
+            }
+            if let Some(fact) = self.properties.get(&property) {
+                callables.push(fact.getter);
+                if let Some(setter) = fact.setter {
+                    callables.push(setter);
+                }
+            }
+        }
+        Ok(callables)
+    }
+
     fn freeze_callables(
         &mut self,
         identities: impl IntoIterator<Item = ExternalCallableId>,
@@ -1479,6 +1635,7 @@ impl CheckedBackendCallables {
                 let declaration_signature = realization.declaration_signature;
                 let dependency_callable = realization.dependency_callable;
                 let direct_c_function = realization.direct_c_function;
+                let struct_member = realization.struct_member;
                 let klib_body_companion_receiver = realization.klib_body_companion_receiver;
                 let klib_body_type_parameters = realization.klib_body_type_parameters;
                 let klib_body_declaration_modifiers = realization.klib_body_declaration_modifiers;
@@ -1530,6 +1687,7 @@ impl CheckedBackendCallables {
                     declaration_signature,
                     dependency_callable,
                     direct_c_function,
+                    struct_member,
                     klib_body_companion_receiver,
                     klib_body_type_parameters,
                     klib_body_declaration_modifiers,
@@ -1566,6 +1724,17 @@ impl CheckedBackendCallables {
     /// is not one of this file's.
     pub fn callable(&self, identity: ExternalCallableId) -> Option<&BackendCallableFact> {
         self.callables.get(&identity)
+    }
+
+    /// The frozen declaration fact for a dependency callable referenced by this file or by a
+    /// sibling-file source superclass's override edges.
+    pub fn callable_declaration(
+        &self,
+        identity: ExternalCallableId,
+    ) -> Option<&BackendCallableFact> {
+        self.callables
+            .get(&identity)
+            .or_else(|| self.superclass_override_declarations.get(&identity))
     }
 
     /// A SAM declaration's frozen header, without selecting an executable dependency body.

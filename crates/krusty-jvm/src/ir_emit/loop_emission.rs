@@ -28,6 +28,7 @@ impl Emitter<'_> {
         let start = code.new_label();
         let cont = code.new_label();
         let end = code.new_label();
+        let entry_stack_height = code.stack_height();
         self.bind(start, code);
         // A pre-test loop checks the condition before the body; a `do…while` skips this and
         // tests at the bottom (`cont`), so the body always runs once.
@@ -51,8 +52,13 @@ impl Emitter<'_> {
         } else {
             start
         };
-        self.loop_stack
-            .push((bottom, end, label.clone(), self.return_finalizers.len()));
+        self.loop_stack.push(super::non_local_jumps::OpenLoop {
+            cont: bottom,
+            end,
+            label: label.clone(),
+            finalizer_depth: self.return_finalizers.len(),
+            entry_stack_height,
+        });
         let trailing_unit_return = self.trailing_unit_return_break(body, label.as_deref());
         // A `Unit` frame's labeled return keeps this loop exit. The exit is bound after the
         // lambda's closing brace, and only the synthetic trailing break falls into the brace.
@@ -81,6 +87,7 @@ impl Emitter<'_> {
                             block: body,
                             stmts,
                             value,
+                            materialize_tail: false,
                         },
                         Some(bottom),
                         super::block_scope::InlineBodyEntry::default(),
@@ -154,6 +161,7 @@ impl Emitter<'_> {
         } else {
             self.bind(end, code);
         }
+        code.mark_marker_end();
         if let Some(saved) = retained_body_scope {
             self.close_scope_locals(code, false);
             self.block_depth -= 1;

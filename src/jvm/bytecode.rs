@@ -162,7 +162,15 @@ impl InlineCallBrackets {
     pub(crate) fn pair(
         sides: impl IntoIterator<Item = Option<InlineCallBracket>>,
     ) -> InlineCallBrackets {
-        let sides: Vec<_> = sides.into_iter().collect();
+        let mut instructions = sides.into_iter().enumerate();
+        let Some((first, side)) = instructions.find_map(|(index, side)| Some((index, side?)))
+        else {
+            return Self::default();
+        };
+        let sides: Vec<_> = std::iter::repeat_n(None, first)
+            .chain(std::iter::once(Some(side)))
+            .chain(instructions.map(|(_, side)| side))
+            .collect();
         let mut opening = vec![None; sides.len()];
         let mut open = Vec::new();
         for (index, side) in sides.iter().enumerate() {
@@ -178,6 +186,10 @@ impl InlineCallBrackets {
     /// The brackets of a decoded body.
     pub(crate) fn of_insns(insns: &[crate::jvm::inline::Insn]) -> InlineCallBrackets {
         InlineCallBrackets::pair(insns.iter().map(InlineCallBracket::of_insn))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.sides.is_empty()
     }
 
     /// Follow the instruction at `index` on `stack`, the stack it left (a marker itself is
@@ -211,6 +223,19 @@ impl InlineCallBrackets {
 mod tests {
     use super::instruction_len;
     use super::{InlineCallBracket, InlineCallBrackets, UnpairedInlineCallMarker};
+
+    #[test]
+    fn marker_free_bodies_do_not_allocate_bracket_tables() {
+        let brackets = InlineCallBrackets::pair((0..256).map(|_| None));
+        assert_eq!(brackets.sides.capacity(), 0);
+        assert_eq!(brackets.opening.capacity(), 0);
+        let mut stack = vec!["dest"];
+        assert_eq!(
+            brackets.follow(255, &mut stack, |_| panic!("no opening marker")),
+            Ok(None)
+        );
+        assert_eq!(stack, ["dest"]);
+    }
 
     #[test]
     fn a_bracket_saves_the_stack_and_puts_it_back_under_the_result() {

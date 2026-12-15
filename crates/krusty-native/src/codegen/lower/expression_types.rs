@@ -95,6 +95,14 @@ impl BodyLowering<'_, '_, '_> {
             {
                 operation.result_type(self.atomic_storage_type(*storage).ok()?)
             }
+            // An atomic access to an array element answers what it read at the type the array's
+            // slot stores, or whether its comparison held.
+            IrExpr::Checked(checked_op)
+                if let IrCheckedOperation::AtomicArrayElement { operation, array, .. } =
+                    &**checked_op =>
+            {
+                operation.result_type(super::arrays::stored_element(self.checked_type(*array)?)?)
+            }
             // The zero of the omitted parameter's own carrier.
             IrExpr::AbsentArgument { ty } => *ty,
             IrExpr::RefGet { elem, .. } | IrExpr::RefSet { elem, .. } => *elem,
@@ -245,9 +253,7 @@ impl BodyLowering<'_, '_, '_> {
         {
             return None;
         }
-        if self.lazy_getter(target, receiver).is_some()
-            || self.pair_getter(target, receiver).is_some()
-        {
+        if self.pair_getter(target, receiver).is_some() {
             return Some(any());
         }
         if let Some(name) = self.indexed_value_getter(target, receiver) {

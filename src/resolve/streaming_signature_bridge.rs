@@ -74,7 +74,7 @@ use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
 use super::declined_header_receiver::decline_header;
-pub(super) use declaration_aliases::publish_compact_nested_aliases;
+pub(super) use declaration_aliases::{publish_compact_nested_aliases, CompactAliasFile};
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
 pub(super) use header_projection::*;
@@ -328,43 +328,29 @@ impl ProductionSignatureSemantics<'_> {
             return Err(Self::failure());
         };
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = crate::symbol_source::CompositeSource::new(vec![
-            &module as &dyn crate::symbol_source::SymbolSource,
-            &*self.table.libraries as &dyn crate::symbol_source::SymbolSource,
-        ]);
+        let source = self.source_over(&module);
         let oracle = crate::symbol_resolver::SourceOracle(&source);
         let context = crate::assignable::TyCtx::new();
-        // A SAM/callable candidate can supply a still-open declaration type parameter as the
-        // contextual shape. That parameter is a constraint slot, not a concrete target against
-        // which the referenced declaration must already be assignable. Materialize those open
-        // slots from the reference's natural signature before compatibility; the resulting
-        // function then carries the evidence used to infer the enclosing call.
-        let mut parameters = expected.params.clone();
-        for (parameter, natural) in parameters.iter_mut().zip(natural_parameters) {
-            if parameter.non_null().is_ty_param() {
-                *parameter = *natural;
-            }
-        }
-        let result = if expected.ret.non_null().is_ty_param() {
-            result
-        } else {
-            expected.ret
-        };
-        let TyKind::Fun(contextual) = expected.with_components(parameters.clone(), result).kind()
-        else {
-            unreachable!("a contextual callable-reference shape is a function type")
-        };
         if !super::callable_reference_selection::is_compatible(
             natural_parameters,
             result,
             false,
-            contextual,
+            expected,
             true,
             |actual, target| crate::assignable::is_subtype(&context, &oracle, actual, target),
         ) {
             return Err(Self::failure());
-        };
-        crate::fir::ResolvedTy::new(expected.with_components(parameters, result))
+        }
+        let plan: Vec<_> = (0..natural_parameters.len())
+            .map(super::callable_reference_selection::AdaptedRefArgument::Value)
+            .collect();
+        let contextual = super::callable_reference_selection::realize_expected_shape(
+            expected,
+            natural_parameters,
+            result,
+            &plan,
+        );
+        crate::fir::ResolvedTy::new(contextual)
             .map(Some)
             .map_err(|_| Self::failure())
     }
@@ -1442,18 +1428,7 @@ impl ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::SigCallArgumentProbe<'_>],
         trailing_lambda: bool,
     ) -> Option<crate::libraries::FunctionInfo> {
-        let names = arguments
-            .iter()
-            .map(|argument| match argument {
-                crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                    argument.name.map(str::to_owned)
-                }
-                crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
-                | crate::fir::SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
-                    name.map(str::to_owned)
-                }
-            })
-            .collect::<Vec<_>>();
+        let names = Self::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
@@ -1509,18 +1484,7 @@ impl ProductionSignatureSemantics<'_> {
         trailing_lambda: bool,
         refresh_typed_postponed: bool,
     ) -> Option<Box<[Option<crate::fir::ResolvedTy>]>> {
-        let names = arguments
-            .iter()
-            .map(|argument| match argument {
-                crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                    argument.name.map(str::to_owned)
-                }
-                crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
-                | crate::fir::SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
-                    name.map(str::to_owned)
-                }
-            })
-            .collect::<Vec<_>>();
+        let names = Self::probe_argument_names(arguments);
         let sources = (0..arguments.len()).collect::<Vec<_>>();
         let slots = crate::libraries::map_call_args(
             &sources,
@@ -1679,6 +1643,7 @@ impl ProductionSignatureSemantics<'_> {
         source: (u32, u32),
         receiver: Ty,
         signature: &crate::fir::ResolvedSignature,
+        captures: &super::receiver_capture::projection_capture::CallCaptures<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let Some(property) = self
             .table
@@ -1695,11 +1660,9 @@ impl ProductionSignatureSemantics<'_> {
         };
         let mut bindings = crate::symbol_resolver::GSigBinds::default();
         crate::symbol_resolver::unify_inferred_ty(property.receiver, receiver, &mut bindings);
-        crate::fir::ResolvedTy::new(crate::symbol_resolver::ty_subst_keep_unbound(
-            signature.result.get(),
-            &bindings,
-        ))
-        .map_err(|_| Self::failure())
+        let result =
+            crate::symbol_resolver::ty_subst_keep_unbound(signature.result.get(), &bindings);
+        crate::fir::ResolvedTy::new(captures.published_result(result)).map_err(|_| Self::failure())
     }
 
     fn direct_super_receivers(
@@ -1887,26 +1850,11 @@ impl ProductionSignatureSemantics<'_> {
             selected.next().is_none().then_some(candidate)
         });
         let (receiver, member, argument_types) = selected.ok_or_else(Self::failure)?;
-        if let Some(declaration) = member.stable_declaration {
-            if self
-                .headers
-                .stub(declaration)
-                .is_some_and(|stub| stub.signature_inference.is_some())
-            {
-                let signature = demand(declaration)?;
-                return self.apply_demanded_member(
-                    receiver,
-                    &member,
-                    &signature,
-                    &argument_types,
-                    type_arguments,
-                );
-            }
-        }
         if let Some(signature) =
             self.demanded_member_signature(member.stable_declaration, demand)?
         {
             return self.apply_demanded_member(
+                scope,
                 receiver,
                 &member,
                 &signature,
@@ -2322,199 +2270,6 @@ pub(crate) fn install_streamed_anonymous_capture_declarations(
     }
 }
 
-/// Give declarations contributed by frontend plugins stable module identities before the
-/// temporary collection table is projected into [`crate::fir::ResolvedModuleIndex`]. Plugins
-/// contribute complete semantic callable shapes, so these declarations need no compact source
-/// syntax; they do need the same owner graph as written and language-generated declarations.
-pub(crate) fn install_streamed_plugin_declarations(
-    headers: &mut crate::fir::StreamedHeaderModule,
-    table: &mut SymbolTable,
-) {
-    use crate::fir::{DeclarationAnchor, DeclarationFlags, DeclarationKind, DeclarationStub};
-
-    fn unused_sibling(
-        headers: &crate::fir::StreamedHeaderModule,
-        owner: crate::fir::DeclarationId,
-        kind: DeclarationKind,
-    ) -> u32 {
-        (0..=u32::MAX)
-            .rev()
-            .find(|candidate| {
-                !headers.owned_stubs(owner).any(|stub| {
-                    headers
-                        .declarations
-                        .anchor(stub.id)
-                        .is_some_and(|anchor| anchor.kind == kind && anchor.sibling == *candidate)
-                })
-            })
-            .expect("a declaration owner exhausted its structural ordinals")
-    }
-
-    let companion_owners = table
-        .classes
-        .values()
-        .filter_map(|class| {
-            Some((
-                class.companion_internal?,
-                (
-                    class.stable_declaration?,
-                    crate::fir::SourceFileId::from_raw(class.source_file),
-                ),
-            ))
-        })
-        .collect::<HashMap<_, _>>();
-    let mut generated_owners = table
-        .classes
-        .values()
-        .filter(|class| {
-            class.methods.values().flatten().any(|signature| {
-                signature.plugin_expression.is_some() && signature.stable_declaration.is_none()
-            })
-        })
-        .map(|class| class.internal)
-        .collect::<Vec<_>>();
-    generated_owners.sort_by(|left, right| left.path_cmp(*right));
-
-    for internal in generated_owners {
-        let stable_owner = match table
-            .class_by_type_name(internal)
-            .and_then(|class| class.stable_declaration)
-        {
-            Some(declaration) => declaration,
-            None => {
-                let Some(&(outer, source)) = companion_owners.get(&internal) else {
-                    panic!("a plugin-generated classifier must have a stable enclosing owner")
-                };
-                let range = headers
-                    .declarations
-                    .anchor(outer)
-                    .expect("a stable enclosing classifier must retain its Pass-1 range")
-                    .range;
-                let declaration = headers.declarations.intern(DeclarationAnchor {
-                    source,
-                    range,
-                    owner: Some(outer),
-                    kind: DeclarationKind::Classifier,
-                    sibling: unused_sibling(headers, outer, DeclarationKind::Classifier),
-                });
-                let lookup_name = Some(headers.lookup_names.intern("Companion"));
-                headers.push_stub(DeclarationStub {
-                    id: declaration,
-                    source,
-                    range,
-                    lookup_name,
-                    body: None,
-                    signature_inference: None,
-                    initialization_order: None,
-                    kind: DeclarationKind::Classifier,
-                    visibility: crate::types::Visibility::Public,
-                    flags: DeclarationFlags::default()
-                        .with(DeclarationFlags::COMPANION, true)
-                        // A companion object is a singleton, generated or written.
-                        .with(DeclarationFlags::SINGLETON, true)
-                        .with(DeclarationFlags::FINAL, true)
-                        .with(DeclarationFlags::COMPILER_GENERATED, true),
-                });
-                let constructor = headers.declarations.intern(DeclarationAnchor {
-                    source,
-                    range,
-                    owner: Some(declaration),
-                    kind: DeclarationKind::Constructor,
-                    sibling: 0,
-                });
-                headers.push_stub(DeclarationStub {
-                    id: constructor,
-                    source,
-                    range,
-                    lookup_name: None,
-                    body: None,
-                    signature_inference: None,
-                    initialization_order: None,
-                    kind: DeclarationKind::Constructor,
-                    visibility: crate::types::Visibility::Private,
-                    flags: DeclarationFlags::default()
-                        .with(DeclarationFlags::COMPILER_GENERATED, true),
-                });
-                let generated = table
-                    .class_by_type_name_mut(internal)
-                    .expect("a generated plugin owner must remain in the collection table");
-                generated.stable_declaration = Some(declaration);
-                generated.primary_constructor_declaration = Some(constructor);
-                declaration
-            }
-        };
-        let owner_anchor = headers
-            .declarations
-            .anchor(stable_owner)
-            .expect("a stable plugin owner must retain its Pass-1 range");
-        let method_plans = {
-            let class = table
-                .class_by_type_name(internal)
-                .expect("a generated plugin owner must remain in the collection table");
-            let mut plans = Vec::new();
-            for name in &class.declared_callable_order {
-                if let Some(overloads) = class.methods.get(name) {
-                    plans.extend(overloads.iter().enumerate().filter_map(
-                        |(ordinal, signature)| {
-                            if signature.plugin_expression.is_some()
-                                && signature.stable_declaration.is_none()
-                            {
-                                Some((name.clone(), ordinal))
-                            } else {
-                                None
-                            }
-                        },
-                    ));
-                }
-            }
-            plans
-        };
-        for (name, ordinal) in method_plans {
-            let sibling = unused_sibling(headers, stable_owner, DeclarationKind::Function);
-            let declaration = headers.declarations.intern(DeclarationAnchor {
-                source: owner_anchor.source,
-                range: owner_anchor.range,
-                owner: Some(stable_owner),
-                kind: DeclarationKind::Function,
-                sibling,
-            });
-            let (visibility, flags) = {
-                let signature = table
-                    .class_by_type_name_mut(internal)
-                    .and_then(|class| class.methods.get_mut(&name))
-                    .and_then(|overloads| overloads.get_mut(ordinal))
-                    .expect("a planned plugin callable must remain in its owner");
-                signature.stable_declaration = Some(declaration);
-                (
-                    signature.visibility,
-                    DeclarationFlags::default()
-                        .with(DeclarationFlags::INLINE, signature.is_inline())
-                        .with(DeclarationFlags::FINAL, signature.is_final())
-                        .with(DeclarationFlags::OVERRIDE, signature.is_override())
-                        .with(DeclarationFlags::ABSTRACT, signature.is_abstract())
-                        .with(DeclarationFlags::SUSPEND, signature.is_suspend())
-                        .with(DeclarationFlags::OPERATOR, signature.is_operator())
-                        .with(DeclarationFlags::INFIX, signature.is_infix())
-                        .with(DeclarationFlags::COMPILER_GENERATED, true),
-                )
-            };
-            let lookup_name = Some(headers.lookup_names.intern(&name));
-            headers.push_stub(DeclarationStub {
-                id: declaration,
-                source: owner_anchor.source,
-                range: owner_anchor.range,
-                lookup_name,
-                body: None,
-                signature_inference: None,
-                initialization_order: None,
-                kind: DeclarationKind::Function,
-                visibility,
-                flags,
-            });
-        }
-    }
-}
-
 pub(crate) struct StreamedSignatureIndex {
     pub(crate) index: crate::fir::ResolvedModuleIndex,
     pub(crate) failures: Vec<crate::fir::DeclarationId>,
@@ -2870,24 +2625,24 @@ pub(crate) fn finalized_streamed_signature_index(
             .declarations
             .anchor(stub.id)
             .and_then(|anchor| anchor.owner);
-        let classifier = loop {
+        let classifier_declaration = loop {
             let Some(declaration) = owner else { break None };
             let Some(anchor) = headers.declarations.anchor(declaration) else {
                 break None;
             };
             if anchor.kind == DeclarationKind::Classifier {
                 if let Some(classifier) = classifier_types.get(&declaration).copied() {
-                    break Some(classifier);
+                    break Some((classifier, declaration));
                 }
             }
             owner = anchor.owner;
         };
-        let Some(classifier) = classifier else {
+        let Some((classifier, declaration)) = classifier_declaration else {
             continue;
         };
-        let class = table.classes.get_mut(&classifier);
-        class
-            .expect("a collected enum")
+        table
+            .class_with_declaration_mut(classifier, declaration)
+            .expect("a collected enum declaration")
             .declare_enum_entry(spelling);
     }
     let empty_extension_receivers = HashMap::default();
@@ -3104,6 +2859,9 @@ pub(crate) fn finalized_streamed_signature_index(
         }
         if stub.kind == DeclarationKind::Constructor
             && stub.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+            && !stub
+                .flags
+                .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
             && !deferred_local_headers::retain_source_constructor_parameters(
                 headers,
                 stub.id,

@@ -66,8 +66,9 @@ pub(super) fn emit_function_reference_access_bridge(
     emit_return(result, &mut code);
     code.ensure_locals(slot);
     code.link();
+    let flags = 0x1019 | super::method_access::varargs_access(ir, fid);
     cw.add_method(
-        0x1019, /* PUBLIC | STATIC | FINAL | SYNTHETIC */
+        flags, /* PUBLIC | STATIC | FINAL | SYNTHETIC | VARARGS? */
         &name,
         &bridge_descriptor,
         &code,
@@ -203,6 +204,8 @@ pub(super) struct ProtectedMemberAccessBridge {
     /// class, as kotlinc's accessor inlines the default accessor it stands for. The use site still
     /// calls the accessor-named bridge.
     backing_field: Option<String>,
+    /// `ACC_VARARGS` when the bridged target function ends in a non-suspend `vararg`.
+    varargs: u16,
 }
 
 impl ProtectedMemberAccessBridge {
@@ -223,6 +226,7 @@ impl ProtectedMemberAccessBridge {
             result: ir_ty_to_jvm(&result),
             field: None,
             backing_field: None,
+            varargs: 0,
         }
     }
 
@@ -246,14 +250,15 @@ pub(super) struct MemberAccessBridges {
 }
 
 impl MemberAccessBridges {
-    /// Hand the planned bridges to the emit run, which every emission of this file reads.
-    pub(super) fn publish(&self, run: &super::EmitRun) {
-        run.private_member_access_bridges
-            .borrow_mut()
-            .clone_from(&self.private);
-        run.protected_member_access_bridges
-            .borrow_mut()
-            .clone_from(&self.protected);
+    /// Hand the planned bridges to the emit run and return the call sites of private bridges
+    /// for the static accessor plan to consume.
+    pub(super) fn publish(
+        self,
+        run: &super::EmitRun,
+    ) -> krusty::fx_hash::HashMap<krusty::ir::ExprId, (u32, u32)> {
+        *run.private_member_access_bridges.borrow_mut() = self.private;
+        *run.protected_member_access_bridges.borrow_mut() = self.protected;
+        self.private_calls
     }
 }
 
@@ -400,6 +405,7 @@ fn exported_source_property_bridge(
         },
         field: None,
         backing_field,
+        varargs: 0,
     })
 }
 
@@ -522,6 +528,29 @@ fn protected_property_parameter_names(
     names
 }
 
+/// Plan the private and protected member bridges and hand them to the emit run.
+///
+/// Both emission passes read the same IR and the bridges depend on neither dead nor rescued
+/// lambdas, so only the discovery pass computes them. The static accessors do depend on which
+/// lambda implementations are emitted, so [`static_accessors::replan`] runs on every pass.
+pub(super) fn plan_member_bridges(
+    ir: &IrFile,
+    facade: &str,
+    env: &EmitEnv,
+    opts: &EmitOptions,
+    contexts: &[static_accessors::EmissionContext],
+) {
+    let private_calls = cross_owner_member_calls(
+        ir,
+        facade,
+        contexts,
+        opts.jvm_default != JvmDefaultMode::Disable,
+        env.property_realizations,
+    )
+    .publish(env.run);
+    *env.run.private_member_bridge_calls.borrow_mut() = private_calls;
+}
+
 /// Find private instance calls whose caller and declaration are different JVM classes, and
 /// protected calls physically emitted outside the checked receiver subclass that grants access.
 ///
@@ -566,22 +595,26 @@ pub(super) fn cross_owner_member_calls(
             // declaration selected by FIR. Neither path reconstructs identity from owner/name. A
             // call inlined from its callee's compiled body never invokes that member, so it needs
             // no bridge; the body's own private reads export through its class's accessors.
-            let local_target = match ir.expr(expression) {
-                _ if ir.compiled_inline_call(expression).is_some() => None,
+            let (local_target, calls_default) = match ir.expr(expression) {
+                _ if ir.compiled_inline_call(expression).is_some() => (None, false),
                 IrExpr::MethodCall {
                     class,
                     index,
                     receiver,
+                    args,
                     ..
-                } => Some((
-                    *class,
-                    ir.classes[*class as usize].methods[*index as usize],
-                    Some(*receiver),
-                )),
+                } => (
+                    Some((
+                        *class,
+                        ir.classes[*class as usize].methods[*index as usize],
+                        Some(*receiver),
+                    )),
+                    args.iter().any(Option::is_none),
+                ),
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if let Callee::Static { owner, .. } = &**call_callee => {
+                } if let Callee::Static { owner, .. } = &**call_callee => (
                     ir.jvm_member_targets.get(&expression).map(|&function| {
                         let class = ir.class_id_by_name(*owner);
                         (
@@ -589,13 +622,14 @@ pub(super) fn cross_owner_member_calls(
                             function,
                             None,
                         )
-                    })
-                }
+                    }),
+                    false,
+                ),
                 IrExpr::Call {
                     callee: call_callee,
                     dispatch_receiver: Some(receiver),
                     ..
-                } if let Callee::Virtual { owner, .. } = &**call_callee => {
+                } if let Callee::Virtual { owner, .. } = &**call_callee => (
                     ir.jvm_member_targets.get(&expression).map(|&function| {
                         let class = ir.class_id_by_name(*owner);
                         (
@@ -603,21 +637,28 @@ pub(super) fn cross_owner_member_calls(
                             function,
                             Some(*receiver),
                         )
-                    })
-                }
+                    }),
+                    false,
+                ),
                 IrExpr::PropertyRead {
                     owner,
                     receiver,
                     operation,
                     ..
-                } => realized_property_accessor(ir, expression, *operation, *owner, *receiver),
+                } => (
+                    realized_property_accessor(ir, expression, *operation, *owner, *receiver),
+                    false,
+                ),
                 IrExpr::PropertyWrite {
                     owner,
                     receiver,
                     operation,
                     ..
-                } => realized_property_accessor(ir, expression, *operation, *owner, *receiver),
-                _ => None,
+                } => (
+                    realized_property_accessor(ir, expression, *operation, *owner, *receiver),
+                    false,
+                ),
+                _ => (None, false),
             };
             if let Some((class, target, receiver)) = local_target {
                 let target_class = &ir.classes[class as usize];
@@ -627,7 +668,8 @@ pub(super) fn cross_owner_member_calls(
                 // private method of this same class still needs a public accessor.
                 let export_same_owner =
                     export_private && !crosses_owner && !ir.lifted_functions.contains_key(&target);
-                if (crosses_owner || export_same_owner)
+                if !calls_default
+                    && (crosses_owner || export_same_owner)
                     && (private_interface_bodies_are_members || !target_class.is_interface)
                     && visibility.is_private()
                 {
@@ -698,6 +740,7 @@ pub(super) fn cross_owner_member_calls(
                                 .expect(
                                     "an access bridge target carries exact parameter identities",
                                 );
+                        let varargs = super::method_access::varargs_access(ir, target);
                         protected.insert(
                             expression,
                             ProtectedMemberAccessBridge {
@@ -709,6 +752,7 @@ pub(super) fn cross_owner_member_calls(
                                 parameter_names,
                                 field: None,
                                 backing_field: None,
+                                varargs,
                             },
                         );
                     }
@@ -795,6 +839,7 @@ pub(super) fn cross_owner_member_calls(
                                         .collect(),
                                     field: None,
                                     backing_field: None,
+                                    varargs: 0,
                                 },
                             );
                         }
@@ -883,6 +928,7 @@ pub(super) fn cross_owner_member_calls(
                                 result: jvm_declared_ty(&result),
                                 parameter_names,
                                 backing_field: None,
+                                varargs: 0,
                             },
                         );
                     }
@@ -934,6 +980,7 @@ pub(super) fn cross_owner_member_calls(
                                     parameter_names: dependency.parameter_names.into_vec(),
                                     field: None,
                                     backing_field: None,
+                                    varargs: 0,
                                 });
                             }
                         }
@@ -1035,7 +1082,7 @@ pub(super) fn emit_protected_member_access_bridge(
     code.ensure_locals(slot);
     code.link();
     cw.add_method(
-        0x1019, /* PUBLIC | STATIC | FINAL | SYNTHETIC */
+        0x1019 | bridge.varargs, /* PUBLIC | STATIC | FINAL | SYNTHETIC | VARARGS? */
         &bridge_name,
         &bridge_descriptor,
         &code,
@@ -1453,12 +1500,13 @@ pub(super) fn emit_private_member_access_bridge(
     emit_return(result, &mut code);
     code.ensure_locals(slot);
     code.link();
+    let base_flags = if owner_is_interface {
+        0x1009 // PUBLIC | STATIC | SYNTHETIC (FINAL is illegal on an interface method)
+    } else {
+        0x1019 // PUBLIC | STATIC | FINAL | SYNTHETIC
+    };
     cw.add_method(
-        if owner_is_interface {
-            0x1009 // PUBLIC | STATIC | SYNTHETIC (FINAL is illegal on an interface method)
-        } else {
-            0x1019 // PUBLIC | STATIC | FINAL | SYNTHETIC
-        },
+        base_flags | super::method_access::varargs_access(ir, fid),
         &bridge_name,
         &bridge_descriptor,
         &code,

@@ -140,3 +140,99 @@ suspend fun pick(value: UInt, suffix: String = \"!\"): String = \"$value$suffix\
     assert_eq!(default_facts.kept_params, Some(2));
     assert!(default_facts.suspend);
 }
+
+#[test]
+fn top_level_jvm_overloads_wrappers_are_ignored_in_favor_of_metadata_declarations() {
+    use krusty::jvm::jvm_libraries::JvmLibraries;
+    use krusty::libraries::{Callables, FnKind};
+    use krusty::symbol_source::{SymbolNamespace, SymbolSource};
+    use krusty::types::type_name;
+
+    let Some(library) = common::compile_libs(
+        "JvmOverloadsMetadataLibrary",
+        &[(
+            "Overloads.kt",
+            "package dep\n\
+import kotlin.jvm.JvmOverloads\n\
+@JvmOverloads fun makeElement(\n\
+    debugName: String,\n\
+    tag: String? = null,\n\
+    extra: Any? = null,\n\
+    flag: Boolean = false,\n\
+): String = \"$debugName:$tag:$extra:$flag\"\n\
+fun sibling(a: String): String = \"one:$a\"\n\
+@JvmOverloads fun sibling(a: String, b: Int, c: Int = 7): String = \"three:$a:$b:$c\"\n\
+@JvmOverloads fun String.decorate(prefix: String = \"[\", suffix: String = \"]\"): String = \"$prefix$this$suffix\"\n",
+        )],
+    ) else {
+        return;
+    };
+    let cp = Classpath::new(vec![library.clone(), common::stdlib_jar()]);
+    let facade = "dep/OverloadsKt";
+    let str_ty = Ty::String;
+    let obj_ty = Ty::obj("java/lang/Object");
+
+    // Java-only `@JvmOverloads` wrapper has no `@Metadata` entry and must not pretend to match.
+    let short_wrapper =
+        cp.metadata_call_facts(facade, "makeElement", &[str_ty], &str_ty, false, &|_| None);
+    assert_eq!(short_wrapper.source_name, None);
+    assert_eq!(short_wrapper.kept_params, None);
+
+    // `@JvmOverloads` wrapper `sibling(String, Int)` must not falsely align to `sibling(String)`.
+    let sibling_wrapper = cp.metadata_call_facts(
+        facade,
+        "sibling",
+        &[str_ty, Ty::Int],
+        &str_ty,
+        false,
+        &|_| None,
+    );
+    assert_eq!(sibling_wrapper.source_name, None);
+    assert_eq!(sibling_wrapper.kept_params, None);
+
+    // Full declaration and `$default` bridge both align to the 4-parameter metadata declaration.
+    let full = cp.metadata_call_facts(
+        facade,
+        "makeElement",
+        &[str_ty, str_ty, obj_ty, Ty::Boolean],
+        &str_ty,
+        false,
+        &|_| None,
+    );
+    assert_eq!(full.source_name.as_deref(), Some("makeElement"));
+    assert_eq!(full.kept_params, Some(4));
+    assert!(full.declared_params.is_some());
+
+    let default_bridge = cp.metadata_default_call_facts_name(
+        type_name(facade),
+        "makeElement",
+        &[str_ty, str_ty, obj_ty, Ty::Boolean, Ty::Int, obj_ty],
+        &str_ty,
+        &|_| None,
+    );
+    assert_eq!(default_bridge.source_name.as_deref(), Some("makeElement"));
+    assert_eq!(default_bridge.kept_params, Some(4));
+    assert!(default_bridge.declared_params.is_some());
+
+    // `JvmLibraries` exposes only the `@Metadata` declarations for top-level lookups (no
+    // `@JvmOverloads` wrappers and no extension functions leaked as top-level candidates).
+    let libs = JvmLibraries::new(std::sync::Arc::new(cp)).expect("JVM provider");
+    let pkg = SymbolNamespace::Package(type_name("dep"));
+    let top_level_params = |name: &str| -> Vec<usize> {
+        let symbols = libs.symbols(pkg, name);
+        let functions = match &symbols.callables {
+            Callables::Functions(_) | Callables::Both { .. } => symbols.callables.functions(),
+            _ => &[][..],
+        };
+        let mut arities: Vec<usize> = functions
+            .iter()
+            .filter(|f| f.kind == FnKind::TopLevel)
+            .map(|f| f.callable.params.len())
+            .collect();
+        arities.sort_unstable();
+        arities
+    };
+    assert_eq!(top_level_params("makeElement"), vec![4]);
+    assert_eq!(top_level_params("sibling"), vec![1, 3]);
+    assert_eq!(top_level_params("decorate"), Vec::<usize>::new());
+}

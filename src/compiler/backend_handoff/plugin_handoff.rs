@@ -154,6 +154,7 @@ impl PluginRuntime for HandoffRuntime<'_> {
             type_parameters: fact.own_type_parameter_count,
             supertypes: fact.supertypes.to_vec(),
             annotations: fact.annotations.to_vec(),
+            creator_field_type: fact.creator_field_type,
         })
     }
 }

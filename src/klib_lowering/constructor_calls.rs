@@ -358,6 +358,30 @@ impl ConstructorDeclaration {
         &self.params
     }
 
+    /// The authenticated `kotlin.Array<T>` constructor taking a size and an element initializer.
+    /// Constructor authentication already checks the selected name and serialized declaration.
+    pub(super) fn is_reference_array_initializer(&self) -> bool {
+        if self.classifier != crate::types::wk::array()
+            || self.enclosing_instance
+            || self.class_parameters.own_count != 1
+            || self.defaults.as_slice() != [false, false]
+        {
+            return false;
+        }
+        let ([element], [Ty::Int, initializer]) = (
+            self.class_parameters.formals.as_ref(),
+            self.params.as_slice(),
+        ) else {
+            return false;
+        };
+        matches!(initializer.kind(), TyKind::Fun(function)
+            if function.params == [Ty::Int]
+                && function.ret == *element
+                && function.context_count == 0
+                && !function.has_receiver
+                && !function.suspend)
+    }
+
     /// A constructor this library materializes for a file-local class, with no provider record.
     pub(super) fn local(
         classifier: TypeName,
@@ -394,6 +418,30 @@ impl ConstructorDeclaration {
         self.defaults.get(ordinal).copied().unwrap_or(false)
     }
 
+    /// Whether `result` is the class type applied to `arguments`, or that type with some argument
+    /// approximated by a projection of it. A call whose type argument is inferred from a captured
+    /// star projection carries the argument's bound and the approximated type `C<out Bound>`.
+    fn call_type_covers(&self, arguments: &[Ty], result: Ty) -> bool {
+        if result == Ty::obj_args_name(self.classifier, arguments) {
+            return true;
+        }
+        let TyKind::Obj(classifier, applied) = result.kind() else {
+            return false;
+        };
+        classifier == self.classifier
+            && applied.len() == arguments.len()
+            && applied.iter().zip(arguments).all(|(applied, argument)| {
+                *applied == *argument
+                    || match applied.kind() {
+                        TyKind::StarProjection(_) => true,
+                        TyKind::InProjection(bound) | TyKind::OutProjection(bound) => {
+                            bound == *argument
+                        }
+                        _ => false,
+                    }
+            })
+    }
+
     pub(super) fn instantiate(
         &self,
         arguments: &[Ty],
@@ -423,7 +471,7 @@ impl ConstructorDeclaration {
             };
             bindings.insert(name.as_str().to_owned(), *argument);
         }
-        if result != Ty::obj_args_name(self.classifier, arguments) {
+        if !self.call_type_covers(arguments, result) {
             return Err(mismatch(
                 "a constructor call result disagrees with its class arguments",
             ));
@@ -445,12 +493,69 @@ impl ConstructorDeclaration {
                 }
             }
         }
+        // The call type's arguments bind the class parameters as a member call's receiver does, a
+        // star reading as the star of its declared bound; a parameter over a captured one is
+        // placed at its bound.
+        let formal_names = self
+            .class_parameters
+            .formals
+            .iter()
+            .filter_map(|formal| match formal.kind() {
+                TyKind::TyParam(name, _) => Some(name.as_str().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let parameters = crate::types::TypeParameters::invariant(
+            formal_names.clone(),
+            self.class_parameters.bounds.to_vec(),
+        );
+        let call_arguments = crate::libraries::application_arguments_with_star_bounds(
+            &parameters,
+            result.type_args(),
+        );
+        let applied: HashMap<String, Ty> = formal_names.into_iter().zip(call_arguments).collect();
         Ok(self
             .params
             .iter()
-            .map(|parameter| crate::types::ty_subst_applied_arguments(*parameter, &bindings))
+            .map(|declared| {
+                let parameter = crate::types::ty_subst_applied_arguments(*declared, &applied);
+                argument_expectation(*declared, parameter, &applied)
+            })
             .collect())
     }
+}
+
+/// The type an argument for the parameter `declared` is checked against, where `parameter` is
+/// `declared` at the call's receiver, which binds the class's type parameters to `bindings`. A
+/// class type parameter the receiver reads through an `in` or a star projection (`E` on a
+/// `MutableCollection<in T>`, `T` on a `Comparable<*>`) has a captured type. kotlinc approximates
+/// every occurrence of that captured type in the parameter to the type parameter's bound when it
+/// places the argument's implicit casts: at the top (`add(element: E)` takes an `Any?`) and
+/// inside the parameter type (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
+pub(super) fn argument_expectation(
+    declared: Ty,
+    parameter: Ty,
+    bindings: &crate::fx_hash::HashMap<String, Ty>,
+) -> Ty {
+    let approximations = bindings
+        .iter()
+        .filter(|(_, binding)| {
+            matches!(
+                binding.kind(),
+                crate::types::TyKind::InProjection(_) | crate::types::TyKind::StarProjection(_)
+            )
+        })
+        .filter_map(|(name, _)| {
+            let bound = declared.type_parameter_occurrence_bound(name)?;
+            Some((name.clone(), bound.substitute_erased(bindings)))
+        })
+        .collect::<Vec<_>>();
+    if approximations.is_empty() {
+        return parameter;
+    }
+    let mut approximated = bindings.clone();
+    approximated.extend(approximations);
+    declared.substitute_erased(&approximated)
 }
 
 /// A constructor call's arguments in its constructor's parameter order: an inner class's outer
@@ -500,6 +605,29 @@ mod tests {
             semantic_role: None,
             class_emits_members: true,
             enclosing_instance: false,
+        }
+    }
+
+    #[test]
+    fn array_initialization_requires_the_declared_array_element_and_index_types() {
+        let bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        let element = Ty::ty_param("kotlin.Array.T", bound);
+        let mut array = declaration(vec![element], vec![vec![bound]]);
+        array.classifier = crate::types::wk::array();
+        array.params = vec![Ty::Int, Ty::fun(vec![Ty::Int], element)];
+        array.defaults = ParamFlags::repeat(false, 2);
+        assert!(array.is_reference_array_initializer());
+
+        let mut other_owner = array.clone();
+        other_owner.classifier = type_name("fixture/Array");
+        let mut other_index = array.clone();
+        other_index.params[1] = Ty::fun(vec![Ty::Long], element);
+        let mut other_result = array.clone();
+        other_result.params[1] = Ty::fun(vec![Ty::Int], Ty::ty_param("fixture.Other.T", bound));
+        let mut defaulted = array;
+        defaulted.defaults = ParamFlags::repeat(true, 2);
+        for constructor in [other_owner, other_index, other_result, defaulted] {
+            assert!(!constructor.is_reference_array_initializer());
         }
     }
 
@@ -562,6 +690,29 @@ mod tests {
                 "bound {missing} cannot be inferred from a carried primary bound"
             );
         }
+    }
+
+    #[test]
+    fn klib_constructor_call_typed_by_an_approximated_capture_accepts_the_projected_value() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let formal = Ty::ty_param("demo.Carrier.T", any);
+        let selector = |argument| Ty::obj_args("demo/Sel", &[argument]);
+        let mut declaration = declaration(vec![formal], vec![vec![]]);
+        declaration.params = vec![selector(formal)];
+        let approximated = Ty::obj_args_name(declaration.classifier, &[Ty::out_projection(any)]);
+        assert_eq!(
+            declaration
+                .instantiate(&[any], approximated, |_, _| true)
+                .unwrap(),
+            [selector(Ty::out_projection(any))]
+        );
+        let unrelated = Ty::obj_args_name(
+            declaration.classifier,
+            &[Ty::out_projection(Ty::obj("demo/Other"))],
+        );
+        assert!(declaration
+            .instantiate(&[any], unrelated, |_, _| true)
+            .is_err());
     }
 
     #[test]

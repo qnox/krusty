@@ -214,6 +214,19 @@ impl<'a> FileLowering<'a> {
         ReferenceIdentity::Program(declaration.marker(bound))
     }
 
+    /// Whether a `fun interface` conversion written directly over a callable reference keeps an
+    /// identity apart from the conversion of a stored function value, as kotlinc-native's does:
+    /// the two are never equal there, and equal on the JVM.
+    pub(super) fn fused_reference_conversion_is_distinct(
+        &self,
+        target: &krusty::ir::IrSamTarget,
+    ) -> bool {
+        target.function_adapter
+            && self.ir.reference.has(
+                krusty::kotlin_version::Quirk::NativeFusedFunInterfaceReferenceDiffersFromWrappedValue,
+            )
+    }
+
     pub(super) fn reference_hash_member(&mut self) -> Result<FuncId, Unsupported> {
         let hashes_bound_values = self
             .ir
@@ -293,6 +306,13 @@ impl<'a> FileLowering<'a> {
                     }
                 }
             }
+            // A property of an emitted dependency class is declared by its own pass, which
+            // says nothing here: a reference it realizes never reaches this decline.
+            FirPropertyReferenceTarget::Emitted { name, .. } => {
+                return format!(
+                    "a reference to the emitted property `{name}` of a dependency class"
+                )
+            }
             // A CLASSIFIER's own implicit property — `Colour::entries` and its siblings — which is
             // no declaration of this file and no dependency property either.
             FirPropertyReferenceTarget::Classifier {
@@ -357,7 +377,8 @@ impl<'a> FileLowering<'a> {
                 Some(items) => *items,
                 None => {
                     let identity = self.module_property_reference_identity(property, is_bound);
-                    let items = self.define_reference(emitted.len(), site, &identity)?;
+                    let ordinal = self.next_reference_ordinal();
+                    let items = self.define_reference(ordinal, site, &identity)?;
                     emitted.insert(key, items);
                     items
                 }
@@ -430,9 +451,7 @@ impl<'a> FileLowering<'a> {
             let items = match emitted.get(&key) {
                 Some(items) => *items,
                 None => {
-                    // The ordinal only names the emitted symbols, and the two passes share the
-                    // namespace — so this one counts on from where a property of this file would.
-                    let ordinal = self.references.len() + emitted.len();
+                    let ordinal = self.next_reference_ordinal();
                     let identity = ReferenceIdentity::Local(format!(
                         "kt_refid_prop_{}_e{}",
                         if is_bound { "b" } else { "u" },
@@ -448,6 +467,84 @@ impl<'a> FileLowering<'a> {
                 ReferenceSite {
                     items,
                     bound: realized.bound,
+                    contexts: Vec::new(),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Declare a type for every reference to a read-only property of a dependency class whose
+    /// getter this file emits: the object answers `get` through that getter, and `name` with the
+    /// property's declared spelling. One type per getter and boundness.
+    pub(super) fn declare_emitted_property_references(&mut self) -> Result<(), Unsupported> {
+        let mut emitted: HashMap<(FunId, bool), ReferenceItems> = HashMap::default();
+        for index in 0..self.ir.exprs.len() {
+            let IrExpr::Checked(checked_op) = &self.ir.exprs[index] else {
+                continue;
+            };
+            let IrCheckedOperation::PropertyReference {
+                target:
+                    FirPropertyReferenceTarget::Emitted {
+                        reflection_owner,
+                        name,
+                        getter,
+                        property_type,
+                    },
+                dispatch_receiver,
+                ..
+            } = &**checked_op
+            else {
+                continue;
+            };
+            let (name, getter, ty, bound) = (
+                name.to_string(),
+                *getter,
+                property_type.get(),
+                *dispatch_receiver,
+            );
+            let Some(owner) = reflection_owner.get().obj_internal() else {
+                continue;
+            };
+            let Some(arity) = recorded_arity(&self.ir.exprs[index]) else {
+                continue;
+            };
+            let site = Site {
+                name,
+                // The getter is a method of the class: it dispatches on the instance the
+                // reference binds or is handed.
+                access: Access::ReceiverAccessor {
+                    getter,
+                    setter: None,
+                    owner: Some(owner),
+                    extension: false,
+                    contexts: 0,
+                },
+                ty,
+                mutable: false,
+                bound,
+                contexts: 0,
+                arity,
+            };
+            let is_bound = bound.is_some();
+            let items = match emitted.get(&(getter, is_bound)) {
+                Some(items) => *items,
+                None => {
+                    let ordinal = self.next_reference_ordinal();
+                    let identity = ReferenceIdentity::Local(format!(
+                        "kt_refid_prop_{}_g{getter}",
+                        if is_bound { "b" } else { "u" },
+                    ));
+                    let items = self.define_reference(ordinal, site, &identity)?;
+                    emitted.insert((getter, is_bound), items);
+                    items
+                }
+            };
+            self.references.insert(
+                index as u32,
+                ReferenceSite {
+                    items,
+                    bound,
                     contexts: Vec::new(),
                 },
             );
@@ -722,6 +819,14 @@ impl<'a> FileLowering<'a> {
                 && matches!(declaration.owner, Some(owner) if owner == own || Some(owner) == outer)
         })?;
         u32::try_from(index).ok()
+    }
+
+    /// The next `kt_prop_<n>` name: every pass that defines a reference type draws from this one
+    /// counter, so no two definitions share a symbol however many sites each pass sees.
+    fn next_reference_ordinal(&mut self) -> usize {
+        let ordinal = self.reference_ordinals;
+        self.reference_ordinals += 1;
+        ordinal
     }
 
     fn define_reference(

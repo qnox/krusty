@@ -1,6 +1,6 @@
 //! Invocation-owned JVM emission settings.
 
-use super::{InnerClassResolver, JvmDefaultMode, LambdaModes};
+use super::{InnerClassResolver, JvmDefaultMode, LambdaModes, WhenExpressionMode};
 
 /// kotlinc's `-Xstring-concat`. The default is `indy-with-constants` from JVM 9 on, where the
 /// `StringConcatFactory` bootstrap exists, and `inline` below it.
@@ -13,6 +13,15 @@ pub enum StringConcatMode {
     IndyWithConstants,
     /// `invokedynamic makeConcat`: every part, literals included, is a call argument.
     Indy,
+}
+
+/// The expression strategies a body is emitted with, resolved once for its class-file target.
+#[derive(Clone, Copy)]
+pub(super) struct ExpressionModes {
+    /// `-Xstring-concat=inline`: build string concatenations with `StringBuilder` at every target.
+    pub(super) string_concat: StringConcatMode,
+    /// `-Xwhen-expressions`: dispatch type tests through `SwitchBootstraps.typeSwitch`.
+    pub(super) type_switches: bool,
 }
 
 /// Per-file emission configuration passed explicitly down the emit callgraph and stamped onto every
@@ -48,6 +57,7 @@ pub struct EmitOptions {
     pub java_parameters: bool,
     /// `-Xstring-concat`: how a multi-part string is built.
     pub string_concat: StringConcatMode,
+    pub when_expressions: WhenExpressionMode,
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     pub inline_scopes_numbers: bool,
     /// `-language-version X.Y`: the `@kotlin.Metadata` and `.kotlin_module` version stamp.
@@ -113,6 +123,11 @@ impl EmitOptions {
         self
     }
 
+    pub fn with_when_expressions(mut self, mode: WhenExpressionMode) -> Self {
+        self.when_expressions = mode;
+        self
+    }
+
     pub fn with_string_concat(mut self, mode: StringConcatMode) -> Self {
         self.string_concat = mode;
         self
@@ -150,6 +165,7 @@ impl Default for EmitOptions {
             param_assertions: true,
             java_parameters: false,
             string_concat: StringConcatMode::default(),
+            when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
             lambda_modes: LambdaModes::default(),
             inner_class_resolver: None,

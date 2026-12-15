@@ -17,7 +17,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::kt_string::{KtString, KtStringBuf};
-use crate::types::{SemanticCallRole, Ty};
+use crate::types::{ConstUnaryNumeric, SemanticCallRole, Ty};
 
 mod numeric_operations;
 
@@ -75,6 +75,7 @@ pub(super) struct ConstantEvaluation {
     folds_nan_operands: bool,
     folds_string_length: bool,
     folds_inlined_conversions: bool,
+    folds_numeric_steps: bool,
 }
 
 /// Which constants folding renders as text. A constant it does not render stays a value that the
@@ -113,11 +114,12 @@ impl ConstantEvaluation {
             ir.folds_nan_operands(),
             !ir.string_length_at_run_time,
             ir.folds_inlined_conversions(),
+            ir.folds_numeric_steps(),
         )
     }
 
     pub(super) fn for_const_initializer() -> Self {
-        Self::new(true, true, true, true, true)
+        Self::new(true, true, true, true, true, true)
     }
 
     fn new(
@@ -126,6 +128,7 @@ impl ConstantEvaluation {
         folds_nan_operands: bool,
         folds_string_length: bool,
         folds_inlined_conversions: bool,
+        folds_numeric_steps: bool,
     ) -> Self {
         Self {
             values: HashMap::default(),
@@ -138,6 +141,7 @@ impl ConstantEvaluation {
             folds_nan_operands,
             folds_string_length,
             folds_inlined_conversions,
+            folds_numeric_steps,
         }
     }
 
@@ -445,11 +449,25 @@ impl ConstantEvaluation {
                 intrinsic(operation, receiver, &arguments, self.text)
                     .filter(|folded| self.folds(folded))
             }
-            // A declaration marked `@IntrinsicConstEvaluation` that is not a compiler
-            // intrinsic is an override of one of `Any`'s or `Comparable`'s operations on a
-            // builtin (`String.compareTo`, `Boolean.equals`). A role names the operation of
-            // `Any`'s, `String`'s and unsigned comparisons. The exact `Comparable.compareTo`
-            // override also identifies unsigned comparisons when the provider recorded no role.
+            // The newer builtin-table evaluator also knows numeric steps whose declarations
+            // have no intrinsic-const annotation; a conversion is annotated.
+            FirCallTarget::External {
+                numeric_unary: Some(unary),
+                result,
+                ..
+            } if *unary == ConstUnaryNumeric::Conversion || self.folds_numeric_steps => {
+                let (receiver, arguments) = self.call_operands(body, call)?;
+                if !self.folds_numeric_operands(&receiver, &arguments) {
+                    return None;
+                }
+                numeric_operations::evaluate_unary(
+                    *unary,
+                    &receiver,
+                    result.get().canonical_semantic().non_null(),
+                )
+                .filter(|folded| self.folds(folded))
+            }
+            // All other calls keep the annotation gate.
             FirCallTarget::External {
                 semantic_role,
                 intrinsic_const: true,
@@ -922,15 +940,12 @@ fn intrinsic(
         (FirIntrinsic::PrimitiveCompare { .. }, receiver, [other]) => {
             // `compareTo` orders a floating pair totally (`-0.0 < 0.0`, NaN above everything),
             // unlike the relational operators, and `false` below `true`.
-            let order = match (&receiver.value, &other.value) {
-                (FirConstant::Boolean(lhs), FirConstant::Boolean(rhs)) => lhs.cmp(rhs),
-                _ => match (number(&receiver)?, number(other)?) {
-                    (Number::Integral(lhs), Number::Integral(rhs)) => lhs.cmp(&rhs),
-                    (Number::Float(lhs), Number::Float(rhs)) => lhs.total_cmp_kotlin(rhs),
-                    (Number::Double(lhs), Number::Double(rhs)) => lhs.total_cmp_kotlin(rhs),
-                    _ => return None,
-                },
-            };
+            let order = crate::fir::scalar_compare_to(
+                &receiver.value,
+                receiver.ty,
+                &other.value,
+                other.ty,
+            )?;
             Some(EvaluatedConstant {
                 value: FirConstant::Int(order as i64),
                 ty: Ty::Int,
@@ -970,12 +985,7 @@ fn declared_operation(
             else {
                 return None;
             };
-            let difference = match lhs.units().zip(rhs.units()).find(|(lhs, rhs)| lhs != rhs) {
-                Some((lhs, rhs)) => i64::from(lhs) - i64::from(rhs),
-                None => {
-                    i64::try_from(lhs.len_utf16()).ok()? - i64::try_from(rhs.len_utf16()).ok()?
-                }
-            };
+            let difference = crate::fir::string_compare_to(lhs, rhs)?;
             Some(EvaluatedConstant {
                 value: FirConstant::Int(difference),
                 ty: Ty::Int,
@@ -1053,27 +1063,91 @@ fn canonical_f64_bits(value: f64) -> u64 {
     }
 }
 
-/// `Float.compareTo`/`Double.compareTo`: Java's `Float.compare`, which orders `-0.0` below `0.0`
-/// and every NaN (as one value) above positive infinity.
-trait KotlinTotalOrder {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering;
+fn ir_const_as_evaluated(
+    ir: &crate::ir::IrFile,
+    expression: crate::ir::ExprId,
+    ty: Ty,
+) -> Option<EvaluatedConstant> {
+    let crate::ir::IrExpr::Const(constant) = ir.expr(expression) else {
+        return None;
+    };
+    let ty = ty.canonical_semantic();
+    let value = match constant {
+        crate::ir::IrConst::Boolean(value) => FirConstant::Boolean(*value),
+        crate::ir::IrConst::Byte(value) => FirConstant::Int(i64::from(*value)),
+        crate::ir::IrConst::Short(value) => FirConstant::Int(i64::from(*value)),
+        crate::ir::IrConst::Int(value) => FirConstant::Int(i64::from(*value)),
+        crate::ir::IrConst::Long(value) => FirConstant::Long(*value),
+        crate::ir::IrConst::UByte(value) => FirConstant::UInt(i64::from(*value)),
+        crate::ir::IrConst::UShort(value) => FirConstant::UInt(i64::from(*value)),
+        crate::ir::IrConst::UInt(value) => FirConstant::UInt(i64::from(*value)),
+        crate::ir::IrConst::ULong(value) => FirConstant::ULong(*value as i64),
+        crate::ir::IrConst::Float(value) => FirConstant::Float(*value),
+        crate::ir::IrConst::Double(value) => FirConstant::Double(*value),
+        crate::ir::IrConst::Char(value) => FirConstant::Char(*value),
+        crate::ir::IrConst::String(value) => FirConstant::String(value.clone()),
+        crate::ir::IrConst::Null => FirConstant::Null,
+    };
+    let semantic_ty = if matches!(value, FirConstant::Null) {
+        ty
+    } else {
+        ty.non_null()
+    };
+    Some(EvaluatedConstant {
+        value,
+        ty: semantic_ty,
+    })
 }
 
-impl KotlinTotalOrder for f32 {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering {
-        f64::from(self).total_cmp_kotlin(f64::from(other))
-    }
-}
-
-impl KotlinTotalOrder for f64 {
-    fn total_cmp_kotlin(self, other: Self) -> std::cmp::Ordering {
-        match (self.is_nan(), other.is_nan()) {
-            (true, true) => std::cmp::Ordering::Equal,
-            (true, false) => std::cmp::Ordering::Greater,
-            (false, true) => std::cmp::Ordering::Less,
-            (false, false) => self.total_cmp(&other),
+/// Folds a binary operation over lowered constant IR operands with the same release rules as
+/// [`ConstantEvaluation::fold`].
+pub(super) fn fold_ir_binary(
+    ir: &crate::ir::IrFile,
+    operation: FirBinaryOperation,
+    lhs: (crate::ir::ExprId, Ty, Ty),
+    rhs: (crate::ir::ExprId, Ty, Ty),
+    ty: Ty,
+) -> Option<crate::ir::IrConst> {
+    let evaluation = ConstantEvaluation::for_body(ir);
+    let mut lhs_val = ir_const_as_evaluated(ir, lhs.0, lhs.1)?;
+    let mut rhs_val = ir_const_as_evaluated(ir, rhs.0, rhs.1)?;
+    if ty.non_null() != Ty::String {
+        if lhs_val.ty != lhs.2 {
+            lhs_val = numeric(&lhs_val, lhs.2.non_null())?;
+        }
+        if rhs_val.ty != rhs.2 {
+            rhs_val = numeric(&rhs_val, rhs.2.non_null())?;
+        }
+        if !evaluation.folds_numeric_operands(&lhs_val, std::slice::from_ref(&rhs_val)) {
+            return None;
         }
     }
+    let folded =
+        binary(operation, lhs_val, rhs_val, ty, evaluation.text).filter(|f| evaluation.folds(f))?;
+    super::expression::lower_constant(&folded.value, folded.ty, crate::fir::OriginId::from_raw(0))
+        .ok()
+}
+
+/// Folds a unary operation over a lowered constant IR operand with the same release rules as
+/// [`ConstantEvaluation::fold`].
+pub(super) fn fold_ir_unary(
+    ir: &crate::ir::IrFile,
+    operation: FirUnaryOperation,
+    operand: (crate::ir::ExprId, Ty),
+    ty: Ty,
+) -> Option<crate::ir::IrConst> {
+    let evaluation = ConstantEvaluation::for_body(ir);
+    let mut operand_val = ir_const_as_evaluated(ir, operand.0, operand.1)?;
+    if matches!(
+        operation,
+        FirUnaryOperation::Identity | FirUnaryOperation::Negate
+    ) && operand_val.ty != ty.non_null()
+    {
+        operand_val = numeric(&operand_val, ty.non_null())?;
+    }
+    let folded = unary(operation, operand_val, ty).filter(|f| evaluation.folds(f))?;
+    super::expression::lower_constant(&folded.value, folded.ty, crate::fir::OriginId::from_raw(0))
+        .ok()
 }
 
 #[cfg(test)]

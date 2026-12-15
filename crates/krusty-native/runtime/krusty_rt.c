@@ -1624,6 +1624,18 @@ KRef kt_string_builder_append_line(KRef self, KRef value) {
     return self;
 }
 
+/* `append(chars)`: the characters a `CharArray` holds, not its object `toString`. */
+KRef kt_string_builder_append_chars(KRef self, KRef chars) {
+    KRef text = kt_string_from_char_array(chars, 0, kt_length_of(chars));
+    return kt_string_builder_append(self, text);
+}
+
+/* `appendLine(chars)`: the characters a `CharArray` holds, then a newline. */
+KRef kt_string_builder_append_line_chars(KRef self, KRef chars) {
+    KRef text = kt_string_from_char_array(chars, 0, kt_length_of(chars));
+    return kt_string_builder_append_line(self, text);
+}
+
 /* `appendLine()` with nothing to append: the newline alone, NOT the text `"null"` that
    `appendLine(null)` would add. */
 KRef kt_string_builder_append_new_line(KRef self) {
@@ -1984,78 +1996,6 @@ KRef kt_class_simple_name(KRef self) {
     return kt_string_utf8(described->simple_name, (kt_int)described->simple_name_length);
 }
 
-/* ---- lazy ---------------------------------------------------------------------------------- */
-
-typedef struct KLazy {
-    KObjectHeader header;
-    /* The initializer while it is still needed, NULL once the value has been computed. */
-    KRef initializer;
-    KRef value;
-    kt_boolean computed;
-} KLazy;
-
-static const uint32_t kt_lazy_offsets[] = {offsetof(KLazy, initializer), offsetof(KLazy, value)};
-
-static KRef kt_lazy_to_string(KRef self);
-
-/* `equals` and `hashCode` are identity, as Kotlin's `Lazy` leaves them — it is not a data class,
-   and two separately created lazies are two objects whatever they hold. */
-static const kt_fn kt_lazy_vtable[] = {(kt_fn)kt_any_equals, (kt_fn)kt_any_hash_code,
-                                       (kt_fn)kt_lazy_to_string};
-
-const KType kt_type_lazy = {KT_NAMED("kotlin.", "Lazy"),
-                            .instance_size = sizeof(KLazy),
-                            .reference_count = 2,
-                            .reference_offsets = kt_lazy_offsets,
-                            .super = &kt_type_any,
-                            .vtable = kt_lazy_vtable,
-                            .vtable_length = 3};
-
-KRef kt_lazy_of(KRef initializer) {
-    KLazy *lazy = (KLazy *)kt_gc_allocate(&kt_type_lazy, sizeof(KLazy));
-    lazy->initializer = initializer;
-    lazy->value = NULL;
-    lazy->computed = false;
-    return (KRef)lazy;
-}
-
-kt_boolean kt_lazy_is_initialized(KRef lazy) { return ((const KLazy *)lazy)->computed; }
-
-/* The value, computing it on the first ask. This is the one place the runtime CALLS back into
-   emitted code: the initializer is a `Function0`, called through the function protocol. */
-KRef kt_lazy_value(KRef lazy) {
-    KLazy *self = (KLazy *)lazy;
-    if (self->computed) {
-        return self->value;
-    }
-    KRef initializer = self->initializer;
-    if (initializer == NULL) {
-        KT_FAIL("krusty: a lazy value has no initializer to run\n");
-    }
-    KRef value = kt_itf__1_function_0(initializer);
-    /* An initializer that THREW produced no value. The lazy stays uncomputed and keeps its
-       initializer, so the exception propagates and the next read runs it again, as Kotlin's does;
-       caching what the aborted call returned would hand that back from every later read. */
-    if (kt_pending_exception() != NULL) {
-        return NULL;
-    }
-    /* Re-read through `lazy`: the call above can collect, and `self` is a root only because it is
-       this local. The collector never moves an object, so the pointer is still good. */
-    self->value = value;
-    self->computed = true;
-    self->initializer = NULL;
-    return value;
-}
-
-/* Kotlin's own: the value once there is one, and a fixed text before that — which is the whole
-   point of `Lazy.toString`, that asking for it must not force the value. */
-static KRef kt_lazy_to_string(KRef self) {
-    const KLazy *lazy = (const KLazy *)self;
-    if (!lazy->computed) {
-        return kt_string_utf8("Lazy value not initialized yet.", 31);
-    }
-    return kt_to_string(lazy->value);
-}
 
 /* ---- pairs --------------------------------------------------------------------------------- */
 

@@ -495,13 +495,24 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             };
             // The result is related to the expected one while the lambda's constraint frame is
             // still active: a discarded tail typed by a postponed variable constrains it to `Unit`.
-            let result = evaluated_result.and_then(|result| {
-                semantics.contextual_function_result(
+            let result = match evaluated_result {
+                Ok(result) => semantics.contextual_function_result(
                     contextual_declaration,
                     result,
                     expected_result,
-                )
-            });
+                ),
+                // A `Unit`-coerced lambda discards its tail expression just like a sequence's
+                // earlier statement effects: non-recursive body failures belong to body checking
+                // and do not stop the lambda from having type `(...) -> Unit`, while a recursive
+                // read of an in-progress declaration remains a signature cycle.
+                Err(failure)
+                    if expected_result.get() == Ty::Unit
+                        && failure.in_progress_declaration().is_none() =>
+                {
+                    Ok(expected_result)
+                }
+                Err(failure) => Err(failure),
+            };
             semantics.exit_contextual_function(
                 contextual_declaration,
                 contextual_count + usize::from(contextual_receiver.is_some()),
@@ -1009,6 +1020,28 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         ) -> Option<Result<ResolvedTy, DiagnosticId>> {
             let expected = result_constraint.expected();
             match graph.expr(expression)? {
+                SigExpr::IntegerLiteral(value) => {
+                    let natural = ResolvedTy::new(Ty::Int)
+                        .expect("the built-in Int literal type is always publishable");
+                    Some(Ok(semantics
+                        .adapted_integer_constant_branch(
+                            natural,
+                            IntegerConstant::Signed(value),
+                            expected,
+                        )
+                        .unwrap_or(natural)))
+                }
+                SigExpr::UnsignedIntegerLiteral(value) => {
+                    let natural = ResolvedTy::new(Ty::UInt)
+                        .expect("the built-in UInt literal type is always publishable");
+                    Some(Ok(semantics
+                        .adapted_integer_constant_branch(
+                            natural,
+                            IntegerConstant::Unsigned(value),
+                            expected,
+                        )
+                        .unwrap_or(natural)))
+                }
                 SigExpr::Call {
                     target,
                     arguments,
@@ -2135,6 +2168,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             .expect("a cast narrowing must retain its declaration scope");
                         semantics.narrow_successful_cast(scope, value, target)
                     }
+                    SigExpr::StableNarrowed { value, narrowed } => {
+                        let read =
+                            evaluate_expression(semantics, value, graph, demand, memo, computing)?;
+                        let stable = value_selection_origin(graph, value)
+                            .is_some_and(|origin| semantics.value_read_is_stable(origin));
+                        if stable {
+                            evaluate_expression(semantics, narrowed, graph, demand, memo, computing)
+                        } else {
+                            Ok(read)
+                        }
+                    }
                     SigExpr::ExpectedValue {
                         value,
                         expected,
@@ -2399,6 +2443,40 @@ fn result_abbreviation<S: SignatureSemantics>(
             selected_type_abbreviation(semantics, graph, classifier)
                 .map(|abbreviation| ResolvedTypeAbbreviations::from(abbreviation).below(0))
         }
+        // A written type is the value of an `as` cast: its type carries the alias it was spelled
+        // through.
+        SigExpr::Type { origin, .. } => {
+            let root = semantics.type_result_abbreviation(origin);
+            // A written application's arguments are expressions of their own, and one spelled
+            // through an alias abbreviates its place in the result (`List<Handler>`). An alias use
+            // takes its arguments from the alias's formals, whose places are not the written ones.
+            let nested: Vec<_> = if root.is_some() {
+                Vec::new()
+            } else {
+                graph
+                    .written_type_application_arguments(expression)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(argument, index)| {
+                        let abbreviations = result_abbreviation(semantics, graph, argument, memo)?;
+                        Some(
+                            abbreviations
+                                .below(index)
+                                .iter()
+                                .cloned()
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .flatten()
+                    .collect()
+            };
+            ResolvedTypeAbbreviations::with_parameter_names(
+                root.into_iter().chain(nested),
+                memo.get(&expression).and_then(|ty| {
+                    semantics.type_result_parameter_names(graph, expression, ty.get())
+                }),
+            )
+        }
         SigExpr::Sequence { result, .. } => result_abbreviation(semantics, graph, result, memo),
         SigExpr::MutableLocalFlow { declared, .. } => {
             result_abbreviation(semantics, graph, declared, memo)
@@ -2465,6 +2543,13 @@ fn not_null_operator_result<S: SignatureSemantics>(
     }
     Ok(ResolvedTy::new(result)
         .expect("the bound of a published nullable intersection is publishable"))
+}
+
+fn value_selection_origin(graph: &SignatureGraph, expression: SigExprId) -> Option<OriginId> {
+    match graph.expr(expression)? {
+        SigExpr::Value(selection) => graph.value_selection(selection).map(|s| s.origin),
+        _ => None,
+    }
 }
 
 fn call_selection_origin(graph: &SignatureGraph, expression: SigExprId) -> Option<OriginId> {
