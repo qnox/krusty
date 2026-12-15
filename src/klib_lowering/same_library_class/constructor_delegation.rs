@@ -38,32 +38,35 @@ fn constructors<'a>(
     })
 }
 
-/// The constructor which initializes the class. A sole constructor also covers a class that
-/// declares one secondary constructor reaching its superclass directly.
+/// The constructor which initializes the class: the one whose delegation leaves the class, to its
+/// superclass. Every other constructor reaches it through `this(...)`. Whether the source declared
+/// it as the primary constructor is not part of the contract, so a class of secondary constructors
+/// only is initialized by its one constructor that delegates to the superclass.
 pub(in super::super) fn initializing_constructor<'a>(
     arena: &'a KlibIrArena,
     class: &'a KlibIrClass,
 ) -> Result<&'a KlibIrFunction, KlibBodyDeclineReason> {
-    let mut declared = constructors(arena, class);
-    let first = declared
-        .next()
-        .ok_or_else(|| mismatch("a constructor's class has no declared constructor"))?;
-    let mut primary = first.is_primary_constructor().then_some(first);
-    let mut multiple = false;
-    for function in declared {
-        multiple = true;
-        if function.is_primary_constructor() && primary.replace(function).is_some() {
-            return Err(mismatch(
-                "a class declares more than one primary constructor",
+    let own = constructors(arena, class)
+        .map(|function| &function.base.symbol)
+        .collect::<HashSet<_>>();
+    let mut leaving = None;
+    let mut declared = 0usize;
+    for function in constructors(arena, class) {
+        declared += 1;
+        let delegation = super::super::constructor_calls::secondary_body(arena, function)?;
+        let reaches_own = delegation.is_some_and(|(access, _)| own.contains(&access.symbol));
+        if !reaches_own && leaving.replace(function).is_some() {
+            return Err(unsupported(
+                "a non-public class with several constructors delegating to its superclass",
             ));
         }
     }
-    if multiple {
-        primary.ok_or_else(|| {
-            unsupported("a non-public class with multiple constructors and no primary constructor")
-        })
-    } else {
-        Ok(first)
+    match (leaving, declared) {
+        (_, 0) => Err(mismatch(
+            "a constructor's class has no declared constructor",
+        )),
+        (Some(function), _) => Ok(function),
+        (None, _) => Err(mismatch("every constructor of a class delegates within it")),
     }
 }
 
