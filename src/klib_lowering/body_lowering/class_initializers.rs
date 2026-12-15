@@ -161,24 +161,6 @@ impl<'a> BodyLowering<'a> {
             .zip(&declared.fields)
             .map(|(field, declared)| (&field.base.symbol, declared.ty, declared.is_final()))
             .collect::<Vec<_>>();
-        let crate::ir::CtorDelegateTarget::This { target_params, .. } =
-            &declared.secondary_ctors[secondary].delegate
-        else {
-            return Err(mismatch(
-                "a delegation within the class reaches another class's constructor",
-            ));
-        };
-        let target = target_params.clone();
-        // The target's parameters follow the constructor prefix, the outer instance an inner
-        // class's delegation reaches with, which the constructor passes on unchanged.
-        let arguments = arguments
-            .get(usize::from(member.outer.is_some())..)
-            .ok_or_else(|| mismatch("an inner class's delegation passes no outer instance"))?;
-        if target.len() != arguments.len() {
-            return Err(mismatch(
-                "a delegation within the class passes another number of arguments",
-            ));
-        }
         self.instance_storage = Some(super::instance_storage::InstanceStorageFrame::member(
             class,
             member.declaring,
@@ -188,6 +170,56 @@ impl<'a> BodyLowering<'a> {
             false,
         ));
         self = self.reading_outer_instance(class, member.outer);
+        self.lower_own_delegation(
+            class,
+            secondary,
+            member.outer.is_some(),
+            arguments,
+            statements,
+        )
+    }
+
+    pub(in super::super) fn delegate_within_local_class(
+        self,
+        secondary: &super::super::same_library_class::LocalSecondaryInitialize<'a>,
+        statements: &'a [KlibIrStatement],
+    ) -> Lowered<ExprId> {
+        let fields = &secondary.fields;
+        self.reading_local_fields(fields).lower_own_delegation(
+            fields.class,
+            secondary.index,
+            fields.outer.is_some(),
+            &secondary.arguments,
+            statements,
+        )
+    }
+
+    fn lower_own_delegation(
+        mut self,
+        class: ClassId,
+        secondary: usize,
+        inner: bool,
+        arguments: &[Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
+        statements: &'a [KlibIrStatement],
+    ) -> Lowered<ExprId> {
+        let crate::ir::CtorDelegateTarget::This { target_params, .. } =
+            &self.ir.classes[class as usize].secondary_ctors[secondary].delegate
+        else {
+            return Err(mismatch(
+                "a delegation within the class reaches another class's constructor",
+            ));
+        };
+        let target = target_params.clone();
+        // The target's parameters follow the constructor prefix, the outer instance an inner
+        // class's delegation reaches with, which the constructor passes on unchanged.
+        let arguments = arguments
+            .get(usize::from(inner)..)
+            .ok_or_else(|| mismatch("an inner class's delegation passes no outer instance"))?;
+        if target.len() != arguments.len() {
+            return Err(mismatch(
+                "a delegation within the class passes another number of arguments",
+            ));
+        }
         // The arguments read the constructor's own parameters, which this frame numbers as the
         // constructor does.
         let mut lowered = Vec::with_capacity(arguments.len());
