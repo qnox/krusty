@@ -313,6 +313,7 @@ pub(super) fn declare_deserialization_constructor(
             crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY
         }
     };
+    let is_local_class = ir.classes[class_id as usize].is_local_class;
     let owner_start_line = ir.classes[class_id as usize].decl_start_line;
     let visibility = super::write_self_visibility(&ir.classes[class_id as usize]);
     let ordinal = u32::try_from(ir.classes[class_id as usize].secondary_ctors.len())
@@ -341,7 +342,7 @@ pub(super) fn declare_deserialization_constructor(
                 .collect(),
             // Public on an inheritable class, whose subclass's constructor in another module calls
             // it, as its `write$Self` is.
-            metadata_visibility: Some(visibility),
+            metadata_visibility: (!is_local_class).then_some(visibility),
             return_value_status: Default::default(),
             generated_debug: crate::ir::IrGeneratedDeclarationDebug::declaration_line(
                 owner_start_line,

@@ -429,9 +429,23 @@ impl Realizer<'_> {
             named: false,
         });
         statements.push(declaration);
-        let read = self.add(IrExpr::GetValue(slot));
+        let read = self.add_checked(IrExpr::GetValue(slot), ty);
         self.keep_representation(operand.value, read);
         (Some(slot), read)
+    }
+
+    /// The type a temporary holds a loop bound in: its own operand type (`UByte`, `UShort`,
+    /// `Byte`, `Short`, `Int` for a `Long` progression), or the `Int` carrier a `Char` step last
+    /// already lives in.
+    fn bound_storage_type(&self, value: ExprId, fallback: Ty) -> Ty {
+        if fallback == Ty::Char && self.is_in_step_type(value) {
+            return Ty::Int;
+        }
+        self.ir
+            .checked_type(value)
+            .map(Ty::range_operand_bound)
+            .filter(|ty| ty.is_numeric_or_char() || ty.is_unsigned())
+            .unwrap_or(fallback)
     }
 
     /// The loop variable's declaration, carrying its source name when it is named.
@@ -455,25 +469,41 @@ impl Realizer<'_> {
         declaration
     }
 
-    /// A header operand read from a checked bound: a constant or a stable read of a local of the
-    /// operand's own type cannot change (a widened bound such as `0L..n` is a conversion).
+    /// A header operand read from a checked bound: a constant converts to `ty` at once; a non-constant
+    /// keeps its own operand type so any temporary declared by `StepHandler` holds the narrower bound
+    /// (`UByte`, `UShort`, `Byte`, `Short`, `Int` for `Long`) and widens only where consumed. A stable
+    /// read of a local cannot change while the loop runs.
     fn bound_operand(&mut self, bound: ExprId, ty: Ty) -> Operand {
-        let stable = constant_bound(self.ir, bound).is_some()
-            || (self.ir.binding_read_stability.get(&bound) == Some(&IrBindingStability::Stable)
-                && self.ir.logical_type(bound) == Some(ty)
-                && matches!(self.ir.expr(bound), IrExpr::GetValue(_)));
+        if constant_bound(self.ir, bound).is_some() {
+            return Operand::stable(self.range_bound(bound, ty));
+        }
+        let stable = self.ir.binding_read_stability.get(&bound)
+            == Some(&IrBindingStability::Stable)
+            && matches!(self.ir.expr(bound), IrExpr::GetValue(_));
         Operand {
-            value: self.range_bound(bound, ty),
+            value: bound,
+            can_change: !stable,
+        }
+    }
+
+    /// The step operand passed to `.step(...)`: always normalized to `step_ty`.
+    pub(super) fn step_operand(&mut self, step: ExprId, step_ty: Ty) -> Operand {
+        let stable = constant_bound(self.ir, step).is_some()
+            || (self.ir.binding_read_stability.get(&step) == Some(&IrBindingStability::Stable)
+                && self.ir.logical_type(step) == Some(step_ty)
+                && matches!(self.ir.expr(step), IrExpr::GetValue(_)));
+        Operand {
+            value: self.range_bound(step, step_ty),
             can_change: !stable,
         }
     }
 
     fn range_bound(&mut self, expression: ExprId, target: Ty) -> ExprId {
-        // A constant already of the target type needs no coercion (`ifeq` against `0u`).
+        // A constant already of the target type needs no conversion (`ifeq` against `0u`, and
+        // `element_value` must preserve identity on constants already converted by the header).
         if matches!(
-            (self.ir.expr(expression), target),
-            (IrExpr::Const(IrConst::UInt(_)), Ty::UInt)
-                | (IrExpr::Const(IrConst::ULong(_)), Ty::ULong)
+            self.ir.expr(expression),
+            IrExpr::Const(constant) if constant.checked_type() == target
         ) {
             return expression;
         }
@@ -498,6 +528,11 @@ impl Realizer<'_> {
                 }
             }
         }
+        if self.ir.checked_type(expression) == Some(target)
+            && !(target == Ty::Char && self.is_in_step_type(expression))
+        {
+            return expression;
+        }
         if self.inlining == HeaderInlining::Kotlinc {
             if let Some((widening, widened_ty)) =
                 unsigned_loop_bound_widening(self.ir, expression, target)
@@ -515,11 +550,10 @@ impl Realizer<'_> {
                 return coerced;
             }
         }
-        self.add(IrExpr::type_op(
-            IrTypeOp::ImplicitCoercion,
-            expression,
+        self.add_checked(
+            IrExpr::type_op(IrTypeOp::ImplicitCoercion, expression, target),
             target,
-        ))
+        )
     }
 
     pub(super) fn widen_unsigned_operand(
@@ -553,13 +587,23 @@ impl Realizer<'_> {
         converted
     }
 
+    /// Converts a stored bound value into the counter's type (widening narrower bounds first) and
+    /// then into its JVM signed representation when unsigned.
+    pub(super) fn bound_as_counter(&mut self, value: ExprId, ty: Ty) -> ExprId {
+        if ty == Ty::Char && self.is_in_step_type(value) {
+            return value;
+        }
+        let value = self.range_bound(value, ty);
+        self.element_representation(value, ty)
+    }
+
     /// A `Char` bound the header holds as the `Int` it was computed in (`asElementType`): the
     /// loop's own variables narrow it where they are declared.
     fn element_value(&mut self, value: ExprId, ty: Ty) -> ExprId {
         if ty == Ty::Char && self.is_in_step_type(value) {
             self.range_bound(value, ty)
         } else {
-            self.element_representation(value, ty)
+            self.bound_as_counter(value, ty)
         }
     }
 
