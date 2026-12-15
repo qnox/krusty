@@ -392,7 +392,6 @@ coroutines/delegatedSuspendMember.kt
 coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/dispatchResume.kt
 coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
-coroutines/emptyClosure.kt
 coroutines/emptyCommonConstraintSystemForCoroutineInferenceCall.kt
 coroutines/featureIntersection/callableReference/bigArity.kt
 coroutines/featureIntersection/callableReference/bound/emptyLHS.kt
