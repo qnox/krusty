@@ -2,16 +2,21 @@
 
 use crate::ir::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
 use crate::klib_libraries::KlibDeclarationBodies;
-use crate::libraries::{ExternalCallableKind, KlibAccessorRole, KlibBodyCallable};
+use crate::libraries::{
+    ExternalCallableKind, KlibAccessorRole, KlibBodyCallable, KlibDependencyCallable,
+};
 use crate::metadata::klib_ir::tree::{
-    KlibIrAnnotation, KlibIrArena, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
+    KlibIrAnnotation, KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType,
+    KlibIrTypeArgument, KlibIrTypeId,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 use super::decline::KlibBodyDeclineReason;
-use super::function_lowering::{external_class_method_header, raw_function_header, HeaderPurpose};
+use super::function_lowering::{
+    external_class_method_header, raw_function_header, FunctionHeader, HeaderPurpose,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct JsExternalDeclaration {
@@ -20,6 +25,50 @@ pub(crate) struct JsExternalDeclaration {
     pub(super) receiver: Option<Ty>,
     pub(super) params: Vec<Ty>,
     pub(super) ret: Ty,
+}
+
+/// A serialized private function has no metadata declaration. Its exact producer slot and
+/// external declaration flags are its own authority, independently of other symbols in scope.
+pub(crate) fn authenticate_file_private_global(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Result<Option<JsExternalDeclaration>, KlibBodyDeclineReason> {
+    if !bodies.is_wasm_js_module(&identity.module) {
+        return Ok(None);
+    }
+    let Some((arena, function)) = bodies.file_private_function_root(identity) else {
+        return Ok(None);
+    };
+    if function.base.flags & crate::metadata::function_flags::IS_EXTERNAL == 0 {
+        return Ok(None);
+    }
+    if crate::metadata::semantic::declaration_visibility(function.base.flags)
+        != crate::types::Visibility::Private
+        || function.body.is_some()
+    {
+        return Err(mismatch(
+            "a file-local JavaScript external must be private and bodyless",
+        ));
+    }
+    let name = external_global_name(
+        bodies,
+        identity,
+        arena,
+        &function.base.annotations,
+        &function.name,
+    )?;
+    let header = raw_function_header(None, HeaderPurpose::External, arena, function)?;
+    external_declaration(
+        source,
+        bodies,
+        arena,
+        function,
+        IrJsExternalOperation::GlobalCall { name },
+        &header,
+        &function.name,
+    )
+    .map(Some)
 }
 
 pub(crate) fn authenticate(
@@ -69,25 +118,21 @@ pub(crate) fn authenticate(
                 "the serialized property disagrees with the external getter",
             ));
         }
-        let file = bodies
-            .function_file_annotations(identity)
-            .ok_or_else(|| mismatch("the external property has no ordinary serialized file"))?;
-        if file.iter().any(module_annotation)
-            || property
-                .base
-                .annotations
-                .iter()
-                .any(|annotation| module_annotation(&annotation.access.symbol))
-            || function.base.annotations.iter().any(|annotation| {
-                module_annotation(&annotation.access.symbol)
-                    || js_annotation(&annotation.access.symbol, "JsName")
-            })
-        {
+        if function.base.annotations.iter().any(|annotation| {
+            module_annotation(&annotation.access.symbol)
+                || js_annotation(&annotation.access.symbol, "JsName")
+        }) {
             return Err(unsupported(
-                "a JavaScript external property with an explicit module, qualifier or accessor name",
+                "a JavaScript external property accessor with its own JavaScript name or module",
             ));
         }
-        let name = external_name(arena, &property.base.annotations, &property.name)?;
+        let name = external_global_name(
+            bodies,
+            identity,
+            arena,
+            &property.base.annotations,
+            &property.name,
+        )?;
         let header = raw_function_header(Some(selected), HeaderPurpose::External, arena, function)?;
         (
             arena,
@@ -169,6 +214,27 @@ pub(crate) fn authenticate(
         return Ok(None);
     };
 
+    external_declaration(
+        source,
+        bodies,
+        arena,
+        function,
+        operation,
+        &header,
+        selected.name(),
+    )
+    .map(Some)
+}
+
+fn external_declaration(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+    operation: IrJsExternalOperation,
+    header: &FunctionHeader,
+    name: &str,
+) -> Result<JsExternalDeclaration, KlibBodyDeclineReason> {
     let (params, ret, context_count, extension, receiver) = header.linked_signature();
     if params.len() != function.regular_parameters.len()
         || receiver.is_some() != function.dispatch_receiver.is_some()
@@ -179,7 +245,11 @@ pub(crate) fn authenticate(
         || function.regular_parameters.iter().any(|parameter| {
             parameter.vararg_element_type.is_some() || parameter.default_value.is_some()
         })
-        || (global_getter && (!params.is_empty() || receiver.is_some()))
+        || match &operation {
+            IrJsExternalOperation::GlobalGet { .. } => !params.is_empty() || receiver.is_some(),
+            IrJsExternalOperation::GlobalCall { .. } => receiver.is_some(),
+            IrJsExternalOperation::Method { .. } => receiver.is_none(),
+        }
     {
         return Err(unsupported(
             "a JavaScript external declaration with an unsupported call shape",
@@ -198,8 +268,8 @@ pub(crate) fn authenticate(
             "a JavaScript external declaration that returns a function",
         ));
     }
-    Ok(Some(JsExternalDeclaration {
-        name: selected.name().to_owned(),
+    Ok(JsExternalDeclaration {
+        name: name.to_owned(),
         operation: IrJsExternal {
             operation,
             parameters,
@@ -208,7 +278,7 @@ pub(crate) fn authenticate(
         receiver,
         params: params.to_vec(),
         ret,
-    }))
+    })
 }
 
 fn crossing(
@@ -315,6 +385,28 @@ fn function_crossing(
     Ok(IrJsExternalType::Function {
         nullable: value != ty,
     })
+}
+
+fn external_global_name(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+    arena: &KlibIrArena,
+    annotations: &[KlibIrAnnotation],
+    declared: &str,
+) -> Result<String, KlibBodyDeclineReason> {
+    let file = bodies
+        .function_file_annotations(identity)
+        .ok_or_else(|| mismatch("the JavaScript external has no ordinary serialized file"))?;
+    if file.iter().any(module_annotation)
+        || annotations
+            .iter()
+            .any(|annotation| module_annotation(&annotation.access.symbol))
+    {
+        return Err(unsupported(
+            "a JavaScript external with a module or qualifier",
+        ));
+    }
+    external_name(arena, annotations, declared)
 }
 
 fn external_name(

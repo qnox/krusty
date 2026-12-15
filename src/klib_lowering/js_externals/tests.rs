@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use super::*;
-use crate::klib_libraries::{KlibLibraries, KlibLibraryInput};
+use crate::klib_libraries::{EmittedBody, KlibLibraries, KlibLibraryInput};
 use crate::libraries::{ExternalCallableRealization, KlibDeclarationSignature};
 use crate::symbol_source::SymbolNamespace;
 use crate::types::type_name;
@@ -342,4 +344,74 @@ fn an_external_returning_a_function_is_declined_until_it_has_an_adapter() {
             "a JavaScript external declaration that returns a function"
         )]
     );
+}
+
+#[test]
+fn the_private_external_callback_joins_to_the_exact_producer_slot() {
+    let libraries = host_fixture();
+    let bodies = libraries.declaration_bodies();
+    let emitted = fixture_body(&libraries, "sendPulse");
+    let identity = crate::libraries::KlibDependencyCallable {
+        module: "host".to_owned(),
+        declaration: KlibDeclarationSignature::FileLocal { file: 1, slot: 2 },
+    };
+    assert!(emitted.callables.contains(&identity));
+    assert!(libraries
+        .external_callable_by_dependency(&identity)
+        .is_none());
+    let declaration = authenticate_file_private_global(&libraries, bodies, &identity)
+        .unwrap()
+        .expect("an exact file-private JavaScript declaration");
+    assert_eq!(
+        declaration.operation,
+        IrJsExternal {
+            operation: IrJsExternalOperation::GlobalCall {
+                name: "registerPulse".into(),
+            },
+            parameters: vec![
+                IrJsExternalType::Function { nullable: false },
+                IrJsExternalType::Kotlin(Ty::Int),
+            ],
+            result: IrJsExternalType::Kotlin(Ty::Int),
+        }
+    );
+
+    let wrong_module = crate::libraries::KlibDependencyCallable {
+        module: "other".to_owned(),
+        ..identity
+    };
+    assert!(
+        authenticate_file_private_global(&libraries, bodies, &wrong_module)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_callback_taking_a_kotlin_argument_authenticates_as_a_function_operand() {
+    let libraries = host_fixture();
+    let emitted = fixture_body(&libraries, "sendPulseWithArgument");
+    let [identity] = emitted.callables.as_slice() else {
+        panic!("one serialized external call");
+    };
+    let declaration =
+        authenticate_file_private_global(&libraries, libraries.declaration_bodies(), identity)
+            .unwrap()
+            .expect("an exact file-private JavaScript declaration");
+    assert_eq!(
+        declaration.operation.parameters,
+        vec![IrJsExternalType::Function { nullable: false }],
+    );
+}
+
+fn fixture_body(libraries: &KlibLibraries, name: &str) -> Arc<EmittedBody> {
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), name);
+    let [caller] = symbols.callables.functions() else {
+        panic!("one checked caller");
+    };
+    let caller = libraries
+        .external_callable(caller.callable.external_identity.unwrap())
+        .unwrap();
+    let caller = caller.klib_body_callable().unwrap();
+    crate::klib_lowering::emitted_body(libraries.declaration_bodies(), caller.identity())
 }

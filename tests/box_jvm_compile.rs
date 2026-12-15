@@ -15,6 +15,7 @@ use krusty::jvm::classreader::parse_class;
 use krusty::conformance::split_modules;
 
 use super::box_byte_score;
+use super::box_plugin_host;
 use super::box_reference_classes;
 use super::common;
 use krusty::features::Session;
@@ -198,28 +199,27 @@ fn harness_classpath_with_friends(
     }
 }
 
-/// In-memory dependency classes applied to the (usually thread-cached, SHARED) `Classpath` for one
-/// compile, and ALWAYS cleared afterward — a stale overlay on the shared instance would leak one
-/// case's classes into the next case on the same worker thread. Passing dependency classes this way
-/// (instead of a scratch directory on the classpath) keeps the classpath entry set all-files, so
-/// the per-thread instance — and its composed package tree — is reused instead of being rebuilt
-/// per case, which profiling showed was ~a third of harness CPU.
-struct OverlayGuard(std::sync::Arc<Classpath>);
-
-impl OverlayGuard {
-    fn set(cp: &std::sync::Arc<Classpath>, classes: &[(String, Vec<u8>)]) -> Option<OverlayGuard> {
-        if classes.is_empty() {
-            return None;
-        }
-        cp.set_stub_overlay(classes.to_vec());
-        Some(OverlayGuard(cp.clone()))
+/// The classpath one compile runs against. A case without dependency classes shares the
+/// thread-cached classpath, which only the library caches behind it warm. A case with them gets a
+/// classpath of its own with the classes installed, so the overlay never reaches the shared
+/// instance and nothing has to be cleared afterwards. Passing the classes this way (instead of a
+/// scratch directory on the classpath) keeps the entry set all-files, so the library caches and the
+/// composed package tree are reused: a classpath over them costs milliseconds.
+fn compilation_classpath(
+    paths: Vec<PathBuf>,
+    friend_paths: &[PathBuf],
+    classes: &[(String, Vec<u8>)],
+) -> std::sync::Arc<Classpath> {
+    if classes.is_empty() {
+        return harness_classpath_with_friends(paths, friend_paths.to_vec());
     }
-}
-
-impl Drop for OverlayGuard {
-    fn drop(&mut self) {
-        self.0.clear_stub_overlay();
-    }
+    let classpath = if friend_paths.is_empty() {
+        Classpath::new(paths)
+    } else {
+        Classpath::new_with_friend_paths(paths, friend_paths.to_vec())
+    };
+    classpath.set_stub_overlay(classes.to_vec());
+    std::sync::Arc::new(classpath)
 }
 
 /// The command line krusty compiles one unit of `case` under: the directive arguments the reference
@@ -330,18 +330,132 @@ fn jvm_fixtures_keep_the_cli_verdict_for_kotlin_2_language_and_api_levels() {
     }
 }
 
-/// What a unit analyzes against: its JVM libraries, with the native compiler plugins its command
-/// line requests (`// WITH_COMPOSE`). A harness failure when it requests one krusty refuses.
-fn plugin_provider(
-    platform: Box<krusty::jvm::jvm_libraries::JvmLibraries>,
+struct ResolvedBoxPlugins {
+    native: krusty::plugins::registry::NativePlugins,
+    hosted_jars: Vec<krusty::plugins::registry::HostedJar>,
+    hosted_options: Vec<String>,
+}
+
+fn jvm_target_string(jvm_target_major: Option<u16>) -> String {
+    match jvm_target_major {
+        None | Some(52) => "1.8".to_string(),
+        Some(major) => major.saturating_sub(44).to_string(),
+    }
+}
+
+fn missing_plugin_jar_errors(plugins: &krusty::plugins::cli::PluginConfig) -> Vec<String> {
+    let exists = |jar: &String| Path::new(jar).exists();
+    let legacy = plugins
+        .plugin_jars
+        .iter()
+        .filter(|jar| !exists(jar))
+        .map(|jar| format!("plugin classpath entry points to a non-existent location: {jar}"));
+    let modern = plugins
+        .compiler_plugins
+        .iter()
+        .filter(|plugin| !plugin.classpath.iter().all(exists))
+        .map(|plugin| {
+            format!(
+                "no plugins found in given classpath: {}",
+                plugin.classpath.join(",")
+            )
+        });
+    legacy.chain(modern).collect()
+}
+
+/// Resolve the native and hosted compiler plugins a unit's command line requests. A harness
+/// failure when a requested jar is missing or rejected.
+fn resolve_box_plugins(
     options: &krusty_cli::cli::Options,
     classpath: &[std::path::PathBuf],
-) -> Compiled<krusty::frontend::PlatformProvider> {
-    let plugins = options.resolve_plugins(classpath);
-    if !plugins.errors.is_empty() {
-        return Err(harness(plugins.errors.join("\n")));
+) -> Compiled<ResolvedBoxPlugins> {
+    let missing = missing_plugin_jar_errors(&options.plugins);
+    if !missing.is_empty() {
+        return Err(harness(missing.join("\n")));
     }
-    Ok(krusty::frontend::PlatformProvider::jvm(platform).with_native_plugins(plugins.native))
+    let classpath_strings = classpath
+        .iter()
+        .map(|entry| entry.display().to_string())
+        .collect::<Vec<_>>();
+    let supported = krusty::kotlin_version::KotlinVersion::supported()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
+    let resolved = krusty::plugins::registry::PluginRegistry::with_builtins().resolve(
+        &krusty::plugins::registry::Activation {
+            config: &options.plugins,
+            classpath: &classpath_strings,
+            module_name: &options.module_name,
+            codegen_host: false,
+            module_ir_host: true,
+            reproduced_releases: &reproduced_releases,
+        },
+    );
+    let errors = resolved
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.is_error())
+        .map(|diagnostic| diagnostic.message())
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(harness(errors.join("\n")));
+    }
+    let hosted_options = options
+        .plugins
+        .options
+        .iter()
+        .map(|opt| format!("plugin:{}:{}={}", opt.id, opt.key, opt.value))
+        .collect();
+    Ok(ResolvedBoxPlugins {
+        native: resolved.native,
+        hosted_jars: resolved.hosted_jars,
+        hosted_options,
+    })
+}
+
+fn emit_jvm_analysis(
+    analysis: krusty::frontend::StreamingSourceSetAnalysis,
+    stems: &[String],
+    backend: &krusty_jvm::JvmBackend,
+    plugins: &ResolvedBoxPlugins,
+    options: &krusty_cli::cli::Options,
+    cp_jars: &[std::path::PathBuf],
+    diags: &mut DiagSink,
+) -> Compiled<Vec<(String, Vec<u8>)>> {
+    if plugins.hosted_jars.is_empty() {
+        return Ok(krusty::compiler::emit_analyzed(
+            analysis, stems, backend, diags,
+        ));
+    }
+    let language = options.language_settings.language_version.to_string();
+    let api = options.language_settings.api_version.to_string();
+    let jvm_target = jvm_target_string(options.jvm_target_major);
+    let mut host = box_plugin_host::start_host(
+        krusty::kotlin_version::environment_release(),
+        box_plugin_host::HostConfig {
+            hosted_jars: &plugins.hosted_jars,
+            plugin_options: &plugins.hosted_options,
+            extra_classpath: cp_jars,
+            module_name: &options.module_name,
+            language_version: &language,
+            api_version: &api,
+            jvm_target: &jvm_target,
+        },
+    )
+    .map_err(harness)?;
+    let paths: Vec<String> = stems.iter().map(|stem| format!("{stem}.kt")).collect();
+    let mut outputs = Vec::new();
+    krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin(
+        analysis,
+        stems,
+        &paths,
+        backend,
+        &mut host,
+        diags,
+        &mut |_, artifact| outputs.push(artifact),
+    );
+    Ok(outputs)
 }
 
 /// The JVM library provider a unit analyzes against, at the API version its command line selects.
@@ -391,8 +505,8 @@ fn compile_source(
         cp_paths.push(p.to_path_buf());
     }
     // Reuse stable jar/jimage classpaths; scratch directory classpaths die with their compile.
-    let provider = |platform| plugin_provider(platform, &options, &cp_paths);
-    let cp = harness_classpath(cp_paths.clone());
+    let resolved_plugins = resolve_box_plugins(&options, &cp_paths)?;
+    let cp = harness_classpath(cp_paths);
     progress("two-pass FIR");
     let started = std::time::Instant::now();
     let platform = Box::new(jvm_libraries(&cp, &options));
@@ -400,7 +514,8 @@ fn compile_source(
     let stems = [stem.to_string()];
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
-        provider(platform)?,
+        krusty::frontend::PlatformProvider::jvm(platform)
+            .with_native_plugins(resolved_plugins.native.clone()),
         &Session::new(
             options.language_settings.features.clone(),
             box_reference_classes::MAIN_MODULE,
@@ -408,7 +523,15 @@ fn compile_source(
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    let outputs = emit_jvm_analysis(
+        analysis,
+        &stems,
+        &backend,
+        &resolved_plugins,
+        &options,
+        cp_jars,
+        &mut diags,
+    )?;
     T_EMIT.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     emitted(
         outputs,
@@ -700,9 +823,8 @@ fn compile_blocks_mixed(
     if let Some(p) = jdk_modules {
         cp_paths.push(p.to_path_buf());
     }
-    let provider = |platform| plugin_provider(platform, &options, &cp_paths);
-    let cp = harness_classpath_with_friends(cp_paths.clone(), friend_paths.to_vec());
-    let _overlay = OverlayGuard::set(&cp, overlay);
+    let resolved_plugins = resolve_box_plugins(&options, &cp_paths)?;
+    let cp = compilation_classpath(cp_paths.clone(), friend_paths, overlay);
     report("module two-pass FIR");
     let platform = Box::new(jvm_libraries(&cp, &options));
     let stems: Vec<String> = blocks
@@ -733,12 +855,21 @@ fn compile_blocks_mixed(
     );
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
-        provider(platform)?,
+        krusty::frontend::PlatformProvider::jvm(platform)
+            .with_native_plugins(resolved_plugins.native.clone()),
         &Session::new(options.language_settings.features.clone(), module),
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    let outputs = emit_jvm_analysis(
+        analysis,
+        &stems,
+        &backend,
+        &resolved_plugins,
+        &options,
+        cp_jars,
+        &mut diags,
+    )?;
     emitted(outputs, module, &inputs, &stems, &diags)
 }
 
