@@ -136,6 +136,7 @@ pub(in super::super) fn constructor_template_header(
 /// its declared type, including the class's type arguments; the constructor parameters follow.
 pub(in super::super) fn local_initializer_header(
     function: &KlibIrFunction,
+    with_parameters: bool,
     receiver: &KlibIrParameter,
     receiver_ty: Ty,
     outer: Option<Ty>,
@@ -164,7 +165,12 @@ pub(in super::super) fn local_initializer_header(
         defaults.push(None);
     }
     let prefix = params.len();
-    for (ordinal, parameter) in function.regular_parameters.iter().enumerate() {
+    let parameters = if with_parameters {
+        function.regular_parameters.as_slice()
+    } else {
+        &[]
+    };
+    for (ordinal, parameter) in parameters.iter().enumerate() {
         let index = u32::try_from(ordinal + 1 + prefix).expect("constructor parameters fit u32");
         bind_slot(&mut values, &parameter.base.symbol, index)?;
         params.push(semantic_type_in(arena, types, parameter.ty, resolve)?);

@@ -33,53 +33,43 @@ impl<'s> Linker<'_, 's> {
             ));
         }
         // A same-library superclass is installed first, and the class's constructor passes it the
-        // constructor parameters its delegation names.
+        // constructor parameters its delegation names. A class without a primary constructor
+        // delegates from each of its constructors that leaves the class.
         let superclass = match &prepared.superclass {
-            Some(superclass) => {
-                let (declaration, target) = match superclass.constructor {
-                    super::super::same_library_class::SuperclassConstructor::Local(signature) => {
-                        let linked = self.link_local_constructor(ir, signature)?;
-                        (linked.declaration, Some(linked.target))
-                    }
-                    super::super::same_library_class::SuperclassConstructor::Library {
-                        signature,
-                        classifier,
-                    } => {
-                        // The library superclass is extended only where this unit materializes it.
-                        let linked = self.link_constructor(
-                            ir,
-                            signature,
-                            super::ConstructorRole::Delegation,
-                        )?;
-                        if linked.declaration.classifier != classifier
-                            || !self
-                                .classes
-                                .values()
-                                .any(|class| ir.classes[*class as usize].fq_name_id() == classifier)
-                        {
-                            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                                "a superclass this unit does not materialize",
-                            ));
-                        }
-                        (linked.declaration, linked.materialized)
-                    }
-                };
-                let params = declaration.declared_parameters().to_vec();
-                if params.len() != superclass.arguments.len() {
-                    return Err(KlibBodyDeclineReason::SignatureMismatch(
-                        "a superclass delegation passes another number of arguments".to_owned(),
-                    ));
-                }
-                Some((declaration.classifier, params, target))
-            }
+            Some(superclass) => Some(self.link_superclass(ir, superclass)?),
             None => None,
         };
+        let mut secondary_superclasses = Vec::with_capacity(prepared.secondaries.len());
+        for secondary in &prepared.secondaries {
+            secondary_superclasses.push(match &secondary.delegation {
+                super::super::same_library_class::SecondaryDelegation::Super(Some(superclass)) => {
+                    Some(self.link_superclass(ir, superclass)?)
+                }
+                _ => None,
+            });
+        }
         // The class's own library's non-public interfaces are installed before it, so its members
         // name the members they override.
         for interface in &prepared.local_interfaces {
             self.install_local_interface(ir, interface)?;
         }
         let mut class = super::super::same_library_class::installed_class(&prepared);
+        if !prepared.has_primary {
+            class.has_primary_ctor = false;
+            class.ctor_args.clear();
+            let mut names = secondary_superclasses
+                .iter()
+                .flatten()
+                .map(|(name, _, _)| *name);
+            if let Some(name) = names.next() {
+                if names.any(|other| other != name) {
+                    return Err(KlibBodyDeclineReason::SignatureMismatch(
+                        "constructors of a class delegate to different superclasses".to_owned(),
+                    ));
+                }
+                class.superclass = name;
+            }
+        }
         // The initializer lowers the arguments the constructor passes, as its body reads them.
         if let Some((name, params, target)) = superclass {
             class.superclass = name;
@@ -119,7 +109,8 @@ impl<'s> Linker<'_, 's> {
             ir.local_class_name_provenance.insert(class_id, naming);
         }
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
-        let mut constructors = self.install_local_secondaries(ir, class_id, &mut prepared);
+        let mut constructors =
+            self.install_local_secondaries(ir, class_id, &mut prepared, secondary_superclasses)?;
         let constructor_signature = prepared.constructor_symbol.signature.clone();
         let identity = self.active_identity.clone();
         let init = declare_function(ir, &prepared.init_header);
@@ -313,17 +304,19 @@ impl<'s> Linker<'_, 's> {
             &prepared.key.signature,
             prepared.classifier,
         )?;
-        constructors.insert(
-            constructor_signature,
-            super::super::same_library_class::LocalConstructor {
-                declaration: prepared.declaration,
-                target: crate::ir::IrConstructorTarget {
-                    ordinal: 0,
-                    access: prepared.access,
+        if prepared.has_primary {
+            constructors.insert(
+                constructor_signature,
+                super::super::same_library_class::LocalConstructor {
+                    declaration: prepared.declaration,
+                    target: crate::ir::IrConstructorTarget {
+                        ordinal: 0,
+                        access: prepared.access,
+                    },
+                    object: prepared.object,
                 },
-                object: prepared.object,
-            },
-        );
+            );
+        }
         let constructor = constructors.get(selected).cloned().ok_or_else(|| {
             KlibBodyDeclineReason::SignatureMismatch(
                 "a selected constructor was not installed with its declaring class".to_owned(),
@@ -715,6 +708,54 @@ impl<'s> Linker<'_, 's> {
                 .clone();
         self.link_local_constructor(ir, &constructor)?;
         self.linked_local_member(ir, &key)
+    }
+
+    /// The superclass constructor a delegation reaches: its class, its parameters, and its place
+    /// among that class's constructors when this unit lays the class out.
+    fn link_superclass(
+        &mut self,
+        ir: &mut IrFile,
+        superclass: &super::super::same_library_class::LocalSuperclass<'s>,
+    ) -> Result<
+        (
+            crate::types::TypeName,
+            Vec<crate::types::Ty>,
+            Option<crate::ir::IrConstructorTarget>,
+        ),
+        KlibBodyDeclineReason,
+    > {
+        let (declaration, target) = match superclass.constructor {
+            super::super::same_library_class::SuperclassConstructor::Local(signature) => {
+                let linked = self.link_local_constructor(ir, signature)?;
+                (linked.declaration, Some(linked.target))
+            }
+            super::super::same_library_class::SuperclassConstructor::Library {
+                signature,
+                classifier,
+            } => {
+                // The library superclass is extended only where this unit materializes it.
+                let linked =
+                    self.link_constructor(ir, signature, super::ConstructorRole::Delegation)?;
+                if linked.declaration.classifier != classifier
+                    || !self
+                        .classes
+                        .values()
+                        .any(|class| ir.classes[*class as usize].fq_name_id() == classifier)
+                {
+                    return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                        "a superclass this unit does not materialize",
+                    ));
+                }
+                (linked.declaration, linked.materialized)
+            }
+        };
+        let params = declaration.declared_parameters().to_vec();
+        if params.len() != superclass.arguments.len() {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "a superclass delegation passes another number of arguments".to_owned(),
+            ));
+        }
+        Ok((declaration.classifier, params, target))
     }
 
     /// The object a body of this library reads under the non-public `signature`, installed in

@@ -32,6 +32,22 @@ private class Pair<T> {
     }
 }
 
+private class Counter {
+    var count = 10
+
+    constructor(step: Int) {
+        count += step
+    }
+
+    constructor(step: String) {
+        count += step.length * 2
+    }
+
+    constructor() : this(1)
+}
+
+fun counter(): Int = Counter().count * 100 + Counter("abc").count
+
 fun queue(): Int = Queue().total * 100 + Queue().seed
 
 fun queueOf(first: Int, second: Int): Int = Queue(first, second).total
@@ -49,5 +65,6 @@ fun box(): String {
     if (queue() != 2006) return "no-primary chain through the superclass constructor"
     if (queueOf(2, 3) != 6) return "no-primary direct chain"
     if (pair("p") != "p14") return "no-primary generic class without a superclass"
+    if (counter() != 1116) return "several constructors delegating to the superclass"
     return "OK"
 }

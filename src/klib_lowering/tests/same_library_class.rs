@@ -46,6 +46,9 @@ fn file_local(kind: KlibIrSymbolKind, slot: u32) -> KlibIrSymbol {
     local_symbol(kind, slot)
 }
 
+/// The serialized flag of a primary constructor.
+const PRIMARY_CONSTRUCTOR: u64 = 1 << 15;
+
 fn private(
     mut declaration: crate::metadata::klib_ir::tree::KlibIrDeclarationBase,
 ) -> crate::metadata::klib_ir::tree::KlibIrDeclarationBase {
@@ -179,11 +182,14 @@ fn hidden_class(supertype: T) -> KlibIrDeclarationTree {
     let init_value = const_int(&mut arena, 4);
     let mark_init = const_int(&mut arena, 7);
     let constructor_body = delegation(&mut arena, &symbol);
+    let mut primary = private(base(file_local(
+        KlibIrSymbolKind::Constructor,
+        CONSTRUCTOR_SLOT,
+    )));
+    // The producer flags a primary constructor, which the class declares as `Hidden(value)`.
+    primary.flags |= PRIMARY_CONSTRUCTOR;
     let constructor = arena.push_function(KlibIrFunction {
-        base: private(base(file_local(
-            KlibIrSymbolKind::Constructor,
-            CONSTRUCTOR_SLOT,
-        ))),
+        base: primary,
         name: "<init>".to_owned(),
         constructor: true,
         type_parameters: Vec::new(),
@@ -2048,6 +2054,7 @@ fn official_klib_private_interface_is_installed_for_a_type_test_and_a_member_cal
 }
 
 mod hierarchy_publication;
+mod secondary_only_constructors;
 
 const PRIVATE_COMPANION: &str = "\
 package fixture
