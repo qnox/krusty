@@ -2162,3 +2162,23 @@ fun make(): KClassAnn = KClassAnn(String::class, arrayOf(Int::class), arrayOf(Lo
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn nullable_primitive_equality_negated_inequality_and_narrow_zero_match_kotlinc() {
+    let source = include_str!("box_regressions/nullablePrimitiveEquality.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("NullablePrimitiveEquality.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn boxed_value_class_string_template_matches_kotlinc() {
+    let source = include_str!("box_regressions/boxedValueClassStringTemplate.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let classes =
+        common::classes_against_kotlinc_module(&[("BoxedValueClassStringTemplate.kt", &source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(&source, "BoxedValueClassStringTemplate");
+}

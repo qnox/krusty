@@ -5,11 +5,13 @@
 use std::io;
 
 use super::{
-    malformed, put_callable, put_list, put_str, put_type, read_callable, read_type, Payload,
+    malformed, put_callable, put_class_name, put_list, put_str, put_type, read_callable,
+    read_class_name, read_type, Payload,
 };
 use krusty_plugin_api::ir::{
-    BodyIr, CallIr, Callee, Constant, ExpressionIr, ExpressionKind, FileIr, FunctionIr, ModuleIr,
-    ParameterIr, Span, StatementIr, ValueId, VariableIr, Visibility,
+    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind, Constant,
+    ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr,
+    ParameterIr, Span, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -21,16 +23,40 @@ fn put_file(payload: &mut Vec<u8>, file: &FileIr) {
     put_str(payload, &file.package);
     put_str(payload, &file.text);
     put_list(payload, &file.functions, put_function);
+    put_list(payload, &file.classes, put_class);
+}
+
+fn put_visibility(payload: &mut Vec<u8>, visibility: Visibility) {
+    payload.push(match visibility {
+        Visibility::Public => 0,
+        Visibility::Internal => 1,
+        Visibility::Private => 2,
+        Visibility::Protected => 3,
+    });
+}
+
+fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
+    put_span(payload, class.span);
+    put_str(payload, &class.name);
+    payload.push(match class.kind {
+        ClassKind::Class => 0,
+        ClassKind::Interface => 1,
+        ClassKind::Object => 2,
+    });
+    put_visibility(payload, class.visibility);
+    payload.push(match class.modality {
+        Modality::Final => 0,
+        Modality::Open => 1,
+        Modality::Abstract => 2,
+    });
+    put_list(payload, &class.super_types, put_type);
+    put_list(payload, &class.functions, put_function);
 }
 
 fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
     put_span(payload, function.span);
     put_str(payload, &function.name);
-    payload.push(match function.visibility {
-        Visibility::Public => 0,
-        Visibility::Internal => 1,
-        Visibility::Private => 2,
-    });
+    put_visibility(payload, function.visibility);
     put_list(payload, &function.parameters, put_parameter);
     put_type(payload, &function.return_type);
     put_body(payload, &function.body);
@@ -89,6 +115,10 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
             payload.push(1);
             put_u32(payload, value.0);
         }
+        ExpressionKind::GetImplicitArgument(value) => {
+            payload.push(12);
+            put_u32(payload, value.0);
+        }
         ExpressionKind::SetValue { value, to } => {
             payload.push(2);
             put_u32(payload, value.0);
@@ -110,11 +140,104 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                     payload.push(1);
                     put_callable(payload, identity);
                 }
+                Callee::ModuleMember {
+                    file,
+                    class,
+                    function,
+                } => {
+                    payload.push(2);
+                    put_u32(payload, *file);
+                    put_u32(payload, *class);
+                    put_u32(payload, *function);
+                }
             }
+            payload.push(call_origin_tag(call.origin));
             put_type(payload, &call.ty);
             put_list(payload, &call.type_arguments, put_type);
             put_list(payload, &call.arguments, put_optional_expression);
         }
+        ExpressionKind::Block(block) => {
+            payload.push(5);
+            put_type(payload, &block.ty);
+            put_list(payload, &block.statements, put_statement);
+        }
+        ExpressionKind::StringConcatenation(parts) => {
+            payload.push(6);
+            put_list(payload, parts, put_expression);
+        }
+        ExpressionKind::FunctionExpression(lambda) => {
+            payload.push(7);
+            put_type(payload, &lambda.ty);
+            put_span(payload, lambda.function_span);
+            put_list(payload, &lambda.parameters, put_parameter);
+            put_type(payload, &lambda.return_type);
+            put_body(payload, &lambda.body);
+        }
+        ExpressionKind::When(when) => {
+            payload.push(8);
+            put_type(payload, &when.ty);
+            payload.push(when_origin_tag(when.origin));
+            put_list(payload, &when.branches, |payload, branch| {
+                put_span(payload, branch.span);
+                put_expression(payload, &branch.condition);
+                put_expression(payload, &branch.result);
+            });
+        }
+        ExpressionKind::Throw(value) => {
+            payload.push(9);
+            put_expression(payload, value);
+        }
+        ExpressionKind::Try(try_expr) => {
+            payload.push(10);
+            put_type(payload, &try_expr.ty);
+            put_expression(payload, &try_expr.try_result);
+            put_list(payload, &try_expr.catches, |payload, catch| {
+                put_span(payload, catch.span);
+                put_variable(payload, &catch.parameter);
+                put_expression(payload, &catch.result);
+            });
+            match &try_expr.finally {
+                Some(finally) => {
+                    payload.push(1);
+                    put_expression(payload, finally);
+                }
+                None => payload.push(0),
+            }
+        }
+        ExpressionKind::GetObject(class) => {
+            payload.push(11);
+            put_class_name(payload, class);
+        }
+    }
+}
+
+fn call_origin_tag(origin: CallOrigin) -> u8 {
+    match origin {
+        CallOrigin::None => 0,
+        CallOrigin::Eqeq => 1,
+        CallOrigin::Excleq => 2,
+        CallOrigin::Eqeqeq => 3,
+        CallOrigin::Excleqeq => 4,
+        CallOrigin::Lt => 5,
+        CallOrigin::Lteq => 6,
+        CallOrigin::Gt => 7,
+        CallOrigin::Gteq => 8,
+        CallOrigin::GetProperty => 9,
+        CallOrigin::Plus => 10,
+        CallOrigin::Minus => 11,
+        CallOrigin::Mul => 12,
+        CallOrigin::Div => 13,
+        CallOrigin::Perc => 14,
+    }
+}
+
+fn when_origin_tag(origin: WhenOrigin) -> u8 {
+    match origin {
+        WhenOrigin::None => 0,
+        WhenOrigin::If => 1,
+        WhenOrigin::When => 2,
+        WhenOrigin::AndAnd => 3,
+        WhenOrigin::OrOr => 4,
     }
 }
 
@@ -140,6 +263,26 @@ fn put_constant(payload: &mut Vec<u8>, constant: &Constant) {
             payload.push(4);
             put_type(payload, ty);
         }
+        Constant::Byte(value) => {
+            payload.push(5);
+            payload.push(*value as u8);
+        }
+        Constant::Short(value) => {
+            payload.push(6);
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
+        Constant::Char(value) => {
+            payload.push(7);
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
+        Constant::FloatBits(bits) => {
+            payload.push(8);
+            payload.extend_from_slice(&bits.to_be_bytes());
+        }
+        Constant::DoubleBits(bits) => {
+            payload.push(9);
+            payload.extend_from_slice(&bits.to_be_bytes());
+        }
     }
 }
 
@@ -160,6 +303,64 @@ fn read_file(payload: &mut Payload) -> io::Result<FileIr> {
         package: payload.string()?,
         text: payload.string()?,
         functions: payload.list(read_function)?,
+        classes: payload.list(read_class)?,
+    })
+}
+
+fn read_visibility(payload: &mut Payload) -> io::Result<Visibility> {
+    Ok(match payload.byte()? {
+        0 => Visibility::Public,
+        1 => Visibility::Internal,
+        2 => Visibility::Private,
+        3 => Visibility::Protected,
+        tag => return Err(malformed(format!("unknown visibility {tag}"))),
+    })
+}
+
+fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
+    Ok(ClassIr {
+        span: read_span(payload)?,
+        name: payload.string()?,
+        kind: match payload.byte()? {
+            0 => ClassKind::Class,
+            1 => ClassKind::Interface,
+            2 => ClassKind::Object,
+            tag => return Err(malformed(format!("unknown class kind {tag}"))),
+        },
+        visibility: read_visibility(payload)?,
+        modality: match payload.byte()? {
+            0 => Modality::Final,
+            1 => Modality::Open,
+            2 => Modality::Abstract,
+            tag => return Err(malformed(format!("unknown modality {tag}"))),
+        },
+        super_types: payload.list(read_type)?,
+        functions: payload.list(read_function)?,
+    })
+}
+
+fn read_parameter(payload: &mut Payload) -> io::Result<ParameterIr> {
+    Ok(ParameterIr {
+        span: read_span(payload)?,
+        name: payload.string()?,
+        ty: read_type(payload)?,
+    })
+}
+
+fn read_body(payload: &mut Payload) -> io::Result<BodyIr> {
+    Ok(BodyIr {
+        span: read_span(payload)?,
+        statements: payload.list(read_statement)?,
+    })
+}
+
+fn read_variable(payload: &mut Payload) -> io::Result<VariableIr> {
+    Ok(VariableIr {
+        span: read_span(payload)?,
+        name: payload.string()?,
+        ty: read_type(payload)?,
+        mutable: payload.byte()? != 0,
+        initializer: read_optional_expression(payload)?,
     })
 }
 
@@ -167,36 +368,16 @@ fn read_function(payload: &mut Payload) -> io::Result<FunctionIr> {
     Ok(FunctionIr {
         span: read_span(payload)?,
         name: payload.string()?,
-        visibility: match payload.byte()? {
-            0 => Visibility::Public,
-            1 => Visibility::Internal,
-            2 => Visibility::Private,
-            tag => return Err(malformed(format!("unknown visibility {tag}"))),
-        },
-        parameters: payload.list(|payload| {
-            Ok(ParameterIr {
-                span: read_span(payload)?,
-                name: payload.string()?,
-                ty: read_type(payload)?,
-            })
-        })?,
+        visibility: read_visibility(payload)?,
+        parameters: payload.list(read_parameter)?,
         return_type: read_type(payload)?,
-        body: BodyIr {
-            span: read_span(payload)?,
-            statements: payload.list(read_statement)?,
-        },
+        body: read_body(payload)?,
     })
 }
 
 fn read_statement(payload: &mut Payload) -> io::Result<StatementIr> {
     Ok(match payload.byte()? {
-        0 => StatementIr::Variable(VariableIr {
-            span: read_span(payload)?,
-            name: payload.string()?,
-            ty: read_type(payload)?,
-            mutable: payload.byte()? != 0,
-            initializer: read_optional_expression(payload)?,
-        }),
+        0 => StatementIr::Variable(read_variable(payload)?),
         1 => StatementIr::Expression(read_expression(payload)?),
         tag => return Err(malformed(format!("unknown statement kind {tag}"))),
     })
@@ -226,18 +407,94 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
                     function: payload.u32()?,
                 },
                 1 => Callee::External(Box::new(read_callable(payload)?)),
+                2 => Callee::ModuleMember {
+                    file: payload.u32()?,
+                    class: payload.u32()?,
+                    function: payload.u32()?,
+                },
                 tag => return Err(malformed(format!("unknown callee kind {tag}"))),
             };
             ExpressionKind::Call(Box::new(CallIr {
                 callee,
+                origin: read_call_origin(payload.byte()?)?,
                 ty: read_type(payload)?,
                 type_arguments: payload.list(read_type)?,
                 arguments: payload.list(read_optional_expression)?,
             }))
         }
+        5 => ExpressionKind::Block(Box::new(BlockIr {
+            ty: read_type(payload)?,
+            statements: payload.list(read_statement)?,
+        })),
+        6 => ExpressionKind::StringConcatenation(payload.list(read_expression)?),
+        7 => ExpressionKind::FunctionExpression(Box::new(FunctionExpressionIr {
+            ty: read_type(payload)?,
+            function_span: read_span(payload)?,
+            parameters: payload.list(read_parameter)?,
+            return_type: read_type(payload)?,
+            body: read_body(payload)?,
+        })),
+        8 => ExpressionKind::When(Box::new(WhenIr {
+            ty: read_type(payload)?,
+            origin: read_when_origin(payload.byte()?)?,
+            branches: payload.list(|payload| {
+                Ok(BranchIr {
+                    span: read_span(payload)?,
+                    condition: read_expression(payload)?,
+                    result: read_expression(payload)?,
+                })
+            })?,
+        })),
+        9 => ExpressionKind::Throw(Box::new(read_expression(payload)?)),
+        10 => ExpressionKind::Try(Box::new(TryIr {
+            ty: read_type(payload)?,
+            try_result: Box::new(read_expression(payload)?),
+            catches: payload.list(|payload| {
+                Ok(CatchIr {
+                    span: read_span(payload)?,
+                    parameter: read_variable(payload)?,
+                    result: read_expression(payload)?,
+                })
+            })?,
+            finally: read_optional_expression(payload)?.map(Box::new),
+        })),
+        11 => ExpressionKind::GetObject(read_class_name(payload)?),
+        12 => ExpressionKind::GetImplicitArgument(ValueId(payload.u32()?)),
         tag => return Err(malformed(format!("unknown expression kind {tag}"))),
     };
     Ok(ExpressionIr { span, kind })
+}
+
+fn read_call_origin(tag: u8) -> io::Result<CallOrigin> {
+    Ok(match tag {
+        0 => CallOrigin::None,
+        1 => CallOrigin::Eqeq,
+        2 => CallOrigin::Excleq,
+        3 => CallOrigin::Eqeqeq,
+        4 => CallOrigin::Excleqeq,
+        5 => CallOrigin::Lt,
+        6 => CallOrigin::Lteq,
+        7 => CallOrigin::Gt,
+        8 => CallOrigin::Gteq,
+        9 => CallOrigin::GetProperty,
+        10 => CallOrigin::Plus,
+        11 => CallOrigin::Minus,
+        12 => CallOrigin::Mul,
+        13 => CallOrigin::Div,
+        14 => CallOrigin::Perc,
+        _ => return Err(malformed(format!("unknown call origin {tag}"))),
+    })
+}
+
+fn read_when_origin(tag: u8) -> io::Result<WhenOrigin> {
+    Ok(match tag {
+        0 => WhenOrigin::None,
+        1 => WhenOrigin::If,
+        2 => WhenOrigin::When,
+        3 => WhenOrigin::AndAnd,
+        4 => WhenOrigin::OrOr,
+        _ => return Err(malformed(format!("unknown when origin {tag}"))),
+    })
 }
 
 fn read_constant(payload: &mut Payload) -> io::Result<Constant> {
@@ -247,6 +504,11 @@ fn read_constant(payload: &mut Payload) -> io::Result<Constant> {
         2 => Constant::Long(payload.i64()?),
         3 => Constant::String(payload.string()?),
         4 => Constant::Null(read_type(payload)?),
+        5 => Constant::Byte(payload.byte()? as i8),
+        6 => Constant::Short(payload.i16()?),
+        7 => Constant::Char(payload.u16()?),
+        8 => Constant::FloatBits(payload.u32()?),
+        9 => Constant::DoubleBits(payload.u64()?),
         tag => return Err(malformed(format!("unknown constant kind {tag}"))),
     })
 }
@@ -305,6 +567,7 @@ mod tests {
                         })],
                     },
                 }],
+                classes: Vec::new(),
             }],
         }
     }
@@ -327,6 +590,8 @@ mod tests {
         expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0, 1]);
         expected.extend_from_slice(&[1, 0, 0, 0, 11, 0, 0, 0, 11, 3]);
         expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 1, 0, 0, 0, 7]);
+        // No classes.
+        expected.extend_from_slice(&[0, 0, 0, 0]);
         assert_eq!(payload, expected);
     }
 
@@ -359,6 +624,7 @@ mod tests {
                         file: 0,
                         function: 0,
                     },
+                    origin: CallOrigin::Eqeq,
                     ty: int(),
                     type_arguments: vec![int()],
                     arguments: vec![
@@ -370,6 +636,187 @@ mod tests {
                     ],
                 })),
             }));
+        function.body.statements.extend([
+            StatementIr::Expression(ExpressionIr {
+                span: Span::UNDEFINED,
+                kind: ExpressionKind::Block(Box::new(BlockIr {
+                    ty: int(),
+                    statements: vec![StatementIr::Expression(ExpressionIr {
+                        span: Span::UNDEFINED,
+                        kind: ExpressionKind::StringConcatenation(vec![
+                            ExpressionIr {
+                                span: Span::UNDEFINED,
+                                kind: ExpressionKind::Constant(Constant::String("a".into())),
+                            },
+                            ExpressionIr {
+                                span: Span::UNDEFINED,
+                                kind: ExpressionKind::GetValue(ValueId(0)),
+                            },
+                        ]),
+                    })],
+                })),
+            }),
+            StatementIr::Expression(ExpressionIr {
+                span: Span::UNDEFINED,
+                kind: ExpressionKind::FunctionExpression(Box::new(FunctionExpressionIr {
+                    ty: int(),
+                    function_span: Span::UNDEFINED,
+                    parameters: vec![ParameterIr {
+                        span: Span::UNDEFINED,
+                        name: "p".into(),
+                        ty: int(),
+                    }],
+                    return_type: int(),
+                    body: BodyIr {
+                        span: Span::UNDEFINED,
+                        statements: vec![StatementIr::Expression(ExpressionIr {
+                            span: Span::UNDEFINED,
+                            kind: ExpressionKind::Return(Box::new(ExpressionIr {
+                                span: Span::UNDEFINED,
+                                kind: ExpressionKind::GetValue(ValueId(1)),
+                            })),
+                        })],
+                    },
+                })),
+            }),
+            StatementIr::Expression(ExpressionIr {
+                span: Span::UNDEFINED,
+                kind: ExpressionKind::When(Box::new(WhenIr {
+                    ty: int(),
+                    origin: WhenOrigin::AndAnd,
+                    branches: vec![BranchIr {
+                        span: Span::UNDEFINED,
+                        condition: ExpressionIr {
+                            span: Span::UNDEFINED,
+                            kind: ExpressionKind::Constant(Constant::Boolean(true)),
+                        },
+                        result: ExpressionIr {
+                            span: Span::UNDEFINED,
+                            kind: ExpressionKind::Throw(Box::new(ExpressionIr {
+                                span: Span::UNDEFINED,
+                                kind: ExpressionKind::Constant(Constant::Int(1)),
+                            })),
+                        },
+                    }],
+                })),
+            }),
+            StatementIr::Expression(ExpressionIr {
+                span: Span::UNDEFINED,
+                kind: ExpressionKind::Try(Box::new(TryIr {
+                    ty: int(),
+                    try_result: Box::new(ExpressionIr {
+                        span: Span::UNDEFINED,
+                        kind: ExpressionKind::Constant(Constant::Int(2)),
+                    }),
+                    catches: vec![CatchIr {
+                        span: Span::UNDEFINED,
+                        parameter: VariableIr {
+                            span: Span::UNDEFINED,
+                            name: "e".into(),
+                            ty: int(),
+                            mutable: false,
+                            initializer: None,
+                        },
+                        result: ExpressionIr {
+                            span: Span::UNDEFINED,
+                            kind: ExpressionKind::Constant(Constant::Int(3)),
+                        },
+                    }],
+                    finally: Some(Box::new(ExpressionIr {
+                        span: Span::UNDEFINED,
+                        kind: ExpressionKind::Constant(Constant::Int(4)),
+                    })),
+                })),
+            }),
+        ]);
+        let mut framed = Vec::new();
+        put_module(&mut framed, &module);
+        let mut payload = Payload(&framed);
+        assert_eq!(read_module(&mut payload).unwrap(), module);
+        assert!(payload.0.is_empty());
+    }
+
+    #[test]
+    fn primitive_scalar_constants_round_trip_exact_values_and_bits() {
+        let constants = [
+            Constant::Byte(-128),
+            Constant::Byte(127),
+            Constant::Short(-32768),
+            Constant::Short(32767),
+            Constant::Char(b'Z' as u16),
+            Constant::Char(0xD800),
+            Constant::FloatBits((-0.0f32).to_bits()),
+            Constant::FloatBits(f32::NAN.to_bits()),
+            Constant::DoubleBits((-0.0f64).to_bits()),
+            Constant::DoubleBits(f64::NAN.to_bits()),
+        ];
+        for constant in constants {
+            let mut framed = Vec::new();
+            put_constant(&mut framed, &constant);
+            let mut payload = Payload(&framed);
+            assert_eq!(read_constant(&mut payload).unwrap(), constant);
+            assert!(payload.0.is_empty());
+        }
+    }
+
+    #[test]
+    fn classes_member_calls_and_get_object_round_trip() {
+        let int = int();
+        let mut module = module();
+        module.files[0].classes.push(ClassIr {
+            span: Span { start: 0, end: 20 },
+            name: "Boxer".into(),
+            kind: ClassKind::Class,
+            visibility: Visibility::Internal,
+            modality: Modality::Open,
+            super_types: vec![TypeIdentity {
+                classifier: Classifier::Class {
+                    class: ClassName {
+                        package: "kotlin".into(),
+                        classes: vec!["Any".into()],
+                    },
+                    arguments: Vec::new(),
+                },
+                nullable: false,
+                annotations: Vec::new(),
+            }],
+            functions: vec![FunctionIr {
+                span: Span { start: 2, end: 18 },
+                name: "helper".into(),
+                visibility: Visibility::Protected,
+                parameters: Vec::new(),
+                return_type: int.clone(),
+                body: BodyIr {
+                    span: Span { start: 10, end: 18 },
+                    statements: vec![
+                        StatementIr::Expression(ExpressionIr {
+                            span: Span::UNDEFINED,
+                            kind: ExpressionKind::GetObject(ClassName {
+                                package: "pkg".into(),
+                                classes: vec!["Obj".into()],
+                            }),
+                        }),
+                        StatementIr::Expression(ExpressionIr {
+                            span: Span::UNDEFINED,
+                            kind: ExpressionKind::Call(Box::new(CallIr {
+                                callee: Callee::ModuleMember {
+                                    file: 0,
+                                    class: 0,
+                                    function: 0,
+                                },
+                                origin: CallOrigin::None,
+                                ty: int,
+                                type_arguments: Vec::new(),
+                                arguments: vec![Some(ExpressionIr {
+                                    span: Span::UNDEFINED,
+                                    kind: ExpressionKind::GetImplicitArgument(ValueId(0)),
+                                })],
+                            })),
+                        }),
+                    ],
+                },
+            }],
+        });
         let mut framed = Vec::new();
         put_module(&mut framed, &module);
         let mut payload = Payload(&framed);

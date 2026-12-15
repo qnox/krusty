@@ -84,10 +84,11 @@ impl Closure {
             CallbackValue::String { .. } => format!("(...args) => kotlinString({call})"),
             CallbackValue::Unit => format!("(...args) => {{ {call}; }}"),
         };
+        let cached = format!("kotlinFunction({value}, '{}', () => {wrapper})", self.export);
         if self.nullable {
-            format!("({value} === null ? null : {wrapper})")
+            format!("({value} === null ? null : {cached})")
         } else {
-            wrapper
+            cached
         }
     }
 
@@ -107,16 +108,14 @@ pub(super) enum JsSource {
     Inline(String),
     /// A read of the global the host binds under the name.
     GlobalBinding(String),
-    /// A call of the global function the host binds under the name.
     GlobalCall(String),
 }
 
 impl JsSource {
-    /// The global identifier the loader resolves at module scope.
-    fn global(&self) -> Option<&str> {
+    fn global_name(&self) -> Option<&str> {
         match self {
-            JsSource::GlobalBinding(name) | JsSource::GlobalCall(name) => Some(name),
-            JsSource::Inline(_) => None,
+            Self::Inline(_) => None,
+            Self::GlobalBinding(name) | Self::GlobalCall(name) => Some(name),
         }
     }
 }
@@ -239,7 +238,7 @@ impl JsFunctions {
         while self
             .functions
             .iter()
-            .any(|function| function.source.global() == Some(name.as_str()))
+            .any(|function| function.source.global_name() == Some(&name))
         {
             name.push('$');
         }
@@ -251,19 +250,15 @@ impl JsFunctions {
     pub(super) fn loader_globals(&self, table: &str) -> String {
         let mut declarations = String::new();
         for (index, function) in self.functions.iter().enumerate() {
-            match &function.source {
-                JsSource::GlobalBinding(binding) => {
-                    declarations.push_str(&format!("  '{index}': () => {binding},\n"));
-                }
+            let operation = match &function.source {
+                JsSource::Inline(_) => continue,
+                JsSource::GlobalBinding(binding) => format!("() => {binding}"),
                 JsSource::GlobalCall(binding) => {
-                    // The rest parameter must not shadow the requested global.
-                    let rest = if binding == "args" { "args$" } else { "args" };
-                    declarations.push_str(&format!(
-                        "  '{index}': (...{rest}) => {binding}(...{rest}),\n"
-                    ));
+                    let arguments = if binding == "args" { "$args" } else { "args" };
+                    format!("(...{arguments}) => {binding}(...{arguments})")
                 }
-                JsSource::Inline(_) => {}
-            }
+            };
+            declarations.push_str(&format!("  '{index}': {operation},\n"));
         }
         if declarations.is_empty() {
             return declarations;
@@ -318,6 +313,27 @@ impl JsFunctions {
                  kotlinJsReferences.set(value, wrapper);\n  }}\n  \
                  return wrapper;\n}};\n"
             ));
+        }
+        if self.functions.iter().any(|function| {
+            function
+                .crossings
+                .iter()
+                .any(|crossing| matches!(crossing, Crossing::Closure(_)))
+        }) {
+            // One wrapper per Kotlin function value and signature, so the host can compare it.
+            source.push_str(
+                "const kotlinFunctionWrappers = new WeakMap();\n\
+                 const kotlinFunction = (value, key, create) => {\n  \
+                 let wrappers = kotlinFunctionWrappers.get(value);\n  \
+                 if (wrappers === undefined) {\n    \
+                 wrappers = new Map();\n    \
+                 kotlinFunctionWrappers.set(value, wrappers);\n  }\n  \
+                 let wrapper = wrappers.get(key);\n  \
+                 if (wrapper === undefined) {\n    \
+                 wrapper = create();\n    \
+                 wrappers.set(key, wrapper);\n  }\n  \
+                 return wrapper;\n};\n",
+            );
         }
         source.push_str("const js_code = {\n");
         for (name, function) in self.functions.iter().enumerate() {
@@ -504,7 +520,38 @@ mod tests {
         };
         assert_eq!(
             closure.wrapper("exports", "p0"),
-            "(p0 === null ? null : (...args) => { exports.krusty_call_function_0(p0, (args[0] ? 1 : 0), args[1]); })"
+            "(p0 === null ? null : kotlinFunction(p0, 'krusty_call_function_0', () => (...args) => { exports.krusty_call_function_0(p0, (args[0] ? 1 : 0), args[1]); }))"
+        );
+    }
+
+    #[test]
+    fn the_loader_hands_the_host_one_wrapper_per_function_value_and_signature() {
+        let mut functions = JsFunctions::default();
+        functions.functions.push(JsFunction {
+            source: JsSource::GlobalCall("register".to_string()),
+            crossings: vec![Crossing::Closure(Closure {
+                export: "krusty_call_function_0".to_string(),
+                nullable: false,
+                parameters: Vec::new(),
+                result: CallbackValue::Unit,
+            })],
+            result: JsResult::Direct,
+        });
+        assert_eq!(
+            functions.loader_imports("exports", "globals"),
+            "const kotlinFunctionWrappers = new WeakMap();\n\
+             const kotlinFunction = (value, key, create) => {\n  \
+             let wrappers = kotlinFunctionWrappers.get(value);\n  \
+             if (wrappers === undefined) {\n    \
+             wrappers = new Map();\n    \
+             kotlinFunctionWrappers.set(value, wrappers);\n  }\n  \
+             let wrapper = wrappers.get(key);\n  \
+             if (wrapper === undefined) {\n    \
+             wrapper = create();\n    \
+             wrappers.set(key, wrapper);\n  }\n  \
+             return wrapper;\n};\n\
+             const js_code = {\n  \
+             '0': (p0) => globals['0'](kotlinFunction(p0, 'krusty_call_function_0', () => (...args) => { exports.krusty_call_function_0(p0); })),\n};\n"
         );
     }
 
@@ -518,7 +565,7 @@ mod tests {
         });
         assert_eq!(
             functions.loader_globals("globals"),
-            "const globals = {\n  '0': (...args$) => args(...args$),\n};\n"
+            "const globals = {\n  '0': (...$args) => args(...$args),\n};\n"
         );
     }
 
