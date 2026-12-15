@@ -352,9 +352,9 @@ impl<'s> Linker<'_, 's> {
     }
 
     /// Record that `function`, a method of the installed class `class`, overrides each member of
-    /// an installed interface of `module` that `overridden` names. The interface member and the
-    /// override share one signature: a member whose signature differs would need a bridge, which
-    /// an installed interface does not have.
+    /// an installed interface of `module` that `overridden` names. Whether the override carries
+    /// its values as the interface member does, or enters through a bridge, is the backend's
+    /// decision, as for any other override.
     fn record_installed_overrides(
         &self,
         ir: &mut IrFile,
@@ -373,21 +373,6 @@ impl<'s> Linker<'_, 's> {
                     "an overridden non-public interface member was not installed".to_owned(),
                 ));
             };
-            let declared = &ir.functions[member.function as usize];
-            let implementation = &ir.functions[function as usize];
-            let parameters = super::super::klib_types::KlibTypeParameters::default();
-            let classes = self.declared_classes();
-            if ir.suspend_funs.contains(&member.function) != ir.suspend_funs.contains(&function)
-                || !overrides_without_bridge(
-                    &|sub, sup| classes.is_subtype(&parameters, sub, sup),
-                    (&declared.params, declared.ret),
-                    (&implementation.params, implementation.ret),
-                )
-            {
-                return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-                    "an override of a non-public interface member with another signature",
-                ));
-            }
             let edge = crate::ir::IrInstalledOverride {
                 implementation: function,
                 overridden: member.function,
