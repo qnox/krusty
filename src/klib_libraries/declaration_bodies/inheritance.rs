@@ -498,8 +498,19 @@ impl KlibDeclarationBodies {
             let Some(member) = declaring_member(declaration) else {
                 return Ok(None);
             };
+            if let Some((arena, class)) = self.declaring_class(body_module, member)? {
+                return Ok(Some((arena, class, declaration.clone())));
+            }
+            // A member a class private to its file does not itself declare is named by the
+            // public identity it would have there: the class is the one whose file-private
+            // identity has the member's owner path, and the walk continues to its supertypes.
+            let Some(path) = member.owner_path() else {
+                return Ok(None);
+            };
             return Ok(self
-                .declaring_class(body_module, member)?
+                .modules
+                .get(body_module)
+                .and_then(|&library| self.libraries[library].file_private_class_named(&path))
                 .map(|(arena, class)| (arena, class, declaration.clone())));
         };
         let Some(&library) = self.modules.get(body_module) else {
