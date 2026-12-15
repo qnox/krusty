@@ -33,7 +33,9 @@ pub fn value_conversion(actual: Ty, target: Ty) -> Option<ValueConversion> {
     }
     if target == Ty::Unit {
         Some(ValueConversion::CoerceToUnit)
-    } else if target.accepts_numeric(actual) {
+    } else if target.accepts_numeric(actual)
+        || (target == Ty::Int && matches!(actual, Ty::Byte | Ty::Short))
+    {
         Some(ValueConversion::NumericWidening)
     } else if matches!(
         actual.non_null().kind(),
@@ -48,5 +50,23 @@ pub fn value_conversion(actual: Ty, target: Ty) -> Option<ValueConversion> {
         Some(ValueConversion::ReferenceNarrowing)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{value_conversion, Ty, ValueConversion};
+
+    #[test]
+    fn sub_int_integers_widen_to_int_while_char_does_not() {
+        assert_eq!(
+            value_conversion(Ty::Byte, Ty::Int),
+            Some(ValueConversion::NumericWidening)
+        );
+        assert_eq!(
+            value_conversion(Ty::Short, Ty::Int),
+            Some(ValueConversion::NumericWidening)
+        );
+        assert_eq!(value_conversion(Ty::Char, Ty::Int), None);
     }
 }

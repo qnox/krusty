@@ -2,6 +2,7 @@
 //! arguments are shaped: explicit type arguments first, then the evidence its typed arguments give.
 //! Every callee family (top-level, classifier-associated) contextualizes its arguments this way.
 
+use super::selected_call_instantiation::unwrap_bare_formal_bound;
 use super::{infer_generic_call_bindings, seeded_gsig_binds, CallArgKind};
 use crate::libraries::{FunctionInfo, GenericSig};
 use crate::types::Ty;
@@ -36,7 +37,13 @@ pub(crate) fn contextual_call_parameters(
         selected
             .semantic_params()
             .iter()
-            .map(|parameter| super::ty_subst_keep_unbound(*parameter, &bindings))
+            .map(|parameter| {
+                // An unbound bare formal (`destination: C` with `C : MutableCollection<in String>`)
+                // shapes a nested generic call through its bound, as for a receiver call.
+                let shaped =
+                    unwrap_bare_formal_bound(*parameter, generic, &bindings).unwrap_or(*parameter);
+                super::ty_subst_keep_unbound(shaped, &bindings)
+            })
             .collect(),
     )
 }

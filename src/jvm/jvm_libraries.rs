@@ -3,6 +3,7 @@
 //! resolution and checked FIR see only Kotlin-level `Ty`s and opaque descriptor tokens.
 
 mod builtin_classifier_shapes;
+mod builtin_package_functions;
 mod builtin_property_realization;
 mod builtins_customizer;
 mod callable_availability;
@@ -545,85 +546,7 @@ impl JvmLibraries {
                 &mut overloads,
             );
         }
-        for builtin in self.cp.builtin_package_functions(pkg, name) {
-            if overloads.iter().any(|candidate| {
-                candidate.generic_sig.as_ref().is_some_and(|signature| {
-                    signature.receiver == builtin.generic_sig.receiver
-                        && signature.params == builtin.generic_sig.params
-                        && signature.ret == builtin.generic_sig.ret
-                })
-            }) {
-                continue;
-            }
-            let inline = InlineKind::from_flags(builtin.is_inline, builtin.is_inline);
-            let mut callable = LibraryCallable::library(
-                pkg,
-                name.to_string(),
-                builtin.params.clone(),
-                builtin.ret,
-                builtin.ret,
-                String::new(),
-            );
-            callable.declaration_owner = Some(SemanticCallableOwner::Package(pkg));
-            callable.inline = inline;
-            callable.suspend = builtin.is_suspend;
-            callable.source_receiver = builtin.generic_sig.receiver;
-            callable.generic_sig = Some(Box::new(builtin.generic_sig.clone()));
-            callable.return_value_status = Some(builtin.return_value_status);
-            callable.reified_type_parameter_ordinals = builtin
-                .reified_type_parameter_ordinals
-                .clone()
-                .into_boxed_slice();
-            let kind = if builtin.generic_sig.receiver.is_some() {
-                FnKind::Extension
-            } else {
-                FnKind::TopLevel
-            };
-            let mut function = FunctionInfo::plain(kind, builtin.generic_sig.receiver, callable);
-            function.generic_sig = Some(builtin.generic_sig);
-            function.call_sig = CallSig::metadata_member(
-                function
-                    .generic_sig
-                    .as_ref()
-                    .map_or(0, |signature| signature.params.len()),
-                builtin.param_names,
-                builtin.param_defaults,
-                builtin.vararg,
-            );
-            for (ordinal, identity) in function.call_sig.parameter_identities
-                [..builtin.context_count]
-                .iter_mut()
-                .enumerate()
-            {
-                *identity = crate::fir::ResolvedParameterIdentity::LegacyContextReceiver {
-                    ordinal: ordinal as u32,
-                };
-            }
-            function.call_sig.only_input_type_formals = builtin.only_input_type_formals;
-            function.call_sig.reified_type_parameter_ordinals =
-                builtin.reified_type_parameter_ordinals;
-            function.context_count = builtin.context_count;
-            function.callable.context_count = builtin.context_count;
-            function.visibility = builtin.visibility;
-            function.flags = FnFlags {
-                inline,
-                reified: builtin.has_reified_type_params,
-                suspend: builtin.is_suspend,
-                operator: builtin.is_operator,
-                infix: builtin.is_infix,
-                is_abstract: false,
-                is_final: true,
-                deprecated_hidden: false,
-                inherited_by_delegation: false,
-                signature_polymorphic: false,
-                return_value_status: Some(builtin.return_value_status),
-                realizes_kotlin_property: false,
-            };
-            function.callable.annotations = builtin.annotations;
-            let authority = builtin.compiler_builtin_owner;
-            overloads.push(function);
-            normalize_tail(&self.cp, cm, namespace, name, authority, &mut overloads);
-        }
+        builtin_package_functions::append(&self.cp, cm, pkg, namespace, name, &mut overloads);
         overloads
     }
 

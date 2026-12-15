@@ -8,14 +8,16 @@ use std::borrow::Cow;
 
 use super::KlibBodyDeclineReason;
 use crate::metadata::id_signature::{
-    callable_mangled, enclosing_callable_mangled, mangled_id, CallableShape, DeclarationContainer,
-    ManglingError, Placement, SignatureType, TypeParameterShape, TypeView,
+    callable_mangled, class_signature, enclosing_callable_mangled, mangled_id, CallableShape,
+    ClassScope, DeclarationContainer, ManglingError, Placement, SignatureType, TypeParameterShape,
+    TypeView,
 };
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
-    KlibIrVariance,
+    KlibIrArena, KlibIrClass, KlibIrFunction, KlibIrNullability, KlibIrType, KlibIrTypeArgument,
+    KlibIrTypeId, KlibIrVariance,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
+use crate::metadata::semantic::KotlinType;
 
 /// A serialized type, in the form the signature mangler reads.
 enum MangledType {
@@ -59,23 +61,86 @@ impl SignatureType for MangledType {
     }
 }
 
-/// The mangled signature of the top-level function serialized under the public `signature`, as
+/// The mangled signature of the function or property accessor serialized under `signature`, as
 /// written inside the mangle of a declaration `outer_containers` type-parameter containers deep
 /// in it. Standing alone it must hash to the id the signature carries.
-pub(super) fn enclosing_function_mangle(
+pub(super) fn enclosing_function_mangle<'a>(
     arena: &KlibIrArena,
     function: &KlibIrFunction,
     signature: &KlibIrSignature,
     outer_containers: usize,
+    class_of: &dyn Fn(&KlibIrSignature) -> Option<(&'a KlibIrArena, &'a KlibIrClass)>,
 ) -> Result<String, KlibBodyDeclineReason> {
-    let KlibIrSignature::Public(public) = signature else {
+    let (package, declaration_segments, expected_id, mask) = match signature {
+        KlibIrSignature::Public(public) => (
+            public.package().segments(),
+            public.declaration().segments(),
+            public.member_id(),
+            public.mask(),
+        ),
+        KlibIrSignature::Accessor(accessor) => {
+            if accessor.name() != function.name {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "the mangled signature of a local class's enclosing accessor differs from its function name"
+                        .to_owned(),
+                ));
+            }
+            (
+                accessor.property().package().segments(),
+                accessor.property().declaration().segments(),
+                Some(accessor.member_id()),
+                accessor.property().mask(),
+            )
+        }
+        _ => {
+            return Err(unsupported(
+                "a local class declared in a function with no public signature",
+            ));
+        }
+    };
+    let Some((_, enclosing_classes)) = declaration_segments.split_last() else {
         return Err(unsupported(
             "a local class declared in a function with no public signature",
         ));
     };
-    if public.declaration().segments().len() != 1 {
-        return Err(unsupported("a local class declared in a member function"));
+    let mut class_scopes: Vec<ClassScope<'_, MangledType>> =
+        Vec::with_capacity(enclosing_classes.len());
+    let mut path_scopes: Vec<ClassScope<'_, KotlinType>> =
+        Vec::with_capacity(enclosing_classes.len());
+    for class_name in enclosing_classes {
+        let scope = ClassScope::<KotlinType> {
+            name: class_name.as_str(),
+            type_parameters: Vec::new(),
+            expect: false,
+        };
+        let path_container = DeclarationContainer::<KotlinType> {
+            package,
+            classes: &path_scopes,
+            native_interop_library: (mask & (1 << 2)) != 0,
+        };
+        let class_sig = KlibIrSignature::Public(class_signature(path_container, &scope));
+        let Some((_, declared)) = class_of(&class_sig) else {
+            return Err(unsupported(
+                "a local class whose enclosing class the module does not serialize",
+            ));
+        };
+        if !declared.type_parameters.is_empty() {
+            return Err(unsupported(
+                "a local class declared in a member of a generic class",
+            ));
+        }
+        path_scopes.push(scope);
+        class_scopes.push(ClassScope {
+            name: class_name.as_str(),
+            type_parameters: Vec::new(),
+            expect: false,
+        });
     }
+    let placement = if !enclosing_classes.is_empty() && function.dispatch_receiver.is_none() {
+        Placement::Static
+    } else {
+        Placement::Ordinary
+    };
     let types = TypeParameters(&function.type_parameters);
     let convert = |ty: KlibIrTypeId| model(arena, ty, &types);
     let contexts = function
@@ -122,18 +187,17 @@ pub(super) fn enclosing_function_mangle(
             })
             .collect(),
         expect: false,
-        placement: Placement::Ordinary,
+        placement,
     };
-    let package = public.package().segments();
     let container = DeclarationContainer {
         package,
-        classes: &[],
+        classes: &class_scopes,
         native_interop_library: false,
     };
     let standalone = callable_mangled(container, &shape).map_err(|_| {
         unsupported("a local class declared in a function whose signature has no mangle")
     })?;
-    if public.member_id() != Some(mangled_id(&standalone)) {
+    if expected_id != Some(mangled_id(&standalone)) {
         return Err(KlibBodyDeclineReason::SignatureMismatch(
             "the mangled signature of a local class's enclosing function differs from its serialized identity"
                 .to_owned(),
