@@ -1795,22 +1795,6 @@ impl BodylessExternalPreparation<'_, '_> {
         {
             return true;
         }
-        // A file-private JavaScript external has no provider declaration: the target imports it
-        // from its host, and the closure authenticates it from its serialized declaration.
-        if self.capabilities.target_imports_js_externals
-            && self
-                .platform
-                .external_callable_by_dependency(&callee)
-                .is_none()
-            && crate::klib_lowering::js_externals::authenticate_file_private(
-                self.platform,
-                self.bodies,
-                &callee,
-            )
-            .is_ok_and(|declaration| declaration.is_some())
-        {
-            return true;
-        }
         if !self.capabilities.target_realizes_bodyless {
             self.diags.error(
                 Span::new(0, 0),
