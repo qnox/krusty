@@ -785,6 +785,13 @@ fn publish_checked_local_signatures_selected(
         })
         .collect::<Vec<_>>();
     for declaration in local_classifiers.iter().copied() {
+        if pass_one_finalized_headers.contains(&declaration)
+            && index
+                .declaration_header(declaration)
+                .is_some_and(|header| header.flags.has(DeclarationFlags::COMPILER_GENERATED))
+        {
+            continue;
+        }
         let Some(anchor) = index.declaration_anchor(declaration) else {
             failed.push(declaration);
             continue;
