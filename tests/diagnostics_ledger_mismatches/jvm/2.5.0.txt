@@ -3898,8 +3898,6 @@ compiler/testData/diagnostics/tests/operatorsOverloading/unresolvedOperatorWrong
 compiler/testData/diagnostics/tests/overload/ConflictingOlverloadsGenericFunctions.kt
 compiler/testData/diagnostics/tests/overload/ConflictingOverloadsFunsDifferentReturnInClass.kt
 compiler/testData/diagnostics/tests/overload/ConflictingOverloadsIdenticalFunsInClass.kt
-compiler/testData/diagnostics/tests/overload/ConflictingOverloadsIdenticalValsInClass.kt
-compiler/testData/diagnostics/tests/overload/ConflictingOverloadsValsDifferentTypeInClass.kt
 compiler/testData/diagnostics/tests/overload/ConstructorVsFunOverload.kt
 compiler/testData/diagnostics/tests/overload/LocalFunctions.kt
 compiler/testData/diagnostics/tests/overload/OverloadingByTypeParameterNullability.kt
@@ -4251,7 +4249,6 @@ compiler/testData/diagnostics/tests/redeclarations/kt470.kt
 compiler/testData/diagnostics/tests/redeclarations/privateClasses.kt
 compiler/testData/diagnostics/tests/redeclarations/privateNestedClasses.kt
 compiler/testData/diagnostics/tests/redeclarations/privateTypeAliases.kt
-compiler/testData/diagnostics/tests/redeclarations/redeclarationInsideObjectExpression.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedByMemberFun.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedByMemberPropertyWithInvoke.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedBySynthesizedMemberFun.kt

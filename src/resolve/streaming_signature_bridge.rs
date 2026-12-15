@@ -712,6 +712,7 @@ impl ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         source: crate::fir::SourceFileId,
         span: Span,
+        name: Option<crate::diag::DiagnosticName>,
         identity: crate::diag::DiagnosticIdentity,
         finding: impl Into<crate::diag::Finding>,
     ) -> crate::fir::DiagnosticId {
@@ -727,7 +728,8 @@ impl ProductionSignatureSemantics<'_> {
             declaration,
             file,
             span,
-            finding.into(),
+            name,
+            message,
             identity,
         ));
         crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
