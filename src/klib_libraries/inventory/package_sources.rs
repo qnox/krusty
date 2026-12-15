@@ -11,9 +11,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use super::super::archives::KlibLibrariesOpenError;
+use super::super::target_intrinsics::TargetIntrinsicPlatform;
 use crate::klib::KlibArchive;
-use crate::klib_libraries::archives::KlibLibrariesOpenError;
-use crate::klib_libraries::target_intrinsics::TargetIntrinsicPlatform;
 use crate::metadata::semantic::parse_package_fragment_checked;
 
 use super::signed_packages::{package_identity, sign_packages, DeclaredSignatures, SignedPackage};

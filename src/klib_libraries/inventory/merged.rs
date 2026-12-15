@@ -8,15 +8,15 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::metadata::id_signature::KlibAccessorIdSignature;
 use std::sync::Arc;
 
+use super::super::classifier_signatures::SignedClassifier;
+use super::super::declaration_signatures::{SignedFunction, SignedProperty};
+use super::super::parameter_defaults::{DefaultSelection, ParameterDefaults};
+use super::super::target_intrinsics::KlibIntrinsicFacts;
 use super::dependency_identities::{
     DependencyIdentities, FunctionStore as PublishedFunction, Store,
 };
 use super::signed_packages::{package_identity, SignedPackage};
 use super::{companion_receiver, CompanionExtension, InlineBodySelection};
-use crate::klib_libraries::classifier_signatures::SignedClassifier;
-use crate::klib_libraries::declaration_signatures::{SignedFunction, SignedProperty};
-use crate::klib_libraries::parameter_defaults::{DefaultSelection, ParameterDefaults};
-use crate::klib_libraries::target_intrinsics::KlibIntrinsicFacts;
 use crate::libraries::AliasExpansion;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature};
@@ -605,7 +605,7 @@ impl MergedPackage {
     ) -> Option<(
         TypeName,
         &SignedClassifier,
-        &crate::klib_libraries::classifier_signatures::SignedConstructor,
+        &super::super::classifier_signatures::SignedConstructor,
     )> {
         let crate::libraries::KlibDeclarationSignature::Public(signature) = &identity.declaration
         else {
@@ -676,9 +676,7 @@ impl MergedPackage {
                 Store::Associated { classifier, index } => {
                     let signed = &self.classifiers[&classifier];
                     (
-                        crate::klib_libraries::classifier_records::block_member_placement(
-                            classifier,
-                        ),
+                        super::super::classifier_records::block_member_placement(classifier),
                         &signed.associated_properties[index],
                         Some(signed),
                     )
