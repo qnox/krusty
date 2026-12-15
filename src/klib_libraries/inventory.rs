@@ -484,7 +484,7 @@ impl PackageInventory {
     pub(super) fn inline_body_selection(&self) -> InlineBodySelection {
         let mut selected = InlineBodySelection::default();
         for merged in self.packages.all_merged() {
-            merged.select_inline_bodies(&mut selected);
+            merged.collect_inline_bodies(&mut selected);
         }
         selected
     }

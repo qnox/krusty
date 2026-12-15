@@ -349,7 +349,7 @@ impl MergedPackage {
 
     /// Add the inline declarations, whose prepared bodies a call expands from as templates, to
     /// `selected`.
-    pub(super) fn select_inline_bodies(&self, selected: &mut InlineBodySelection) {
+    pub(super) fn collect_inline_bodies(&self, selected: &mut InlineBodySelection) {
         for function in self.published_functions() {
             if function.declaration.is_inline {
                 selected.insert(function.module.as_deref(), &function.signature);
