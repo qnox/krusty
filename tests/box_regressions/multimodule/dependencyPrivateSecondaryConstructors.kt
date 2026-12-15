@@ -2,8 +2,11 @@
 // FILE: Producer.kt
 package fixture.localconstructors
 
+import kotlin.jvm.JvmInline
+
 private class Cell(var number: Int)
 
+@JvmInline
 private value class Reading private constructor(private val cell: Cell) {
     constructor(start: Int) : this(Cell(start)) {
         cell.number += 10
