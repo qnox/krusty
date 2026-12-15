@@ -8,9 +8,9 @@
 //! classifiers and have no name of this shape; [`source_class_names`] gives every source classifier
 //! of a file the name Kotlin's IR gives it.
 
+use crate::ir::local_class_names::{local_class_owner_prefix, member_type_names};
 use crate::ir::{
-    ClassId, IrClass, IrFile, IrLocalClassNameProvenance, IrLocalClassOwner, IrSiteClassContainer,
-    IrSiteClassName,
+    ClassId, IrClass, IrFile, IrLocalClassNameProvenance, IrSiteClassContainer, IrSiteClassName,
 };
 use crate::libraries::ClassifierDeclarationKey;
 use crate::types::{ClassifierDeclarationName, TypeName};
@@ -30,27 +30,7 @@ pub struct ClassNames {
 
 /// The names of the member classifier `name`.
 pub fn member_class_names(name: TypeName) -> ClassNames {
-    let mut nested = Vec::new();
-    let mut outer = name;
-    while let Some(owner) = outer.nested_owner() {
-        nested.push(
-            outer
-                .nested_segment_within(owner)
-                .unwrap_or_else(|| outer.nested_segment_ref()),
-        );
-        outer = owner;
-    }
-    let simple = nested
-        .first()
-        .copied()
-        .unwrap_or_else(|| outer.segment_ref())
-        .to_string();
-    // Boundary conversion: the package path is spelled with `/` in the name tree.
-    let mut qualified = outer.render().replace('/', ".");
-    for segment in nested.iter().rev() {
-        qualified.push('.');
-        qualified.push_str(segment);
-    }
+    let (qualified, simple) = member_type_names(name);
     ClassNames { qualified, simple }
 }
 
@@ -132,12 +112,9 @@ pub fn source_class_names(ir: &IrFile, class: ClassId) -> Option<ClassNames> {
         return Some(member_class_names(declaration.fq_name_id()));
     };
     let own = provenance_own_segment(declaration, provenance)?;
-    let mut qualified = match provenance.lexical_owner {
-        Some(IrLocalClassOwner::Class(owner)) => source_class_names(ir, owner)?.qualified,
-        Some(IrLocalClassOwner::External(owner)) => member_class_names(owner).qualified,
-        // Boundary conversion: the package path is spelled with `/` in the name tree.
-        None => provenance.source.package().render().replace('/', "."),
-    };
+    let mut qualified = local_class_owner_prefix(provenance, |owner| {
+        source_class_names(ir, owner).map(|names| names.qualified)
+    })?;
     if !qualified.is_empty() {
         qualified.push('.');
     }

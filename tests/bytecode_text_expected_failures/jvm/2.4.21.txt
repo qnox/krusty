@@ -73,8 +73,6 @@ localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
 mapGetOrDefault.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
-optimizedDelegatedProperties/definedInSources.kt
-optimizedDelegatedProperties/withNonNullMetadataParameter.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt

@@ -202,11 +202,7 @@ impl BodyLowering<'_> {
             && !target.is_nullable()
             && (actual.non_null() == target || self.is_supertype_of(target, actual.non_null()));
         let op = if to_non_null {
-            if target.is_reference() && actual.is_reference() {
-                IrTypeOp::Cast
-            } else {
-                IrTypeOp::ImplicitCoercion
-            }
+            IrTypeOp::smart_cast(target)
         } else if actual.is_reference() && self.narrows(actual, target) {
             // A type parameter is no classifier to check: an inline expansion keeps the
             // declaration's parameter here while the call's substitution types the result, which a
