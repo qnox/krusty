@@ -62,14 +62,15 @@ private class HolderImpl<T>(initial: Any) : AbstractShared<HolderSlot>(), Holder
     override fun createSlotArray(size: Int): Array<HolderSlot?> = arrayOfNulls(size)
 }
 
-fun <T> holder(value: T): Holder<T> = HolderImpl(value ?: NULL)
+@Suppress("FunctionName")
+fun <T> Holder(value: T): Holder<T> = HolderImpl(value ?: NULL)
 
 // MODULE: main(lib)
 // FILE: Consumer.kt
 package fixture.holder
 
 fun box(): String {
-    val text = holder<String?>("a")
+    val text = Holder<String?>("a")
     if (text.value != "a") return "initial value"
     text.value = null
     if (text.value != null) return "null value"
