@@ -4,6 +4,7 @@ use crate::backend::CheckedIrFile;
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{Callee, IrCheckedOperation, IrExpr, IrFile};
 use crate::klib_libraries::{KlibDeclarationBodies, KlibIntrinsicFacts};
+use crate::klib_lowering::DeclaredInstancesInitialization;
 use crate::libraries::{
     ExternalCallableKind, ExternalCallableRealization, KlibBodyCallable, KlibDependencyCallable,
     SemanticPlatform,
@@ -287,6 +288,7 @@ pub(super) fn declarations(
                 platform,
                 bodies,
                 capabilities.callees,
+                &identity.module,
                 &emitted.objects,
                 &mut state,
             )?;
@@ -317,6 +319,45 @@ pub(super) fn declarations(
             && platform
                 .external_callable_by_dependency(&identity)
                 .is_none();
+        // A synthetic accessor the library generated for an inline function is a member of its
+        // class that the metadata does not publish. It is emitted with the class its owner
+        // names, whose private members its body reaches.
+        if bodies.is_synthetic_accessor(&identity)
+            && platform
+                .external_callable_by_dependency(&identity)
+                .is_none()
+            && !externals.contains_key(&identity)
+        {
+            let owner = synthetic_accessor_owner(platform, bodies, &identity);
+            // The class is materialized with the accessor, which reads its private members.
+            if let Some(class) = &owner {
+                if !state
+                    .private_member_classes
+                    .iter()
+                    .any(|known| known.classifier == class.classifier)
+                {
+                    state.private_member_classes.push(class.clone());
+                }
+            }
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            state.pending.extend(
+                emitted
+                    .callables
+                    .iter()
+                    .cloned()
+                    .map(|callee| (callee, owner.clone())),
+            );
+            read_values(
+                platform,
+                bodies,
+                capabilities.callees,
+                &identity.module,
+                &emitted.objects,
+                &mut state,
+            )?;
+            hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
+            continue;
+        }
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
         {
@@ -328,10 +369,17 @@ pub(super) fn declarations(
                     .cloned()
                     .map(|callee| (callee, None)),
             );
+            // A private class's constructor delegates to a public superclass constructor, which
+            // no call of its body names.
+            state.pending.extend(
+                crate::klib_lowering::delegated_superclass_constructor(bodies, &identity)
+                    .map(|superclass| (superclass, None)),
+            );
             read_values(
                 platform,
                 bodies,
                 capabilities.callees,
+                &identity.module,
                 &emitted.objects,
                 &mut state,
             )?;
@@ -378,6 +426,7 @@ pub(super) fn declarations(
                         platform,
                         bodies,
                         capabilities.callees,
+                        &identity.module,
                         &emitted.objects,
                         &mut state,
                     )?;
@@ -485,7 +534,14 @@ pub(super) fn declarations(
                 let objects = initialization
                     .objects()
                     .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
-                read_values(platform, bodies, &facts, &objects, &mut state)?;
+                read_values(
+                    platform,
+                    bodies,
+                    &facts,
+                    &identity.module,
+                    &objects,
+                    &mut state,
+                )?;
             } else if let Some(callees) = facts
                 .target_class_constructor_callees(&identity, bodies)
                 .map_err(|reason| format!("an invalid target class constructor: {reason:?}"))?
@@ -671,7 +727,14 @@ pub(super) fn declarations(
                     .check_superclass_delegation(delegation, bodies)
                     .map_err(|reason| format!("an invalid superclass delegation: {reason:?}"))?;
             }
-            read_values(platform, bodies, &facts, &emitted.objects, &mut state)?;
+            read_values(
+                platform,
+                bodies,
+                &facts,
+                &identity.module,
+                &emitted.objects,
+                &mut state,
+            )?;
             // A `super` call runs the interface body it names without dispatch, so the unit
             // emits that body as a callable entry even where no class inherits it.
             for target in emitted
@@ -805,21 +868,28 @@ fn read_values(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
     facts: &crate::klib_lowering::KlibCalleeFacts<'_>,
+    producer: &str,
     objects: &[crate::metadata::id_signature::KlibPublicIdSignature],
     state: &mut ClosureState<'_, '_>,
 ) -> Result<(), String> {
-    for classifier in objects
-        .iter()
-        .filter_map(crate::klib_lowering::object_classifier)
-    {
+    for signature in objects {
+        let Some(classifier) = crate::klib_lowering::object_classifier(signature) else {
+            continue;
+        };
         if (state.capabilities.target_represents_classifier)(classifier)
             || state.capabilities.unit.reads_realized(classifier)
         {
             continue;
         }
-        let Some(class) = platform
-            .klib_body_class_contract(classifier)
-            .filter(|class| class.declares_instances() && class.emits_members())
+        // An unpublished object belongs to the archive whose body names its exact signature.
+        let contract = match platform.klib_body_class_contract(classifier) {
+            Some(declaration) => Some(declaration),
+            None => crate::klib_lowering::serialized_class_contract(
+                bodies, producer, signature, classifier,
+            ),
+        };
+        let Some(class) =
+            contract.filter(|class| class.declares_instances() && class.emits_members())
         else {
             continue;
         };
@@ -851,8 +921,35 @@ fn read_class(
     walk_declared_instances(platform, bodies, facts, class, state)
 }
 
-/// Walk the initialization of the object `class` once: the object is materialized with every
-/// member dispatch reaches, and the declarations its members override are named.
+/// The class contract of the class that declares the synthetic accessor `identity`.
+fn synthetic_accessor_owner(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Option<crate::libraries::KlibBodyClassContract> {
+    let (_, declaring) = declaring_class(bodies, identity)?;
+    platform.klib_body_class_contract(declaring)
+}
+
+/// The serialized class that declares the member `identity`, with its classifier.
+fn declaring_class<'b>(
+    bodies: &'b KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Option<(
+    &'b crate::metadata::klib_ir::tree::KlibIrClass,
+    crate::types::TypeName,
+)> {
+    let crate::klib_libraries::LocatedMember::One { class, .. } = bodies.member_owner(identity)
+    else {
+        return None;
+    };
+    let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &class.base.symbol.signature
+    else {
+        return None;
+    };
+    Some((class, crate::klib_lowering::object_classifier(signature)?))
+}
+
 /// The materialized class declaring `identity`, a private member called from a member of `caller`.
 /// Kotlin makes a private member visible anywhere inside its declaring class, and a private member
 /// of a companion object anywhere inside the class containing that companion, so the caller may be
@@ -866,15 +963,34 @@ fn private_member_class(
     if crate::klib_lowering::is_private_class_member(bodies, identity, &caller) {
         return Some(caller);
     }
-    let crate::klib_libraries::LocatedMember::One { class, .. } = bodies.member_owner(identity)
-    else {
-        return None;
-    };
-    let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &class.base.symbol.signature
-    else {
-        return None;
-    };
-    let declaring = crate::klib_lowering::object_classifier(signature)?;
+    let (class, declaring) = declaring_class(bodies, identity)?;
+    // An internal member, or a member of an internal class, is called by any body of its library,
+    // not only inside its declaring class.
+    let private = bodies.function(identity).is_some_and(|(_, function)| {
+        crate::metadata::semantic::declaration_visibility(function.base.flags)
+            == crate::types::Visibility::Private
+    });
+    if !private {
+        // A class a compiler plugin added to the library's IR has no provider record.
+        return platform
+            .klib_body_class_contract(declaring)
+            .or_else(|| {
+                let crate::metadata::klib_ir::KlibIrSignature::Public(signature) =
+                    &class.base.symbol.signature
+                else {
+                    return None;
+                };
+                crate::klib_lowering::serialized_class_contract(
+                    bodies,
+                    &identity.module,
+                    signature,
+                    declaring,
+                )
+            })
+            .filter(|class| {
+                crate::klib_lowering::is_private_class_member(bodies, identity, class)
+            });
+    }
     let scope = if crate::metadata::semantic::class_is_companion(class.base.flags) {
         declaring.nested_owner()?
     } else {
@@ -1007,7 +1123,14 @@ fn walk_declared_instances(
         }
     }
     // The objects the initialization reads are materialized with this one.
-    read_values(platform, bodies, facts, &initialization.objects, walk)
+    read_values(
+        platform,
+        bodies,
+        facts,
+        &class.module,
+        &initialization.objects,
+        walk,
+    )
 }
 
 /// The library objects the emitted source reads as values, which a support unit materializes:
@@ -1300,17 +1423,21 @@ fn is_materialized_class_member(
 }
 
 /// The initialization edges of the object `class`, when its admitted initialization materializes
-/// it. Its private primary constructor has no provider declaration: the object's own members
-/// carry its class, and only its declaration creates its instance.
+/// it. The object's own members carry its class, and only its declaration creates its instance
+/// through its exact primary constructor.
 fn declared_instances_initialization(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
     callees: &crate::klib_lowering::KlibCalleeFacts<'_>,
     class: &crate::libraries::KlibBodyClassContract,
 ) -> Result<Option<DeclaredInstancesInitialization>, String> {
-    let superclasses = object_superclasses(platform, bodies, class);
-    let facts = with_realized_declarations(callees.clone(), &superclasses);
-    admitted_initialization(bodies, &facts, class)
+    callees
+        .object_initializations()
+        .get_or_derive(class.classifier, callees, |frozen| {
+            let superclasses = object_superclasses(platform, bodies, class);
+            let facts = with_realized_declarations(frozen.clone(), &superclasses);
+            admitted_initialization(bodies, &facts, class)
+        })
 }
 
 /// The declarations of the superclass constructors the object `class` delegates to, which its
@@ -1353,13 +1480,6 @@ fn admitted_initialization(
         .declared_instances_objects(class, bodies)
         .map_err(|reason| format!("an invalid object initialization: {reason:?}"))?;
     Ok(Some(DeclaredInstancesInitialization { callees, objects }))
-}
-
-/// The exact edges an object's admitted initialization executes, and the library objects it
-/// reads as values.
-struct DeclaredInstancesInitialization {
-    callees: Vec<KlibDependencyCallable>,
-    objects: Vec<crate::metadata::id_signature::KlibPublicIdSignature>,
 }
 
 /// The initialization edges of each object the closed bodies read, which the unit materializes
@@ -1457,6 +1577,19 @@ pub(super) fn read_object_initializations(
 /// initialization materializes the class: its primary constructor, or each constructor of a class
 /// without one. Empty when the class is not materialized.
 fn ordinary_class_constructors(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    callees: &crate::klib_lowering::KlibCalleeFacts<'_>,
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Result<Vec<KlibDependencyCallable>, String> {
+    callees
+        .class_materializations()
+        .get_or_derive(class.classifier, callees, |frozen| {
+            derive_ordinary_class_constructors(platform, bodies, frozen, class)
+        })
+}
+
+fn derive_ordinary_class_constructors(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
     callees: &crate::klib_lowering::KlibCalleeFacts<'_>,

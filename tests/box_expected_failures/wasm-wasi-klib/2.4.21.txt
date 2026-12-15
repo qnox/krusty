@@ -28,7 +28,6 @@ bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/overridesTwoDeclarations/abstractDeclarationOverridesAbstractAndConcreteDeclarations.kt
 bridges/propertyDiamondFakeOverride.kt
-bridges/specialGeneric.kt
 bridges/test15.kt
 bridges/test19.kt
 bridges/test22.kt
@@ -41,7 +40,6 @@ callableReference/arrayOfNulls.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/enumValueOfMethod.kt
-callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/generticReferences.kt
 casts/asForConstants.kt
@@ -113,14 +111,11 @@ coroutines/tryFinallyInsideInlineLambda.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 dataClasses/unitComponent.kt
-delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
 delegatedProperty/delegateToConstVal.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
-delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
-delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
 delegatedProperty/provideDelegate/genericProvideDelegateOnNumberLiteral.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegationDifferentModule.kt
@@ -147,16 +142,9 @@ inline/crossinlineLambdaAllocation.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
-inlineClasses/boxReturnValueOnOverride/kt35234.kt
-inlineClasses/boxReturnValueOnOverride/kt35234Generic.kt
-inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
-inlineClasses/inlineClassCollection/inlineCollectionOfInlineClass.kt
-inlineClasses/inlineClassCollection/inlineCollectionOfInlineClassGeneric.kt
-inlineClasses/inlineClassCollection/inlineListOfInlineClass.kt
-inlineClasses/inlineClassCollection/inlineListOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
@@ -198,7 +186,6 @@ properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
-ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 reflection/typeOf/ktype1_anonymousObject.kt
 reflection/typeOf/localClass.kt
@@ -222,7 +209,6 @@ secondaryConstructors/enums.kt
 secondaryConstructors/innerClasses.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
-specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
 stringTrim/stringTrim.kt

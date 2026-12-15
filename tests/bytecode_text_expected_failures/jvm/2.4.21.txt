@@ -61,8 +61,6 @@ innerClasses/kt27936.kt
 interfaces/noPrivateMemberInJavaInterface.kt
 intrinsics/javaObjectType.kt
 intrinsics/javaPrimitiveType.kt
-intrinsicsCompare/intSmartCast.kt
-intrinsicsCompare/longSmartCast.kt
 intrinsicsTrim/trimIndentPositive.kt
 intrinsicsTrim/trimMarginPositive.kt
 invokedynamic/streamApi.kt
@@ -75,8 +73,6 @@ localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
 mapGetOrDefault.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
-optimizedDelegatedProperties/definedInSources.kt
-optimizedDelegatedProperties/withNonNullMetadataParameter.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt

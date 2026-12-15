@@ -35,13 +35,16 @@ use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrClass, KlibIrExprId, KlibIrExprKind,
     KlibIrFunction, KlibIrMember, KlibIrMemberAccess, KlibIrStatement, KlibIrType,
-    KlibIrTypeParameter, KlibIrVariance,
+    KlibIrTypeParameter, KlibIrValueClassRepresentation, KlibIrVariance,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::metadata::semantic::{
     class_is_value, class_kind, declaration_modality, declaration_visibility, KotlinModality,
 };
 use crate::types::{Ty, TyKind, TypeName, TypeVariance, Visibility};
+
+mod constructor_delegation;
+pub(super) use constructor_delegation::initializing_constructor;
 
 /// The module and file-local signature that identify one declaration inside one library.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -51,19 +54,11 @@ pub(super) struct LocalIdentity {
 }
 
 /// The constructor a same-library file-local construction invokes.
+#[derive(Clone)]
 pub(super) struct LocalConstructor {
     pub(super) declaration: ConstructorDeclaration,
-    pub(super) access: IrConstructorAccess,
+    pub(super) target: IrConstructorTarget,
     /// Whether the constructor creates the one instance of an object.
-    pub(super) object: bool,
-}
-
-/// The constructor that builds a materialized class, which an interface does not have.
-pub(super) struct LocalConstruction {
-    pub(super) constructor: KlibIrSignature,
-    pub(super) declaration: ConstructorDeclaration,
-    pub(super) access: IrConstructorAccess,
-    /// Whether [`MaterializedLocalClass::class`] is an object.
     pub(super) object: bool,
 }
 
@@ -71,8 +66,8 @@ pub(super) struct LocalConstruction {
 pub(super) struct MaterializedLocalClass {
     pub(super) class: ClassId,
     pub(super) classifier: TypeName,
-    /// `None` for an interface.
-    pub(super) construction: Option<LocalConstruction>,
+    /// The exact constructors the class declares. Interfaces declare none.
+    pub(super) constructors: HashMap<KlibIrSignature, LocalConstructor>,
     pub(super) formals: Vec<Ty>,
     /// The supertypes written on [`Self::class`]. Subtyping reads this same list.
     pub(super) supertypes: Vec<Ty>,
@@ -98,6 +93,8 @@ pub(super) struct LocalInitialize<'a> {
     pub(super) fields: Vec<LocalStoredField<'a>>,
     pub(super) steps: Vec<InitializationStep<'a>>,
     pub(super) outer: Option<OuterInstance<'a>>,
+    /// Whether the class is a value class, whose initialization only reads its one field.
+    pub(super) value: bool,
     /// The arguments the constructor passes its superclass's constructor.
     pub(super) superclass_arguments: Vec<KlibIrExprId>,
 }
@@ -114,21 +111,31 @@ pub(super) struct LocalMemberFields<'a> {
     pub(super) outer: Option<OuterInstance<'a>>,
     /// The storage of the class holding an inner class's instance, once it is materialized.
     pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
+    /// Whether the receiver is a value class instance, whose one field is only ever read.
+    pub(super) value: bool,
 }
 
 /// Work a file-local class adds to the body queue.
 pub(super) enum LocalBody<'a> {
     Initialize(LocalInitialize<'a>),
     Member(LocalMemberFields<'a>),
+    Secondary(LocalSecondaryInitialize<'a>),
 }
 
 impl<'a> LocalBody<'a> {
     pub(super) fn member_fields(&self) -> Option<&LocalMemberFields<'a>> {
         match self {
             Self::Member(fields) => Some(fields),
+            Self::Secondary(secondary) => Some(&secondary.fields),
             Self::Initialize(_) => None,
         }
     }
+}
+
+pub(super) struct LocalSecondaryInitialize<'a> {
+    pub(super) fields: LocalMemberFields<'a>,
+    pub(super) index: usize,
+    pub(super) arguments: Vec<Option<KlibIrExprId>>,
 }
 
 /// Where a lowering reads the library that owns the body, and how it checks a root delegation.
@@ -179,6 +186,7 @@ pub(super) struct MemberOverride {
     pub(super) identity: KlibDependencyCallable,
     pub(super) owner: TypeName,
     pub(super) declared_parameters: Vec<Ty>,
+    pub(super) declared_parameter_identities: Vec<crate::fir::ResolvedParameterIdentity>,
     pub(super) declared_result: Ty,
     pub(super) applied_parameters: Vec<Ty>,
     pub(super) applied_result: Ty,
@@ -236,6 +244,7 @@ pub(super) fn substitute_applied_signature(
 pub(super) fn declared_override(
     identity: KlibDependencyCallable,
     declarations: &dyn crate::symbol_source::SymbolSource,
+    bodies: &KlibDeclarationBodies,
     supertypes: &[Ty],
     property: bool,
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
@@ -258,6 +267,7 @@ pub(super) fn declared_override(
     realized_member_override(
         identity,
         &realization,
+        bodies,
         property,
         supertypes,
         applied_supertype,
@@ -271,9 +281,10 @@ pub(super) fn declared_override(
 /// own type parameters with the arguments of the supertype whose hierarchy reaches it. A
 /// supertype is never selected by its position. `property` declines a getter whose declaration
 /// still has value parameters.
-pub(super) fn realized_member_override(
+fn realized_member_override(
     identity: KlibDependencyCallable,
     realization: &crate::libraries::ExternalCallableRealization,
+    bodies: &KlibDeclarationBodies,
     property: bool,
     supertypes: &[Ty],
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
@@ -292,7 +303,17 @@ pub(super) fn realized_member_override(
     {
         return Err(mismatch("an override's class contract names another owner"));
     }
-    let (declared_parameters, declared_result) = declared_member_signature(realization);
+    let compiled = match realization.klib_body_callable() {
+        Some(selected) => super::member_override_abi::MemberSignature::compiled(selected, bodies)?,
+        None => None,
+    };
+    let (declared_parameters, declared_result, declared_parameter_identities) = match compiled {
+        Some(signature) => (signature.params, signature.ret, signature.identities),
+        None => {
+            let (params, ret) = declared_member_signature(realization);
+            (params, ret, Vec::new())
+        }
+    };
     if property && !declared_parameters.is_empty() {
         return Err(mismatch(
             "an object literal overrides a property with parameters",
@@ -310,6 +331,7 @@ pub(super) fn realized_member_override(
         identity,
         owner,
         declared_parameters,
+        declared_parameter_identities,
         declared_result,
         applied_parameters,
         applied_result,
@@ -443,6 +465,7 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) ctor_args: Vec<IrCtorArg>,
     pub(super) declaration: ConstructorDeclaration,
     pub(super) access: IrConstructorAccess,
+    pub(super) secondaries: Vec<constructor_delegation::PreparedSecondary<'a>>,
     pub(super) formals: Vec<Ty>,
     pub(super) class_type_parameters: Vec<String>,
     /// The declared bounds of each class type parameter, in its order.
@@ -472,6 +495,9 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) object: bool,
     /// The annotations that decide where an object keeps its instance.
     pub(super) instance_annotations: crate::ir::DeclarationAnnotations,
+    /// Whether the class is a value class: its one stored field is the value itself, which the
+    /// target carries unboxed wherever it can, so the class has no initialization of its own.
+    pub(super) value: bool,
 }
 
 /// A same-library superclass constructor a class's constructor delegates to, and the serialized
@@ -538,8 +564,11 @@ pub(super) fn classifier(
     {
         return Ok(None);
     }
-    if class_is_value(class.base.flags) || class.value_class_representation.is_some() {
-        return Err(unsupported("a non-public value class"));
+    // A value class serializes its representation; the two never come apart.
+    if class_is_value(class.base.flags) != class.value_class_representation.is_some() {
+        return Err(mismatch(
+            "a class's value flag disagrees with its value class representation",
+        ));
     }
     match class_kind(class.base.flags) {
         TypeKind::Class | TypeKind::Object | TypeKind::Interface => Ok(Some(name)),
@@ -838,38 +867,16 @@ pub(super) fn link<'bodies>(
     else {
         return Err(unsupported("a call of a file-private constructor"));
     };
-    require_constructor_kind(function)?;
-    if function.extension_receiver.is_some()
-        || !function.context_parameters.is_empty()
-        || function.companion_extension_class.is_some()
-        || !function.overridden.is_empty()
-    {
-        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-            "a constructor receiver or context",
-        ));
-    }
-    if !function.type_parameters.is_empty() {
-        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-            "constructor-owned type parameters",
-        ));
-    }
     let class_signature = constructor_class(arena, function)?;
     let key = LocalIdentity {
         module: source.module.to_owned(),
         signature: class_signature,
     };
     if let Some(known) = cache.get(&key) {
-        let Some(construction) = &known.construction else {
-            return Err(mismatch("a constructor names an interface"));
-        };
-        if construction.constructor != *signature {
-            return Err(unsupported("a non-public class with another constructor"));
-        }
-        return Ok(LocalLink::Ready(LocalConstructor {
-            declaration: construction.declaration.clone(),
-            access: construction.access,
-            object: construction.object,
-        }));
+        let constructor = known.constructors.get(signature).cloned().ok_or_else(|| {
+            mismatch("a constructor is not a declaration of its materialized class")
+        })?;
+        return Ok(LocalLink::Ready(constructor));
     }
     let Some((class_arena, class)) = source
         .bodies
@@ -877,19 +884,19 @@ pub(super) fn link<'bodies>(
     else {
         return Err(non_public_type());
     };
-    if !std::ptr::eq(arena, class_arena) {
+    if !std::ptr::eq(arena, class_arena)
+        || !class.members.iter().any(|member| {
+            matches!(member, KlibIrMember::Function(id) if std::ptr::eq(arena.function(*id), function))
+        })
+    {
         return Err(mismatch("a constructor is not a member of its class"));
     }
-    // Only an inner class's constructor takes the outer instance as its dispatch receiver.
-    if function.dispatch_receiver.is_some()
-        != crate::metadata::semantic::class_is_inner(class.base.flags)
-    {
-        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-            "a constructor receiver or context",
-        ));
-    }
+    let inner = crate::metadata::semantic::class_is_inner(class.base.flags);
+    constructor_delegation::validate_constructor(function, inner)?;
+    let primary = initializing_constructor(arena, class)?;
+    constructor_delegation::validate_constructor(primary, inner)?;
     Ok(LocalLink::Prepared(Box::new(prepare(
-        source, signature, arena, class, function, key,
+        source, arena, class, primary, key,
     )?)))
 }
 
@@ -928,7 +935,7 @@ pub(super) fn link_interface<'bodies>(
     };
     if cache
         .get(&key)
-        .is_some_and(|known| known.construction.is_none())
+        .is_some_and(|known| known.constructors.is_empty())
     {
         return Ok(InterfaceLink::Ready);
     }
@@ -1124,7 +1131,6 @@ fn constructor_class(
 
 fn prepare<'a>(
     source: LocalClassSource<'a, '_>,
-    signature: &KlibIrSignature,
     arena: &'a KlibIrArena,
     class: &'a KlibIrClass,
     function: &'a KlibIrFunction,
@@ -1146,7 +1152,6 @@ fn prepare<'a>(
     let formals = class_formals(arena, class, outer, &resolve)?;
     prepare_class(
         source,
-        signature,
         ClassDeclaration {
             arena,
             class,
@@ -1189,7 +1194,6 @@ struct ClassDeclaration<'a> {
 
 fn prepare_class<'a>(
     source: LocalClassSource<'a, '_>,
-    signature: &KlibIrSignature,
     declaration: ClassDeclaration<'a>,
     formals: ClassFormals,
 ) -> Result<PreparedLocalClass<'a>, KlibBodyDeclineReason> {
@@ -1211,20 +1215,6 @@ fn prepare_class<'a>(
         .any(|member| matches!(member, KlibIrMember::EnumEntry(_)))
     {
         return Err(unsupported("a non-public enum"));
-    }
-    let constructors = class
-        .members
-        .iter()
-        .filter_map(|member| match member {
-            KlibIrMember::Function(id) => {
-                let member = arena.function(*id);
-                member.constructor.then_some(member)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    if constructors.len() != 1 || constructors[0].base.symbol.signature != *signature {
-        return Err(unsupported("a non-public class with another constructor"));
     }
     let delegation =
         superclass_delegation(arena, &class.base.symbol, function, source.validate_root)?;
@@ -1300,6 +1290,10 @@ fn prepare_class<'a>(
         mut defaults,
         arguments: mut ctor_args,
     } = constructor_parameters(arena, function, &types, &resolve)?;
+    let value = value_class_storage(class, function, object, &fields, &params)?;
+    if value {
+        ctor_args = vec![value_ctor_arg(fields[0].name.clone(), params[0])];
+    }
     // An inner class stores the outer instance its constructor receives first in a field after
     // its own, before the superclass constructor runs, and its members read the outer class's
     // `this` from there.
@@ -1374,6 +1368,38 @@ fn prepare_class<'a>(
         &resolve,
     )?;
     let class_type_parameter_bounds = bounds.clone();
+    let declaration = {
+        let declaration = ConstructorDeclaration::local(
+            class_name,
+            params,
+            KlibBodyClassParameters {
+                formals: formals.clone().into_boxed_slice(),
+                bounds: bounds.into_boxed_slice(),
+                variances: variances.into_boxed_slice(),
+                own_count: class.type_parameters.len(),
+            },
+            defaults.into_iter().collect(),
+        );
+        if outer_instance.is_some() {
+            declaration.with_enclosing_instance()
+        } else {
+            declaration
+        }
+    };
+
+    let secondaries = constructor_delegation::prepare_secondaries(
+        arena,
+        class,
+        constructor_delegation::SecondaryScope {
+            primary: function,
+            declaration: &declaration,
+            self_type,
+            outer: outer_instance.map(|_| init_header.params()[0]),
+            own_formals: &formals[..class.type_parameters.len()],
+            types: &types,
+            resolve: &resolve,
+        },
+    )?;
     Ok(PreparedLocalClass {
         key,
         classifier: class_name,
@@ -1389,24 +1415,8 @@ fn prepare_class<'a>(
         stored,
         properties: super::class_storage::backed_properties(&class.members),
         ctor_args,
-        declaration: {
-            let declaration = ConstructorDeclaration::local(
-                class_name,
-                params,
-                KlibBodyClassParameters {
-                    formals: formals.clone().into_boxed_slice(),
-                    bounds: bounds.into_boxed_slice(),
-                    variances: variances.into_boxed_slice(),
-                    own_count: class.type_parameters.len(),
-                },
-                defaults.into_iter().collect(),
-            );
-            if outer_instance.is_some() {
-                declaration.with_enclosing_instance()
-            } else {
-                declaration
-            }
-        },
+        declaration,
+        secondaries,
         access: constructor_access(function),
         formals,
         class_type_parameters,
@@ -1427,7 +1437,58 @@ fn prepare_class<'a>(
         naming,
         object,
         instance_annotations,
+        value,
     })
+}
+
+/// Whether `class` is a value class, after checking that its storage is exactly one value
+/// field the primary constructor takes. A value class with several fields, or one that is
+/// an object or inner, is not one the unit can lay out.
+fn value_class_storage(
+    class: &KlibIrClass,
+    constructor: &KlibIrFunction,
+    object: bool,
+    fields: &[IrField],
+    parameters: &[Ty],
+) -> Result<bool, KlibBodyDeclineReason> {
+    if !class_is_value(class.base.flags) {
+        return Ok(false);
+    }
+    if !matches!(
+        class.value_class_representation,
+        Some(KlibIrValueClassRepresentation::Inline { .. })
+    ) {
+        return Err(unsupported("a non-public multi-field value class"));
+    }
+    if object || constructor.dispatch_receiver.is_some() {
+        return Err(mismatch("a value class is an object or an inner class"));
+    }
+    match (fields, parameters) {
+        ([field], [parameter]) if field.ty == *parameter => Ok(true),
+        _ => Err(unsupported(
+            "a non-public value class without exactly one backing field its constructor takes",
+        )),
+    }
+}
+
+/// The constructor parameter of a value class: its value, stored as the class's one field.
+fn value_ctor_arg(name: String, ty: Ty) -> IrCtorArg {
+    IrCtorArg {
+        name: Some(name),
+        context_kind: crate::types::ContextParameterKind::None,
+        ty,
+        declared_ty: Some(ty),
+        is_field: true,
+        field_index: Some(0),
+        has_default: false,
+        is_vararg: false,
+        type_param: None,
+        check: None,
+        anonymous_super_forward: None,
+        capture: None,
+        provenance: IrCtorParameterProvenance::Value,
+        capture_identity: None,
+    }
 }
 
 /// The naming provenance of the class `key` names when it is a class private to its file:
@@ -2007,10 +2068,18 @@ fn member_overrides(
             &formals,
             arguments,
         )?;
+        let declared_parameter_identities = match realization.klib_body_callable() {
+            Some(selected) => {
+                super::member_override_abi::MemberSignature::compiled(selected, scope.bodies)?
+                    .map_or_else(Vec::new, |signature| signature.identities)
+            }
+            None => Vec::new(),
+        };
         overrides.push(MemberOverride {
             identity,
             owner: owner_name,
             declared_parameters: declared_signature.parameters,
+            declared_parameter_identities,
             declared_result: declared_signature.result,
             applied_parameters,
             applied_result,
@@ -2363,11 +2432,6 @@ pub(super) fn constructor_access(function: &KlibIrFunction) -> IrConstructorAcce
     }
 }
 
-/// The construction target recorded for a same-library primary constructor.
-pub(super) fn construction_target(access: IrConstructorAccess) -> IrConstructorTarget {
-    IrConstructorTarget { ordinal: 0, access }
-}
-
 /// The class shape a prepared file-local class installs. Its supertypes are the authenticated
 /// list, and its fields are stored by the initializer rather than by parameter spelling.
 pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
@@ -2394,8 +2458,26 @@ pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
     }
     class.fields = prepared.fields.clone();
     class.ctor_args = prepared.ctor_args.clone();
-    class.ctor_param_count = 0;
-    class.explicit_param_stores = true;
+    if prepared.value {
+        // A box stores the value its construction receives; the class runs no initialization.
+        class.is_value = true;
+        class.ctor_param_count = 1;
+        class.properties = prepared
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                crate::ir::IrProperty::stored_value(
+                    field.name.clone(),
+                    field.ty,
+                    u32::try_from(index).expect("a field list fits u32"),
+                )
+            })
+            .collect();
+    } else {
+        class.ctor_param_count = 0;
+        class.explicit_param_stores = true;
+    }
     class.is_open = prepared.open;
     class.is_abstract = prepared.is_abstract;
     if let Some(outer) = &prepared.outer {

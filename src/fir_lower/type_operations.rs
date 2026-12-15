@@ -96,7 +96,7 @@ impl BodyLowering<'_> {
 
     /// Whether `target` (or `target?`) is a reified type parameter, whose test an inline call site
     /// specializes and therefore keeps as written.
-    fn is_reified_type_parameter(&self, target: Ty) -> bool {
+    pub(super) fn is_reified_type_parameter(&self, target: Ty) -> bool {
         let TyKind::TyParam(identity, _) = target.non_null().kind() else {
             return false;
         };

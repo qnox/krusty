@@ -238,7 +238,10 @@ fn bind_expression(
     packages: &dyn ClasspathPackages,
 ) -> Result<(), String> {
     match &expression.kind {
-        ExpressionKind::Constant(_) | ExpressionKind::GetValue(_) => Ok(()),
+        ExpressionKind::Constant(_)
+        | ExpressionKind::GetValue(_)
+        | ExpressionKind::GetImplicitArgument(_)
+        | ExpressionKind::GetObject(_) => Ok(()),
         ExpressionKind::SetValue { to: inner, .. }
         | ExpressionKind::Return(inner)
         | ExpressionKind::Throw(inner) => bind_expression(table, inner, packages),
@@ -460,7 +463,7 @@ fn substitute(ty: &KotlinType, substitution: &[(KotlinTypeParameterId, KotlinTyp
                 .map(|arg| substitute(arg, substitution))
                 .collect(),
             nullable: *nullable,
-            shape: *shape,
+            shape: shape.clone(),
         },
         KotlinType::InProjection(inner) => {
             KotlinType::InProjection(Box::new(substitute(inner, substitution)))
@@ -468,7 +471,7 @@ fn substitute(ty: &KotlinType, substitution: &[(KotlinTypeParameterId, KotlinTyp
         KotlinType::OutProjection(inner) => {
             KotlinType::OutProjection(Box::new(substitute(inner, substitution)))
         }
-        KotlinType::Star => KotlinType::Star,
+        KotlinType::Dynamic | KotlinType::Star => ty.clone(),
     }
 }
 

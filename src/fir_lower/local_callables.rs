@@ -1115,6 +1115,7 @@ impl BodyLowering<'_> {
                 is_last: vararg.is_last,
             });
         }
+        self.attach_local_function_annotations(body, function);
         if let Some((sequence, site)) = lifting_sequence(body, self.index).zip(body.lifting_site())
         {
             self.ir
@@ -1224,6 +1225,42 @@ impl BodyLowering<'_> {
             );
         }
         Ok((function, owner))
+    }
+
+    fn attach_local_function_annotations(&mut self, body: &FirBody, function: crate::ir::FunId) {
+        let Some(annotations) = body.local_annotations() else {
+            return;
+        };
+        if annotations.function.declares_annotations() {
+            self.ir
+                .function_annotations
+                .insert(function, annotations.function.clone());
+        }
+        if !annotations.function.source_applications().is_empty() {
+            self.ir.function_source_annotations.insert(
+                function,
+                annotations.function.source_applications().to_vec(),
+            );
+        }
+        if !annotations.parameters.is_empty() {
+            let context_count = body.context_receiver_types().len();
+            let mut logical = annotations.parameters[..context_count].to_vec();
+            if body.receiver_type().is_some() {
+                logical.push(crate::ir::DeclarationAnnotations::default());
+            }
+            logical.extend_from_slice(&annotations.parameters[context_count..]);
+            let capture_count = body.captures().len() + body.implicit_receiver_captures().len();
+            let physical = super::with_lifted_captures(
+                body.capture_parameter_start() as usize,
+                vec![crate::ir::DeclarationAnnotations::default(); capture_count],
+                logical,
+            );
+            debug_assert_eq!(
+                physical.len(),
+                self.ir.functions[function as usize].params.len()
+            );
+            self.ir.declared_parameters_mut(function).annotations = physical;
+        }
     }
 
     /// Whether the value `capture` reads from this body is a binding no code can reassign: one of

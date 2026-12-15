@@ -395,6 +395,26 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyConstructsPrivateClassBelowDependencyClass",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(
+            source,
+            "DependencyBodyConstructsPrivateClassBelowDependencyClass"
+        ),
+        Outcome::Pass,
+        "a private class's constructor must reach the dependency superclass constructor"
+    );
+}
+
+#[test]
 fn native_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
@@ -1927,6 +1947,14 @@ fn native_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
 }
 
 #[test]
+fn native_classifies_read_object_initializer_target_members_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/dependencyObjectInitTargetMember.kt"),
+        "nativeDependencyObjectInitTargetMember",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_generic_classes_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryGenericClasses.kt"),
@@ -2180,6 +2208,13 @@ fn the_kotlinc_native_program_answers_for_an_owned_regression() {
 #[test]
 fn the_kotlinc_native_program_drives_a_compose_composition() {
     super::box_klib_bytes::assert_reference_composes(TestTarget::Native);
+}
+
+/// kotlinc-native runs the shared Compose `else if` chain regression, the reference result that krusty's own
+/// box lane for the same program is compared against.
+#[test]
+fn the_kotlinc_native_program_runs_the_compose_else_if_chain_regression() {
+    super::box_klib_bytes::assert_reference_composes_else_if_chain(TestTarget::Native);
 }
 
 // PLATFORM-SPECIFIC: `kotlin.concurrent` field atomics on a property reference are Native-only.

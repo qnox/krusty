@@ -188,6 +188,12 @@ impl BodyGraph {
                 let Some((external, realization)) =
                     source.external_callable_by_dependency(&identity)
                 else {
+                    // A constructor of a class private to its library has no provider declaration:
+                    // its delegation to a public superclass constructor is the one edge to that
+                    // declaration, which the class's initialization walks read from.
+                    pending.extend(crate::klib_lowering::delegated_superclass_constructor(
+                        bodies, &identity,
+                    ));
                     continue;
                 };
                 if realization.dependency_callable.as_ref() != Some(&identity) {
@@ -379,6 +385,9 @@ impl BodyGraph {
                 // Emission emits each member dispatch reaches with the class, though no walked body
                 // calls it.
                 pending.extend(initialization.dispatched_members().unwrap_or_default());
+                // The interface defaults the class inherits wait, as an object's do, for a walked
+                // body to call a declaration one implements, as emission holds them.
+                inherited_defaults.extend(initialization.inherited_defaults().unwrap_or_default());
             }
             if expansions == 0 {
                 break;

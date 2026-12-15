@@ -316,6 +316,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_browser_loader_declares_the_global_table_its_imports_read() {
+        let mut functions = JsFunctions::default();
+        functions.functions.push(JsFunction {
+            source: JsSource::GlobalBinding("globals".to_string()),
+            crossings: Vec::new(),
+            result: JsResult::Direct,
+        });
+        let table = functions.module_binding("$krustyGlobals");
+        let loader = crate::host::browser_loader(&functions);
+        let declaration = functions.loader_globals(&table);
+        let imports = functions.loader_imports("exports", &table);
+        assert!(!declaration.is_empty() && !imports.is_empty());
+        let declared = loader.find(&declaration).expect("the table is declared");
+        let used = loader.find(&imports).expect("the imports are declared");
+        let instantiated = loader
+            .find("WebAssembly.instantiate")
+            .expect("the module is instantiated");
+        assert!(declared < used && used < instantiated);
+        assert_eq!(loader.matches(&declaration).count(), 1);
+        assert_eq!(loader.matches(&imports).count(), 1);
+    }
+
+    #[test]
     fn a_returned_call_is_an_expression_and_a_made_call_a_block() {
         let parameters = ["message".to_string()];
         assert_eq!(
@@ -404,29 +427,6 @@ mod tests {
             functions.loader_imports("exports", &table),
             "const js_code = {\n  '0': () => globals$$['0'](),\n  '1': () => globals$$['1'](),\n  '2': () => globals$$['2'](),\n};\n"
         );
-    }
-
-    #[test]
-    fn the_browser_loader_declares_the_global_table_its_imports_read() {
-        let mut functions = JsFunctions::default();
-        functions.functions.push(JsFunction {
-            source: JsSource::GlobalBinding("globals".to_string()),
-            crossings: Vec::new(),
-            result: JsResult::Direct,
-        });
-        let table = functions.module_binding("$krustyGlobals");
-        let loader = crate::host::browser_loader(&functions);
-        let declaration = functions.loader_globals(&table);
-        let imports = functions.loader_imports("exports", &table);
-        assert!(!declaration.is_empty() && !imports.is_empty());
-        let declared = loader.find(&declaration).expect("the table is declared");
-        let used = loader.find(&imports).expect("the imports are declared");
-        let instantiated = loader
-            .find("WebAssembly.instantiate")
-            .expect("the module is instantiated");
-        assert!(declared < used && used < instantiated);
-        assert_eq!(loader.matches(&declaration).count(), 1);
-        assert_eq!(loader.matches(&imports).count(), 1);
     }
 
     #[test]

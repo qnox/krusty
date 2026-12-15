@@ -81,9 +81,20 @@ fn sibling_call(
         .expect("a checked construction records its declared parameters")
         .to_vec();
     let physical = declared.iter().map(|p| erase(p, under)).collect();
-    let (mut parameters, args, plan) =
-        crate::module_calls::realize_default_arguments(ir, physical, args, omitted, None, &[])
-            .expect("a checked construction's omissions fit its constructor's parameters");
+    let omitted_indices: Vec<usize> = omitted.iter().map(|&index| index as usize).collect();
+    let stub_boxed = crate::default_parameter_representation::defaulted_primitive_bounds(
+        &declared,
+        &omitted_indices,
+    );
+    let (mut parameters, args, plan) = crate::module_calls::realize_default_arguments(
+        ir,
+        physical,
+        args,
+        omitted,
+        None,
+        &stub_boxed,
+    )
+    .expect("a checked construction's omissions fit its constructor's parameters");
     *parameters
         .last_mut()
         .expect("a default call ends with its marker") =

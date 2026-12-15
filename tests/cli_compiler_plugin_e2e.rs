@@ -1,13 +1,15 @@
 //! The kotlinc-compatible CLI honours compiler-plugin switches instead of dropping them.
 //!
-//! kotlinc loads the jars named by `-Xplugin=<jar>,<jar>` and configures them with
-//! `-P plugin:<id>:<key>=<value>`. krusty cannot execute a JVM FIR/IR plugin, so it resolves each
-//! requested jar against its extension registry (`docs/PLUGIN_API.md`): kotlinx.serialization runs as
-//! krusty's native pass (with an `info:` line saying so), and so do all-open
-//! (`allopen_plugin_e2e`), no-arg (`noarg_plugin_e2e`) and sam-with-receiver
-//! (`sam_with_receiver_plugin_e2e`). Compose runs as a partial native pass that a build is still
-//! refused (`compose_plugin_e2e`); every other plugin fails the compile. Before, the CLI printed
-//! "ignoring unsupported option" and went on to emit a no-arg class with no no-arg constructor.
+//! krusty loads the jars named by `-Xplugin=<jar>,<jar>` and configures them with
+//! `-P plugin:<id>:<key>=<value>`. Built-in plugins resolve against the extension registry
+//! (`docs/PLUGIN_API.md`): kotlinx.serialization runs as krusty's native pass (with an `info:` line
+//! saying so), and so do all-open (`allopen_plugin_e2e`), no-arg (`noarg_plugin_e2e`) and
+//! sam-with-receiver (`sam_with_receiver_plugin_e2e`). Unknown K2 `CompilerPluginRegistrar` jars run
+//! through the out-of-process module-IR plugin host (`plugin_host_compiler_e2e`), whereas legacy
+//! K1-only `ComponentRegistrar` plugins, unreadable jars, and standalone unknown `-P` plugin ids are
+//! refused before compilation. Compose runs as a partial native pass that a build is still refused
+//! (`compose_plugin_e2e`). Before, the CLI printed "ignoring unsupported option" and went on to
+//! emit a no-arg class with no no-arg constructor.
 //!
 //! The reverse holds too: with no plugin requested krusty synthesizes nothing, exactly like kotlinc.
 //!
@@ -26,15 +28,16 @@ const SERIALIZABLE_PROBE: &str = "package probe\n\
      @Serializable data class P(val x: Int, val tags: List<String> = listOf(\"a\"))\n\
      fun main() = println(P(1))\n";
 
-/// A compiler plugin no registry entry answers to, built by the test: a jar whose service file
-/// declares a registrar class, under a name that resembles nothing krusty knows.
+/// A legacy K1-only compiler plugin no registry entry answers to, built by the test: a jar whose
+/// `ComponentRegistrar` service file declares a registrar class that K2 plugin hosting does not
+/// execute.
 fn widget_plugin_jar(dir: &Path) -> PathBuf {
     use std::io::Write;
     let jar = dir.join("widget-compiler-plugin.jar");
     let mut archive = zip::ZipWriter::new(std::fs::File::create(&jar).expect("create the jar"));
     archive
         .start_file(
-            "META-INF/services/org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar",
+            "META-INF/services/org.jetbrains.kotlin.compiler.plugin.ComponentRegistrar",
             zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Stored),
         )
@@ -2185,13 +2188,14 @@ fn assert_compose_rejects_all(
     assert_eq!(compiled.classes, Vec::<String>::new());
 }
 
-/// An `if` branch that holds another branch needs groups of its own, which the pass does not place
-/// yet, so every composable call in the statement is declined and none is left untransformed.
+/// An `if` inside a branch's block, unlike an `else if`, needs groups of its own, which the pass
+/// does not place yet, so every composable call in the statement is declined and none is left
+/// untransformed.
 #[test]
 fn a_composable_call_in_a_nested_branch_is_declined() {
     assert_compose_rejects_all(
         "compose-nested-branch",
-        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else if (b) {\nLeaf()\n}\n}\n",
+        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else {\nif (b) {\nLeaf()\n}\n}\n}\n",
         &[],
         &[
             (
@@ -2200,7 +2204,7 @@ fn a_composable_call_in_a_nested_branch_is_declined() {
                 6,
             ),
             (
-                "8:1: error: krusty's Compose compiler plugin does not support a composable call \
+                "9:1: error: krusty's Compose compiler plugin does not support a composable call \
                  outside the statements of a composable body yet",
                 6,
             ),

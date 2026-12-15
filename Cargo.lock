@@ -874,6 +874,7 @@ dependencies = [
  "krusty-build",
  "krusty-jvm",
  "krusty-native",
+ "krusty-plugin-host",
  "krusty-wasm",
  "libc",
  "mimalloc",

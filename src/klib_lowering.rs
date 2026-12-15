@@ -38,6 +38,7 @@ pub(crate) mod js_externals;
 mod klib_types;
 pub(crate) mod local_values;
 mod lowering_checkpoint;
+mod member_override_abi;
 mod object_instances;
 mod plugin_function;
 mod primitive_calls;
@@ -46,6 +47,7 @@ mod program_redeclarations;
 mod property_references;
 mod receiver_members;
 mod same_library_class;
+mod serialized_class_contract;
 mod site_containers;
 #[cfg(test)]
 mod tests;
@@ -56,8 +58,8 @@ pub use crate::libraries::KlibBodyCallable as KlibCallable;
 pub(crate) use body_unit::derive_emitted_body;
 pub use body_unit::DependencyBodyUnit;
 pub(crate) use body_unit::{emitted_body, is_private_class_member, EmittedDependencyCallable};
-pub(crate) use callee_facts::CallEdge;
 pub use callee_facts::KlibCalleeFacts;
+pub(crate) use callee_facts::{CallEdge, DeclaredInstancesInitialization};
 pub(crate) use class_initialization::{
     delegated_superclass_constructor, initializing_constructors, value_class_overrides,
     InheritedDefault,
@@ -69,6 +71,7 @@ pub use plugin_function::module_function_signature;
 pub use plugin_function::{klib_function, ExternalCallees, KlibFunction};
 pub use program_redeclarations::ProgramRedeclarations;
 pub(crate) use receiver_members::{emits_represented_final_member, is_receiver_member};
+pub(crate) use serialized_class_contract::serialized_class_contract;
 
 /// The classifier a serialized object symbol names, when its signature names a class.
 pub(crate) fn object_classifier(

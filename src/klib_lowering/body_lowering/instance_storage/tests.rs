@@ -350,7 +350,7 @@ impl Fixture {
         operation: Operation,
     ) -> (IrFile, Lowered<ExprId>) {
         let purpose = if matches!(access, Access::ValueReadOnly) {
-            HeaderPurpose::PrivateClassMember(self.owner)
+            HeaderPurpose::PrivateClassMember(self.owner, crate::types::Visibility::Public)
         } else {
             HeaderPurpose::Body(None)
         };
@@ -500,7 +500,7 @@ fn a_null_proven_type_parameter_field_is_a_value_of_its_non_null_bound() {
     let proven = fixture.field_ty.definitely_non_null();
     assert_ne!(proven, fixture.field_ty);
     let IrExpr::TypeOp {
-        op: IrTypeOp::ImplicitCoercion,
+        op: IrTypeOp::Cast,
         arg,
         type_operand,
         ..
