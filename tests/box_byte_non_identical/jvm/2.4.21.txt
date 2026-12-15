@@ -527,7 +527,6 @@ coroutines/varSpilling/kt83372.kt
 coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/nullSpilling.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt
-coroutines/varSpilling/safeCallElvis.kt
 coroutines/varargCallFromSuspend.kt
 cycles/cycle_for.kt
 dataClasses/components/kt49812.kt
