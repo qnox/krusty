@@ -55,7 +55,9 @@ impl BodyLowering<'_> {
         }
         let inherited = match self.linker.inherited_member(&access.symbol.signature) {
             Some(member) => Some(member),
-            None => self.linker.inherited_getter(&access.symbol.signature)?,
+            None => self
+                .linker
+                .inherited_local_member(&access.symbol.signature)?,
         };
         let signature = inherited.as_ref().unwrap_or(&access.symbol.signature);
         let callee = match signature {
