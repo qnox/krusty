@@ -2,16 +2,22 @@
 
 use crate::ir::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
 use crate::klib_libraries::KlibDeclarationBodies;
-use crate::libraries::{ExternalCallableKind, KlibAccessorRole, KlibBodyCallable};
+use crate::libraries::{
+    ExternalCallableKind, KlibAccessorRole, KlibBodyCallable, KlibDeclarationSignature,
+    KlibDependencyCallable,
+};
 use crate::metadata::klib_ir::tree::{
-    KlibIrAnnotation, KlibIrArena, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
+    KlibIrAnnotation, KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType,
+    KlibIrTypeArgument, KlibIrTypeId,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 use super::decline::KlibBodyDeclineReason;
-use super::function_lowering::{external_class_method_header, raw_function_header, HeaderPurpose};
+use super::function_lowering::{
+    external_class_method_header, raw_function_header, FunctionHeader, HeaderPurpose,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct JsExternalDeclaration {
@@ -96,49 +102,10 @@ pub(crate) fn authenticate(
             header,
         )
     } else if global_function {
-        let (arena, function) = bodies
-            .function(identity)
-            .ok_or(KlibBodyDeclineReason::Unjoined)?;
-        // The host binds a declaration with a target annotation (`@WasmImport`, `@WasmOp`,
-        // `@JsFun`) by that annotation's own contract, never as a global JavaScript function.
-        if function
-            .base
-            .annotations
-            .iter()
-            .any(|annotation| target_annotation(&annotation.access.symbol))
-        {
-            return Ok(None);
+        match global_function_parts(bodies, identity, Some(selected))? {
+            Some(parts) => parts,
+            None => return Ok(None),
         }
-        if function.base.flags & crate::metadata::function_flags::IS_EXTERNAL == 0
-            || function.body.is_some()
-            || function.extension_receiver.is_some()
-        {
-            return Err(mismatch(
-                "the serialized function disagrees with the external declaration",
-            ));
-        }
-        let file = bodies
-            .function_file_annotations(identity)
-            .ok_or_else(|| mismatch("the external function has no ordinary serialized file"))?;
-        if file.iter().any(module_annotation)
-            || function
-                .base
-                .annotations
-                .iter()
-                .any(|annotation| module_annotation(&annotation.access.symbol))
-        {
-            return Err(unsupported(
-                "a JavaScript external function with an explicit module or qualifier",
-            ));
-        }
-        let name = external_name(arena, &function.base.annotations, selected.name())?;
-        let header = raw_function_header(Some(selected), HeaderPurpose::External, arena, function)?;
-        (
-            arena,
-            function,
-            IrJsExternalOperation::GlobalCall { name },
-            header,
-        )
     } else if external_method {
         let member = super::class_headers::authenticate(selected, bodies)?;
         if member.function.base.origin == "FAKE_OVERRIDE"
@@ -169,6 +136,112 @@ pub(crate) fn authenticate(
         return Ok(None);
     };
 
+    declaration(
+        source,
+        bodies,
+        (arena, function, operation, header),
+        selected.name(),
+        global_getter,
+    )
+}
+
+/// The declaration of a file-private external function of a `wasm-js` library, which the library's
+/// metadata does not publish and which so has no provider declaration, authenticated from its
+/// serialized declaration alone.
+pub(crate) fn authenticate_file_private(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Result<Option<JsExternalDeclaration>, KlibBodyDeclineReason> {
+    if !bodies.is_wasm_js_module(&identity.module)
+        || !matches!(
+            identity.declaration,
+            KlibDeclarationSignature::FileLocal { .. }
+        )
+        || bodies.function_has_body(identity) != Some(false)
+    {
+        return Ok(None);
+    }
+    let Some(parts) = global_function_parts(bodies, identity, None)? else {
+        return Ok(None);
+    };
+    let name = parts.1.name.clone();
+    declaration(source, bodies, parts, &name, false)
+}
+
+/// The serialized function, operation and header of a top-level `external fun`: a global call. A
+/// declaration the target binds by its own annotation is no JavaScript global.
+fn global_function_parts<'a>(
+    bodies: &'a KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+    selected: Option<KlibBodyCallable<'_>>,
+) -> Result<
+    Option<(
+        &'a KlibIrArena,
+        &'a KlibIrFunction,
+        IrJsExternalOperation,
+        FunctionHeader,
+    )>,
+    KlibBodyDeclineReason,
+> {
+    let (arena, function) = bodies
+        .function(identity)
+        .ok_or(KlibBodyDeclineReason::Unjoined)?;
+    // The host binds a declaration with a target annotation (`@WasmImport`, `@WasmOp`, `@JsFun`) by
+    // that annotation's own contract, never as a global JavaScript function.
+    if function
+        .base
+        .annotations
+        .iter()
+        .any(|annotation| target_annotation(&annotation.access.symbol))
+    {
+        return Ok(None);
+    }
+    if function.base.flags & crate::metadata::function_flags::IS_EXTERNAL == 0
+        || function.body.is_some()
+        || function.extension_receiver.is_some()
+        || function.dispatch_receiver.is_some()
+    {
+        return Err(mismatch(
+            "the serialized function disagrees with the external declaration",
+        ));
+    }
+    let file = bodies
+        .function_file_annotations(identity)
+        .ok_or_else(|| mismatch("the external function has no ordinary serialized file"))?;
+    if file.iter().any(module_annotation)
+        || function
+            .base
+            .annotations
+            .iter()
+            .any(|annotation| module_annotation(&annotation.access.symbol))
+    {
+        return Err(unsupported(
+            "a JavaScript external function with an explicit module or qualifier",
+        ));
+    }
+    let name = external_name(arena, &function.base.annotations, &function.name)?;
+    let header = raw_function_header(selected, HeaderPurpose::External, arena, function)?;
+    Ok(Some((
+        arena,
+        function,
+        IrJsExternalOperation::GlobalCall { name },
+        header,
+    )))
+}
+
+fn declaration(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    (arena, function, operation, header): (
+        &KlibIrArena,
+        &KlibIrFunction,
+        IrJsExternalOperation,
+        FunctionHeader,
+    ),
+    kotlin_name: &str,
+    global_getter: bool,
+) -> Result<Option<JsExternalDeclaration>, KlibBodyDeclineReason> {
     let (params, ret, context_count, extension, receiver) = header.linked_signature();
     if params.len() != function.regular_parameters.len()
         || receiver.is_some() != function.dispatch_receiver.is_some()
@@ -194,7 +267,7 @@ pub(crate) fn authenticate(
     }
     let result = crossing(source, bodies, arena, function.return_type, ret)?;
     Ok(Some(JsExternalDeclaration {
-        name: selected.name().to_owned(),
+        name: kotlin_name.to_owned(),
         operation: IrJsExternal {
             operation,
             parameters,

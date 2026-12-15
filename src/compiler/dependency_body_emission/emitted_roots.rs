@@ -302,6 +302,22 @@ pub(super) fn declarations(
             && platform
                 .external_callable_by_dependency(&identity)
                 .is_none();
+        if capabilities.target_imports_js_externals
+            && !externals.contains_key(&identity)
+            && platform
+                .external_callable_by_dependency(&identity)
+                .is_none()
+        {
+            if let Some(contract) = crate::klib_lowering::js_externals::authenticate_file_private(
+                platform, bodies, &identity,
+            )
+            .map_err(|reason| {
+                format!("an invalid KLIB JavaScript external declaration {identity:?}: {reason:?}")
+            })? {
+                js_externals.insert(identity, contract);
+                continue;
+            }
+        }
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
         {

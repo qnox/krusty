@@ -7,6 +7,8 @@ import fixture.host.greeting
 import fixture.host.longs
 import fixture.host.mapped
 import fixture.host.narrow
+import fixture.host.privateSum
+import fixture.host.privateTick
 import fixture.host.ran
 import fixture.host.recorded
 import fixture.host.sum
@@ -19,7 +21,8 @@ fun main() {
         if (sum() == 7 && greeting() == "hello krusty" && !flipped() && narrow() == -1 && counted() == 42 &&
             ran() == 11 && mapped() == 109 && described() == "KOTLIN:true" && absent() &&
             chars() == 'b' && longs() == 5_000_000_001L && unsigned() == 4_000_000_001u &&
-            wide() == 18_446_744_073_709_551_615uL
+            wide() == 18_446_744_073_709_551_615uL &&
+            privateSum() == 42 && privateTick() == 3
         ) "OK" else "FAIL"
     )
 }
