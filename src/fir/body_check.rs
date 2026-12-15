@@ -86,6 +86,9 @@ mod reified_call_tests;
 mod returns;
 mod safe_index;
 mod string_plus;
+pub(crate) use string_plus::is_string_plus_extension_callable;
+#[cfg(test)]
+mod sub_int_comparison_tests;
 #[cfg(test)]
 mod test_support;
 mod try_expressions;

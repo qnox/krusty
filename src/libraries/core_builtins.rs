@@ -33,7 +33,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
         let operator = notation == Notation::Operator;
         let params = params.to_vec();
         let mut callable =
-            LibraryCallable::library(owner, name, params.clone(), result, result, "");
+            LibraryCallable::declared(owner, name, params.clone(), result, result, "");
         callable.compiler_intrinsic = Some(intrinsic);
         let mut declaration = FunctionInfo::plain(FnKind::Member, Some(receiver), callable);
         declaration.call_sig = CallSig::metadata_plain(params.len());
@@ -107,7 +107,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
             }
             *callables = Callables::from_parts(functions, properties);
         }
-        let mut getter = LibraryCallable::library(owner, name, Vec::new(), ty, ty, "");
+        let mut getter = LibraryCallable::declared(owner, name, Vec::new(), ty, ty, "");
         getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(owner));
         getter.compiler_intrinsic = Some(intrinsic);
         getter.semantic_role = role;

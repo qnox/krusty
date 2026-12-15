@@ -28,7 +28,6 @@ bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/overridesTwoDeclarations/abstractDeclarationOverridesAbstractAndConcreteDeclarations.kt
 bridges/propertyDiamondFakeOverride.kt
-bridges/specialGeneric.kt
 bridges/test15.kt
 bridges/test19.kt
 bridges/test22.kt
@@ -150,10 +149,6 @@ inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
-inlineClasses/inlineClassCollection/inlineCollectionOfInlineClass.kt
-inlineClasses/inlineClassCollection/inlineCollectionOfInlineClassGeneric.kt
-inlineClasses/inlineClassCollection/inlineListOfInlineClass.kt
-inlineClasses/inlineClassCollection/inlineListOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
@@ -222,7 +217,6 @@ secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
 size/add.kt
 size/helloWorldPromise.kt
-specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
 stringTrim/stringTrim.kt

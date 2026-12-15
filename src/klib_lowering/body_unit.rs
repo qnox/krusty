@@ -751,7 +751,10 @@ impl DependencyBodyUnit {
     pub fn callable_functions(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {
-        self.functions
+        // In function order: the map's own order is randomized per process, and every target
+        // symbol or slot allocated while walking this iterator would inherit it.
+        let mut callable = self
+            .functions
             .iter()
             .filter(|(identity, function)| {
                 !self.private_members.contains_key(*identity)
@@ -759,13 +762,19 @@ impl DependencyBodyUnit {
                     && !self.ir.js_externals.contains_key(*function)
             })
             .map(|(identity, &function)| (identity, function))
+            .collect::<Vec<_>>();
+        callable.sort_unstable_by_key(|&(_, function)| function);
+        callable.into_iter()
     }
 
     /// Actual constructor initializers materialized in this unit, including abstract classes.
     pub(crate) fn initializing_constructors(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, MaterializedClassConstructor)> {
-        self.constructors.iter().map(|(identity, constructor)| {
+        // In initializer order, for the reason `callable_functions` is in function order.
+        let mut constructors = self.constructors.iter().collect::<Vec<_>>();
+        constructors.sort_unstable_by_key(|(_, constructor)| constructor.initializer);
+        constructors.into_iter().map(|(identity, constructor)| {
             (
                 identity,
                 MaterializedClassConstructor {
@@ -833,9 +842,12 @@ impl DependencyBodyUnit {
 
     /// The library and backing field of each top-level property this unit stores.
     pub(crate) fn materialized_statics(&self) -> impl Iterator<Item = (&str, &KlibIrSymbol)> + '_ {
-        self.statics
-            .keys()
-            .map(|(module, field)| (module.as_str(), field))
+        // In slot order, for the reason `callable_functions` is in function order.
+        let mut statics = self.statics.iter().collect::<Vec<_>>();
+        statics.sort_unstable_by_key(|(_, slot)| **slot);
+        statics
+            .into_iter()
+            .map(|((module, field), _)| (module.as_str(), field))
     }
 
     /// Classes owned by this closed unit, keyed by their authenticated constructor.
