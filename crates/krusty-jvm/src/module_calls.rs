@@ -423,11 +423,6 @@ pub(super) fn realize_default_arguments(
     let mut supplied = arguments.into_iter();
     let mut physical = Vec::with_capacity(parameters.len() + masks.len() + 1);
     let mut plan = Vec::with_capacity(parameters.len() + masks.len() + 1);
-    let primitive_bounds = parameters
-        .iter()
-        .copied()
-        .map(super::default_parameter_representation::primitive_bounded_type_parameter)
-        .collect::<Vec<_>>();
     for (parameter, ty) in parameters.iter().copied().enumerate() {
         let parameter = u32::try_from(parameter).ok()?;
         let logical = match extension_receiver_parameter {
@@ -442,22 +437,21 @@ pub(super) fn realize_default_arguments(
             // the real method and the JDK wrapper on `$default`. The omitted slot is the primitive
             // zero; emission boxes it with `valueOf`, which is what kotlinc writes even though the
             // stub overwrites the slot when the mask bit is set.
-            let produced = primitive_bounds[parameter as usize]
-                .map(|(primitive, _)| primitive)
-                .unwrap_or(ty);
             let stub = stub_boxed
                 .iter()
                 .find_map(|&(index, stub)| (index == parameter as usize).then_some(stub))
                 .unwrap_or(ty);
+            let placeholder_ty =
+                super::default_parameter_representation::omitted_placeholder_ty(ty, stub);
             let placeholder = super::default_parameter_representation::boxed_scalar_zero(
                 ir,
-                produced,
+                ty,
                 stub,
                 super::value_classes::box_callee,
             )
             .unwrap_or_else(|| {
                 ir.add_expr(IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(
-                    produced,
+                    placeholder_ty,
                 )))
             });
             physical.push(placeholder);
