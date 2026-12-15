@@ -1466,6 +1466,47 @@ fn an_implicit_cast_of_null_to_a_nullable_type_adds_nothing() {
 }
 
 #[test]
+fn an_implicit_cast_of_a_reference_to_a_type_parameter_is_a_coercion() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    let demo = demo(&[("f", &[T::Any], T::P)], |_, body| {
+        let value = body.param(0);
+        let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::P);
+        Some(vec![body.ret(cast)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function(
+        demo.callable("f"),
+        &demo.bodies,
+        &KlibCalleeFacts::default(),
+    )
+    .expect("a reference smart-cast narrows to the function's type parameter");
+    let ir = unit.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns its narrowed parameter");
+    let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        type_operand,
+        ..
+    } = ir.expr(returned)
+    else {
+        panic!(
+            "expected a coercion to the type parameter, got {:?}",
+            ir.expr(returned)
+        );
+    };
+    assert!(type_operand.is_ty_param());
+    assert_eq!(ir.checked_type(returned), Some(*type_operand));
+}
+
+#[test]
 fn a_converting_or_unmodelled_type_operator_declines() {
     let converting = demo(&[("f", &[T::NullableAny], T::NullableAny)], |_, body| {
         let a = body.param(0);
