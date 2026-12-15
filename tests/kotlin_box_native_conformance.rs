@@ -415,6 +415,23 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_body_calls_overrides_of_private_interface_members() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyOverridesPrivateInterfaceMembers.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyOverridesPrivateInterfaceMembers",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyOverridesPrivateInterfaceMembers"),
+        Outcome::Pass,
+        "a library body must call overrides of private interface members"
+    );
+}
+
+#[test]
 fn native_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
