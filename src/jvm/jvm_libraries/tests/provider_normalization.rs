@@ -1060,6 +1060,47 @@ fn range_construction_helpers_declare_their_kotlin_parameters() {
         assert_eq!(declared(construction.until), Some(vec![element, element]));
         assert!(construction.through_static.is_none());
     }
+    for (lo, hi, expected_descriptor) in [
+        (Ty::Byte, Ty::Byte, "(BB)Lkotlin/ranges/IntRange;"),
+        (Ty::Short, Ty::Short, "(SS)Lkotlin/ranges/IntRange;"),
+        (Ty::Byte, Ty::Short, "(BS)Lkotlin/ranges/IntRange;"),
+        (Ty::Int, Ty::Long, "(IJ)Lkotlin/ranges/LongRange;"),
+        (Ty::Long, Ty::Byte, "(JB)Lkotlin/ranges/LongRange;"),
+    ] {
+        let construction = libraries
+            .range_construction(lo, hi)
+            .expect("a narrow or mixed integral range construction");
+        let until = construction.until.expect("an until helper");
+        assert_eq!(until.descriptor, expected_descriptor);
+        assert_eq!(until.declared_params.map(Vec::from), Some(vec![lo, hi]));
+    }
+    for (lo, hi, expected_params, expected_descriptor) in [
+        (
+            Ty::ty_param("T", Ty::Byte),
+            Ty::ty_param("T", Ty::Byte),
+            vec![Ty::Byte, Ty::Byte],
+            "(BB)Lkotlin/ranges/IntRange;",
+        ),
+        (
+            Ty::Int,
+            Ty::ty_param("T", Ty::Long),
+            vec![Ty::Int, Ty::Long],
+            "(IJ)Lkotlin/ranges/LongRange;",
+        ),
+        (
+            Ty::ty_param("T", Ty::Char),
+            Ty::ty_param("T", Ty::Char),
+            vec![Ty::Char, Ty::Char],
+            "(CC)Lkotlin/ranges/CharRange;",
+        ),
+    ] {
+        let construction = libraries
+            .range_construction(lo, hi)
+            .expect("a bounded type parameter range construction");
+        let until = construction.until.expect("an until helper");
+        assert_eq!(until.descriptor, expected_descriptor);
+        assert_eq!(until.declared_params.map(Vec::from), Some(expected_params));
+    }
     for element in [Ty::Double, Ty::Float] {
         let construction = libraries
             .range_construction(element, element)
