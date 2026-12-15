@@ -42,6 +42,10 @@ pub struct EmissionSession<'a, B: Backend> {
     target_artifacts: Vec<Artifact>,
     /// Checked modules whose target emission waits until every module is checked.
     checked: Vec<super::target_emission::CheckedModule>,
+    /// The platforms the modules were analyzed against, asked again for a dependency declaration
+    /// that failed to decode once the deferred program has been emitted.
+    platforms: Vec<std::sync::Arc<dyn crate::libraries::SemanticPlatform>>,
+    decode_failures: super::DependencyDecodeFailures,
     failed: bool,
 }
 
@@ -53,6 +57,8 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
             dependency_support: Default::default(),
             target_artifacts: Vec::new(),
             checked: Vec::new(),
+            platforms: Vec::new(),
+            decode_failures: Default::default(),
             failed: false,
         }
     }
@@ -199,6 +205,7 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
         if !self.preflight_module(metadata, diags) {
             return None;
         }
+        let platform = analysis.symbols.shared_semantic_platform();
 
         let mut metadata_state = M::State::default();
         let state = self
@@ -250,6 +257,8 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
         } else {
             retained.map(|(module, _)| module)
         };
+        self.decode_failures.report(&*platform, diags);
+        self.platforms.push(platform);
         self.finish_module(
             module_name,
             metadata,
@@ -283,6 +292,9 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
             diags,
             &mut |_, artifact| target_artifacts.push(artifact),
         );
+        for platform in &self.platforms {
+            self.decode_failures.report(&**platform, diags);
+        }
         if diags.has_errors() {
             return Vec::new();
         }
