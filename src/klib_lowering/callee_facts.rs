@@ -1141,6 +1141,7 @@ mod tests {
                 compiler_intrinsic: None,
                 range_construction: None,
                 declaration_modifiers: None,
+                compiled_parameters: None,
                 class_contract: None,
                 accessor: None,
             },
