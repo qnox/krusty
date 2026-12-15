@@ -2199,3 +2199,15 @@ fn boxed_value_class_string_template_matches_kotlinc() {
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
     common::expect_box_ok_with_stdlib(&source, "BoxedValueClassStringTemplate");
 }
+
+#[test]
+fn generic_value_class_primitive_bounded_defaults_match_kotlinc() {
+    let source = include_str!("box_regressions/genericValueClassPrimitiveBoundedDefaults.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let classes = common::classes_against_kotlinc_module(&[(
+        "GenericValueClassPrimitiveBoundedDefaults.kt",
+        source.as_str(),
+    )]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
