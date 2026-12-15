@@ -321,6 +321,23 @@ fn a_reference_that_is_not_plain_keeps_its_serialized_form() {
         None,
         "a suspend reference"
     );
+    let mut plain_suspend = fixture("KFunction", 1);
+    let suspend_function = simple(
+        &mut plain_suspend.arena,
+        "kotlin/coroutines/SuspendFunction1",
+        vec![argument(plain_suspend.int), argument(plain_suspend.int)],
+    );
+    assert_eq!(
+        upgrade(
+            &mut plain_suspend.arena,
+            Some(suspend_function),
+            &plain,
+            None,
+            &mut locals()
+        ),
+        None,
+        "a plain suspend function type"
+    );
     let star = simple(
         &mut arena,
         "kotlin/reflect/KFunction0",
