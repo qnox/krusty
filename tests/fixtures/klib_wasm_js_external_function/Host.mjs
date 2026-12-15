@@ -32,3 +32,5 @@ globalThis.hostUnsigned = (byte, short, int, long) => {
     return int + 1;
 };
 globalThis.hostWide = (visit) => visit(66, 1n, 4000000000, 18446744073709551615n);
+
+globalThis.hostNarrowCallback = (visit) => visit(255, 65535);

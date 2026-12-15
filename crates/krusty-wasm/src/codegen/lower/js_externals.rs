@@ -173,6 +173,9 @@ fn define_closure_export(
     for (index, (&parameter, &carried)) in params.iter().zip(&types[1..]).enumerate() {
         code.local_get(index as u32 + 1);
         if carried != REFERENCE && !matches!(carried, ValType::Ref { .. }) {
+            // JavaScript passes an unrestricted number: fit it to the declared width first, as an
+            // external's own result is.
+            crate::numeric_conversions::fit(&mut code, Ty::Int, parameter);
             let form = runtime
                 .box_form(module, parameter, carried)?
                 .ok_or("a callback parameter that has no box")?;
