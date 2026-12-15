@@ -115,38 +115,6 @@ pub(super) struct PackageInventory {
     dependency_identities: std::sync::OnceLock<DependencyIdentities>,
 }
 
-/// Exact prepared-inline declarations selected by metadata, grouped by declaring module.
-///
-/// What metadata declares inline, to check against the prepared IR component, which lists the
-/// inline declarations a library serializes.
-#[cfg(test)]
-#[derive(Default)]
-pub(super) struct InlineBodySelection {
-    by_module: HashMap<String, HashSet<KlibPublicIdSignature>>,
-}
-
-#[cfg(test)]
-impl InlineBodySelection {
-    fn insert(&mut self, module: Option<&str>, signature: &KlibPublicIdSignature) {
-        let Some(module) = module else {
-            return;
-        };
-        self.by_module
-            .entry(module.to_owned())
-            .or_default()
-            .insert(signature.clone());
-    }
-
-    /// The prepared-inline declarations selected from `module`, empty when it has none.
-    pub(super) fn of_module(&self, module: &str) -> &HashSet<KlibPublicIdSignature> {
-        static NONE: std::sync::OnceLock<HashSet<KlibPublicIdSignature>> =
-            std::sync::OnceLock::new();
-        self.by_module
-            .get(module)
-            .unwrap_or_else(|| NONE.get_or_init(HashSet::default))
-    }
-}
-
 const WASM_DEFAULT_IMPORT_PACKAGES: &[&str] = &["kotlin.js"];
 
 impl PackageInventory {
@@ -448,30 +416,6 @@ impl PackageInventory {
                 .for_each(|signature| wanted.insert(classifier.module.as_deref(), signature));
         }
         wanted
-    }
-
-    /// Inline declarations, whose prepared bodies a call expands from as templates.
-    #[cfg(test)]
-    pub(super) fn inline_body_selection(&self) -> InlineBodySelection {
-        let mut selected = InlineBodySelection::default();
-        let mut select = |function: &SignedFunction| {
-            if function.declaration.is_inline {
-                selected.insert(function.module.as_deref(), &function.signature);
-            }
-        };
-        self.functions
-            .values()
-            .flatten()
-            .for_each(|function| select(function));
-        self.companion_functions
-            .values()
-            .flatten()
-            .for_each(|extension| select(&extension.signed));
-        for classifier in self.classifiers.values() {
-            classifier.functions.iter().for_each(&mut select);
-            classifier.associated_functions.iter().for_each(&mut select);
-        }
-        selected
     }
 
     /// Give every function the constant defaults its library's IR declares for it. A declaration
