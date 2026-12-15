@@ -2170,7 +2170,6 @@ compiler/testData/diagnostics/tests/functionAsExpression/AutoLabels.kt
 compiler/testData/diagnostics/tests/functionAsExpression/Common.kt
 compiler/testData/diagnostics/tests/functionAsExpression/ForbiddenNonLocalReturn.kt
 compiler/testData/diagnostics/tests/functionAsExpression/FunctionType.kt
-compiler/testData/diagnostics/tests/functionAsExpression/InferenceParametersTypes.kt
 compiler/testData/diagnostics/tests/functionAsExpression/MissingParameterTypes.kt
 compiler/testData/diagnostics/tests/functionAsExpression/NameDeprecation.kt
 compiler/testData/diagnostics/tests/functionAsExpression/NonSuspendAnonFuncAsInitializerOfSuspendFunctionType.kt
@@ -5833,7 +5832,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/callableRefer
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/elvisOperatorAgainstFlexibleType.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/expectedSomeTypesOnIllegalSelector.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/extensionPriority.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/extensionSuspend.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/extensionWithNonValuableConstraints.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/kt15516.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inference/kt33542.kt

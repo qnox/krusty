@@ -11,6 +11,7 @@ mod value_class_positions;
 
 pub(super) use constructor_positions::ConstructorParameter;
 pub(super) use declaration_types::JvmPropertySignatures;
+pub(crate) use type_arguments::makes_raw;
 
 /// Whether declaration-site variance becomes a JVM wildcard at the position being formatted.
 ///

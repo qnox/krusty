@@ -34,7 +34,7 @@ import kotlin.system.exitProcess
  * the real stdout for frames. The protocol is `crates/krusty-plugin-host/src/protocol.rs`; keep the
  * two in step and bump [PROTOCOL] on any change.
  */
-const val PROTOCOL = 8
+const val PROTOCOL = 10
 
 private const val HELLO = 0
 private const val LOAD = 1

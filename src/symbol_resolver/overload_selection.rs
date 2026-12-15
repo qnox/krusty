@@ -1177,12 +1177,41 @@ pub(super) fn generic_function_call_admits(
     type_args: &[Ty],
     enclosing: &[crate::types::TyParamName],
 ) -> bool {
+    generic_call_admission(
+        src,
+        overload,
+        Some(receiver),
+        arguments,
+        type_args,
+        enclosing,
+    ) == CallAdmission::Admitted
+}
+
+/// What a function candidate's complete generic inference policy decides for a call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CallAdmission {
+    Admitted,
+    /// The call is otherwise applicable, but its solution for this `@OnlyInputTypes` formal is no
+    /// input of the call: kotlinc's `TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR`.
+    OnlyInputTypes(crate::types::TyParamName),
+    Rejected,
+}
+
+/// [`generic_function_call_admits`] with the reason a rejection is the `@OnlyInputTypes` policy.
+pub(crate) fn generic_call_admission(
+    src: &dyn SymbolSource,
+    overload: &FunctionInfo,
+    receiver: Option<Ty>,
+    arguments: &[CallArgKind],
+    type_args: &[Ty],
+    enclosing: &[crate::types::TyParamName],
+) -> CallAdmission {
     let signature = overload.semantic_signature();
     if !signature.admits_explicit_type_arguments(type_args.len()) {
-        return false;
+        return CallAdmission::Rejected;
     }
     let mut bindings = seeded_gsig_binds(&signature, type_args);
-    if let Some(declared_receiver) = signature.receiver {
+    if let (Some(declared_receiver), Some(receiver)) = (signature.receiver, receiver) {
         unify_receiver_from_symbols(src, declared_receiver, receiver, &mut bindings);
     }
     let receiver_bindings = bindings.clone();
@@ -1235,22 +1264,26 @@ pub(super) fn generic_function_call_admits(
         &mut bindings,
         inferred,
     );
-    apply_only_input_type_bindings(
-        OnlyInputCall {
-            source: src,
-            signature: &signature,
-            receiver: Some(receiver),
-            arguments: &only_input_actuals,
-            vararg_index: overload.call_sig.vararg_index,
-            expected_result: None,
-        },
-        &overload.call_sig.only_input_type_formals,
-        type_args,
-        &mut bindings,
-    ) && {
-        let subtype = |actual: Ty, bound: Ty| resolution_subtype(src, actual, bound);
-        generic_bindings_satisfy_bounds(&signature, &bindings, subtype)
-            || generic_bound_failures_wait_on(&signature, &bindings, enclosing, subtype)
+    let call = OnlyInputCall {
+        source: src,
+        signature: &signature,
+        receiver,
+        arguments: &only_input_actuals,
+        vararg_index: overload.call_sig.vararg_index,
+        expected_result: None,
+    };
+    let formals = &overload.call_sig.only_input_type_formals;
+    if let Some(formal) = only_input_types_violation(call, formals, type_args, &bindings) {
+        return CallAdmission::OnlyInputTypes(formal);
+    }
+    let subtype = |actual: Ty, bound: Ty| resolution_subtype(src, actual, bound);
+    if apply_only_input_type_bindings(call, formals, type_args, &mut bindings)
+        && (generic_bindings_satisfy_bounds(&signature, &bindings, subtype)
+            || generic_bound_failures_wait_on(&signature, &bindings, enclosing, subtype))
+    {
+        CallAdmission::Admitted
+    } else {
+        CallAdmission::Rejected
     }
 }
 
