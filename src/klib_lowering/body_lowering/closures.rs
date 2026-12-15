@@ -325,6 +325,14 @@ impl<'a> BodyLowering<'a> {
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();
+        // A stable value stays non-null inside a closure that captures it, as the smart cast of
+        // a `val` or parameter survives into a lambda.
+        lowering.null_proven = self
+            .null_proven
+            .iter()
+            .filter(|proof| matches!(proof, super::safe_calls::NullProvenRead::Value(_)))
+            .cloned()
+            .collect();
         lowering.body(statements)
     }
 
