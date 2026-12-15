@@ -178,6 +178,10 @@ fn a_serialized_caller_authenticates_each_global_function_it_calls() {
         "mapped",
         "described",
         "absent",
+        "chars",
+        "longs",
+        "unsigned",
+        "wide",
     ] {
         let symbols =
             libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), caller);
@@ -266,10 +270,97 @@ fn a_serialized_caller_authenticates_each_global_function_it_calls() {
             vec![IrJsExternalType::Function { nullable: true }],
             IrJsExternalType::Kotlin(Ty::Unit),
         ),
+        function(
+            "hostChar",
+            vec![IrJsExternalType::Kotlin(Ty::Char)],
+            IrJsExternalType::Kotlin(Ty::Char),
+        ),
+        function(
+            "hostLong",
+            vec![IrJsExternalType::Kotlin(Ty::Long)],
+            IrJsExternalType::Kotlin(Ty::Long),
+        ),
+        function(
+            "hostUnsigned",
+            vec![
+                IrJsExternalType::Kotlin(Ty::UByte),
+                IrJsExternalType::Kotlin(Ty::UShort),
+                IrJsExternalType::Kotlin(Ty::UInt),
+                IrJsExternalType::Kotlin(Ty::ULong),
+            ],
+            IrJsExternalType::Kotlin(Ty::UInt),
+        ),
+        function(
+            "hostWide",
+            vec![IrJsExternalType::Function { nullable: false }],
+            IrJsExternalType::Kotlin(Ty::ULong),
+        ),
     ];
     // `recorded` calls `hostRecord` twice.
     operations.dedup();
     // The renamed declaration keeps its Kotlin name.
     expected[2].1 = "renamedFlip".to_string();
     assert_eq!(operations, expected);
+}
+
+#[test]
+fn a_serialized_caller_authenticates_each_file_private_external_it_calls() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
+    let bodies = libraries.declaration_bodies();
+    let mut declarations = Vec::new();
+    for caller in ["privateSum", "privateTick"] {
+        let symbols =
+            libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), caller);
+        let [symbol] = symbols.callables.functions() else {
+            panic!("one checked caller `{caller}`");
+        };
+        let realization = libraries
+            .external_callable(symbol.callable.external_identity.unwrap())
+            .unwrap();
+        let emitted = crate::klib_lowering::emitted_body(
+            bodies,
+            realization.klib_body_callable().unwrap().identity(),
+        );
+        for identity in &emitted.callables {
+            assert!(matches!(
+                identity.declaration,
+                KlibDeclarationSignature::FileLocal { .. }
+            ));
+            assert!(libraries
+                .external_callable_by_dependency(identity)
+                .is_none());
+            let declaration = authenticate_file_private(&libraries, bodies, identity)
+                .unwrap()
+                .expect("an exact file-private external declaration");
+            declarations.push((declaration.operation, declaration.name));
+        }
+    }
+    let int = IrJsExternalType::Kotlin(Ty::Int);
+    assert_eq!(
+        declarations,
+        vec![
+            (
+                IrJsExternal {
+                    operation: IrJsExternalOperation::GlobalCall {
+                        name: "hostPrivateAdd".into()
+                    },
+                    parameters: vec![int, int],
+                    result: int,
+                },
+                "hostPrivateAdd".to_string(),
+            ),
+            (
+                IrJsExternal {
+                    operation: IrJsExternalOperation::GlobalCall {
+                        name: "hostPrivateTick".into()
+                    },
+                    parameters: vec![IrJsExternalType::Function { nullable: false }, int],
+                    result: IrJsExternalType::Kotlin(Ty::Unit),
+                },
+                "hostPrivateTick".to_string(),
+            ),
+        ]
+    );
 }
