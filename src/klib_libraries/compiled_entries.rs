@@ -24,11 +24,14 @@ use crate::metadata::id_signature::{
     KlibDeclarationPath, KlibPublicIdSignature, MetadataContainer, SignatureTree, SignatureType,
     TypeView,
 };
+use crate::metadata::klib_ir::semantic_types::annotation_classifier;
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
-    KlibIrVariance,
+    KlibIrArena, KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrFunction, KlibIrNullability,
+    KlibIrType, KlibIrTypeArgument, KlibIrTypeId, KlibIrVariance,
 };
-use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind};
+use crate::metadata::klib_ir::{
+    KlibIrConstant, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind,
+};
 use crate::metadata::semantic::{
     declaration_modality, declaration_visibility, KotlinFunction, KotlinType, KotlinTypeParameterId,
 };
@@ -41,6 +44,8 @@ type Tree = SignatureTree<KotlinTypeParameterId>;
 pub(super) struct CompiledEntry {
     pub(super) signature: KlibPublicIdSignature,
     pub(super) synthetic_parameters: Box<[Ty]>,
+    /// The applier scheme the plugin recorded on the compiled function.
+    pub(super) target_scheme: Option<Box<str>>,
 }
 
 /// Why a metadata function has no compiled entry.
@@ -269,6 +274,7 @@ impl Library {
         (&signature == candidate).then(|| CompiledEntry {
             signature: candidate.clone(),
             synthetic_parameters: types.appended,
+            target_scheme: target_scheme(arena, function),
         })
     }
 }
@@ -564,7 +570,7 @@ fn class_name(signature: &KlibIrSignature) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+mod classifier_authentication_tests {
     use super::*;
     use crate::metadata::klib_ir::KlibIrSymbol;
 
@@ -586,5 +592,70 @@ mod tests {
             abbreviation: None,
         });
         assert!(expected(&nested_class, false, &arena, serialized).is_none());
+    }
+}
+
+/// The applier scheme recorded by the annotations of the compiled function.
+fn target_scheme(arena: &KlibIrArena, function: &KlibIrFunction) -> Option<Box<str>> {
+    crate::libraries::applier_target::compiled_target_scheme(|class, _| {
+        function.base.annotations.iter().find_map(|annotation| {
+            if annotation_classifier(annotation)? != class {
+                return None;
+            }
+            // Each annotation of a scheme has one parameter, which is a string.
+            let argument = single_argument(&annotation.access.arguments)?;
+            match &arena.expr(argument).kind {
+                KlibIrExprKind::Const(KlibIrConstant::String(text)) => Some(text.clone()),
+                _ => None,
+            }
+        })
+    })
+}
+
+/// The one argument an annotation with a single parameter supplies, in either argument layout.
+fn single_argument(arguments: &KlibIrArguments) -> Option<KlibIrExprId> {
+    match arguments {
+        KlibIrArguments::Flat(arguments) => match arguments.as_slice() {
+            [Some(argument)] => Some(*argument),
+            _ => None,
+        },
+        KlibIrArguments::Split {
+            dispatch_receiver: None,
+            extension_receiver: None,
+            values,
+        } => match values.as_slice() {
+            [Some(argument)] => Some(*argument),
+            _ => None,
+        },
+        KlibIrArguments::Split { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_argument;
+    use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrArguments, KlibIrExprKind};
+
+    #[test]
+    fn a_single_argument_is_read_from_either_layout() {
+        let mut arena = KlibIrArena::default();
+        let argument = arena.push_expr(
+            None,
+            KlibIrExprKind::Const(crate::metadata::klib_ir::KlibIrConstant::Null),
+        );
+        assert_eq!(
+            single_argument(&KlibIrArguments::Flat(vec![Some(argument)])),
+            Some(argument)
+        );
+        assert_eq!(
+            single_argument(&KlibIrArguments::Split {
+                dispatch_receiver: None,
+                extension_receiver: None,
+                values: vec![Some(argument)],
+            }),
+            Some(argument)
+        );
+        assert_eq!(single_argument(&KlibIrArguments::Flat(vec![None])), None);
+        assert_eq!(single_argument(&KlibIrArguments::Flat(Vec::new())), None);
     }
 }
