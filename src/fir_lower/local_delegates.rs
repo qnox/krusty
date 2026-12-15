@@ -308,39 +308,27 @@ impl BodyLowering<'_> {
                 )
                 .map_err(|_| FirLoweringFailure::InvalidLocalDelegatePlan(self.body.owner()));
             }
-            let checked = arguments
-                .iter()
-                .enumerate()
-                .map(|(parameter, &(value, _))| {
-                    Ok(IrCheckedArgument::Expression {
-                        parameter: u32::try_from(parameter)
-                            .map_err(|_| FirLoweringFailure::ValueIdentityOverflow)?,
-                        value,
-                        context: Default::default(),
-                    })
-                })
-                .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
-            let selected_parameters = call
-                .parameters
-                .iter()
-                .map(|parameter| parameter.get())
-                .collect::<Vec<_>>();
-            let (dispatch_receiver, extension_receiver) = if call.extension {
-                (dispatch, Some(delegate))
-            } else {
-                (Some(delegate), None)
-            };
-            let expression = self
-                .same_file_call(super::source_calls::SameFileCall {
-                    target,
-                    dispatch: super::source_calls::DispatchOperand::plain(dispatch_receiver),
-                    extension_receiver,
-                    arguments: &checked,
-                    specialized_parameters: &selected_parameters,
-                    substitutions: &call.substitutions,
-                    source_line: Some(source_line),
-                })
-                .ok_or(FirLoweringFailure::MissingCallable(target))??;
+            let expression = self.inline_module_delegate_call(
+                target,
+                call,
+                delegate,
+                dispatch,
+                &arguments,
+                Some(source_line),
+            )?;
+            if self.ir.inline_regions.contains(&expression) {
+                let declared_result = self
+                    .index
+                    .callable(target)
+                    .and_then(|callable| self.index.signature(callable.declaration))
+                    .map(|signature| signature.result.get());
+                return Ok(self.declaration_result(
+                    expression,
+                    declared_result,
+                    call.result.get(),
+                    source_line,
+                ));
+            }
             return Ok(expression);
         }
         if matches!(call.target, FirCallTarget::External { .. }) {
@@ -375,6 +363,49 @@ impl BodyLowering<'_> {
             },
         )
         .map_err(|_| FirLoweringFailure::InvalidLocalDelegatePlan(self.body.owner()))
+    }
+
+    pub(super) fn inline_module_delegate_call(
+        &mut self,
+        target: crate::fir::CallableId,
+        call: &FirDelegateCall,
+        delegate: crate::ir::ExprId,
+        dispatch: Option<crate::ir::ExprId>,
+        arguments: &[(crate::ir::ExprId, Ty)],
+        source_line: Option<u32>,
+    ) -> Result<crate::ir::ExprId, FirLoweringFailure> {
+        let checked = arguments
+            .iter()
+            .enumerate()
+            .map(|(parameter, &(value, _))| {
+                Ok(IrCheckedArgument::Expression {
+                    parameter: u32::try_from(parameter)
+                        .map_err(|_| FirLoweringFailure::ValueIdentityOverflow)?,
+                    value,
+                    context: Default::default(),
+                })
+            })
+            .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
+        let selected_parameters = call
+            .parameters
+            .iter()
+            .map(|parameter| parameter.get())
+            .collect::<Vec<_>>();
+        let (dispatch_receiver, extension_receiver) = if call.extension {
+            (dispatch, Some(delegate))
+        } else {
+            (Some(delegate), None)
+        };
+        self.same_file_call(super::source_calls::SameFileCall {
+            target,
+            dispatch: super::source_calls::DispatchOperand::plain(dispatch_receiver),
+            extension_receiver,
+            arguments: &checked,
+            specialized_parameters: &selected_parameters,
+            substitutions: &call.substitutions,
+            source_line,
+        })
+        .ok_or(FirLoweringFailure::MissingCallable(target))?
     }
 }
 
