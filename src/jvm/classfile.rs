@@ -1324,6 +1324,9 @@ impl ClassWriter {
         let mut failures = Vec::new();
         let coroutines = self.transform_coroutines(&mut failures);
         failures.extend(self.fix_inline_call_stacks());
+        if failures.is_empty() {
+            failures.extend(self.reject_stray_codegen_markers());
+        }
         let bytes = if failures.is_empty() {
             self.write(&written)
         } else {
