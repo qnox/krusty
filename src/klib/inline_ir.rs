@@ -541,14 +541,7 @@ fn overridden_members(
         .function_overrides
         .values()
         .flatten()
-        .filter(|edge| {
-            edge.implementation_function == Some(function)
-                || matches!(
-                    edge.implementation,
-                    crate::fir::ResolvedFunctionOverrideTarget::Module(callable)
-                        if ir.checked_callable_functions.get(&callable) == Some(&function)
-                )
-        })
+        .filter(|edge| ir.edge_implements(edge, function))
         .collect::<Vec<_>>();
     if edges.is_empty() {
         return Some(Vec::new());

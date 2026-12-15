@@ -182,20 +182,7 @@ pub(super) fn class_table(
             .get(&class.fq_name_id())
             .into_iter()
             .flatten()
-            .filter(|edge| {
-                // Either shape of implementation reference. An edge for a method the checked
-                // lowering built names it by CALLABLE and leaves `implementation_function` empty,
-                // which a pre-filter on that field alone used to drop — and dropping it is why
-                // `invoke` never took the slot by this route at all.
-                edge.implementation_function == Some(fid)
-                    || ir
-                        .checked_callable_functions
-                        .get(match &edge.implementation {
-                            ResolvedFunctionOverrideTarget::Module(callable) => callable,
-                            ResolvedFunctionOverrideTarget::External(_) => return false,
-                        })
-                        == Some(&fid)
-            });
+            .filter(|edge| ir.edge_implements(edge, fid));
         let generated_any_replaces = [
             (crate::ir::IrDataClassMemberRole::Equals, 0),
             (crate::ir::IrDataClassMemberRole::HashCode, 1),
