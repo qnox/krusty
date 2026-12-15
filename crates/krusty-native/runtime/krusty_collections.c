@@ -1114,6 +1114,22 @@ kt_boolean kt_mutable_collection_remove(KRef self, KRef value) {
                                     : kt_set_remove(self, value);
 }
 
+kt_boolean kt_mutable_collection_remove_all(KRef self, KRef elements) {
+    if (kt_read_only_list(self)) {
+        return false;
+    }
+    return kt_is_writable_list(self) ? kt_mutable_list_remove_all(self, elements)
+                                    : kt_set_remove_all(self, elements);
+}
+
+kt_boolean kt_mutable_collection_retain_all(KRef self, KRef elements) {
+    if (kt_read_only_list(self)) {
+        return false;
+    }
+    return kt_is_writable_list(self) ? kt_mutable_list_retain_all(self, elements)
+                                    : kt_set_retain_all(self, elements);
+}
+
 void kt_mutable_collection_clear(KRef self) {
     if (kt_read_only_list(self)) {
         return;

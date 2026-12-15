@@ -23,5 +23,19 @@ fun box(): String {
     map.keys.removeAll(setOf("a"))
     map.values.retainAll(listOf(3))
     if (map.toString() != "{c=3}") return "Fail: view removal left $map"
+
+    val pairs = HashMap<String, Int>()
+    pairs["x"] = 1; pairs["y"] = 2
+    if (!pairs.entries.removeAll(pairs.entries)) return "Fail: entries removeAll reported no change"
+    if (pairs.isNotEmpty()) return "Fail: entries removeAll left $pairs"
+
+    val built = buildSet { add("p"); add("q") }
+    var refused = false
+    try {
+        (built as MutableSet<String>).removeAll(emptyList())
+    } catch (e: UnsupportedOperationException) {
+        refused = true
+    }
+    if (!refused) return "Fail: a built set accepted removeAll"
     return "OK"
 }

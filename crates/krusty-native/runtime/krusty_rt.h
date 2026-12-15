@@ -540,6 +540,8 @@ kt_boolean kt_collection_contains_all(KRef self, KRef elements);
    clears through to its map); a read-only list throws `UnsupportedOperationException`. */
 kt_boolean kt_mutable_collection_add(KRef self, KRef value);
 kt_boolean kt_mutable_collection_remove(KRef self, KRef value);
+kt_boolean kt_mutable_collection_remove_all(KRef self, KRef elements);
+kt_boolean kt_mutable_collection_retain_all(KRef self, KRef elements);
 void kt_mutable_collection_clear(KRef self);
 kt_boolean kt_mutable_collection_add_all(KRef self, KRef elements);
 kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements);
