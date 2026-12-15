@@ -261,6 +261,7 @@ fn code_roots(ir: &IrFile, contexts: &[EmissionContext]) -> Result<Vec<ClassCode
                     .and_then(|owner| ir.classes.iter().position(|c| c.fq_name == owner)),
                 None,
             ),
+            EmittedDeclaration::LocalDelegateAccessor { .. } => (None, None),
         };
         let context = contexts
             .iter()
