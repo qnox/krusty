@@ -5,6 +5,7 @@
 
 use super::lists::RuntimeEntry;
 use super::*;
+use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
 
 /// One interface-member call: the receiver, the arguments, the answer the site asked for, and the
 /// member's realized parameter types. Those four travel together from the call site into the
@@ -71,6 +72,7 @@ pub(super) struct ImplementorArm {
 pub(super) struct ParameterBoundary {
     pub(super) declared: Ty,
     pub(super) implementation: Ty,
+    pub(super) check: BridgeArgumentCheck,
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
@@ -120,12 +122,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if declaration.params.len() != declared.len() {
             return None;
         }
+        let checks = ir.override_bridge_checks(self.file.classifiers, edge, Some(function));
         let params = declared
             .iter()
             .zip(&declaration.params)
-            .map(|(&declared, &implementation)| ParameterBoundary {
+            .enumerate()
+            .map(|(index, (&declared, &implementation))| ParameterBoundary {
                 declared,
                 implementation,
+                check: checks
+                    .get(index)
+                    .copied()
+                    .unwrap_or(BridgeArgumentCheck::None),
             })
             .collect();
         Some(ImplementorArm {
@@ -962,17 +970,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let (Some((value, source)), Some(boundary)) = (arguments.first(), params.first()) else {
             return Ok(false);
         };
-        if boundary.implementation.non_null() == boundary.declared.non_null()
-            || !boundary.implementation.is_reference()
-        {
+        let BridgeArgumentCheck::SpecialReject {
+            tested,
+            rejects_null,
+        } = boundary.check
+        else {
+            return Ok(false);
+        };
+        if source.is_some_and(|ty| {
+            tested.is_none_or(|want| ty.non_null() == want.non_null())
+                && (!rejects_null || !ty.is_nullable())
+        }) {
             return Ok(false);
         }
-        if source.is_none_or(|ty| self.carrier(ty) != Carrier::Ref) {
-            let rejected = self.bridge_rejection(answer);
-            self.jump_to_merge(merge, carried, rejected);
-            return Ok(true);
-        }
-        let Some((accepted, rejected)) = self.bridge_argument_guard(*value, boundary)? else {
+        let Some(boxed) = self.convert(*value, *source, any())? else {
+            return Ok(false);
+        };
+        let Some((accepted, rejected)) = self.bridge_argument_guard(boxed, tested, rejects_null)?
+        else {
             return Ok(false);
         };
         self.continue_in(rejected);
@@ -984,27 +999,37 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(false)
     }
 
-    /// The branch of a collection special bridge on one erased reference argument: it goes to the
-    /// first block when the argument is an instance of the override's parameter type (a `null` the
-    /// type admits too), and to the second, which the caller fills with the bridge's rejection,
-    /// when it is not. A primitive parameter is asked through its box, so a `null` and a value of
-    /// another type are rejected rather than unboxed. `None` where the override's parameter is the
-    /// declared one, or has no type descriptor to test, so there is nothing to bridge.
+    /// Emit the branch of a collection special bridge on one erased reference argument: go to the
+    /// first block when the argument is an instance of `tested` (and `null` unless
+    /// `rejects_null`), and to the second, which the caller fills with the bridge's rejection,
+    /// when it is not. `None` when nothing remains to guard.
     pub(super) fn bridge_argument_guard(
         &mut self,
         value: Value,
-        boundary: &ParameterBoundary,
+        tested: Option<Ty>,
+        rejects_null: bool,
     ) -> Result<Option<(Block, Block)>, Unsupported> {
-        let descriptor = if boundary.implementation.non_null() == boundary.declared.non_null() {
-            None
-        } else {
-            self.file.type_descriptor(boundary.implementation)?
+        if tested.is_some_and(|ty| ty.non_null() == Ty::Nothing) {
+            let accepted = self.builder.create_block();
+            let rejected = self.builder.create_block();
+            if rejects_null {
+                // Non-null `Nothing` has no runtime instance, so every call misses the guard.
+                self.builder.ins().jump(rejected, &[]);
+            } else {
+                // `Nothing?` admits only `null`.
+                let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0);
+                self.builder
+                    .ins()
+                    .brif(absent, accepted, &[], rejected, &[]);
+            }
+            return Ok(Some((accepted, rejected)));
+        }
+        let descriptor = match tested {
+            Some(ty) => self.file.type_descriptor(ty)?,
+            None => None,
         };
         let Some(descriptor) = descriptor else {
-            // No type to test (the same reference on both sides, or `Any`, which every non-null
-            // value is): only a `null` the override's type excludes is rejected, as the erased
-            // bridge answers it.
-            if boundary.implementation.upper_bound_admits_null() {
+            if !rejects_null {
                 return Ok(None);
             }
             let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0);
@@ -1024,7 +1049,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 &[value, type_address],
             )?
             .expect("`kt_is_instance` returns a Boolean");
-        if boundary.implementation.admits_null() {
+        if !rejects_null {
             let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0);
             matches = self.builder.ins().bor(matches, absent);
         }

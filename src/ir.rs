@@ -75,6 +75,8 @@ mod enums;
 mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
+mod js_externals;
+pub use js_externals::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
 mod expect_actualization;
 pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
@@ -116,7 +118,7 @@ mod jvm_static_realization;
 pub mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
-mod local_class_names;
+pub mod local_class_names;
 pub(crate) use local_class_names::{ty as remap_type, IdentityRemap};
 mod local_delegates;
 mod loop_exits;
@@ -125,7 +127,7 @@ pub use local_delegates::IrLocalDelegateAccess;
 pub use local_delegates::{IrInlineDeclaration, IrLocalDelegateAccessorPlan, IrLocalDelegatePlan};
 mod declared_parameters;
 pub use declared_parameters::IrDeclaredParameters;
-mod function_bridge_parameters;
+pub mod function_bridge_parameters;
 mod function_positions;
 pub use function_positions::IrFunctionPosition;
 pub mod local_property_references;
@@ -135,8 +137,7 @@ mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
 pub use node_positions::IrNodePosition;
-pub use node_types::IrNodeTypeColumn;
-pub use node_types::IrNodeTypes;
+pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod null_checks;
 mod operators;
 mod overrides;
@@ -170,7 +171,8 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 /// A declared type's checked source spelling, which the IR carries per declaration
 /// ([`IrFile::prop_declared_spellings`]) as part of its contract with backends and plugins.
 pub use crate::fir::{
-    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, SourceFileId,
+    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, ResolvedFunctionOverrideTarget,
+    ResolvedParameterIdentity, ResolvedPropertyOverrideTarget, SourceFileId,
 };
 pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
@@ -1229,11 +1231,9 @@ pub struct IrClass {
     /// ACC_INTERFACE|ACC_ABSTRACT`, extends `java/lang/annotation/Annotation`, one abstract accessor per
     /// member named after the property — from `fields`). NOT a plain class.
     pub is_annotation: bool,
-    /// `Some(annotation_interface_internal)` when this class is the synthetic IMPLEMENTATION of an
-    /// annotation (kotlinc's `…$annotationImpl$A$0`): it implements the annotation interface and the JVM
-    /// `java.lang.annotation.Annotation` contract (per-member accessors + content `equals`/`hashCode`/
-    /// `toString`/`annotationType`), so `A(args)` can construct an annotation instance. `fields` are the
-    /// members in order. The backend emits the whole contract from `fields`.
+    /// `Some(annotation_interface_internal)` for a synthetic annotation implementation
+    /// (`…$annotationImpl$A$0`), carrying the annotation members in order so the backend emits
+    /// per-member accessors plus `equals`/`hashCode`/`toString`/`annotationType`.
     pub annotation_impl_of: Option<TypeName>,
     /// `true` for a `sealed class`/`sealed interface`.
     pub is_sealed: bool,
@@ -1241,6 +1241,8 @@ pub struct IrClass {
     pub sealed_subclasses: TypeNameList,
     /// `true` for an `abstract class` (not `sealed`).
     pub is_abstract: bool,
+    /// `true` when this classifier leaves inherited abstract members unimplemented.
+    pub has_unimplemented_abstract_members: bool,
     /// `true` for a source `open`/`sealed` class. Needed by backends because a subclass may be emitted
     /// from a different `IrFile`, so same-file subclass scans are not enough to decide JVM finality.
     pub is_open: bool,
@@ -1573,6 +1575,7 @@ pub struct IrFile {
     /// Common lowering copies it from the stable FIR index; target passes may inspect target-specific
     /// representation rules but must not reconstruct semantic inheritance through frontend lookup.
     pub classifier_hierarchies: crate::fx_hash::HashMap<TypeName, Vec<IrAppliedClassifier>>,
+    pub superclass_chains: crate::fx_hash::HashMap<TypeName, Vec<TypeName>>,
     /// The interface defaults each source classifier inherits without overriding, as override
     /// resolution selected them; a target backend realizes each record without selecting one.
     /// The function names of each source classifier that keep more than one member slot, as
@@ -2020,6 +2023,8 @@ pub struct IrFile {
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
+    /// JavaScript host implementations of dependency declarations.
+    pub js_externals: crate::fx_hash::HashMap<FunId, IrJsExternal>,
     /// Compiler-generated functions that guard and run dependency files' top-level initialization.
     pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,
     /// The same, for a CLASS HEADER (supertypes, primary-constructor parameters, type-parameter

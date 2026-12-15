@@ -327,6 +327,9 @@ pub(super) struct BodyLambda {
     /// callable reference.
     pub(super) name: String,
     pub(super) parameters: Vec<(String, Ty)>,
+    /// The `@ParameterName` each parameter's type carries, for a callable reference whose
+    /// function type names the referenced declaration's parameters; empty for a lambda.
+    pub(super) parameter_names: Vec<Option<String>>,
     pub(super) result: Ty,
     pub(super) statements: Vec<BodyStatement>,
     /// The function class's `invoke` the local function implements.
@@ -727,6 +730,11 @@ impl Translation<'_> {
             }
             IrExpr::Return(value) => {
                 let value = match value {
+                    // A lambda's expression body is its result as it is: kotlinc wraps it in no
+                    // block of its own.
+                    Some(value) if self.frame.lambda.is_some() => {
+                        self.expr(sole_value(ir, *value))?
+                    }
                     Some(value) => self.expr(*value)?,
                     None => self.unit_value(),
                 };
@@ -1178,6 +1186,17 @@ impl Translation<'_> {
         )
     }
 
+    /// Whether `ty` is a reified type parameter of the declaration being written.
+    fn is_reified_parameter(&self, ty: Ty) -> bool {
+        let TyKind::TyParam(name, _) = ty.non_null().kind() else {
+            return false;
+        };
+        self.scope
+            .type_parameters
+            .iter()
+            .any(|parameter| parameter.reified && parameter.semantic_name == name.as_str())
+    }
+
     fn type_operator(&mut self, op: IrTypeOp, argument: ExprId, operand: Ty) -> Option<BodyExprId> {
         if !self.supported(operand) {
             return None;
@@ -1189,6 +1208,9 @@ impl Translation<'_> {
             IrTypeOp::NotInstanceOf => (TypeOperator::NotInstanceOf, Ty::Boolean),
             // A checked `as`, which throws on a value of another type.
             IrTypeOp::CastNonNull => (TypeOperator::Cast, operand),
+            // An explicit `as T` to a reified parameter is a real cast, which the expansion checks
+            // against the call's type argument. Smart casts to one write no operation at all.
+            IrTypeOp::Cast if self.is_reified_parameter(operand) => (TypeOperator::Cast, operand),
             // A plain cast lets `null` pass: Kotlin's cast to the nullable target, or the smart
             // cast checking proved of a value that is not null.
             IrTypeOp::Cast if operand.is_nullable() => (TypeOperator::Cast, operand),
@@ -2365,5 +2387,16 @@ pub(super) fn supported_type(ty: Ty, parameters: &[IrTypeParameter]) -> bool {
         | TyKind::MutabilityFlexible(_)
         | TyKind::Captured(..)
         | TyKind::Intersection(_) => false,
+    }
+}
+
+/// The value of an expression block that has no statement: the block adds nothing to it.
+fn sole_value(ir: &crate::ir::IrFile, expression: crate::ir::ExprId) -> crate::ir::ExprId {
+    match ir.expr(expression) {
+        IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } if stmts.is_empty() => *value,
+        _ => expression,
     }
 }

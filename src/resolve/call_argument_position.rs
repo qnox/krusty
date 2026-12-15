@@ -23,6 +23,7 @@ impl Checker<'_> {
     /// Check the call or safe call `call`, its value arguments included.
     pub(super) fn checking_call<T>(
         &mut self,
+        scope: &CheckerScope<'_>,
         call: ExprId,
         check: impl FnOnce(&mut Self) -> T,
     ) -> T {
@@ -34,6 +35,7 @@ impl Checker<'_> {
         let checked = check(self);
         self.checked_calls.pop();
         self.clear_retained_member_extension_rejection(call);
+        self.finalize_postponed_context_sensitive_call_arguments(scope, call);
         checked
     }
 

@@ -46,12 +46,13 @@ expect tiny 2048 1
 expect wide 2048 7
 expect unknown 2048 6
 
-# The suite process peaked at approximately 3 GiB during stable 2.5.0 conformance.
-expect small 2048 2 3072
-expect github 2048 4 3072
-expect tiny 2048 1 3072
-expect wide 2048 6 3072
-expect unknown 2048 6 3072
+# The e2e binary is 4.5 to 5.7 GiB resident, so CI reserves 5632 MiB for it: the 7.6 GiB runner
+# (which was OOM-killed with two workers at a 3072 reservation) gets one.
+expect small 2048 1 5632
+expect github 2048 4 5632
+expect tiny 2048 1 5632
+expect wide 2048 5 5632
+expect unknown 2048 6 5632
 
 for bad in "" 0 -1 two; do
     if MEMORY_WORKERS_ROOT=$fixture/small bash "$repo/scripts/memory-workers.sh" $bad >/dev/null 2>&1; then

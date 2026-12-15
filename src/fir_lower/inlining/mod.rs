@@ -1656,8 +1656,15 @@ impl BodyLowering<'_> {
                             named: source_name.is_some(),
                         });
                         self.ir.call_operand_bindings.insert(declaration);
+                        // An unused (`_`) parameter is bound as any other lambda parameter: the
+                        // inliner hands it over as an `Object` and the store casts it back, though
+                        // no name is recorded for it.
+                        let is_lambda_parameter =
+                            parameter as usize >= capture_count && reference_parameter.is_none();
                         if let Some(name) = source_name {
                             self.ir.value_names.insert(declaration, name);
+                        }
+                        if is_lambda_parameter {
                             self.ir.set_debug_local_provenance(
                                 declaration,
                                 IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },

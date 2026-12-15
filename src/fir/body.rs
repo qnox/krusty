@@ -27,8 +27,10 @@ pub(crate) use class_captures::{
     ClassBodyContext, ClassCaptureBinding, ClassReceiverCaptureSource,
 };
 mod lifting_sites;
+mod local_annotations;
 mod local_type_parameters;
 pub use lifting_sites::{FirLiftingSite, FirLiftingStep};
+pub use local_annotations::FirLocalFunctionAnnotations;
 pub use local_type_parameters::FirLocalTypeParameter;
 mod origins;
 pub use origins::{Origin, OriginStore, SyntheticOriginKind};
@@ -494,7 +496,12 @@ pub struct FirCall {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LocalBinding {
     pub(crate) value: LocalValueId,
+    /// Storage/IR type of the binding (`componentN()` return type for immutable positional
+    /// destructuring, declared type otherwise).
     pub(crate) ty: ResolvedTy,
+    /// Source-declared type of the binding, used to detect smart casts separately from reads of
+    /// a wider explicit type annotation.
+    pub(crate) declared_ty: ResolvedTy,
     /// A `var` (or `lateinit var`): the binding can be reassigned after it is read.
     pub(crate) mutable: bool,
     pub(crate) lateinit: bool,
@@ -1383,10 +1390,10 @@ pub enum FirExprKind {
         /// The nullable operand is the source's left one; source order is evaluation order.
         nullable_first: bool,
     },
-    /// Kotlin numeric equality between two nullable scalar values. Both operands are evaluated,
-    /// nulls compare structurally, and two present values are unboxed and promoted to `comparison`
-    /// before IEEE primitive equality. The checker fixes every type; lowering only expands control
-    /// flow and conversions.
+    /// Kotlin numeric equality between two nullable scalar values. Same-primitive non-floating
+    /// pairs (`Int?`, `Long?`, `Byte?`, `Short?`) lower directly to structural equality (after
+    /// `safe_numeric_conversion` when promoted to `Int?`). Floating and mixed-type pairs expand
+    /// null handling and conversions to `comparison` before IEEE/primitive equality.
     NullableNumericComparison {
         operation: FirBinaryOperation,
         lhs: FirExprId,
@@ -1713,6 +1720,7 @@ pub struct FirBody {
     context_receiver_types: Vec<ResolvedTy>,
     context_parameter_kinds: Vec<crate::types::ContextParameterKind>,
     type_parameters: Box<[FirLocalTypeParameter]>,
+    local_annotations: Option<Box<FirLocalFunctionAnnotations>>,
     /// Declaration-owned inline semantics, in physical parameter order. The checker publishes
     /// this once; common lowering copies it without consulting declaration headers or types.
     inline_parameter_modifiers: Vec<crate::types::InlineParameterModifier>,
@@ -1793,6 +1801,7 @@ impl FirBody {
             context_receiver_types: Vec::new(),
             context_parameter_kinds: Vec::new(),
             type_parameters: Box::default(),
+            local_annotations: None,
             inline_parameter_modifiers: Vec::new(),
             inline_expansion_modes: Vec::new(),
             spliced_inline_parameters: Vec::new(),
@@ -2668,6 +2677,18 @@ impl FirBody {
         &self,
         callables: &mut crate::fx_hash::HashSet<CallableId>,
     ) {
+        if let Some(plan) = &self.property_delegate {
+            for call in plan
+                .provide_delegate
+                .iter()
+                .chain(std::iter::once(&plan.get_value))
+                .chain(plan.set_value.iter())
+            {
+                if let Some(callable) = call.target.module() {
+                    callables.insert(callable);
+                }
+            }
+        }
         // A local delegated-property convention is a selected semantic call even though its use
         // is represented by `LocalDelegateAccess`, not by an expression-level `FirCall`. Retained
         // inline bodies must publish these dependencies before their accessor plans are lowered in
@@ -2830,6 +2851,7 @@ impl FirBody {
             + self.default_values.len() * std::mem::size_of::<FirDefaultValue>()
             + self.context_receiver_types.len() * std::mem::size_of::<ResolvedTy>()
             + self.type_parameter_payload_bytes()
+            + self.local_annotations_payload_bytes()
             + self.captures.len() * std::mem::size_of::<FirCapture>()
             + self.capture_declaration_ordinals.len() * std::mem::size_of::<u32>()
             + self.capture_parameters.len() * std::mem::size_of::<FirCaptureParameter>()

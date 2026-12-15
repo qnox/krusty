@@ -495,13 +495,24 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             };
             // The result is related to the expected one while the lambda's constraint frame is
             // still active: a discarded tail typed by a postponed variable constrains it to `Unit`.
-            let result = evaluated_result.and_then(|result| {
-                semantics.contextual_function_result(
+            let result = match evaluated_result {
+                Ok(result) => semantics.contextual_function_result(
                     contextual_declaration,
                     result,
                     expected_result,
-                )
-            });
+                ),
+                // A `Unit`-coerced lambda discards its tail expression just like a sequence's
+                // earlier statement effects: non-recursive body failures belong to body checking
+                // and do not stop the lambda from having type `(...) -> Unit`, while a recursive
+                // read of an in-progress declaration remains a signature cycle.
+                Err(failure)
+                    if expected_result.get() == Ty::Unit
+                        && failure.in_progress_declaration().is_none() =>
+                {
+                    Ok(expected_result)
+                }
+                Err(failure) => Err(failure),
+            };
             semantics.exit_contextual_function(
                 contextual_declaration,
                 contextual_count + usize::from(contextual_receiver.is_some()),
@@ -1009,6 +1020,28 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         ) -> Option<Result<ResolvedTy, DiagnosticId>> {
             let expected = result_constraint.expected();
             match graph.expr(expression)? {
+                SigExpr::IntegerLiteral(value) => {
+                    let natural = ResolvedTy::new(Ty::Int)
+                        .expect("the built-in Int literal type is always publishable");
+                    Some(Ok(semantics
+                        .adapted_integer_constant_branch(
+                            natural,
+                            IntegerConstant::Signed(value),
+                            expected,
+                        )
+                        .unwrap_or(natural)))
+                }
+                SigExpr::UnsignedIntegerLiteral(value) => {
+                    let natural = ResolvedTy::new(Ty::UInt)
+                        .expect("the built-in UInt literal type is always publishable");
+                    Some(Ok(semantics
+                        .adapted_integer_constant_branch(
+                            natural,
+                            IntegerConstant::Unsigned(value),
+                            expected,
+                        )
+                        .unwrap_or(natural)))
+                }
                 SigExpr::Call {
                     target,
                     arguments,
@@ -2135,6 +2168,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             .expect("a cast narrowing must retain its declaration scope");
                         semantics.narrow_successful_cast(scope, value, target)
                     }
+                    SigExpr::StableNarrowed { value, narrowed } => {
+                        let read =
+                            evaluate_expression(semantics, value, graph, demand, memo, computing)?;
+                        let stable = value_selection_origin(graph, value)
+                            .is_some_and(|origin| semantics.value_read_is_stable(origin));
+                        if stable {
+                            evaluate_expression(semantics, narrowed, graph, demand, memo, computing)
+                        } else {
+                            Ok(read)
+                        }
+                    }
                     SigExpr::ExpectedValue {
                         value,
                         expected,
@@ -2499,6 +2543,13 @@ fn not_null_operator_result<S: SignatureSemantics>(
     }
     Ok(ResolvedTy::new(result)
         .expect("the bound of a published nullable intersection is publishable"))
+}
+
+fn value_selection_origin(graph: &SignatureGraph, expression: SigExprId) -> Option<OriginId> {
+    match graph.expr(expression)? {
+        SigExpr::Value(selection) => graph.value_selection(selection).map(|s| s.origin),
+        _ => None,
+    }
 }
 
 fn call_selection_origin(graph: &SignatureGraph, expression: SigExprId) -> Option<OriginId> {

@@ -15,10 +15,17 @@ pub(super) fn source_form(origin: Option<&str>) -> Option<IrCapturingCallable> {
     }
 }
 
+/// The flag of a function reference to a lambda whose receiver restricts suspension
+/// (`@RestrictsSuspension`). The restriction is the frontend's, and no target emits anything for it
+/// but the JVM's choice of suspend-lambda base class, so a lambda carrying only it is unbound.
+const RESTRICTED_SUSPENSION: u64 = 8;
+
 pub(super) fn unbound_rich_reference(kind: &KlibIrExprKind) -> bool {
     matches!(kind, KlibIrExprKind::RichFunctionReference {
         bound_values, reflection_target, flags, ..
-    } if bound_values.is_empty() && reflection_target.is_none() && *flags == 0)
+    } if bound_values.is_empty()
+        && reflection_target.is_none()
+        && *flags & !RESTRICTED_SUSPENSION == 0)
 }
 
 /// A reached closure implementation whose serialized form common lowering emits. This checks the

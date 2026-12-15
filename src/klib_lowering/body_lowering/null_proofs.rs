@@ -55,8 +55,11 @@ impl BodyLowering<'_> {
                     (BuiltinOperator::Not, [Some(operand)]) => {
                         self.collect_condition_proofs(*operand, !outcome, proofs);
                     }
-                    // `x == null` is false exactly when `x` is not null.
-                    (BuiltinOperator::Equals, [Some(left), Some(right)]) if !outcome => {
+                    // `x == null` and `x === null` are false exactly when `x` is not null.
+                    (
+                        BuiltinOperator::Equals | BuiltinOperator::Identical,
+                        [Some(left), Some(right)],
+                    ) if !outcome => {
                         let tested = if self.is_null_constant(*right) {
                             *left
                         } else if self.is_null_constant(*left) {

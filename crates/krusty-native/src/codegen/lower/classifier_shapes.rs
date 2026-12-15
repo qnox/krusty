@@ -358,10 +358,10 @@ pub(super) fn collection_check_descriptor(
 ) -> Option<&'static str> {
     match classifiers.classifier(internal)?.role? {
         ClassifierRole::MappedCollection(collection) if read_only_is_no_mutable => {
-            exact_collection_descriptor(collection)
+            mapped_collection_descriptor(collection)
         }
         ClassifierRole::MappedCollection(collection) => {
-            exact_collection_descriptor(MappedCollection {
+            mapped_collection_descriptor(MappedCollection {
                 mutable: false,
                 ..collection
             })
@@ -563,6 +563,9 @@ pub(super) fn function_type_descriptor(
 /// has none of its own.
 pub(super) fn mapped_collection_descriptor(collection: MappedCollection) -> Option<&'static str> {
     match collection.kind {
+        CollectionKind::Iterator if collection.mutable => {
+            Some("kt_type_mutable_iterator_interface")
+        }
         CollectionKind::Iterator => Some("kt_type_iterator_interface"),
         CollectionKind::Iterable if collection.mutable => {
             Some("kt_type_mutable_iterable_interface")
@@ -580,18 +583,10 @@ pub(super) fn mapped_collection_descriptor(collection: MappedCollection) -> Opti
         CollectionKind::Map => Some("kt_type_map_interface"),
         CollectionKind::MapEntry if collection.mutable => Some("kt_type_mutable_map_entry"),
         CollectionKind::MapEntry => Some("kt_type_map_entry"),
+        CollectionKind::ListIterator if collection.mutable => {
+            Some("kt_type_mutable_list_iterator_interface")
+        }
         CollectionKind::ListIterator => Some("kt_type_list_iterator_interface"),
-    }
-}
-
-/// The runtime marker that is exactly one of Kotlin's mapped collection interfaces, or `None` where
-/// the marker an `is` check tests stands for another interface too.
-pub(super) fn exact_collection_descriptor(collection: MappedCollection) -> Option<&'static str> {
-    match collection.kind {
-        // `kt_type_iterator_interface` and `kt_type_list_iterator_interface` are what
-        // `MutableIterator` and `MutableListIterator` are tested by as well.
-        CollectionKind::Iterator | CollectionKind::ListIterator if collection.mutable => None,
-        _ => mapped_collection_descriptor(collection),
     }
 }
 
