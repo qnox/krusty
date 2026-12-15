@@ -40,6 +40,27 @@ pub(super) fn interface_holder_method(
     }) {
         return None;
     }
+    holder_static(cp, interface, name, descriptor)
+}
+
+/// The receiver-first static `interface`'s own `$DefaultImpls` publishes for a member another
+/// interface declares. kotlinc republishes an inherited default there, though the interface class
+/// itself lists no such method, so only the holder shows it.
+pub(super) fn republished_holder_method(
+    cp: &crate::jvm::classpath::Classpath,
+    interface: TypeName,
+    name: &str,
+    declared_descriptor: &str,
+) -> Option<Box<crate::libraries::NonvirtualCallRealization>> {
+    holder_static(cp, interface, name, declared_descriptor)
+}
+
+fn holder_static(
+    cp: &crate::jvm::classpath::Classpath,
+    interface: TypeName,
+    name: &str,
+    descriptor: &str,
+) -> Option<Box<crate::libraries::NonvirtualCallRealization>> {
     let holder = crate::types::type_name_nested_child(interface, "DefaultImpls");
     let class = cp.find_name(holder)?;
     let method = class.methods.iter().find(|method| {
@@ -112,5 +133,37 @@ mod tests {
         );
         assert_eq!(realization.descriptor, format!("(L{interface};)V"));
         assert!(interface_holder_method(&cp, type_name(abstract_class), "call", "()V").is_none());
+    }
+
+    #[test]
+    fn a_holder_republishes_a_member_its_interface_class_does_not_list() {
+        let child = "holder_fixture/Child";
+        let mut child_class = ClassWriter::new(child, "java/lang/Object");
+        child_class.set_access(ACC_PUBLIC | ACC_ABSTRACT | ACC_INTERFACE);
+        let cp = Classpath::new(Vec::new());
+        cp.set_stub_overlay(vec![
+            (child.to_owned(), child_class.finish()),
+            (format!("{child}$DefaultImpls"), {
+                let mut class =
+                    ClassWriter::new(&format!("{child}$DefaultImpls"), "java/lang/Object");
+                let mut body = CodeBuilder::new(1);
+                body.ret_void();
+                class.add_method(
+                    ACC_PUBLIC | ACC_STATIC,
+                    "call",
+                    &format!("(L{child};)V"),
+                    &body,
+                );
+                class.finish()
+            }),
+        ]);
+        let realization = republished_holder_method(&cp, type_name(child), "call", "()V")
+            .expect("the child's holder republishes the member");
+        assert_eq!(
+            realization.owner,
+            crate::types::type_name_nested_child(type_name(child), "DefaultImpls")
+        );
+        assert_eq!(realization.descriptor, format!("(L{child};)V"));
+        assert!(interface_holder_method(&cp, type_name(child), "call", "()V").is_none());
     }
 }

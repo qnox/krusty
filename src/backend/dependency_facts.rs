@@ -982,6 +982,10 @@ pub struct CheckedBackendCallables {
     /// The runtime declarations native plugins selected at the handoff for their generated code,
     /// with the parameters a plugin's transform appended to each.
     plugin_runtime: HashMap<ExternalCallableId, Box<[Ty]>>,
+    /// The holder static a dependency interface default is republished as on the interface a class
+    /// inherits it through, keyed by the default and that interface.
+    default_holder_republications:
+        HashMap<(ExternalCallableId, TypeName), crate::libraries::NonvirtualCallRealization>,
     char_sequence_protocol: Option<CharSequenceProtocol>,
 }
 
@@ -1146,6 +1150,29 @@ impl CheckedBackendCallables {
         facts.freeze_member_headers(ir, provider)?;
         facts.freeze_superclass_override_declarations(ir, provider, classifiers)?;
         Ok(facts)
+    }
+
+    /// Freeze the holder each inherited dependency default is republished on, where the class
+    /// inherits it through an interface other than the one declaring it.
+    fn freeze_default_holder_republications(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+    ) {
+        for default in ir.inherited_defaults.values().flatten() {
+            let crate::fir::InheritedDefaultBody::DependencyHolder(identity) = default.body else {
+                continue;
+            };
+            if default.dispatch_interface == default.declaring_interface {
+                continue;
+            }
+            if let Some(holder) =
+                provider.republished_default_holder(default.dispatch_interface, identity)
+            {
+                self.default_holder_republications
+                    .insert((identity, default.dispatch_interface), holder);
+            }
+        }
     }
 
     fn freeze_superclass_override_declarations(
@@ -1336,6 +1363,7 @@ impl CheckedBackendCallables {
                 Self::freeze_callable_in(&mut facts.sam_declarations, identity, &mut callable)?;
             }
         }
+        facts.freeze_default_holder_republications(ir, provider);
         let mut singleton_dispatches = ir
             .external_singleton_dispatches
             .iter()
@@ -1735,6 +1763,16 @@ impl CheckedBackendCallables {
         self.callables
             .get(&identity)
             .or_else(|| self.superclass_override_declarations.get(&identity))
+    }
+
+    /// The holder static `dispatch_interface` republishes the dependency default `identity` as.
+    pub fn republished_default_holder(
+        &self,
+        identity: ExternalCallableId,
+        dispatch_interface: TypeName,
+    ) -> Option<&crate::libraries::NonvirtualCallRealization> {
+        self.default_holder_republications
+            .get(&(identity, dispatch_interface))
     }
 
     /// A SAM declaration's frozen header, without selecting an executable dependency body.

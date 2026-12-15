@@ -78,8 +78,12 @@ pub(crate) fn inherited_realization_jvm_name(
 
 /// Where a class's compatibility forwarder sends its call.
 pub(crate) enum ForwarderRealization<'a> {
-    /// The dependency's receiver-first holder static, its only body.
-    DependencyHolder(&'a krusty::libraries::NonvirtualCallRealization),
+    /// The dependency's receiver-first holder static, its only body: the one the interface the
+    /// default is inherited through republishes it as, else the declaring interface's own.
+    DependencyHolder {
+        holder: &'a krusty::libraries::NonvirtualCallRealization,
+        republished: bool,
+    },
     /// This module's body under `disable`: every interface between the class and the declaration
     /// republishes it on its own holder, so the forwarder calls the holder of the direct
     /// superinterface it is inherited through.
@@ -100,12 +104,17 @@ pub(crate) fn forwarder_realization<'a>(
     use krusty::fir::InheritedDefaultBody;
     match (&default.body, jvm_default) {
         (InheritedDefaultBody::DependencyHolder(declaration), _) => {
-            Some(ForwarderRealization::DependencyHolder(
-                callables
-                    .callable_declaration(*declaration)
-                    .and_then(|callable| callable.nonvirtual_realization.as_deref())
-                    .expect("a dependency holder default has frozen nonvirtual facts"),
-            ))
+            let republished =
+                callables.republished_default_holder(*declaration, default.dispatch_interface);
+            Some(ForwarderRealization::DependencyHolder {
+                holder: republished.unwrap_or_else(|| {
+                    callables
+                        .callable_declaration(*declaration)
+                        .and_then(|callable| callable.nonvirtual_realization.as_deref())
+                        .expect("a dependency holder default has frozen nonvirtual facts")
+                }),
+                republished: republished.is_some(),
+            })
         }
         (InheritedDefaultBody::Module, JvmDefaultMode::Disable) => {
             Some(ForwarderRealization::DispatchHolder)

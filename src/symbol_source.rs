@@ -459,6 +459,17 @@ pub trait SymbolSource {
         None
     }
 
+    /// The receiver-first holder static `dispatch_interface` republishes the already-selected
+    /// default `identity` as, when that interface is not the one declaring it. The default
+    /// answers nothing, for a source whose interfaces republish nothing.
+    fn republished_default_holder(
+        &self,
+        _dispatch_interface: TypeName,
+        _identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        None
+    }
+
     /// The class contract of `classifier`, when this provider published that class. A singleton
     /// edge's class is the singleton it dispatches to, and this is how the edge learns it.
     fn klib_body_class_contract(
@@ -720,6 +731,16 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.external_callable(identity))
+    }
+
+    fn republished_default_holder(
+        &self,
+        dispatch_interface: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        self.children
+            .iter()
+            .find_map(|child| child.republished_default_holder(dispatch_interface, identity))
     }
 
     fn klib_body_class_contract(
@@ -1017,6 +1038,15 @@ impl SymbolSource for CachedCompositeSource<'_> {
         identity: crate::fir::ExternalCallableId,
     ) -> Option<crate::libraries::ExternalCallableRealization> {
         self.source.external_callable(identity)
+    }
+
+    fn republished_default_holder(
+        &self,
+        dispatch_interface: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        self.source
+            .republished_default_holder(dispatch_interface, identity)
     }
 
     fn klib_body_class_contract(

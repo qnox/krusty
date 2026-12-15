@@ -46,6 +46,21 @@ impl SymbolSource for JvmLibraries {
         self.cp.external_callable(identity)
     }
 
+    fn republished_default_holder(
+        &self,
+        dispatch_interface: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        let declaration = self.cp.external_callable(identity)?;
+        super::interface_holders::republished_holder_method(
+            &self.cp,
+            dispatch_interface,
+            declaration.callable.physical_name(),
+            &declaration.callable.descriptor,
+        )
+        .map(|holder| *holder)
+    }
+
     fn external_property(
         &self,
         identity: crate::fir::ExternalPropertyId,
