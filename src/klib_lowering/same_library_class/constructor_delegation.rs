@@ -298,7 +298,7 @@ fn prepare_superclass_delegating<'a>(
     )?;
     let arguments = superclass
         .as_ref()
-        .map(|superclass| superclass.arguments.iter().copied().map(Some).collect())
+        .map(|superclass| superclass.arguments.clone())
         .unwrap_or_default();
     let SecondaryBase {
         function,
