@@ -211,7 +211,9 @@ impl LocalHierarchy<'_> {
             };
             let container = &origin.container;
             if let Some((arena, function)) = bodies.module_public_function(module, container) {
-                return enclosing_function_mangle(arena, function, container, containers);
+                return enclosing_function_mangle(arena, function, container, containers, &|sig| {
+                    self.class_of(sig)
+                });
             }
             if bodies.module_local_class(module, container).is_none() {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
@@ -365,6 +367,161 @@ mod tests {
         assert!(matches!(
             most_specific_getter(&[]),
             Err(KlibBodyDeclineReason::UnsupportedOperation(_))
+        ));
+    }
+
+    #[test]
+    fn enclosing_member_property_getter_mangle_matches_serialized_accessor() {
+        use crate::metadata::id_signature::{
+            accessor_signature, class_signature, Accessor, PropertyShape,
+        };
+        use crate::metadata::klib_ir::tree::{
+            KlibIrClass, KlibIrDeclarationBase, KlibIrFunction, KlibIrNullability, KlibIrParameter,
+            KlibIrTypeParameter,
+        };
+        use crate::metadata::klib_ir::{KlibIrSymbol, KlibIrSymbolKind};
+
+        let holder_scope = ClassScope {
+            name: "Holder",
+            type_parameters: Vec::new(),
+            expect: false,
+        };
+        let classes = [holder_scope];
+        let container = DeclarationContainer::<KotlinType> {
+            package: &[String::from("lib")],
+            classes: &classes,
+            native_interop_library: false,
+        };
+        let accessor = accessor_signature(
+            container,
+            &PropertyShape {
+                name: "instance",
+                contexts: Vec::new(),
+                receiver: None,
+                type_parameters: Vec::new(),
+                expect: false,
+                placement: Placement::Ordinary,
+            },
+            Accessor::Getter,
+        )
+        .expect("accessor signature");
+
+        let holder_sig = KlibIrSignature::Public(class_signature(
+            DeclarationContainer::<KotlinType> {
+                package: &[String::from("lib")],
+                classes: &[],
+                native_interop_library: false,
+            },
+            &ClassScope {
+                name: "Holder",
+                type_parameters: Vec::new(),
+                expect: false,
+            },
+        ));
+        let mut arena = KlibIrArena::default();
+        let holder_ty = arena.push_type(KlibIrType::Simple {
+            classifier: KlibIrSymbol {
+                kind: KlibIrSymbolKind::Class,
+                signature: holder_sig.clone(),
+            },
+            nullability: KlibIrNullability::NotSpecified,
+            arguments: Vec::new(),
+            annotations: Vec::new(),
+            abbreviation: None,
+        });
+        let holder = KlibIrClass {
+            base: KlibIrDeclarationBase {
+                symbol: KlibIrSymbol {
+                    kind: KlibIrSymbolKind::Class,
+                    signature: holder_sig.clone(),
+                },
+                origin: String::new(),
+                flags: 0,
+                annotations: Vec::new(),
+            },
+            name: String::from("Holder"),
+            this_receiver: None,
+            type_parameters: Vec::new(),
+            supertypes: Vec::new(),
+            members: Vec::new(),
+            value_class_representation: None,
+            sealed_subclasses: Vec::new(),
+        };
+        let generic_holder = KlibIrClass {
+            type_parameters: vec![KlibIrTypeParameter {
+                base: holder.base.clone(),
+                name: String::from("T"),
+                supertypes: Vec::new(),
+            }],
+            ..holder.clone()
+        };
+        let getter = KlibIrFunction {
+            base: KlibIrDeclarationBase {
+                symbol: KlibIrSymbol {
+                    kind: KlibIrSymbolKind::Function,
+                    signature: KlibIrSignature::Accessor(accessor.clone()),
+                },
+                origin: String::new(),
+                flags: 0,
+                annotations: Vec::new(),
+            },
+            name: String::from("<get-instance>"),
+            constructor: false,
+            dispatch_receiver: Some(KlibIrParameter {
+                base: holder.base.clone(),
+                name: String::from("<this>"),
+                ty: holder_ty,
+                vararg_element_type: None,
+                default_value: None,
+            }),
+            extension_receiver: None,
+            context_parameters: Vec::new(),
+            regular_parameters: Vec::new(),
+            type_parameters: Vec::new(),
+            return_type: holder_ty,
+            body: None,
+            overridden: Vec::new(),
+            companion_extension_class: None,
+            prepared_inline_file: None,
+        };
+        let accessor_sig = KlibIrSignature::Accessor(accessor.clone());
+        let lookup = |sig: &KlibIrSignature| (*sig == holder_sig).then_some((&arena, &holder));
+
+        let mangle = enclosing_function_mangle(&arena, &getter, &accessor_sig, 2, &lookup)
+            .expect("member getter enclosing mangle");
+        assert_eq!(mangle, "<get-instance>(){}");
+
+        let wrong_name =
+            KlibIrSignature::Accessor(crate::metadata::id_signature::KlibAccessorIdSignature::new(
+                accessor.property().clone(),
+                String::from("<set-instance>"),
+                accessor.member_id(),
+                accessor.mask(),
+            ));
+        assert!(matches!(
+            enclosing_function_mangle(&arena, &getter, &wrong_name, 2, &lookup),
+            Err(KlibBodyDeclineReason::SignatureMismatch(_))
+        ));
+
+        let wrong_id =
+            KlibIrSignature::Accessor(crate::metadata::id_signature::KlibAccessorIdSignature::new(
+                accessor.property().clone(),
+                String::from("<get-instance>"),
+                accessor.member_id() ^ 1,
+                accessor.mask(),
+            ));
+        assert!(matches!(
+            enclosing_function_mangle(&arena, &getter, &wrong_id, 2, &lookup),
+            Err(KlibBodyDeclineReason::SignatureMismatch(_))
+        ));
+
+        let generic_lookup =
+            |sig: &KlibIrSignature| (*sig == holder_sig).then_some((&arena, &generic_holder));
+        assert!(matches!(
+            enclosing_function_mangle(&arena, &getter, &accessor_sig, 2, &generic_lookup),
+            Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a local class declared in a member of a generic class"
+            ))
         ));
     }
 
