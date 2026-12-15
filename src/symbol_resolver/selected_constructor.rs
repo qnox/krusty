@@ -237,6 +237,15 @@ fn open_constructor_result(
     {
         return None;
     }
+    if selected
+        .type_parameters
+        .type_param_bounds
+        .iter()
+        .flatten()
+        .any(|bound| crate::types::ty_mentions_param(*bound, &formal_names))
+    {
+        return None;
+    }
     let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
     let arguments = formals
         .iter()
@@ -514,6 +523,49 @@ mod tests {
                 Some(expected),
             ),
             Ty::obj_args_name(owner, &[Ty::String, mutable_list_of_string]),
+        );
+    }
+
+    #[test]
+    fn unlisted_self_bounded_constructor_preserves_starred_result_without_expected_type() {
+        let owner = type_name("fixtures/Fluent");
+        let self_param = Ty::ty_param(
+            "S",
+            Ty::obj_args_name(owner, &[Ty::nullable(Ty::obj("kotlin/Any"))]),
+        );
+        let self_bound = Ty::obj_args_name(owner, &[self_param]);
+        let completed_ret = Ty::obj_args_name(
+            owner,
+            &[Ty::out_projection(Ty::obj_args_name(
+                owner,
+                &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))],
+            ))],
+        );
+        let mut declaration = LibraryMember::new(
+            "<init>".into(),
+            vec![Ty::String],
+            Ty::Unit,
+            "(Ljava/lang/String;)V".into(),
+        );
+        declaration.owner = Some(owner);
+        declaration.ret = completed_ret;
+        let selected = SelectedConstructorDeclaration {
+            declaration,
+            type_parameters: TypeParameters::invariant(
+                vec!["S".to_string()],
+                vec![vec![self_bound]],
+            ),
+            supertype_templates: Vec::new(),
+        };
+        assert_eq!(
+            unlisted_constructor_type(
+                &crate::libraries::EmptySymbolSource,
+                &selected,
+                owner,
+                &[],
+                None,
+            ),
+            completed_ret,
         );
     }
 }

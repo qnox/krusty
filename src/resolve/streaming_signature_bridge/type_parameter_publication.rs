@@ -131,6 +131,8 @@ pub(super) fn symbolic(
             .headers
             .stub(declaration)
             .is_some_and(|stub| stub.kind == crate::fir::DeclarationKind::Classifier);
+        let forbid_array_upper_bounds =
+            semantics.table.compilation_target == crate::compilation_target::CompilationTarget::Jvm;
         super::super::cyclic_upper_bounds::report(
             declared_names,
             declared_bounds
@@ -139,6 +141,7 @@ pub(super) fn symbolic(
             types,
             identities,
             is_classifier,
+            forbid_array_upper_bounds,
             &mut |kind, span, message| {
                 let (name, identity) = match kind {
                     super::super::cyclic_upper_bounds::UpperBoundDiagnostic::Cyclic => (
