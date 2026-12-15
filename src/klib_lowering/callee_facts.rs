@@ -1201,16 +1201,25 @@ mod tests {
         assert!(is_selected(&facts, &first));
     }
 
+    fn producers<'a>(
+        facts: &KlibCalleeFacts<'a>,
+        of: &KlibDependencyCallable,
+    ) -> Vec<&'a KlibDependencyCallable> {
+        facts.producers_of(&of.declaration).collect()
+    }
+
     #[test]
-    fn a_re_added_declaration_is_one_identity_of_the_table() {
-        let first = identity(1);
+    fn a_re_added_declaration_is_one_producer_of_its_declaration() {
+        let (first, second) = (identity(1), identity(2));
         let declaration = callable("first", &first);
         let facts = KlibCalleeFacts::new([declaration]);
-        assert_eq!(facts.identities(), vec![&first]);
-        assert_eq!(
-            facts.with_declaration(declaration).identities(),
-            vec![&first]
-        );
+        assert_eq!(producers(&facts, &first), vec![&first]);
+        let copy = facts.with_declaration(declaration);
+        assert_eq!(producers(&copy, &first), vec![&first]);
+        assert!(producers(&copy, &second).is_empty());
+        let both = copy.with_declaration(callable("second", &second));
+        assert_eq!(producers(&both, &second), vec![&second]);
+        assert_eq!(producers(&both, &first), vec![&first]);
     }
 
     #[test]
