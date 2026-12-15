@@ -42,7 +42,7 @@ pub struct MetaTypeAlias {
 pub(super) fn decode_type_aliases(
     ctx: &MetaCtx,
     package: Option<&str>,
-    this_class: &str,
+    this_class: TypeName,
     classifier_owner: bool,
     string_table: &[u8],
 ) -> MetadataResult<Vec<MetaTypeAlias>> {
@@ -92,23 +92,30 @@ enum TypeAliasContainer {
 }
 
 /// The semantic declaration owner of a package or classifier metadata typealias table.
-fn declaring_owner(package: Option<&str>, this_class: &str, classifier_owner: bool) -> TypeName {
+fn declaring_owner(
+    package: Option<&str>,
+    this_class: TypeName,
+    classifier_owner: bool,
+) -> TypeName {
     // `@Metadata`'s `pn` is authoritative when `@JvmPackageName` moved a facade out of its source
     // package (`package kotlin.test` emitted under `kotlin/test/junit5/...`). Otherwise the class's
     // JVM package is the declaring package.
-    let package = package.unwrap_or_else(|| this_class.rsplit_once('/').map_or("", |(p, _)| p));
     if !classifier_owner {
-        return type_name(package);
+        return package.map_or_else(|| this_class.namespace(), type_name);
     }
 
     // A classifier's classfile identity uses `$` for nested ownership. Typealias declarations live
     // in the source classifier namespace, so retain the already-parsed nested segments and publish
     // `pkg/Outer/Inner`, never a manufactured `pkg/Outer$Inner/Alias` classifier identity.
-    let classifier = type_name(this_class);
+    let classifier = this_class;
     let mut segments = Vec::new();
     let mut current = classifier;
     while let Some(parent) = current.nested_owner() {
-        segments.push(current.nested_segment_ref());
+        segments.push(
+            current
+                .nested_segment_within(parent)
+                .unwrap_or_else(|| current.nested_segment_ref()),
+        );
         current = parent;
     }
     segments.push(current.segment_ref());
@@ -439,7 +446,7 @@ mod tests {
 
     #[test]
     fn nested_classifier_owner_uses_source_identity_not_classfile_spelling() {
-        let owner = declaring_owner(None, "sample/Outer$Middle$Inner", true);
+        let owner = declaring_owner(None, type_name("sample/Outer$Middle$Inner"), true);
         assert_eq!(owner, type_name("sample/Outer/Middle/Inner"));
         let declared_owner =
             super::super::class_identity::metadata_classifier_name("sample/Outer.Middle.Inner");
@@ -502,7 +509,7 @@ mod tests {
             let decoded = decode_type_aliases(
                 &ctx,
                 Some("alias_relocated"),
-                "physical/Carrier",
+                type_name("physical/Carrier"),
                 classifier,
                 &[],
             )

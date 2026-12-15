@@ -97,6 +97,100 @@ pub struct IrLocalClassNameProvenance {
     pub parents: Box<[EnclosingDeclaration]>,
 }
 
+/// Appends `.parent` segments and the class's own `.name` (or `.<no name provided>`)
+/// to `path`.
+pub fn push_declaration_tail(
+    path: &mut String,
+    provenance: &IrLocalClassNameProvenance,
+    parents: &[EnclosingDeclaration],
+) {
+    for parent in parents {
+        path.push('.');
+        push_declaration_name(path, parent);
+    }
+    path.push('.');
+    match provenance.ordinal {
+        Some(_) => path.push_str("<no name provided>"),
+        None => path.push_str(
+            provenance
+                .segments
+                .last()
+                .expect("a named local class carries its source name"),
+        ),
+    }
+}
+
+/// Resolves the dotted lexical-owner prefix of a local classifier, delegating same-file class
+/// owners to `class_owner` so callers share the external-owner and package prefix rules while
+/// keeping their own per-owner name representation.
+pub fn local_class_owner_prefix(
+    provenance: &IrLocalClassNameProvenance,
+    class_owner: impl FnOnce(ClassId) -> Option<String>,
+) -> Option<String> {
+    match provenance.lexical_owner {
+        Some(IrLocalClassOwner::Class(owner)) => class_owner(owner),
+        Some(IrLocalClassOwner::External(owner)) => Some(member_type_names(owner).0),
+        None => {
+            let package = provenance.source.package();
+            Some(if package == TypeName::ROOT {
+                String::new()
+            } else {
+                member_type_names(package).0
+            })
+        }
+    }
+}
+
+/// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
+/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a source lambda, or the source name.
+pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
+    match declaration {
+        EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
+            path.push_str(name)
+        }
+        EnclosingDeclaration::Getter(property) => {
+            path.push_str("<get-");
+            path.push_str(property);
+            path.push('>');
+        }
+        EnclosingDeclaration::Setter(property) => {
+            path.push_str("<set-");
+            path.push_str(property);
+            path.push('>');
+        }
+        EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
+        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
+        EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
+    }
+}
+
+/// Returns `(qualified, simple)` dotted names for a member classifier or package path (`name`),
+/// preserving `$` or `.` inside nested segments.
+pub fn member_type_names(name: TypeName) -> (String, String) {
+    let mut nested = Vec::new();
+    let mut outer = name;
+    while let Some(owner) = outer.nested_owner() {
+        nested.push(
+            outer
+                .nested_segment_within(owner)
+                .unwrap_or_else(|| outer.nested_segment_ref()),
+        );
+        outer = owner;
+    }
+    let simple = nested
+        .first()
+        .copied()
+        .unwrap_or_else(|| outer.segment_ref())
+        .to_string();
+    // Boundary conversion: the package path is spelled with `/` in the name tree.
+    let mut qualified = outer.render().replace('/', ".");
+    for segment in nested.iter().rev() {
+        qualified.push('.');
+        qualified.push_str(segment);
+    }
+    (qualified, simple)
+}
+
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
