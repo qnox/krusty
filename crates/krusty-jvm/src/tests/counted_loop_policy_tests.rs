@@ -69,12 +69,11 @@ fn counts(ir: &IrFile) -> (usize, usize) {
 fn only_the_jvm_policy_realizes_the_header_s_inlined_calls() {
     let pre_tested = realized(krusty::js::backend::COUNTED_LOOPS);
     let jvm = realized(crate::COUNTED_LOOPS);
-    // Both targets keep the 7 bound conversions the progression functions' signatures already
-    // needed before header inlining existed. Only the JVM adds the 7 `toInt()`/`toLong()`
-    // conversions of non-constant unsigned bounds, and marks those and the 3 unsigned `compareTo`
-    // calls as inlined.
-    assert_eq!(counts(&pre_tested), (7, 0));
-    assert_eq!(counts(&jvm), (14, 10));
+    // Same-type `UInt`/`ULong` bounds need no redundant coercion. Only the JVM adds the 7
+    // `toInt()`/`toLong()` representation coercions of non-constant unsigned bounds, and marks
+    // those and the 3 unsigned `compareTo` calls as inlined.
+    assert_eq!(counts(&pre_tested), (0, 0));
+    assert_eq!(counts(&jvm), (7, 10));
 }
 
 /// How many progression values the realized function bodies store: a loop that builds its

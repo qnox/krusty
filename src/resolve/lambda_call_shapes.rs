@@ -195,6 +195,9 @@ impl Checker<'_> {
         if let Some(probe) = self.lambda_probe_ty(expression) {
             return probe;
         }
+        if self.postponed_context_sensitive_name(expression).is_some() {
+            return Ty::Error;
+        }
         self.check_unshaped_argument(scope, expression, None)
     }
 
