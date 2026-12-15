@@ -86,3 +86,11 @@ fun privateTick(): Int {
     hostPrivateTick({ ticks += 3 }, 1)
     return ticks
 }
+
+external fun hostNarrowCallback(visit: (Byte, Short) -> Int): Int
+
+fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + short }
+
+external fun hostFunctionResult(): () -> Int
+
+fun functionResult(): Int = hostFunctionResult()()

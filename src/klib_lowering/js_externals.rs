@@ -266,6 +266,11 @@ fn declaration(
         parameters.push(crossing(source, bodies, arena, parameter.ty, ty)?);
     }
     let result = crossing(source, bodies, arena, function.return_type, ret)?;
+    if matches!(result, IrJsExternalType::Function { .. }) {
+        return Err(unsupported(
+            "a JavaScript external declaration that returns a function",
+        ));
+    }
     Ok(Some(JsExternalDeclaration {
         name: kotlin_name.to_owned(),
         operation: IrJsExternal {

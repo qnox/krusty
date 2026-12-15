@@ -38,3 +38,5 @@ globalThis.hostPrivateTick = (handler, delay) => {
     if (delay !== 1) throw new Error("unexpected delay");
     handler();
 };
+
+globalThis.hostNarrowCallback = (visit) => visit(255, 65535);
