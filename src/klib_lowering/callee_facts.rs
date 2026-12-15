@@ -1164,7 +1164,6 @@ mod tests {
                 range_construction: None,
                 declaration_modifiers: None,
                 class_contract: None,
-                compiled_parameters: None,
                 accessor: None,
             },
             None,
