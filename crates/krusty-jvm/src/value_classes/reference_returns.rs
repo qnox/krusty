@@ -53,10 +53,10 @@ pub(super) fn value_class_reference_supertypes(
     supertypes
 }
 
-/// Whether a cast of a boxed `value_class` is an upcast: an `as` to `Any` or to one of the class's
-/// transitive semantic supertypes, the same identity traversal over the frozen class model as
-/// [`value_class_reference_supertypes`]. kotlinc emits no `checkcast` for it; `as?`, `is` and a
-/// downcast keep their instruction.
+/// Whether a cast or implicit coercion of a boxed `value_class` is an upcast: a conversion
+/// to `Any` or to one of the class's transitive semantic supertypes, the same identity traversal
+/// over the frozen class model as [`value_class_reference_supertypes`]. kotlinc emits no
+/// `checkcast` for it; `as?`, `is` and a downcast keep their instruction.
 pub(super) fn is_upcast(
     classifiers: &dyn BackendClassifierSource,
     op: IrTypeOp,
@@ -66,7 +66,10 @@ pub(super) fn is_upcast(
     let Some(target) = type_operand.non_null().obj_internal() else {
         return false;
     };
-    if !matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull) {
+    if !matches!(
+        op,
+        IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion
+    ) {
         return false;
     }
     if target == krusty::types::wk::any() {
@@ -88,6 +91,33 @@ pub(super) fn is_upcast(
         }
     }
     false
+}
+
+/// Record value-class boxing for a checked `ImplicitCoercion` to a reference supertype
+/// (`X` -> `Any`, an interface, or an erased type parameter), and return whether the outer
+/// coercion is an upcast kotlinc elides once `box-impl` has run.
+pub(super) fn record_implicit_supertype_coercion(
+    ops: &mut Vec<(ExprId, BoxOp)>,
+    classifiers: &dyn BackendClassifierSource,
+    exprs: &[IrExpr],
+    repr_ctx: &super::ReprCtx<'_>,
+    arg: ExprId,
+    type_operand: Ty,
+    under: &Under,
+) -> bool {
+    let before = ops.len();
+    record_value_boundary(ops, exprs, repr_ctx, arg, type_operand, under);
+    ops.len() > before
+        && matches!(
+            repr_ctx.repr(arg),
+            super::Repr::Unboxed(value_class)
+                if is_upcast(
+                    classifiers,
+                    IrTypeOp::ImplicitCoercion,
+                    &type_operand,
+                    value_class,
+                )
+        )
 }
 
 /// Record, for every function declared to return `Any` or a value-class interface, the boundary
@@ -147,5 +177,100 @@ fn collect_returned_values(exprs: &[IrExpr], id: ExprId, out: &mut Vec<ExprId>) 
         _ => for_each_child(exprs, id, &mut |child| {
             collect_returned_values(exprs, child, out)
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_upcast;
+    use krusty::backend::{BackendClassifierFact, BackendClassifierSource};
+    use krusty::fx_hash::HashMap;
+    use krusty::ir::IrTypeOp;
+    use krusty::libraries::{ClassifierAccess, TypeKind};
+    use krusty::types::{type_name, wk, Ty, TypeName};
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    struct Facts(HashMap<TypeName, Arc<BackendClassifierFact>>);
+
+    impl BackendClassifierSource for Facts {
+        fn classifier(&self, classifier: TypeName) -> Option<Arc<BackendClassifierFact>> {
+            self.0.get(&classifier).cloned()
+        }
+    }
+
+    fn fact(supertypes: &[TypeName]) -> Arc<BackendClassifierFact> {
+        Arc::new(BackendClassifierFact {
+            klib_identity: None,
+            runtime_exception: None,
+            declaration_name: None,
+            access: ClassifierAccess::Public,
+            is_kotlin: true,
+            mapped_builtin: false,
+            source: true,
+            outer_instance: None,
+            kind: TypeKind::Interface,
+            is_abstract: true,
+            is_extensible: true,
+            supertypes: supertypes.into(),
+            annotations: Box::new([]),
+            own_type_parameter_count: 0,
+            type_param_variances: Box::new([]),
+            value_underlying: None,
+            value_declaration: None,
+            role: None,
+            companion: None,
+            enum_entries_accessor: None,
+            creator_field_type: None,
+            annotation_constructor: None,
+        })
+    }
+
+    #[test]
+    fn implicit_coercion_is_upcast_only_for_any_and_transitive_supertypes() {
+        let vc = type_name("Z");
+        let direct = type_name("Direct");
+        let indirect = type_name("Indirect");
+        let unrelated = type_name("Unrelated");
+        let mut facts = Facts::default();
+        facts.0.insert(direct, fact(&[indirect]));
+        facts.0.insert(vc, fact(&[direct]));
+
+        assert!(is_upcast(
+            &facts,
+            IrTypeOp::ImplicitCoercion,
+            &Ty::obj_name(wk::any()),
+            vc,
+        ));
+        assert!(is_upcast(
+            &facts,
+            IrTypeOp::ImplicitCoercion,
+            &Ty::nullable(Ty::obj_name(direct)),
+            vc,
+        ));
+        assert!(is_upcast(
+            &facts,
+            IrTypeOp::ImplicitCoercion,
+            &Ty::obj_name(indirect),
+            vc,
+        ));
+        assert!(!is_upcast(
+            &facts,
+            IrTypeOp::ImplicitCoercion,
+            &Ty::obj_name(unrelated),
+            vc,
+        ));
+        assert!(!is_upcast(
+            &facts,
+            IrTypeOp::SafeCast,
+            &Ty::obj_name(direct),
+            vc,
+        ));
+        assert!(!is_upcast(
+            &facts,
+            IrTypeOp::InstanceOf,
+            &Ty::obj_name(direct),
+            vc,
+        ));
     }
 }

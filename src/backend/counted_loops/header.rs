@@ -448,7 +448,7 @@ impl Realizer<'_> {
     ) -> ProgressionHeader {
         let nested = nested.revert_to_last_inclusive();
         let step_ty = nested.step_ty;
-        let step_argument = self.bound_operand(step, step_ty);
+        let step_argument = self.step_operand(step, step_ty);
         let step_argument_constant = constant_value(self.ir, step_argument.value);
         // A constant step is folded to the step type, so stepping by it is an `iinc`.
         let step_argument = match step_argument_constant {
@@ -559,9 +559,11 @@ impl Realizer<'_> {
         };
         let mut prelude = nested.prelude.clone();
         let mut first_statements = Vec::new();
-        let (_, first) = self.loop_temporary(nested.first, nested.ty, &mut first_statements);
+        let first_ty = self.bound_storage_type(nested.first.value, nested.ty);
+        let (_, first) = self.loop_temporary(nested.first, first_ty, &mut first_statements);
         let mut last_statements = Vec::new();
-        let (_, last) = self.loop_temporary(nested.last, nested.ty, &mut last_statements);
+        let last_ty = self.bound_storage_type(nested.last.value, nested.ty);
+        let (_, last) = self.loop_temporary(nested.last, last_ty, &mut last_statements);
         if nested.is_reversed {
             prelude.extend(last_statements);
             prelude.extend(first_statements);
@@ -583,8 +585,8 @@ impl Realizer<'_> {
             let element_ty = last_element.result;
             // An unsigned progression passes its bounds in their `Int`/`Long` representation
             // (`asElementType().asUnsigned()`) and takes the result back unchanged (`asSigned()`).
-            let first = self.element_representation(first, nested.ty);
-            let last = self.element_representation(last, nested.ty);
+            let first = self.bound_as_counter(first, nested.ty);
+            let last = self.bound_as_counter(last, nested.ty);
             let first = self.as_step_type(first, nested.ty, element_ty);
             let last = self.as_step_type(last, nested.ty, element_ty);
             let element = self.runtime_call(last_element, vec![first, last, final_step.value]);
