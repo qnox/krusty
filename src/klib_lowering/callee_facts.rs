@@ -35,27 +35,34 @@ impl Clone for SuperclassAdmissions {
     }
 }
 
-/// The constructors which materialize an ordinary class, by classifier, derived once per class.
+/// What one class contributes to emission, by classifier, derived once per class.
 ///
 /// Whether a class is materialized is a fact about the class, read by each of its members, so the
 /// derivation reads only the frozen facts: [`KlibCalleeFacts::frozen`], without the declarations a
 /// caller layered for one member. Which member asks first then never decides the answer, and every
 /// copy that layers declarations over the frozen facts shares the memo. It is filled only once
 /// emission has begun, when the frozen facts are complete.
-#[derive(Clone, Default)]
-pub(crate) struct ClassMaterializations(Rc<std::cell::RefCell<MaterializedConstructors>>);
+pub(crate) struct ClassMemo<T>(Rc<std::cell::RefCell<HashMap<crate::types::TypeName, T>>>);
 
-/// The constructors that materialize each derived class, or why its derivation failed.
-type MaterializedConstructors =
-    HashMap<crate::types::TypeName, Result<Vec<KlibDependencyCallable>, String>>;
+impl<T> Clone for ClassMemo<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
 
-impl ClassMaterializations {
+impl<T> Default for ClassMemo<T> {
+    fn default() -> Self {
+        Self(Rc::default())
+    }
+}
+
+impl<T: Clone> ClassMemo<T> {
     pub(crate) fn get_or_derive<'a>(
         &self,
         classifier: crate::types::TypeName,
         facts: &KlibCalleeFacts<'a>,
-        derive: impl FnOnce(&KlibCalleeFacts<'a>) -> Result<Vec<KlibDependencyCallable>, String>,
-    ) -> Result<Vec<KlibDependencyCallable>, String> {
+        derive: impl FnOnce(&KlibCalleeFacts<'a>) -> T,
+    ) -> T {
         if let Some(derived) = self.0.borrow().get(&classifier) {
             return derived.clone();
         }
@@ -65,6 +72,18 @@ impl ClassMaterializations {
     }
 }
 
+/// The exact edges an object's admitted initialization executes, and the library objects it
+/// reads as values.
+#[derive(Clone)]
+pub(crate) struct DeclaredInstancesInitialization {
+    pub(crate) callees: Vec<KlibDependencyCallable>,
+    pub(crate) objects: Vec<crate::metadata::id_signature::KlibPublicIdSignature>,
+}
+
+pub(crate) type ClassMaterializations = ClassMemo<Result<Vec<KlibDependencyCallable>, String>>;
+pub(crate) type ObjectInitializations =
+    ClassMemo<Result<Option<DeclaredInstancesInitialization>, String>>;
+
 /// Frozen dependency declarations by their exact module-qualified KLIB identity.
 #[derive(Clone, Default)]
 pub struct KlibCalleeFacts<'a> {
@@ -72,8 +91,13 @@ pub struct KlibCalleeFacts<'a> {
     /// The declarations recorded over `callables` since the table was frozen. A copy that adds a
     /// declaration or two layers them here and shares the frozen table instead of cloning it.
     layer: HashMap<&'a KlibDependencyCallable, IndexedKlibCallee<'a>>,
+    /// The identities of the frozen table by their declaration signature: the producers of one
+    /// declaration across modules, read without walking the table.
+    producers:
+        Rc<HashMap<crate::libraries::KlibDeclarationSignature, Vec<&'a KlibDependencyCallable>>>,
     superclass_admissions: SuperclassAdmissions,
     class_materializations: ClassMaterializations,
+    object_initializations: ObjectInitializations,
     /// Builtin dispatch facts derived for each exact member identity before common-IR lowering.
     builtin_implementation_facts:
         Rc<HashMap<crate::fir::ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>>,
@@ -678,11 +702,9 @@ impl<'a> KlibCalleeFacts<'a> {
         };
         let reachable = bodies.body_provider_modules(module);
         let mut known = self
-            .identities()
-            .into_iter()
+            .producers_of(&declaration)
             .filter(|identity| {
-                identity.declaration == declaration
-                    && reachable.contains(&identity.module)
+                reachable.contains(&identity.module)
                     && exact.as_ref().is_none_or(|exact| *identity == exact)
             })
             .collect::<Vec<_>>();
@@ -794,6 +816,10 @@ impl<'a> KlibCalleeFacts<'a> {
 
     pub(crate) fn class_materializations(&self) -> &ClassMaterializations {
         &self.class_materializations
+    }
+
+    pub(crate) fn object_initializations(&self) -> &ObjectInitializations {
+        &self.object_initializations
     }
 
     pub(crate) fn with_declaration(&self, declaration: KlibBodyCallable<'a>) -> Self {
@@ -1033,7 +1059,16 @@ impl<'a> KlibCalleeFacts<'a> {
     /// Move the layered declarations into the shared table, so copies of these facts share them.
     fn freeze(mut self) -> Self {
         let layer = std::mem::take(&mut self.layer);
-        Rc::make_mut(&mut self.callables).extend(layer);
+        let callables = Rc::make_mut(&mut self.callables);
+        let producers = Rc::make_mut(&mut self.producers);
+        for (identity, fact) in layer {
+            if callables.insert(identity, fact).is_none() {
+                producers
+                    .entry(identity.declaration.clone())
+                    .or_default()
+                    .push(identity);
+            }
+        }
         self
     }
 
@@ -1050,14 +1085,24 @@ impl<'a> KlibCalleeFacts<'a> {
         facts.freeze()
     }
 
-    /// Every identity the table holds, a layered one once.
-    fn identities(&self) -> Vec<&'a KlibDependencyCallable> {
-        self.callables
-            .keys()
-            .filter(|identity| !self.layer.contains_key(**identity))
-            .chain(self.layer.keys())
+    /// The identities of the table that declare `declaration`, a layered one once.
+    fn producers_of<'s>(
+        &'s self,
+        declaration: &'s crate::libraries::KlibDeclarationSignature,
+    ) -> impl Iterator<Item = &'a KlibDependencyCallable> + 's {
+        let frozen = self
+            .producers
+            .get(declaration)
+            .into_iter()
+            .flatten()
             .copied()
-            .collect()
+            .filter(|identity| !self.layer.contains_key(*identity));
+        let layered = self
+            .layer
+            .keys()
+            .copied()
+            .filter(move |identity| identity.declaration == *declaration);
+        frozen.chain(layered)
     }
 
     pub(super) fn is_selected(&self, identity: &KlibDependencyCallable) -> bool {
@@ -1180,16 +1225,25 @@ mod tests {
         assert!(is_selected(&facts, &first));
     }
 
+    fn producers<'a>(
+        facts: &KlibCalleeFacts<'a>,
+        of: &KlibDependencyCallable,
+    ) -> Vec<&'a KlibDependencyCallable> {
+        facts.producers_of(&of.declaration).collect()
+    }
+
     #[test]
-    fn a_re_added_declaration_is_one_identity_of_the_table() {
-        let first = identity(1);
+    fn a_re_added_declaration_is_one_producer_of_its_declaration() {
+        let (first, second) = (identity(1), identity(2));
         let declaration = callable("first", &first);
         let facts = KlibCalleeFacts::new([declaration]);
-        assert_eq!(facts.identities(), vec![&first]);
-        assert_eq!(
-            facts.with_declaration(declaration).identities(),
-            vec![&first]
-        );
+        assert_eq!(producers(&facts, &first), vec![&first]);
+        let copy = facts.with_declaration(declaration);
+        assert_eq!(producers(&copy, &first), vec![&first]);
+        assert!(producers(&copy, &second).is_empty());
+        let both = copy.with_declaration(callable("second", &second));
+        assert_eq!(producers(&both, &second), vec![&second]);
+        assert_eq!(producers(&both, &first), vec![&first]);
     }
 
     #[test]
