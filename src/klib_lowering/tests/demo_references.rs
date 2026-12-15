@@ -1,9 +1,10 @@
 //! A callable reference to a `demo` declaration lowers through the exact provider declaration the
-//! unit froze for it.
+//! unit froze for it, whether its producer typed it as the reflective or the plain function type.
 
 use super::demo_package::{demo, Body, T};
 use super::{base, local_symbol, public_symbol, validated};
 use crate::ir::IrExpr;
+use crate::klib_lowering::callable_references::declaration_reference;
 use crate::klib_lowering::DependencyBodyUnit;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
@@ -89,46 +90,56 @@ pub(super) fn reference_to_g(body: &mut Body, family: &str, invoke_owner: &str) 
 }
 
 #[test]
-fn a_reflective_reference_lowers_through_its_frozen_provider_declaration() {
-    let demo = demo(
-        &[("f", &[], T::Unit), ("g", &[T::Int], T::Int)],
-        |name, body| {
-            if name == "g" {
-                let value = body.param(0);
-                return Some(vec![body.ret(value)]);
-            }
-            let reference = reference_to_g(
-                body,
-                "kotlin/reflect/KFunction1",
-                "kotlin/reflect/KFunction1",
-            );
-            Some(vec![KlibIrStatement::Expression(reference)])
-        },
-    );
-    let mut unit = DependencyBodyUnit::default();
-    demo.lower_referencing(&mut unit, "f", &["g"], &["g"])
-        .expect("the reference lowers");
-    validated(unit.ir());
-    let references = unit
-        .ir()
-        .exprs
-        .iter()
-        .filter_map(|expression| match expression {
-            IrExpr::CallableReference(reference) => Some(reference),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [reference] = references.as_slice() else {
-        panic!("one callable reference: {}", references.len())
-    };
-    assert_eq!(reference.function_type, Ty::fun(vec![Ty::Int], Ty::Int));
+fn a_reference_of_the_plain_function_type_is_a_declaration_reference_as_the_reflective_one_is() {
+    for family in ["kotlin/reflect/KFunction1", "kotlin/Function1"] {
+        let _ = demo(&[("g", &[T::Int], T::Int)], |_, body| {
+            let reference = reference_to_g(body, family, family);
+            let admitted = declaration_reference(&body.arena, body.arena.expr(reference));
+            assert!(admitted.is_some(), "{family}");
+            None
+        });
+    }
+}
 
-    let mut unfrozen = DependencyBodyUnit::default();
-    let decline = demo
-        .lower(&mut unfrozen, "f", &["g"])
-        .expect_err("an unfrozen reference target declines");
-    assert_eq!(
-        decline.to_string(),
-        "the KLIB body of `demo.f` (it uses a callable reference without an exact provider declaration)"
-    );
+#[test]
+fn a_reference_lowers_through_its_frozen_provider_declaration_of_either_function_family() {
+    for family in ["kotlin/reflect/KFunction1", "kotlin/Function1"] {
+        let demo = demo(
+            &[("f", &[], T::Unit), ("g", &[T::Int], T::Int)],
+            |name, body| {
+                if name == "g" {
+                    let value = body.param(0);
+                    return Some(vec![body.ret(value)]);
+                }
+                let reference = reference_to_g(body, family, family);
+                Some(vec![KlibIrStatement::Expression(reference)])
+            },
+        );
+        let mut unit = DependencyBodyUnit::default();
+        demo.lower_referencing(&mut unit, "f", &["g"], &["g"])
+            .unwrap_or_else(|decline| panic!("{family} lowers: {decline}"));
+        validated(unit.ir());
+        let references = unit
+            .ir()
+            .exprs
+            .iter()
+            .filter_map(|expression| match expression {
+                IrExpr::CallableReference(reference) => Some(reference),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [reference] = references.as_slice() else {
+            panic!("{family}: one callable reference: {}", references.len())
+        };
+        assert_eq!(reference.function_type, Ty::fun(vec![Ty::Int], Ty::Int));
+
+        let mut unfrozen = DependencyBodyUnit::default();
+        let decline = demo
+            .lower(&mut unfrozen, "f", &["g"])
+            .expect_err("an unfrozen reference target declines");
+        assert_eq!(
+            decline.to_string(),
+            "the KLIB body of `demo.f` (it uses a callable reference without an exact provider declaration)"
+        );
+    }
 }
