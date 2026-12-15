@@ -147,6 +147,8 @@ fun box(): String {
     if (elements.set(1, "K") != "K") return "set"
     elements.add("X")
     if (elements.removeAt(2) != "X") return "removeAt"
+    if (elements.size != 2) return "size"
+    if (Names().size != 0) return "Names.size"
     if (!Names().isEmpty()) return "isEmpty"
     if (Members().iterator().hasNext()) return "Members.iterator"
     if (Walk().iterator().hasNext()) return "Walk.iterator"
@@ -186,10 +188,11 @@ fn delegate_member_calls_match_kotlinc() {
                 "subList",
                 "isEmpty",
                 "contains",
+                "getSize",
             ],
         ),
-        ("Elements", &["set", "removeAt", "add", "get"]),
-        ("Members", &["iterator", "size"]),
+        ("Elements", &["set", "removeAt", "add", "get", "getSize"]),
+        ("Members", &["iterator", "size", "getSize"]),
         ("Walk", &["iterator"]),
         ("Generic", &["get", "iterator"]),
         ("Forwarded", &["text", "maybe"]),

@@ -197,10 +197,14 @@ fn delegate_property_calls(
     }
     let available =
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
-    let candidates = available
-        .properties()
-        .iter()
-        .filter(|property| property.kind == crate::libraries::PropKind::Member);
+    let candidates = available.properties().iter().filter(|property| {
+        property.kind == crate::libraries::PropKind::Member
+            && !matches!(
+                property.visibility,
+                crate::types::Visibility::Private | crate::types::Visibility::PackagePrivate
+            )
+            && property.producer != crate::libraries::PropertyProducer::Field
+    });
     let (getter, setter) = effective_property(source, index, delegate, candidates)?;
     let (_, property_type) = applied_property_signature(source, index, delegate, getter)?;
     let context_parameters = forwarded

@@ -191,7 +191,14 @@ fn effective_property<'a>(
     }
     let mut setters = nearest
         .into_iter()
-        .filter(|(candidate, ty)| candidate.setter.is_some() && equivalent(*ty, getter_ty))
+        .filter(|(candidate, ty)| {
+            candidate.setter.is_some()
+                && !matches!(
+                    candidate.setter_visibility,
+                    crate::types::Visibility::Private | crate::types::Visibility::PackagePrivate
+                )
+                && equivalent(*ty, getter_ty)
+        })
         .map(|(candidate, _)| candidate);
     let setter = setters
         .clone()
@@ -1181,6 +1188,13 @@ fn delegation_members(
                 .iter()
                 .filter(|property| property.receiver_rank != 0)
                 .filter(|property| property_slot(property) == Some(slot))
+                .filter(|property| {
+                    !matches!(
+                        property.visibility,
+                        crate::types::Visibility::Private
+                            | crate::types::Visibility::PackagePrivate
+                    ) && property.producer != crate::libraries::PropertyProducer::Field
+                })
                 .filter(|property| {
                     source
                         .classifier(property.owner)
