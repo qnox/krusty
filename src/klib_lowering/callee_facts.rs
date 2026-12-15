@@ -43,13 +43,11 @@ impl Clone for SuperclassAdmissions {
 /// copy that layers declarations over the frozen facts shares the memo. It is filled only once
 /// emission has begun, when the frozen facts are complete.
 #[derive(Clone, Default)]
-pub(crate) struct ClassMaterializations(
-    Rc<
-        std::cell::RefCell<
-            HashMap<crate::types::TypeName, Result<Vec<KlibDependencyCallable>, String>>,
-        >,
-    >,
-);
+pub(crate) struct ClassMaterializations(Rc<std::cell::RefCell<MaterializedConstructors>>);
+
+/// The constructors that materialize each derived class, or why its derivation failed.
+type MaterializedConstructors =
+    HashMap<crate::types::TypeName, Result<Vec<KlibDependencyCallable>, String>>;
 
 impl ClassMaterializations {
     pub(crate) fn get_or_derive<'a>(
