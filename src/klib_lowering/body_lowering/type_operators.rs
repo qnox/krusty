@@ -183,7 +183,29 @@ impl BodyLowering<'_> {
             return Ok(proven);
         }
         let arg = self.expression(argument)?;
+        if let Some(cast) = self.cast_between_primitives(arg, target, ty) {
+            return Ok(cast);
+        }
         self.implicit_cast_of(arg, target, ty)
+    }
+
+    /// An implicit cast of a primitive value to another primitive. Kotlin has no conversion
+    /// between two primitives, so the cast proves the value is the other type from a test the
+    /// declaring compilation made: an inline expansion for `T = Float` keeps the branch `is
+    /// Double -> -(value as Double)` of the generic body, which its serialized copy types as an
+    /// implicit cast of the `Float` to `Double`. The branch cannot run, and the cast reads the
+    /// value as `Any?` and checks it at the target, as the cast of a `T` it came from does.
+    fn cast_between_primitives(&mut self, arg: ExprId, target: Ty, ty: Ty) -> Option<ExprId> {
+        let actual = self.lowered_type(arg);
+        if actual.is_reference() || target.is_reference() || actual == target {
+            return None;
+        }
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let boxed = self.coercion(arg, any);
+        let cast = self
+            .ir
+            .add_expr(IrExpr::type_op(IrTypeOp::Cast, boxed, target));
+        Some(self.typed(cast, ty))
     }
 
     /// The lowered `arg` implicitly cast to `target`, typed `ty`; see [`Self::implicit_cast`].
