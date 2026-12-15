@@ -110,11 +110,18 @@ impl Emitter<'_> {
 
     /// A comparison in value position: its Boolean result on the operand stack.
     pub(super) fn emit_comparison(&mut self, expression: ExprId, code: &mut CodeBuilder) {
-        // A negation of a negation is the operand itself: kotlinc's `Not` flips the sense of its
-        // operand's jump, so two of them leave the operand's own Boolean without a materialization.
+        // A negation of a negation is the operand itself, and a negation of an equality or inequality
+        // flips the comparison (`!(a != b)` -> `a == b`, `!(a == b)` -> `a != b`): kotlinc's `Not`
+        // flips the sense of its operand's jump, so value-position negations fold directly.
         if let Some(inner) = self.ir.negated_operand(expression) {
             if let Some(operand) = self.ir.negated_operand(inner) {
                 self.emit_value(operand, code);
+                return;
+            }
+            if let Some((op, lhs, rhs, mode)) = self.negated_equality_parts(inner) {
+                self.at_comparison_line(inner, |this| {
+                    this.emit_comparison_value(op, lhs, rhs, mode, code)
+                });
                 return;
             }
         }
@@ -157,6 +164,34 @@ impl Emitter<'_> {
             IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => (op, lhs, rhs, None),
             IrExpr::Equality { op, mode, lhs, rhs } => (op, lhs, rhs, Some(mode)),
             ref other => panic!("a comparison is a primitive binary operation, not {other:?}"),
+        }
+    }
+
+    fn negated_equality_parts(
+        &self,
+        expression: ExprId,
+    ) -> Option<(IrBinOp, ExprId, ExprId, Option<krusty::ir::EqualityMode>)> {
+        let flip = |op| match op {
+            IrBinOp::Eq => IrBinOp::Ne,
+            IrBinOp::Ne => IrBinOp::Eq,
+            IrBinOp::RefEq => IrBinOp::RefNe,
+            IrBinOp::RefNe => IrBinOp::RefEq,
+            _ => unreachable!("equality operator expected"),
+        };
+        match *self.ir.expr(expression) {
+            IrExpr::Equality {
+                op: op @ (IrBinOp::Eq | IrBinOp::Ne),
+                mode,
+                lhs,
+                rhs,
+            } => Some((flip(op), lhs, rhs, Some(mode))),
+            IrExpr::PrimitiveBinOp {
+                op: op @ (IrBinOp::Eq | IrBinOp::Ne | IrBinOp::RefEq | IrBinOp::RefNe),
+                lhs,
+                rhs,
+                ..
+            } => Some((flip(op), lhs, rhs, None)),
+            _ => None,
         }
     }
 
