@@ -98,6 +98,8 @@ pub(super) struct LocalInitialize<'a> {
     pub(super) fields: Vec<LocalStoredField<'a>>,
     pub(super) steps: Vec<InitializationStep<'a>>,
     pub(super) outer: Option<OuterInstance<'a>>,
+    /// Whether the class is a value class, whose initialization only reads its one field.
+    pub(super) value: bool,
     /// The arguments the constructor passes its superclass's constructor.
     pub(super) superclass_arguments: Vec<KlibIrExprId>,
 }
