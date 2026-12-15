@@ -706,9 +706,6 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// `f.invoke(arguments)` of a function value `f`, lowered as checked FIR lowers the source
-    /// `f(arguments)`: an invocation of the value with the parameter types its function type
-    /// declares, typed with the call's result.
     /// The function type a class implements at `arity`, as the class applies it: `ComposableLambda`
     /// is a `Function2<Composer, Int, Any?>`. `None` when `actual` is no function value at `arity`.
     pub(super) fn implemented_function_type(&self, actual: Ty, arity: usize) -> Option<Ty> {
@@ -750,6 +747,9 @@ impl BodyLowering<'_> {
         Ok((converted, function))
     }
 
+    /// `f.invoke(arguments)` of a function value `f`, lowered as checked FIR lowers the source
+    /// `f(arguments)`: an invocation of the value with the parameter types its function type
+    /// declares, typed with the call's result.
     pub(super) fn function_invocation(
         &mut self,
         access: &KlibIrMemberAccess,
