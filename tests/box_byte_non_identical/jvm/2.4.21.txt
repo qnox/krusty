@@ -962,7 +962,6 @@ inlineClasses/kt45991.kt
 inlineClasses/kt47762.kt
 inlineClasses/kt47762Generic.kt
 inlineClasses/kt47823.kt
-inlineClasses/kt70461.kt
 inlineClasses/kt71649.kt
 inlineClasses/mangledDefaultParameterFunction.kt
 inlineClasses/mangledDefaultParameterFunctionGeneric.kt
@@ -1403,7 +1402,6 @@ smartCasts/smartCastOnSuper.kt
 smartCasts/smartCastedGenericWhenSubjectInRangeCheck.kt
 specialBuiltins/bridgeNotEmptyMap.kt
 specialBuiltins/bridges.kt
-specialBuiltins/emptyList.kt
 specialBuiltins/emptyMap.kt
 specialBuiltins/emptyStringMap.kt
 specialBuiltins/irrelevantRemoveAtOverride.kt
