@@ -117,14 +117,15 @@ pub(super) struct PackageInventory {
 
 /// Exact prepared-inline declarations selected by metadata, grouped by declaring module.
 ///
-/// The prepared IR component can contain bodies that this compilation cannot publish. Keeping the
-/// selection at the metadata inventory boundary lets archive decoding skip those bodies without
-/// inferring eligibility from IR shape or source names.
+/// What metadata declares inline, to check against the prepared IR component, which lists the
+/// inline declarations a library serializes.
+#[cfg(test)]
 #[derive(Default)]
 pub(super) struct InlineBodySelection {
     by_module: HashMap<String, HashSet<KlibPublicIdSignature>>,
 }
 
+#[cfg(test)]
 impl InlineBodySelection {
     fn insert(&mut self, module: Option<&str>, signature: &KlibPublicIdSignature) {
         let Some(module) = module else {
@@ -450,6 +451,7 @@ impl PackageInventory {
     }
 
     /// Inline declarations, whose prepared bodies a call expands from as templates.
+    #[cfg(test)]
     pub(super) fn inline_body_selection(&self) -> InlineBodySelection {
         let mut selected = InlineBodySelection::default();
         let mut select = |function: &SignedFunction| {

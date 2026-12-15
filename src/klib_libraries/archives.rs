@@ -450,7 +450,6 @@ impl<'a> OpenedKlibLibraries<'a> {
         );
         // Only a declaration metadata marks as defaulted has a default to read from the IR.
         let wanted = inventory.default_selection();
-        let inline_wanted = inventory.inline_body_selection();
         let mut defaults = ParameterDefaults::default();
         let mut body_libraries = Vec::new();
         let mut inline_body_libraries = Vec::new();
@@ -547,10 +546,7 @@ impl<'a> OpenedKlibLibraries<'a> {
             // component means this library publishes no cross-module inline plan.
             let inline_trees = if record.archive.has_inlinable_ir() {
                 super::shared_trees::SharedTrees::process()
-                    .inline_declaration_trees(
-                        &record.archive,
-                        inline_wanted.of_module(&record.module),
-                    )
+                    .inline_declaration_trees(&record.archive)
                     .map_err(|error| shared_trees_error(library, error))?
             } else {
                 std::sync::Arc::default()
