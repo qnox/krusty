@@ -1124,6 +1124,8 @@ KRef kt_map_entries(KRef self);
 kt_boolean kt_set_contains(KRef self, KRef value);
 kt_boolean kt_set_add(KRef self, KRef value);
 kt_boolean kt_set_remove(KRef self, KRef value);
+kt_boolean kt_set_remove_all(KRef self, KRef elements);
+kt_boolean kt_set_retain_all(KRef self, KRef elements);
 
 /* An entry's halves, read from its map: `ConcurrentModificationException` once the map has changed
    structurally since the entry was handed out. */

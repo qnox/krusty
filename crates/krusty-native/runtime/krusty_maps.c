@@ -1302,6 +1302,36 @@ kt_boolean kt_set_remove(KRef self, KRef value) {
     return !kt_map_raised();
 }
 
+/* `removeAll` / `retainAll` on a set, or a map's view: each element the receiver held when the call
+   began is dropped when `elements` does, or does not, contain it, and the answer is whether
+   anything went. `contains` is asked of the live argument, as Kotlin does, so a receiver passed as
+   its own argument still answers for what is left of it. */
+static kt_boolean kt_set_drop_where(KRef self, KRef elements, kt_boolean drop_contained) {
+    KRef held = kt_map_keys_list(self);
+    kt_int count = kt_list_size(held);
+    kt_boolean changed = false;
+    for (kt_int at = 0; at < count; at++) {
+        KRef element = kt_list_get(held, at);
+        kt_boolean contained = kt_iterable_contains(elements, element);
+        if (kt_map_raised()) {
+            return false;
+        }
+        if (contained == drop_contained && kt_set_remove(self, element)) {
+            changed = true;
+        }
+        if (kt_map_raised()) {
+            return false;
+        }
+    }
+    return changed;
+}
+kt_boolean kt_set_remove_all(KRef self, KRef elements) {
+    return kt_set_drop_where(self, elements, true);
+}
+kt_boolean kt_set_retain_all(KRef self, KRef elements) {
+    return kt_set_drop_where(self, elements, false);
+}
+
 /* `mapOf(a to b, …)`, `hashMapOf(…)`, `setOf(a, …)`, `hashSetOf(…)` of at least one item, and
    `hashMapOf` and `hashSetOf` of none: Kotlin/Native's `mapCapacity` is the count itself, so a map
    of that capacity, filled in order. The array belongs
