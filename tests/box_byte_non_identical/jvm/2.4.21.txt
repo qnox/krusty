@@ -557,7 +557,6 @@ delegatedProperty/delegateToThis/delegateToOuterThis.kt
 delegatedProperty/delegateToThis/delegateToThis.kt
 delegatedProperty/delegateToThis/delegateToThisByExtension.kt
 delegatedProperty/delegatedOverride.kt
-delegatedProperty/extensionPropertyAndExtensionGetValue.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/kt35707.kt
 delegatedProperty/kt4138.kt
@@ -569,14 +568,10 @@ delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
 delegatedProperty/optimizedDelegatedProperties/inSeparateModule.kt
 delegatedProperty/optimizedDelegatedProperties/inSeparateModuleWithNonNullParameter.kt
-delegatedProperty/optimizedDelegatedProperties/kt40815_2.kt
-delegatedProperty/optimizedDelegatedProperties/kt40815_3.kt
 delegatedProperty/optimizedDelegatedProperties/kt42253.kt
-delegatedProperty/optimizedDelegatedProperties/kt48825.kt
 delegatedProperty/optimizedDelegatedProperties/mixedArgumentSizes.kt
 delegatedProperty/provideDelegate/delegatedPropertyWithIdProvideDelegate.kt
 delegatedProperty/provideDelegate/inClass.kt
-delegatedProperty/provideDelegate/inlineProvideDelegate.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/provideDelegate/local.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
@@ -591,7 +586,6 @@ delegation/genericProperty.kt
 delegation/hiddenSuperOverrideIn1.0.kt
 delegation/ifWithCallableReferenceInLazy.kt
 delegation/kt30102_comparable.kt
-delegation/kt44199.kt
 delegation/smartCastedDelegation.kt
 destructuringDeclInLambdaParam/extensionComponents.kt
 destructuringDeclInLambdaParam/withIndexed.kt
