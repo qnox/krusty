@@ -708,6 +708,23 @@ impl BodyLowering<'_> {
             {
                 self.floating_equality(expression_id, *operation, *lhs, *rhs, comparison.get())?
             }
+            FirExprKind::NullableNumericComparison {
+                operation,
+                lhs,
+                rhs,
+                lhs_primitive,
+                rhs_primitive,
+                comparison,
+            } if lhs_primitive.get() == rhs_primitive.get() => {
+                let operand = lhs_primitive.get();
+                let promoted = (comparison.get() != operand).then_some(comparison.get());
+                self.lower_promoted_structural_equality(
+                    *operation,
+                    operand,
+                    promoted,
+                    [(*lhs, true), (*rhs, true)],
+                )?
+            }
             FirExprKind::NullablePrimitiveComparison {
                 operation,
                 nullable,
@@ -722,32 +739,12 @@ impl BodyLowering<'_> {
                 let operand = primitive_ty.get();
                 let promoted =
                     Ty::promote(operand, operand).filter(|promoted| *promoted != operand);
-                let (first, second) = if *nullable_first {
-                    (*nullable, *primitive)
+                let sides = if *nullable_first {
+                    [(*nullable, true), (*primitive, false)]
                 } else {
-                    (*primitive, *nullable)
+                    [(*primitive, false), (*nullable, true)]
                 };
-                let mut operands = Vec::with_capacity(2);
-                for source in [first, second] {
-                    let value = self.expression(source)?;
-                    operands.push(match promoted {
-                        None => value,
-                        Some(promoted) if source == *nullable => {
-                            self.safe_numeric_conversion(source, value, operand, promoted)?
-                        }
-                        Some(promoted) => self.ir.add_expr(IrExpr::type_op(
-                            IrTypeOp::ImplicitCoercion,
-                            value,
-                            promoted,
-                        )),
-                    });
-                }
-                self.ir.add_expr(IrExpr::Equality {
-                    op: lower_binary_operation(*operation),
-                    mode: crate::types::EqualityMode::Structural,
-                    lhs: operands[0],
-                    rhs: operands[1],
-                })
+                self.lower_promoted_structural_equality(*operation, operand, promoted, sides)?
             }
             FirExprKind::NullableNumericComparison {
                 operation,
@@ -2110,6 +2107,37 @@ impl BodyLowering<'_> {
             expression,
             target,
         ))
+    }
+
+    /// Lower structural equality over two operands whose `Byte`/`Short` values are promoted to
+    /// `Int` (`is_nullable = true` via safe call, `false` via direct primitive widening).
+    fn lower_promoted_structural_equality(
+        &mut self,
+        operation: FirBinaryOperation,
+        operand: Ty,
+        promoted: Option<Ty>,
+        sides: [(FirExprId, bool); 2],
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let mut operands = Vec::with_capacity(2);
+        for (source, is_nullable) in sides {
+            let value = self.expression(source)?;
+            operands.push(match promoted {
+                None => value,
+                Some(promoted) if is_nullable => {
+                    self.safe_numeric_conversion(source, value, operand, promoted)?
+                }
+                Some(promoted) => {
+                    self.ir
+                        .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, promoted))
+                }
+            });
+        }
+        Ok(self.ir.add_expr(IrExpr::Equality {
+            op: lower_binary_operation(operation),
+            mode: crate::types::EqualityMode::Structural,
+            lhs: operands[0],
+            rhs: operands[1],
+        }))
     }
 
     /// kotlinc's safe conversion of a nullable numeric operand to its comparison type:
