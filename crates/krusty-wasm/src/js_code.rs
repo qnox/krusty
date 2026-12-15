@@ -267,8 +267,11 @@ impl JsFunctions {
                     declarations.push_str(&format!("  '{index}': () => {binding},\n"));
                 }
                 JsSource::GlobalCall(binding) => {
-                    declarations
-                        .push_str(&format!("  '{index}': (...args) => {binding}(...args),\n"));
+                    // The rest parameter must not shadow the requested global.
+                    let rest = if binding == "args" { "args$" } else { "args" };
+                    declarations.push_str(&format!(
+                        "  '{index}': (...{rest}) => {binding}(...{rest}),\n"
+                    ));
                 }
                 JsSource::Inline(_) => {}
             }
@@ -515,6 +518,20 @@ mod tests {
         assert_eq!(
             closure.wrapper("exports", "p0"),
             "(p0 === null ? null : (...args) => { exports.krusty_call_function_0(p0, (args[0] ? 1 : 0), args[1]); })"
+        );
+    }
+
+    #[test]
+    fn a_global_function_named_like_the_rest_parameter_is_not_shadowed() {
+        let mut functions = JsFunctions::default();
+        functions.functions.push(JsFunction {
+            source: JsSource::GlobalCall("args".to_string()),
+            crossings: vec![Crossing::Number],
+            result: JsResult::Direct,
+        });
+        assert_eq!(
+            functions.loader_globals("globals"),
+            "const globals = {\n  '0': (...args$) => args(...args$),\n};\n"
         );
     }
 
