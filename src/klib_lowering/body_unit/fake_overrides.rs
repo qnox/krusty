@@ -19,16 +19,19 @@ use crate::metadata::id_signature::{
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember, KlibIrType};
 use crate::metadata::klib_ir::{KlibFileLocalOrigin, KlibIrSignature};
 use crate::metadata::semantic::KotlinType;
-use enclosing_function::enclosing_function_mangle;
+use enclosing_function::{enclosing_function_mangle, member_mangled, setter_mangled};
 
-/// The outcome of resolving a fake override: the inherited getter's signature, or `None` when the
+/// The outcome of resolving a fake override: the inherited member's signature, or `None` when the
 /// call names no fake override.
 pub(super) type Inherited = Result<Option<KlibIrSignature>, KlibBodyDeclineReason>;
 
-/// The getter of the inherited property that the file-local `callee` of the active module is a
-/// fake override of, or `None` when `callee` is no fake override of a local class.
-pub(super) fn inherited_getter(linker: &Linker<'_, '_>, callee: &KlibIrSignature) -> Inherited {
-    resolve_inherited_getter(linker.sources.bodies, &linker.active_module, callee)
+/// The inherited member that the file-local `callee` of the active module is a fake override of, or
+/// `None` when `callee` is no fake override of a local class.
+pub(super) fn inherited_local_member(
+    linker: &Linker<'_, '_>,
+    callee: &KlibIrSignature,
+) -> Inherited {
+    resolve_inherited_local_member(linker.sources.bodies, &linker.active_module, callee)
 }
 
 /// The member the file-local `callee` of the active module is a fake override of, as the call of
@@ -77,20 +80,20 @@ pub(crate) fn derive_emitted_body(
     identity: &KlibDependencyCallable,
 ) -> crate::klib_libraries::EmittedBody {
     bodies.emitted_body(identity, super::super::EMITTED_CALL_FORMS, &|callee| {
-        resolve_inherited_getter(bodies, &identity.module, callee)
+        resolve_inherited_local_member(bodies, &identity.module, callee)
             .ok()
             .flatten()
     })
 }
 
-/// [`inherited_getter`] for a body of `module`, over the libraries alone. The dependency closure
-/// walks the calls a body lowers, so it resolves a fake override as lowering does.
-pub(crate) fn resolve_inherited_getter(
+/// [`inherited_local_member`] for a body of `module`, over the libraries alone. The dependency
+/// closure walks the calls a body lowers, so it resolves a fake override as lowering does.
+pub(crate) fn resolve_inherited_local_member(
     bodies: &KlibDeclarationBodies,
     module: &str,
     callee: &KlibIrSignature,
 ) -> Inherited {
-    LocalHierarchy { bodies, module }.resolve_inherited_getter(callee)
+    LocalHierarchy { bodies, module }.resolve_inherited_local_member(callee)
 }
 
 struct LocalHierarchy<'b> {
@@ -99,38 +102,181 @@ struct LocalHierarchy<'b> {
 }
 
 impl LocalHierarchy<'_> {
-    /// Resolve the file-local `callee` of the active module as a getter of a property its class
-    /// inherits.
-    fn resolve_inherited_getter(
+    /// Resolve the file-local `callee` of the active module as a member function, property getter,
+    /// or property setter its local class inherits.
+    fn resolve_inherited_local_member(
         &self,
         callee: &KlibIrSignature,
     ) -> Result<Option<KlibIrSignature>, KlibBodyDeclineReason> {
         let module = self.module;
         let bodies = self.bodies;
-        // A getter the module declares carries a counter id, whatever its container chain: only a
-        // call no declaration of the module defines can be a fake override.
+        // A declaration the module defines carries a counter id, whatever its container chain:
+        // only a call no declaration of the module defines can be a fake override.
         if bodies.module_local_function(module, callee).is_some() {
             return Ok(None);
         }
         let Some(KlibFileLocalOrigin {
-            container: property,
-            id: getter_id,
+            container: parent,
+            id: callee_id,
         }) = bodies.module_file_local_origin(module, callee)
         else {
             return Ok(None);
         };
+        if let Some((arena, class)) = bodies.module_local_class(module, parent) {
+            return self
+                .resolve_inherited_function(arena, class, parent, *callee_id)
+                .map(Some);
+        }
         let Some(KlibFileLocalOrigin {
             container: class_signature,
             id: property_id,
-        }) = bodies.module_file_local_origin(module, property)
+        }) = bodies.module_file_local_origin(module, parent)
         else {
             return Ok(None);
         };
         let Some((arena, class)) = bodies.module_local_class(module, class_signature) else {
             return Ok(None);
         };
+        self.resolve_inherited_accessor(arena, class, class_signature, *property_id, *callee_id)
+            .map(Some)
+    }
+
+    fn resolve_inherited_function(
+        &self,
+        arena: &KlibIrArena,
+        class: &KlibIrClass,
+        class_signature: &KlibIrSignature,
+        callee_id: i64,
+    ) -> Result<KlibIrSignature, KlibBodyDeclineReason> {
         let enclosing = self.enclosing_function_mangle(class_signature)?;
         let mut matching: Vec<Candidate> = Vec::new();
+        let mut saw_unmodeled = false;
+        self.walk_supertypes(arena, class, |owner_arena, owner_class| {
+            for member in &owner_class.members {
+                let KlibIrMember::Function(declared) = member else {
+                    continue;
+                };
+                let function = owner_arena.function(*declared);
+                if function.constructor
+                    || crate::metadata::semantic::declaration_visibility(function.base.flags)
+                        == crate::types::Visibility::Private
+                {
+                    continue;
+                }
+                let Ok(mangled) = member_mangled(owner_arena, function) else {
+                    saw_unmodeled = true;
+                    continue;
+                };
+                if mangled_id(&format!("{enclosing}{mangled}")) == callee_id as u64 {
+                    matching.push(Candidate {
+                        signature: function.base.symbol.signature.clone(),
+                        overridden: function
+                            .overridden
+                            .iter()
+                            .map(|symbol| symbol.signature.clone())
+                            .collect(),
+                    });
+                }
+            }
+            Ok(())
+        })?;
+        if matching.is_empty() && saw_unmodeled {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a fake override of a member function with an unmodeled signature",
+            ));
+        }
+        most_specific_candidate(&matching)
+    }
+
+    fn resolve_inherited_accessor(
+        &self,
+        arena: &KlibIrArena,
+        class: &KlibIrClass,
+        class_signature: &KlibIrSignature,
+        property_id: i64,
+        callee_id: i64,
+    ) -> Result<KlibIrSignature, KlibBodyDeclineReason> {
+        let enclosing = self.enclosing_function_mangle(class_signature)?;
+        let mut matching: Vec<Candidate> = Vec::new();
+        let mut saw_unmodeled = false;
+        self.walk_supertypes(arena, class, |owner_arena, owner_class| {
+            for member in &owner_class.members {
+                let KlibIrMember::Property(declared) = member else {
+                    continue;
+                };
+                if crate::metadata::semantic::declaration_visibility(declared.base.flags)
+                    == crate::types::Visibility::Private
+                {
+                    continue;
+                }
+                let getter = declared.getter.map(|id| owner_arena.function(id));
+                let setter = declared.setter.map(|id| owner_arena.function(id));
+                if getter.is_some_and(accessor_has_receiver_or_generics)
+                    || setter.is_some_and(accessor_has_receiver_or_generics)
+                {
+                    saw_unmodeled = true;
+                    continue;
+                }
+                let (expected_property_id, expected_getter_id) =
+                    enclosed_ids(&enclosing, &declared.name);
+                if expected_property_id != property_id as u64 {
+                    continue;
+                }
+                if let Some(getter) = getter {
+                    if crate::metadata::semantic::declaration_visibility(getter.base.flags)
+                        != crate::types::Visibility::Private
+                        && expected_getter_id == callee_id as u64
+                    {
+                        matching.push(Candidate {
+                            signature: getter.base.symbol.signature.clone(),
+                            overridden: getter
+                                .overridden
+                                .iter()
+                                .map(|symbol| symbol.signature.clone())
+                                .collect(),
+                        });
+                    }
+                }
+                if let Some(setter) = setter {
+                    if crate::metadata::semantic::declaration_visibility(setter.base.flags)
+                        != crate::types::Visibility::Private
+                    {
+                        match setter_mangled(owner_arena, &declared.name, setter) {
+                            Ok(mangled)
+                                if mangled_id(&format!("{enclosing}{mangled}"))
+                                    == callee_id as u64 =>
+                            {
+                                matching.push(Candidate {
+                                    signature: setter.base.symbol.signature.clone(),
+                                    overridden: setter
+                                        .overridden
+                                        .iter()
+                                        .map(|symbol| symbol.signature.clone())
+                                        .collect(),
+                                });
+                            }
+                            Ok(_) => {}
+                            Err(_) => saw_unmodeled = true,
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        if matching.is_empty() && saw_unmodeled {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a fake override of a property with a receiver, type parameters, or unmodeled setter type",
+            ));
+        }
+        most_specific_candidate(&matching)
+    }
+
+    fn walk_supertypes(
+        &self,
+        arena: &KlibIrArena,
+        class: &KlibIrClass,
+        mut visit: impl FnMut(&KlibIrArena, &KlibIrClass) -> Result<(), KlibBodyDeclineReason>,
+    ) -> Result<(), KlibBodyDeclineReason> {
         let mut pending = supertype_signatures(arena, class);
         let mut seen = crate::fx_hash::HashSet::default();
         while let Some(owner) = pending.pop() {
@@ -141,43 +287,10 @@ impl LocalHierarchy<'_> {
             let Some((owner_arena, owner_class)) = self.class_of(&owner) else {
                 continue;
             };
-            for member in &owner_class.members {
-                let KlibIrMember::Property(declared) = member else {
-                    continue;
-                };
-                let Some(getter) = declared.getter else {
-                    continue;
-                };
-                let getter = owner_arena.function(getter);
-                if crate::metadata::semantic::declaration_visibility(declared.base.flags)
-                    == crate::types::Visibility::Private
-                {
-                    continue;
-                }
-                if getter.extension_receiver.is_some()
-                    || !getter.context_parameters.is_empty()
-                    || !getter.type_parameters.is_empty()
-                {
-                    // Such a property's mangled signature names types this unit does not model.
-                    return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                        "a fake override of a property with a receiver or type parameters",
-                    ));
-                }
-                let ids = enclosed_ids(&enclosing, &declared.name);
-                if ids == (*property_id as u64, *getter_id as u64) {
-                    matching.push(Candidate {
-                        getter: getter.base.symbol.signature.clone(),
-                        overridden: getter
-                            .overridden
-                            .iter()
-                            .map(|symbol| symbol.signature.clone())
-                            .collect(),
-                    });
-                }
-            }
+            visit(owner_arena, owner_class)?;
             pending.extend(supertype_signatures(owner_arena, owner_class));
         }
-        most_specific_getter(&matching).map(Some)
+        Ok(())
     }
 
     /// The mangled signature of the function the local class `class` is declared in, found by
@@ -230,16 +343,25 @@ impl LocalHierarchy<'_> {
     }
 }
 
-/// An inherited getter whose enclosed mangle has the id of the call, with the getters it overrides.
+fn accessor_has_receiver_or_generics(
+    function: &crate::metadata::klib_ir::tree::KlibIrFunction,
+) -> bool {
+    function.extension_receiver.is_some()
+        || !function.context_parameters.is_empty()
+        || !function.type_parameters.is_empty()
+}
+
+/// An inherited member whose enclosed mangle has the id of the call, with the declarations it
+/// overrides.
 struct Candidate {
-    getter: KlibIrSignature,
+    signature: KlibIrSignature,
     overridden: Vec<KlibIrSignature>,
 }
 
-/// The getter at the bottom of the override group the candidates form: the one no other candidate
-/// overrides, directly or through other candidates. Candidates that do not form one group are
-/// ambiguous.
-fn most_specific_getter(
+/// The declaration at the bottom of the override group the candidates form: the one no other
+/// candidate overrides, directly or through other candidates. Candidates that do not form one
+/// group are ambiguous.
+fn most_specific_candidate(
     candidates: &[Candidate],
 ) -> Result<KlibIrSignature, KlibBodyDeclineReason> {
     let overrides = |upper: &Candidate, lower: &Candidate| {
@@ -249,12 +371,12 @@ fn most_specific_getter(
             if !seen.insert(next) {
                 continue;
             }
-            if *next == upper.getter {
+            if *next == upper.signature {
                 return true;
             }
             if let Some(through) = candidates
                 .iter()
-                .find(|candidate| candidate.getter == *next)
+                .find(|candidate| candidate.signature == *next)
             {
                 pending.extend(through.overridden.iter());
             }
@@ -264,15 +386,15 @@ fn most_specific_getter(
     let mut bottoms = candidates.iter().filter(|candidate| {
         !candidates
             .iter()
-            .any(|other| other.getter != candidate.getter && overrides(candidate, other))
+            .any(|other| other.signature != candidate.signature && overrides(candidate, other))
     });
     match (bottoms.next(), bottoms.next()) {
-        (Some(only), None) => Ok(only.getter.clone()),
+        (Some(only), None) => Ok(only.signature.clone()),
         (None, _) => Err(KlibBodyDeclineReason::UnsupportedOperation(
-            "a fake override that no inherited property getter matches",
+            "a fake override that no inherited declaration matches",
         )),
         (Some(_), Some(_)) => Err(KlibBodyDeclineReason::SignatureMismatch(
-            "a fake override names two inherited properties".to_owned(),
+            "a fake override names two inherited declarations".to_owned(),
         )),
     }
 }
@@ -326,13 +448,13 @@ mod tests {
 
     fn candidate(slot: u32, overridden: &[u32]) -> Candidate {
         Candidate {
-            getter: getter(slot),
+            signature: getter(slot),
             overridden: overridden.iter().map(|&slot| getter(slot)).collect(),
         }
     }
 
     #[test]
-    fn an_override_chain_resolves_to_its_most_specific_getter() {
+    fn an_override_chain_resolves_to_its_most_specific_candidate() {
         // `Derived.text` overrides `Middle.text`, which overrides `Base.text`; the scan meets them
         // in any order.
         let derived = candidate(3, &[2]);
@@ -347,17 +469,17 @@ mod tests {
                 .iter()
                 .map(|member| candidate(slot_of(member), &slots(&member.overridden)))
                 .collect();
-            assert_eq!(most_specific_getter(&group).unwrap(), getter(3));
+            assert_eq!(most_specific_candidate(&group).unwrap(), getter(3));
         }
     }
 
     #[test]
-    fn getters_of_unrelated_properties_are_ambiguous() {
+    fn unrelated_candidates_are_ambiguous() {
         let group = [candidate(1, &[]), candidate(2, &[])];
         assert_eq!(
-            most_specific_getter(&group),
+            most_specific_candidate(&group),
             Err(KlibBodyDeclineReason::SignatureMismatch(
-                "a fake override names two inherited properties".to_owned()
+                "a fake override names two inherited declarations".to_owned()
             ))
         );
     }
@@ -365,7 +487,7 @@ mod tests {
     #[test]
     fn no_candidate_is_no_match() {
         assert!(matches!(
-            most_specific_getter(&[]),
+            most_specific_candidate(&[]),
             Err(KlibBodyDeclineReason::UnsupportedOperation(_))
         ));
     }
@@ -526,7 +648,7 @@ mod tests {
     }
 
     fn slot_of(candidate: &Candidate) -> u32 {
-        match candidate.getter {
+        match candidate.signature {
             KlibIrSignature::FileLocal { slot, .. } => slot,
             _ => unreachable!("the fixture uses file-local getters"),
         }

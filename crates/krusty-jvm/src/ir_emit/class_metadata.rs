@@ -465,9 +465,12 @@ impl<'a> JvmClassRealization<'a> {
                 &krusty::jvm::names::type_descriptor(c.fields[0].ty),
                 member,
             ),
-            FunctionOrigin::Generated(fid) => {
-                super::super::generated_member_metadata::signature(ir, fid, record)
-            }
+            FunctionOrigin::Generated(fid) => super::super::generated_member_metadata::signature(
+                ir,
+                fid,
+                record,
+                &self.local_classifiers,
+            ),
         }
     }
 

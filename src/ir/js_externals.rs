@@ -6,13 +6,18 @@ use crate::types::Ty;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IrJsExternalType {
     Kotlin(Ty),
-    Reference { nullable: bool },
+    /// A Kotlin function value invoked by the JavaScript host.
+    Callback(Ty),
+    Reference {
+        nullable: bool,
+    },
 }
 
 /// The operation the JavaScript host implements for an external Kotlin declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IrJsExternalOperation {
     GlobalGet { name: String },
+    GlobalCall { name: String },
     Method { name: String },
 }
 
