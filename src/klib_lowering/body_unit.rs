@@ -1385,6 +1385,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         fake_overrides::inherited_member(self, callee)
     }
 
+    fn file_private_class_name(&self, signature: &KlibIrSignature) -> Option<TypeName> {
+        super::same_library_class::classifier_name(&self.active_module, signature)
+    }
+
     fn link_local_function(
         &mut self,
         ir: &mut IrFile,

@@ -779,6 +779,19 @@ impl BodyLowering<'_> {
         access: &KlibIrMemberAccess,
         ty: Ty,
     ) -> Lowered<ExprId> {
+        if let (
+            KlibIrSymbolKind::Class,
+            KlibIrSignature::FileLocal { .. },
+            KlibIrSymbolKind::Function,
+            KlibIrSignature::FileLocal { .. },
+        ) = (
+            qualifier.kind,
+            &qualifier.signature,
+            access.symbol.kind,
+            &access.symbol.signature,
+        ) {
+            return self.super_call_of_file_private_class(qualifier, access, ty);
+        }
         let (KlibIrSymbolKind::Class, KlibIrSignature::Public(qualifier)) =
             (qualifier.kind, &qualifier.signature)
         else {
@@ -837,6 +850,34 @@ impl BodyLowering<'_> {
         let direct = DirectCall {
             qualifier: classifier_name(qualifier)?,
             function,
+        };
+        self.linked_call_with(linked, access, ty, CallDispatch::Direct(direct))
+    }
+
+    /// `super<Q>.f(…)` where `Q` is a class private to its file, so `f` is a member the library
+    /// serializes under a file-local signature and the unit lowers with the class. The callee is
+    /// the unit's own method; it runs without dispatch like any other `super` call.
+    fn super_call_of_file_private_class(
+        &mut self,
+        qualifier: &KlibIrSymbol,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let name = self
+            .linker
+            .file_private_class_name(&qualifier.signature)
+            .ok_or_else(|| mismatch("a `super` qualifier is a class this unit does not lower"))?;
+        let linked = self
+            .linker
+            .link_local_function(self.ir, &access.symbol.signature)?;
+        if !matches!(linked.callee, Callee::Local(_)) || linked.receiver.is_none() {
+            return unsupported(
+                "a `super` call of a member of a file-private class this unit does not lower",
+            );
+        }
+        let direct = DirectCall {
+            qualifier: name,
+            function: None,
         };
         self.linked_call_with(linked, access, ty, CallDispatch::Direct(direct))
     }

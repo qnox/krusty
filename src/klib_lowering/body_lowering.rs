@@ -449,6 +449,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The name this unit gives the class private to its file `signature`. Template linkers
+    /// lower no such class.
+    fn file_private_class_name(
+        &self,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<crate::types::TypeName> {
+        None
+    }
+
     fn link_local_function(
         &mut self,
         _ir: &mut IrFile,
