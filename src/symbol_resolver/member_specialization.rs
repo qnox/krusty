@@ -69,6 +69,7 @@ pub(crate) enum InputProjection {
     Star,
 }
 
+#[cfg(test)]
 pub(super) fn bind_member_return(
     source: &dyn SymbolSource,
     gsig: &GenericSig,
@@ -92,9 +93,37 @@ pub(super) fn bind_member_return(
             vararg_index: None,
             no_infer_params: &[],
             provider_return: provider_ret,
+            receiver_applied: false,
         },
     )
     .0
+}
+
+pub(super) fn bind_function_member_return_tracking(
+    source: &dyn SymbolSource,
+    function: &FunctionInfo,
+    receiver: Ty,
+    arguments: &[CallArgKind],
+    type_arguments: &[Ty],
+) -> (Ty, GSigBinds) {
+    function.generic_sig.as_ref().map_or_else(
+        || (function.callable.ret, GSigBinds::default()),
+        |gsig| {
+            bind_member_return_from_call_args_tracking(
+                source,
+                gsig,
+                MemberReturnCall {
+                    receiver,
+                    arguments,
+                    type_arguments,
+                    vararg_index: function.call_sig.vararg_index,
+                    no_infer_params: &function.call_sig.no_infer_params,
+                    provider_return: function.callable.ret,
+                    receiver_applied: function.source_inputs.is_some(),
+                },
+            )
+        },
+    )
 }
 
 /// The call that completes one member return: its receiver, value arguments, explicit type
@@ -107,6 +136,7 @@ pub(super) struct MemberReturnCall<'a> {
     /// Declaration parameters that do not contribute argument-inference constraints.
     pub(super) no_infer_params: &'a [bool],
     pub(super) provider_return: Ty,
+    pub(super) receiver_applied: bool,
 }
 
 pub(super) fn bind_member_return_from_call_args_tracking(
@@ -121,15 +151,18 @@ pub(super) fn bind_member_return_from_call_args_tracking(
         vararg_index,
         no_infer_params,
         provider_return: provider_ret,
+        receiver_applied,
     } = call;
     let mut binds = seeded_gsig_binds(gsig, type_args);
-    if let TyKind::Obj(owner, arguments) = receiver.non_null().kind() {
-        if let Some(classifier) = source.classifier(owner) {
-            for (formal, argument) in classifier.type_params.iter().zip(arguments) {
-                if !gsig.formals.iter().any(|method| method == formal) {
-                    binds
-                        .entry(crate::types::TyParamName::new(formal))
-                        .or_insert(*argument);
+    if !receiver_applied {
+        if let TyKind::Obj(owner, arguments) = receiver.non_null().kind() {
+            if let Some(classifier) = source.classifier(owner) {
+                for (formal, argument) in classifier.type_params.iter().zip(arguments) {
+                    if !gsig.formals.iter().any(|method| method == formal) {
+                        binds
+                            .entry(crate::types::TyParamName::new(formal))
+                            .or_insert(*argument);
+                    }
                 }
             }
         }
@@ -864,7 +897,7 @@ pub(crate) fn specialize_signature_output_type(
     )
 }
 
-pub(super) fn specialize_final_signature_output_type(
+pub(crate) fn specialize_final_signature_output_type(
     source: &dyn SymbolSource,
     ty: Ty,
     bindings: &GSigBinds,
@@ -1400,5 +1433,72 @@ mod projected_member_view_tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn already_applied_receiver_does_not_rebind_same_named_nested_formal() {
+        use crate::libraries::{FnKind, FunctionInfo, LibraryCallable};
+
+        struct WrapperSource;
+        impl SymbolSource for WrapperSource {
+            fn classifier(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+                if internal == type_name("demo/Wrapper") {
+                    let mut wrapper = LibraryType::declaration_header();
+                    wrapper.type_parameters = crate::types::TypeParameters::new(
+                        vec!["T".to_string()],
+                        vec![vec![Ty::nullable(Ty::obj("kotlin/Any"))]],
+                        vec![crate::types::TypeVariance::Invariant],
+                    );
+                    wrapper.own_type_parameter_count = 1;
+                    return Some(std::sync::Arc::new(wrapper));
+                }
+                None
+            }
+        }
+
+        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+        let class_t = Ty::ty_param("T", any_nullable);
+        let declared_receiver = Ty::obj_args("demo/Wrapper", &[class_t]);
+        let callable = LibraryCallable::library(
+            type_name("demo/Wrapper"),
+            "getValue",
+            vec![],
+            class_t,
+            any_nullable,
+            "()Ljava/lang/Object;",
+        );
+        let mut function = FunctionInfo::plain(FnKind::Member, Some(declared_receiver), callable);
+        function.generic_sig = Some(GenericSig {
+            formals: Vec::new(),
+            formal_bounds: Vec::new(),
+            receiver: None,
+            params: Vec::new(),
+            ret: class_t,
+            return_policy: GenericReturnPolicy::Exact,
+        });
+
+        let outer_t = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+        let boxed_t = Ty::obj_args("demo/Box", &[outer_t]);
+        let applied_receiver = Ty::obj_args("demo/Wrapper", &[boxed_t]);
+        let receiver_bindings = GSigBinds::from_iter([("T".into(), boxed_t)]);
+        super::super::member_hierarchy::specialize_member_function(
+            &WrapperSource,
+            applied_receiver,
+            &mut function,
+            &receiver_bindings,
+            &crate::libraries::ReceiverInputBounds::from_declared([(
+                "T".to_string(),
+                vec![any_nullable],
+            )]),
+        );
+
+        let (ret, _) = super::bind_function_member_return_tracking(
+            &WrapperSource,
+            &function,
+            applied_receiver,
+            &[],
+            &[],
+        );
+        assert_eq!(ret, boxed_t);
     }
 }

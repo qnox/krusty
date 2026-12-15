@@ -15,7 +15,7 @@
 5	uses	bind_ext_ret_tracking
 3	uses	bind_defaulted_ext_ret
 3	uses	bind_defaulted_ext_ret_slots
-14	uses	merge_generic_bindings
+13	uses	merge_generic_bindings
 10	uses	merge_generic_bindings_from
 8	uses	merge_generic_upper_bindings
 8	uses	complete_bottom_constraint_bindings
@@ -40,4 +40,4 @@
 # Call selection without a shared applicability ranking.
 173	fns	select_
 # The temporary signature bridge, which must disappear.
-31045	lines	src/resolve/streaming_signature_bridge*
+30857	lines	src/resolve/streaming_signature_bridge*

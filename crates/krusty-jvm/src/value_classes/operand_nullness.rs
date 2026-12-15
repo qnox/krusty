@@ -93,6 +93,7 @@ fn operand_nonnull(
             )
             .is_some_and(non_null_ty),
         IrExpr::GetValue(i) => slots.get(i).is_some_and(non_null_ty),
+        IrExpr::InvokeFunction { ret, .. } => non_null_ty(ret),
         IrExpr::Block { value: Some(v), .. } => {
             operand_nonnull(exprs, rets, fields, slots, constructs_value_class, *v)
         }
