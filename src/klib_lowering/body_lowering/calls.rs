@@ -21,7 +21,7 @@ use crate::ir::{
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{
-    KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess,
+    KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::{EqualityMode, Ty, TyKind};
@@ -677,8 +677,11 @@ impl BodyLowering<'_> {
                     KlibIrExprKind::Call { access, .. } => {
                         access.origin.as_deref() == Some("NOT_IN")
                     }
-                    KlibIrExprKind::Block { origin, .. } => {
+                    KlibIrExprKind::Block {
+                        origin, statements, ..
+                    } => {
                         origin.as_deref() == Some("INLINE_ARGS_CONTAINER")
+                            && matches!(statements.last(), Some(KlibIrStatement::Expression(_)))
                     }
                     _ => false,
                 };
