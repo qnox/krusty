@@ -44,9 +44,10 @@ pub(crate) fn serialized_class_contract(
                 return None;
             };
             match &constructor.base.symbol.signature {
-                crate::metadata::klib_ir::KlibIrSignature::Public(primary) => {
-                    Some((primary.clone(), declaration_visibility(constructor.base.flags)))
-                }
+                crate::metadata::klib_ir::KlibIrSignature::Public(primary) => Some((
+                    primary.clone(),
+                    declaration_visibility(constructor.base.flags),
+                )),
                 _ => None,
             }
         })
