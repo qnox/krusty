@@ -11,7 +11,7 @@ use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::types::TypeName;
 
-use super::PackageInventory;
+use super::merged::MergedPackage;
 
 /// Where one published function or property is stored, in the inventory's own keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,7 +72,7 @@ pub(super) struct DependencyIdentities {
 }
 
 impl DependencyIdentities {
-    pub(super) fn of(inventory: &PackageInventory) -> Self {
+    pub(super) fn of(inventory: &MergedPackage) -> Self {
         let mut index = Self::default();
         let mut function = |module: &Option<String>, signature: &KlibPublicIdSignature, at| {
             if let Some(module) = module {

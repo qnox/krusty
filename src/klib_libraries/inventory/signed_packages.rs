@@ -37,7 +37,6 @@ pub(super) struct SignedPackageFunction {
 pub(in super::super) struct SignedPackage {
     pub(super) segments: Vec<String>,
     pub(super) internal_friend: bool,
-    pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
     pub(super) type_aliases: Vec<AliasExpansion>,
     /// Private externals and operations, which name nothing in their package.
     pub(super) private_externals: Vec<Arc<SignedFunction>>,
@@ -194,7 +193,6 @@ fn sign_package(
     Ok(SignedPackage {
         segments,
         internal_friend,
-        intrinsic_platform,
         type_aliases,
         private_externals,
         functions: signed_functions,

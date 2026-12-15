@@ -1582,6 +1582,7 @@ mod classes;
 mod file_private_intrinsics;
 mod implementation_coverage;
 mod implementation_inventory;
+mod lazy_packages;
 mod properties;
 mod serialized_references;
 mod shared_inline_trees;

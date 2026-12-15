@@ -482,6 +482,11 @@ impl KlibIrModuleTrees {
         self.index.functions.len()
     }
 
+    /// Whether [`Self::function`] answers for `signature`, without decoding its tree.
+    pub fn declares_function(&self, signature: &KlibIrSignature) -> bool {
+        self.index.functions.contains_key(signature)
+    }
+
     /// The linkable identity of every function [`Self::function`] answers for.
     pub fn function_signatures(&self) -> impl Iterator<Item = &KlibIrSignature> {
         self.index.functions.keys()

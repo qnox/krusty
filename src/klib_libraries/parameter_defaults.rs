@@ -32,6 +32,14 @@ impl DefaultSelection {
             .insert((module.to_owned(), signature.clone()));
     }
 
+    /// Add what `other` selects.
+    #[cfg(test)]
+    pub(super) fn absorb(&mut self, other: DefaultSelection) {
+        self.defaulted.extend(other.defaulted);
+        self.authoritative_functions
+            .extend(other.authoritative_functions);
+    }
+
     fn selects(&self, module: &str, signature: &KlibIrSignature) -> bool {
         matches!(
             signature,
@@ -70,32 +78,34 @@ pub(super) struct ParameterDefaults {
 }
 
 impl ParameterDefaults {
-    /// Read the defaults of every function `trees` declares that `selection` selects, and record
-    /// that `module` declares each of the others.
-    pub(super) fn add_library(
+    /// Read the defaults of the declaration `signature` when `trees` declares it and `selection`
+    /// selects it, and record that `module` declares it either way.
+    pub(super) fn add_function(
         &mut self,
         module: &str,
         trees: &KlibIrModuleTrees,
+        signature: &KlibIrSignature,
         selection: &DefaultSelection,
         compiler_builtin_owner: bool,
     ) {
-        for signature in trees.function_signatures() {
-            let defaults = if selection.selects(module, signature) {
-                trees
-                    .function(signature)
-                    .map(|(arena, function)| value_parameter_defaults(arena, function))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            self.record_selected(
-                module,
-                signature.clone(),
-                defaults,
-                selection,
-                compiler_builtin_owner,
-            );
+        if !trees.declares_function(signature) {
+            return;
         }
+        let defaults = if selection.selects(module, signature) {
+            trees
+                .function(signature)
+                .map(|(arena, function)| value_parameter_defaults(arena, function))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.record_selected(
+            module,
+            signature.clone(),
+            defaults,
+            selection,
+            compiler_builtin_owner,
+        );
     }
 
     fn record_selected(
