@@ -1305,6 +1305,18 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
     );
 }
 
+/// A library body tests for a class private to its file and reads a member of it without
+/// constructing it: the class is lowered whole, so every member's callees are reached.
+#[test]
+fn native_official_dependency_reads_member_of_private_class_it_does_not_construct() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsMemberOfPrivateClassItDoesNotConstruct.kt"
+        ),
+        "DependencyBodyReadsMemberOfPrivateClassItDoesNotConstruct",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //

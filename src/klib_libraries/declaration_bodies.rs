@@ -1044,6 +1044,32 @@ impl KlibDeclarationBodies {
         self.libraries[library].function(signature)
     }
 
+    /// The callable a serialized call of `declaration` reaches in `module`'s producer graph: the
+    /// declaration it links to, or, when it links to none, the file-local member of a class private
+    /// to the library that `module` itself serializes (a call of such a member names its
+    /// file-local signature, and the class is lowered whole once any member is reached).
+    pub(crate) fn reached_callable(
+        &self,
+        module: &str,
+        declaration: &KlibDeclarationSignature,
+    ) -> Option<KlibDependencyCallable> {
+        match self.linked_origin(module, declaration) {
+            KlibCalleeOrigin::Exact(callee) => Some(callee),
+            KlibCalleeOrigin::Missing
+                if matches!(declaration, KlibDeclarationSignature::FileLocal { .. })
+                    && self
+                        .module_local_function(module, &ir_signature(declaration))
+                        .is_some() =>
+            {
+                Some(KlibDependencyCallable {
+                    module: module.to_owned(),
+                    declaration: declaration.clone(),
+                })
+            }
+            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+        }
+    }
+
     /// The file-local function `module` itself serializes under `signature`.
     pub(crate) fn module_local_function<'a>(
         &'a self,
@@ -1632,12 +1658,7 @@ impl KlibDeclarationBodies {
         arena
             .call_symbols_in_body(function)
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callable(&identity.module, &declaration))
             .collect()
     }
 
@@ -1714,12 +1735,7 @@ impl KlibDeclarationBodies {
                 let resolved = inherited(&symbol.signature);
                 declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
             })
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callable(&identity.module, &declaration))
             .collect::<Vec<KlibDependencyCallable>>();
         let mut callables = callables;
         callables.extend(inventory.inherited_class_bodies);
@@ -1903,12 +1919,7 @@ impl KlibDeclarationBodies {
             .callables
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callable(module, &declaration))
             .collect()
     }
 
@@ -2027,12 +2038,7 @@ impl KlibDeclarationBodies {
             .emitted_callable_symbols_from(arena.class_initializer_roots(class), forms)
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callable(&identity.module, &declaration))
             .collect()
     }
 
