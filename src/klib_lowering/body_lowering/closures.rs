@@ -65,7 +65,12 @@ impl<'a> BodyLowering<'a> {
             &|signature| self.linker.local_class(signature),
         )?;
         let header = closure_header(self.arena, function, types, &inputs.captures)?;
-        if header.params()[inputs.captures.len()..] != *signature.params
+        let own = &header.params()[inputs.captures.len()..];
+        if own.len() != signature.params.len()
+            || !own
+                .iter()
+                .zip(signature.params.iter())
+                .all(|(&declared, &expected)| accepts_invocation_argument(declared, expected))
             || header.result() != signature.ret
         {
             return Err(mismatch(
@@ -377,4 +382,16 @@ impl<'a> BodyLowering<'a> {
         }
         Ok(parameters)
     }
+}
+
+/// Whether a closure parameter of the declared type `declared` takes the invocation argument its
+/// function type's parameter `expected` supplies: the same type, or that reference type widened
+/// to nullable, as a compiler plugin widens a `Composer` parameter to `Composer?` in the lambda
+/// it serializes. A function value taking the wider parameter is a value of the narrower
+/// function type.
+fn accepts_invocation_argument(declared: Ty, expected: Ty) -> bool {
+    declared == expected
+        || (expected.is_reference()
+            && !expected.is_nullable()
+            && declared == Ty::nullable(expected))
 }
