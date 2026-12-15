@@ -1,10 +1,10 @@
 //! The serialized-IR view of `kotlinx.cinterop.nativeMemUtils`' scalar accesses.
 //!
-//! The metadata view (`native_memory_access` in the parent module) authenticates the same declarations for the
-//! provider; this view lets a class's admission recognize a bodyless member that the target
+//! `DependencyCallableSignature::native_memory_access` recognizes the same declarations by the same
+//! shape rule over the provider's types; this view lets a class's admission recognize a bodyless member that the target
 //! realizes as a load or store, as it recognizes one bound to a runtime entry.
 
-use crate::libraries::NativeMemoryScalar;
+use crate::libraries::{NativeMemoryAccess, NativeMemoryScalar, NativeMemoryType};
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType, KlibIrTypeId,
 };
@@ -12,8 +12,8 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 
 use super::ir_string_annotation;
 
-/// Whether `function` is exactly `nativeMemUtils.get<X>(mem: NativePointed): X` or
-/// `put<X>(mem: NativePointed, value: X)` with its `@TypedIntrinsic` read or write kind.
+/// Whether `function` is a `nativeMemUtils` member shaped `(NativePointed): X` or
+/// `(NativePointed, X): Unit` for one scalar `X`, with its `@TypedIntrinsic` read or write kind.
 pub(crate) fn is_native_memory_access_ir(arena: &KlibIrArena, function: &KlibIrFunction) -> bool {
     use crate::metadata::function_flags::{IS_EXTERNAL, IS_INLINE, IS_SUSPEND};
     let KlibIrSignature::Public(signature) = &function.base.symbol.signature else {
@@ -65,42 +65,49 @@ pub(crate) fn is_native_memory_access_ir(arena: &KlibIrArena, function: &KlibIrF
         }
         _ => {}
     }
-    let scalar = |prefix: &str| {
-        name.strip_prefix(prefix)
-            .and_then(NativeMemoryScalar::of_member_suffix)
-    };
-    match kind {
-        "INTEROP_READ_PRIMITIVE" => {
-            let Some(scalar) = scalar("get") else {
-                return false;
-            };
-            matches!(parameters.as_slice(), [mem] if is_class(arena, mem.ty, "kotlinx", "cinterop", "NativePointed"))
-                && is_scalar(arena, function.return_type, scalar)
-        }
-        "INTEROP_WRITE_PRIMITIVE" => {
-            let Some(scalar) = scalar("put") else {
-                return false;
-            };
-            matches!(parameters.as_slice(), [mem, value]
-                if is_class(arena, mem.ty, "kotlinx", "cinterop", "NativePointed")
-                    && is_scalar(arena, value.ty, scalar))
-                && is_class(arena, function.return_type, "kotlin", "", "Unit")
-        }
-        _ => false,
-    }
+    let shape = |id| ir_type_shape(arena, id);
+    let parameters: Vec<_> = parameters
+        .iter()
+        .map(|parameter| shape(parameter.ty))
+        .collect();
+    // The `TypedIntrinsic` kind agrees with the direction the declared shape has.
+    matches!(
+        (
+            NativeMemoryAccess::of_shape(&parameters, shape(function.return_type)),
+            kind
+        ),
+        (Some(NativeMemoryAccess::Read(_)), "INTEROP_READ_PRIMITIVE")
+            | (
+                Some(NativeMemoryAccess::Write(_)),
+                "INTEROP_WRITE_PRIMITIVE"
+            )
+    )
 }
 
-fn is_scalar(arena: &KlibIrArena, id: KlibIrTypeId, scalar: NativeMemoryScalar) -> bool {
-    match scalar {
-        NativeMemoryScalar::Byte => is_class(arena, id, "kotlin", "", "Byte"),
-        NativeMemoryScalar::Short => is_class(arena, id, "kotlin", "", "Short"),
-        NativeMemoryScalar::Int => is_class(arena, id, "kotlin", "", "Int"),
-        NativeMemoryScalar::Long => is_class(arena, id, "kotlin", "", "Long"),
-        NativeMemoryScalar::Float => is_class(arena, id, "kotlin", "", "Float"),
-        NativeMemoryScalar::Double => is_class(arena, id, "kotlin", "", "Double"),
-        NativeMemoryScalar::Pointer => {
-            is_class(arena, id, "kotlin", "native.internal", "NativePtr")
-        }
+/// The recognizer's view of one serialized type.
+fn ir_type_shape(arena: &KlibIrArena, id: KlibIrTypeId) -> NativeMemoryType {
+    use NativeMemoryScalar::{Byte, Double, Float, Int, Long, Pointer, Short};
+    let class = |first, rest, name| is_class(arena, id, first, rest, name);
+    if class("kotlinx", "cinterop", "NativePointed") {
+        NativeMemoryType::Pointed
+    } else if class("kotlin", "", "Unit") {
+        NativeMemoryType::Unit
+    } else if class("kotlin", "", "Byte") {
+        NativeMemoryType::Scalar(Byte)
+    } else if class("kotlin", "", "Short") {
+        NativeMemoryType::Scalar(Short)
+    } else if class("kotlin", "", "Int") {
+        NativeMemoryType::Scalar(Int)
+    } else if class("kotlin", "", "Long") {
+        NativeMemoryType::Scalar(Long)
+    } else if class("kotlin", "", "Float") {
+        NativeMemoryType::Scalar(Float)
+    } else if class("kotlin", "", "Double") {
+        NativeMemoryType::Scalar(Double)
+    } else if class("kotlin", "native.internal", "NativePtr") {
+        NativeMemoryType::Scalar(Pointer)
+    } else {
+        NativeMemoryType::Other
     }
 }
 

@@ -1183,12 +1183,6 @@ fn realize_expressions(
                 unreachable!("a Wasm linear-memory instruction cannot reach JVM call realization")
             }
             Some(
-                krusty::libraries::CompilerIntrinsic::NativeMemory(_)
-                | krusty::libraries::CompilerIntrinsic::NativePointerSize,
-            ) => {
-                unreachable!("a Native memory access cannot reach JVM call realization")
-            }
-            Some(
                 krusty::libraries::CompilerIntrinsic::CurrentContinuation
                 | krusty::libraries::CompilerIntrinsic::ReturnIfSuspended,
             ) => {

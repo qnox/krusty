@@ -1,6 +1,9 @@
 //! The declared semantic signature of a dependency function a target may realize itself.
 
-use super::{ExternalCallableKind, KlibDeclarationSignature};
+use super::{
+    ExternalCallableKind, KlibDeclarationSignature, NativeMemoryAccess, NativeMemoryScalar,
+    NativeMemoryType,
+};
 use crate::types::{type_name, SemanticCallableOwner, Ty, TyKind};
 
 /// The declared semantic signature of a dependency function: the namespace that declares it, its
@@ -48,5 +51,45 @@ impl DependencyCallableSignature<'_> {
                     | Ty::ULong
             ))
         .then_some(*receiver)
+    }
+
+    /// `kotlinx.cinterop.nativeMemUtils`' scalar load or store: a member of that exact object
+    /// whose declared shape is `(NativePointed): Scalar` or `(NativePointed, Scalar): Unit`.
+    pub fn native_memory_access(self) -> Option<NativeMemoryAccess> {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return None;
+        };
+        if self.owner
+            != SemanticCallableOwner::Classifier(type_name("kotlinx/cinterop/nativeMemUtils"))
+            || self.kind != ExternalCallableKind::Member
+            || signature.package().segments() != ["kotlinx", "cinterop"]
+            || !matches!(signature.declaration().segments(),
+                [object, name] if object == "nativeMemUtils" && name == self.name)
+        {
+            return None;
+        }
+        let pointed = Ty::obj_name(type_name("kotlinx/cinterop/NativePointed"));
+        let shape = |ty: Ty| match NativeMemoryScalar::of_ty(ty) {
+            _ if ty == pointed => NativeMemoryType::Pointed,
+            _ if ty == Ty::Unit => NativeMemoryType::Unit,
+            Some(scalar) => NativeMemoryType::Scalar(scalar),
+            None => NativeMemoryType::Other,
+        };
+        let parameters: Vec<_> = self.parameters.iter().map(|ty| shape(*ty)).collect();
+        NativeMemoryAccess::of_shape(&parameters, shape(self.result))
+    }
+
+    /// `kotlinx.cinterop.getPointerSize(): Int`, the byte width of the target's pointers.
+    pub fn is_native_pointer_size(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "getPointerSize"
+            && self.kind == ExternalCallableKind::TopLevel
+            && self.parameters.is_empty()
+            && self.result == Ty::Int
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["getPointerSize"]
     }
 }

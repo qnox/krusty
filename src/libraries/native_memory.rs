@@ -21,16 +21,22 @@ pub enum NativeMemoryScalar {
 }
 
 impl NativeMemoryScalar {
-    /// The scalar a `get<Name>`/`put<Name>` member spells.
-    pub fn of_member_suffix(suffix: &str) -> Option<Self> {
-        Some(match suffix {
-            "Byte" => Self::Byte,
-            "Short" => Self::Short,
-            "Int" => Self::Int,
-            "Long" => Self::Long,
-            "Float" => Self::Float,
-            "Double" => Self::Double,
-            "NativePtr" => Self::Pointer,
+    /// The scalar a declared Kotlin type is: a builtin number type or `NativePtr`.
+    pub fn of_ty(ty: Ty) -> Option<Self> {
+        Some(match ty {
+            Ty::Byte => Self::Byte,
+            Ty::Short => Self::Short,
+            Ty::Int => Self::Int,
+            Ty::Long => Self::Long,
+            Ty::Float => Self::Float,
+            Ty::Double => Self::Double,
+            _ if !ty.is_nullable()
+                && ty
+                    .nominal_classifier()
+                    .is_some_and(|name| name.matches(NATIVE_PTR)) =>
+            {
+                Self::Pointer
+            }
             _ => return None,
         })
     }
@@ -66,20 +72,55 @@ pub enum NativeMemoryAccess {
     Write(NativeMemoryScalar),
 }
 
+/// A declared type as the memory-access recognizer sees it. Each view of a declaration (the
+/// provider's metadata types and the serialized IR's) maps its own types onto this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeMemoryType {
+    /// Exactly `kotlinx.cinterop.NativePointed`.
+    Pointed,
+    Unit,
+    Scalar(NativeMemoryScalar),
+    Other,
+}
+
+/// The one authority on which `kotlinx.cinterop.nativeMemUtils` member is a scalar load or store:
+/// by declared shape, `(NativePointed): Scalar` reads and `(NativePointed, Scalar): Unit` writes
+/// that scalar. The callee's own name and its annotation play no part.
+impl NativeMemoryAccess {
+    pub fn of_shape(params: &[NativeMemoryType], ret: NativeMemoryType) -> Option<Self> {
+        use NativeMemoryType::{Pointed, Scalar, Unit};
+        match (params, ret) {
+            ([Pointed], Scalar(scalar)) => Some(Self::Read(scalar)),
+            ([Pointed, Scalar(value)], Unit) => Some(Self::Write(*value)),
+            _ => None,
+        }
+    }
+}
+
+pub const NATIVE_PTR: &str = "kotlin/native/internal/NativePtr";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use NativeMemoryType::{Other, Pointed, Scalar, Unit};
 
     #[test]
-    fn a_member_suffix_names_one_scalar_of_a_fixed_width() {
+    fn a_declared_shape_names_one_access_of_a_fixed_width() {
+        let int = NativeMemoryScalar::Int;
         assert_eq!(
-            NativeMemoryScalar::of_member_suffix("Int").map(NativeMemoryScalar::bytes),
+            NativeMemoryAccess::of_shape(&[Pointed], Scalar(int)),
+            Some(NativeMemoryAccess::Read(int))
+        );
+        assert_eq!(
+            NativeMemoryAccess::of_shape(&[Pointed, Scalar(int)], Unit),
+            Some(NativeMemoryAccess::Write(int))
+        );
+        assert_eq!(NativeMemoryAccess::of_shape(&[Pointed], Other), None);
+        assert_eq!(NativeMemoryAccess::of_shape(&[Pointed, Other], Unit), None);
+        assert_eq!(NativeMemoryScalar::Pointer.bytes(), 8);
+        assert_eq!(
+            NativeMemoryScalar::of_ty(Ty::Int).map(NativeMemoryScalar::bytes),
             Some(4)
         );
-        assert_eq!(
-            NativeMemoryScalar::of_member_suffix("NativePtr").map(NativeMemoryScalar::bytes),
-            Some(8)
-        );
-        assert_eq!(NativeMemoryScalar::of_member_suffix("Vector"), None);
     }
 }

@@ -169,7 +169,7 @@ pub(crate) use metadata_normalization::{
     FunctionParameterIdentities, PropertyAccessorNames, PropertyParameterIdentities,
     TypeParameterIdentities,
 };
-pub use native_memory::{NativeMemoryAccess, NativeMemoryScalar};
+pub use native_memory::{NativeMemoryAccess, NativeMemoryScalar, NativeMemoryType};
 pub use scalar_instruction::{ScalarClass, ScalarComparison, ScalarInstruction};
 use std::borrow::Cow;
 
