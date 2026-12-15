@@ -751,7 +751,9 @@ impl FileRecorder<'_, '_, '_> {
                     self.program.runtime.unit_object(self.program.module),
                 ));
             }
-            ([ValType::Ref { .. }], []) if implemented.1 == Ty::Nothing => adapters.diverges = true,
+            // An override returning `Nothing` never returns, so whatever carrier the declared result has
+            // is never produced.
+            ([_], []) if implemented.1 == Ty::Nothing => adapters.diverges = true,
             (declared, implementation) if declared == implementation => {}
             _ => return Err(unadapted()),
         }
@@ -884,7 +886,7 @@ impl FileRecorder<'_, '_, '_> {
                 });
                 form.emit_box(&mut code, scratch);
             }
-            ([ValType::Ref { .. }], []) if adapters.diverges => {
+            ([_], []) if adapters.diverges => {
                 code.unreachable();
             }
             ([wide], []) if *wide == REFERENCE => {
