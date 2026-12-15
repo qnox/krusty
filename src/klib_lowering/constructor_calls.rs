@@ -97,7 +97,7 @@ pub(super) fn authenticate(
     selected: KlibBodyCallable<'_>,
     bodies: &KlibDeclarationBodies,
 ) -> Result<ConstructorDeclaration, KlibBodyDeclineReason> {
-    let declaration = authenticate_declaration(selected)?;
+    let mut declaration = authenticate_declaration(selected)?;
     let header = class_headers::authenticate(selected, bodies)?;
     let function = header.function;
     require_constructor_kind(function)?;
@@ -156,6 +156,11 @@ pub(super) fn authenticate(
     let mut varargs = VarargParameters::default();
     for (index, parameter) in function.regular_parameters.iter().enumerate() {
         let ty = semantic_type(header.arena, &header.types, parameter.ty)?;
+        // A compiler plugin may widen a parameter's function type before serializing it; a call
+        // passes the value at the type the producer's constructor takes.
+        if compiled_parameters.is_some() && parameter_agrees(declaration.params[index], ty) {
+            declaration.params[index] = ty;
+        }
         let expected_type = match compiled_parameters {
             Some(parameters) => {
                 parameters[index] == KlibIrSignatureType::read(header.arena, parameter.ty)
