@@ -84,7 +84,10 @@ impl Closure {
             CallbackValue::String { .. } => format!("(...args) => kotlinString({call})"),
             CallbackValue::Unit => format!("(...args) => {{ {call}; }}"),
         };
-        let cached = format!("kotlinFunction({value}, '{}', () => {wrapper})", self.export);
+        let cached = format!(
+            "kotlinFunction({value}, '{}', () => {wrapper})",
+            self.export
+        );
         if self.nullable {
             format!("({value} === null ? null : {cached})")
         } else {
