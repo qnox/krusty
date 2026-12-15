@@ -116,7 +116,13 @@ pub(super) fn impl_arguments(
                         owner,
                     },
                 )
-                .unwrap_or_else(|| ir.add_expr(IrExpr::Const(IrConst::zero_for_value_type(stub))))
+                .unwrap_or_else(|| {
+                    let placeholder_ty =
+                        crate::default_parameter_representation::omitted_placeholder_ty(
+                            carrier, stub,
+                        );
+                    ir.add_expr(IrExpr::Const(IrConst::zero_for_value_type(placeholder_ty)))
+                })
             }
         };
         physical.push(value);
