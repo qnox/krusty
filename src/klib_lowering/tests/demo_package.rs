@@ -1291,6 +1291,27 @@ impl Demo {
         unit.lower_function(self.callable(name), &self.bodies, &callees)
     }
 
+    /// [`Self::lower`], with the `demo` functions `references` frozen as the exact provider
+    /// declarations a callable reference may name, each under its own provider handle.
+    pub(super) fn lower_referencing(
+        &self,
+        unit: &mut DependencyBodyUnit,
+        name: &str,
+        callees: &[&str],
+        references: &[&str],
+    ) -> Result<FunId, KlibBodyDecline> {
+        let callees = KlibCalleeFacts::with_reference_declarations(
+            callees.iter().map(|callee| self.callable(callee)),
+            references.iter().zip(1..).map(|(reference, handle)| {
+                (
+                    crate::fir::ExternalCallableId::from_raw(handle),
+                    self.callable(reference),
+                )
+            }),
+        );
+        unit.lower_function(self.callable(name), &self.bodies, &callees)
+    }
+
     /// The complete decline of lowering `name` with the frozen `callees`, and proof that the unit
     /// was left empty.
     pub(super) fn declined(&self, name: &str, callees: &[&str]) -> String {
