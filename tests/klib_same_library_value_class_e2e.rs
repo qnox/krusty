@@ -13,6 +13,8 @@ fun box(): String {
     if (negate(3) != -3) return \"negate\"
     if (hold(2, 5) != 7) return \"hold\"
     if (name(\"k\") != \"label k\") return \"name\"
+    if (positive(5) != 5) return \"positive\"
+    if (positive(-5) != -1) return \"init skipped\"
     if (!same(6)) return \"same\"
     if (text(9) != \"Meters(amount=9)\") return \"text\"
     val cursor = Cursor(10)
