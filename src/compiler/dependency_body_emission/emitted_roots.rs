@@ -264,19 +264,18 @@ pub(super) fn declarations(
         // authenticates its class, and it is emitted as that member is. So has an internal member,
         // or a member of an internal class, which a body of its library calls from any class or
         // from a top-level function.
-        if let Some(class) = Some(())
-            .filter(|_| {
-                platform
-                    .external_callable_by_dependency(&identity)
-                    .is_none()
-                    && !externals.contains_key(&identity)
-            })
-            .and_then(|()| match member_class.clone() {
+        let unprovided = platform
+            .external_callable_by_dependency(&identity)
+            .is_none()
+            && !externals.contains_key(&identity);
+        if let Some(class) = unprovided
+            .then(|| match member_class.clone() {
                 Some(caller) => private_member_class(platform, bodies, &identity, caller.clone())
                     .map(|declaring| (Some(caller), declaring)),
                 None => unpublished_member_class(platform, bodies, &identity)
                     .map(|declaring| (None, declaring)),
             })
+            .flatten()
             .map(|(caller, declaring)| {
                 if caller
                     .as_ref()
