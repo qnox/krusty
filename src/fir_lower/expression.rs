@@ -671,18 +671,13 @@ impl BodyLowering<'_> {
                     | FirBinaryOperation::ShiftRight
                     | FirBinaryOperation::UnsignedShiftRight => {
                         let rhs = self.expression(*rhs)?;
-                        let op = lower_binary_operation(*operation);
-                        if op.yields_boolean() {
-                            self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
-                        } else {
-                            self.ir.add_checked_arithmetic(
-                                op,
-                                lhs,
-                                rhs,
-                                expression.ty.get(),
-                                *zero_divisor,
-                            )
-                        }
+                        self.lower_binary_op(
+                            *operation,
+                            lhs,
+                            rhs,
+                            expression.ty.get(),
+                            *zero_divisor,
+                        )
                     }
                 }
             }
@@ -2628,6 +2623,23 @@ impl BodyLowering<'_> {
                 self.ir
                     .add_arithmetic(IrBinOp::BitXor, operand, all_bits, result)
             }
+        }
+    }
+
+    pub(super) fn lower_binary_op(
+        &mut self,
+        operation: FirBinaryOperation,
+        lhs: ExprId,
+        rhs: ExprId,
+        result: Ty,
+        zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
+    ) -> ExprId {
+        let op = lower_binary_operation(operation);
+        if op.yields_boolean() {
+            self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
+        } else {
+            self.ir
+                .add_checked_arithmetic(op, lhs, rhs, result, zero_divisor)
         }
     }
 

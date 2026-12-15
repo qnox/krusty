@@ -3,19 +3,21 @@
 use krusty_plugin_api::ir::{CallIr, CallableIdentity, CallableKind, ClassName};
 
 use crate::fir::{
-    ExternalCallableId, ExternalPropertyId, FirPropertyDispatch, FirTypeParameterRef,
-    FirTypeSubstitution, FirUnaryOperation, ResolvedTy, StreamedModuleSymbols,
+    is_string_plus_extension_callable, ExternalCallableId, ExternalPropertyId, FirPropertyDispatch,
+    FirTypeParameterRef, FirTypeSubstitution, FirUnaryOperation, ResolvedTy, StreamedModuleSymbols,
 };
 use crate::fir_lower::{
-    lower_plugin_external_call, lower_plugin_external_property_access,
-    lower_plugin_numeric_conversion, lower_plugin_primitive_compare, lower_plugin_unary,
-    DispatchOperand, ExternalCallRequest, ExternalPropertyRequest,
+    lower_plugin_binary, lower_plugin_external_call, lower_plugin_external_property_access,
+    lower_plugin_numeric_conversion, lower_plugin_primitive_compare, lower_plugin_string_plus,
+    lower_plugin_unary, DispatchOperand, ExternalCallRequest, ExternalPropertyRequest,
+    PluginBinaryRequest,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::{ExprId, IrBinOp, IrCheckedArgument, IrExpr, SameModuleInlining};
 use crate::libraries::builtin_declaration::BuiltinMemberDeclaration;
 use crate::libraries::builtin_member_realization::{
-    is_boolean_not, is_numeric_conversion, is_primitive_compare, primitive_compare_operand,
+    is_boolean_not, is_numeric_conversion, is_primitive_compare, is_string_plus_member_declaration,
+    primitive_binary_signature, primitive_compare_operand, primitive_unary_call,
 };
 use crate::libraries::{classifier_bindings, ExternalCallableRealization, SemanticPlatform};
 use crate::plugin_ir::{
@@ -279,90 +281,160 @@ impl BodyDecoder<'_, '_> {
             &format!("typed call to `{}`", realization.callable.name),
         )?;
 
-        if let Some(SemanticCallableOwner::Classifier(owner)) = realization
+        let is_string_plus = match realization
             .declaration_owner
             .or(realization.callable.declaration_owner)
         {
-            let facts = BuiltinMemberDeclaration {
-                owner,
-                name: &realization.callable.name,
-                params: value_param_types,
-                ret: substituted_ret,
-                is_property: property.is_some(),
-                is_operator,
-                is_infix,
-                annotations: &[],
+            Some(SemanticCallableOwner::Classifier(owner)) => {
+                let facts = BuiltinMemberDeclaration {
+                    owner,
+                    name: &realization.callable.name,
+                    params: value_param_types,
+                    ret: substituted_ret,
+                    is_property: property.is_some(),
+                    is_operator,
+                    is_infix,
+                    annotations: &[],
+                };
+                if is_boolean_not(&facts) {
+                    let (Some((operand_id, operand_ty)), []) =
+                        (receiver, value_operands.as_slice())
+                    else {
+                        return Err(format!(
+                            "plugin IR passed unexpected arguments to `{}`",
+                            realization.callable.name
+                        ));
+                    };
+                    let expr = lower_plugin_unary(
+                        self.index,
+                        &mut self.templates,
+                        self.ir,
+                        self.owner,
+                        FirUnaryOperation::BooleanNot,
+                        (operand_id, operand_ty),
+                        substituted_ret,
+                    );
+                    return Ok((expr, substituted_ret));
+                }
+                if is_numeric_conversion(&facts) {
+                    let (Some((operand_id, operand_ty)), []) =
+                        (receiver, value_operands.as_slice())
+                    else {
+                        return Err(format!(
+                            "plugin IR passed unexpected arguments to `{}`",
+                            realization.callable.name
+                        ));
+                    };
+                    let expr = lower_plugin_numeric_conversion(
+                        self.index,
+                        &mut self.templates,
+                        self.ir,
+                        self.owner,
+                        (operand_id, operand_ty),
+                        substituted_ret,
+                    );
+                    return Ok((expr, substituted_ret));
+                }
+                if is_primitive_compare(&facts) {
+                    let (Some((lhs_id, lhs_ty)), [Some((rhs_id, rhs_ty))], [parameter]) =
+                        (receiver, value_operands.as_slice(), value_param_types)
+                    else {
+                        return Err(format!(
+                            "plugin IR passed unexpected arguments to `{}`",
+                            realization.callable.name
+                        ));
+                    };
+                    let owner_ty = declaring_receiver_ty.unwrap_or(lhs_ty);
+                    let operand =
+                        primitive_compare_operand(owner_ty, *parameter).ok_or_else(|| {
+                            format!(
+                                "unsupported scalar `compareTo` operand types for `{}`",
+                                realization.callable.name
+                            )
+                        })?;
+                    let expr = lower_plugin_primitive_compare(
+                        self.index,
+                        &mut self.templates,
+                        self.ir,
+                        self.owner,
+                        operand,
+                        (lhs_id, lhs_ty),
+                        (*rhs_id, *rhs_ty),
+                    )
+                    .ok_or_else(|| {
+                        format!(
+                            "unsupported scalar `compareTo` operand types for `{}`",
+                            realization.callable.name
+                        )
+                    })?;
+                    return Ok((expr, substituted_ret));
+                }
+                if let Some(signature) = primitive_binary_signature(&facts) {
+                    let (Some((lhs_id, lhs_ty)), [Some((rhs_id, rhs_ty))]) =
+                        (receiver, value_operands.as_slice())
+                    else {
+                        return Err(format!(
+                            "plugin IR passed unexpected arguments to `{}`",
+                            realization.callable.name
+                        ));
+                    };
+                    let expr = lower_plugin_binary(
+                        self.index,
+                        &mut self.templates,
+                        self.ir,
+                        self.owner,
+                        PluginBinaryRequest {
+                            operation: signature.operation,
+                            zero_divisor: signature.zero_divisor,
+                            lhs: (lhs_id, lhs_ty, signature.lhs_target),
+                            rhs: (*rhs_id, *rhs_ty, signature.rhs_target),
+                            result: substituted_ret,
+                        },
+                    );
+                    return Ok((expr, substituted_ret));
+                }
+                if let Some(unary) = primitive_unary_call(&facts) {
+                    let (Some((operand_id, operand_ty)), []) =
+                        (receiver, value_operands.as_slice())
+                    else {
+                        return Err(format!(
+                            "plugin IR passed unexpected arguments to `{}`",
+                            realization.callable.name
+                        ));
+                    };
+                    let expr = lower_plugin_unary(
+                        self.index,
+                        &mut self.templates,
+                        self.ir,
+                        self.owner,
+                        unary,
+                        (operand_id, operand_ty),
+                        substituted_ret,
+                    );
+                    return Ok((expr, substituted_ret));
+                }
+                is_string_plus_member_declaration(&facts)
+            }
+            _ => is_string_plus_extension_callable(&realization.callable),
+        };
+        if is_string_plus {
+            let (Some((lhs_id, lhs_ty)), [Some((rhs_id, rhs_ty))]) =
+                (receiver, value_operands.as_slice())
+            else {
+                return Err(format!(
+                    "plugin IR passed unexpected arguments to `{}`",
+                    realization.callable.name
+                ));
             };
-            if is_boolean_not(&facts) {
-                let (Some((operand_id, operand_ty)), []) = (receiver, value_operands.as_slice())
-                else {
-                    return Err(format!(
-                        "plugin IR passed unexpected arguments to `{}`",
-                        realization.callable.name
-                    ));
-                };
-                let expr = lower_plugin_unary(
-                    self.index,
-                    &mut self.templates,
-                    self.ir,
-                    self.owner,
-                    FirUnaryOperation::BooleanNot,
-                    (operand_id, operand_ty),
-                    substituted_ret,
-                );
-                return Ok((expr, substituted_ret));
-            }
-            if is_numeric_conversion(&facts) {
-                let (Some((operand_id, operand_ty)), []) = (receiver, value_operands.as_slice())
-                else {
-                    return Err(format!(
-                        "plugin IR passed unexpected arguments to `{}`",
-                        realization.callable.name
-                    ));
-                };
-                let expr = lower_plugin_numeric_conversion(
-                    self.index,
-                    &mut self.templates,
-                    self.ir,
-                    self.owner,
-                    (operand_id, operand_ty),
-                    substituted_ret,
-                );
-                return Ok((expr, substituted_ret));
-            }
-            if is_primitive_compare(&facts) {
-                let (Some((lhs_id, lhs_ty)), [Some((rhs_id, rhs_ty))], [parameter]) =
-                    (receiver, value_operands.as_slice(), value_param_types)
-                else {
-                    return Err(format!(
-                        "plugin IR passed unexpected arguments to `{}`",
-                        realization.callable.name
-                    ));
-                };
-                let owner_ty = declaring_receiver_ty.unwrap_or(lhs_ty);
-                let operand = primitive_compare_operand(owner_ty, *parameter).ok_or_else(|| {
-                    format!(
-                        "unsupported scalar `compareTo` operand types for `{}`",
-                        realization.callable.name
-                    )
-                })?;
-                let expr = lower_plugin_primitive_compare(
-                    self.index,
-                    &mut self.templates,
-                    self.ir,
-                    self.owner,
-                    operand,
-                    (lhs_id, lhs_ty),
-                    (*rhs_id, *rhs_ty),
-                )
-                .ok_or_else(|| {
-                    format!(
-                        "unsupported scalar `compareTo` operand types for `{}`",
-                        realization.callable.name
-                    )
-                })?;
-                return Ok((expr, substituted_ret));
-            }
+            let expr = lower_plugin_string_plus(
+                self.index,
+                &mut self.templates,
+                self.ir,
+                self.owner,
+                (lhs_id, lhs_ty),
+                (*rhs_id, *rhs_ty),
+            );
+            return Ok((expr, substituted_ret));
         }
 
         let param_resolved = value_param_types
