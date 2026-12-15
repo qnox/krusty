@@ -17,7 +17,7 @@ use crate::symbol_resolver::{
 
 pub(super) enum CallExpectationMatch {
     Absent,
-    Matched(Result<Box<[Option<crate::fir::ResolvedTy>]>, crate::fir::DiagnosticId>),
+    Matched(Result<Box<[Option<crate::fir::CallArgumentExpectation>]>, crate::fir::DiagnosticId>),
 }
 
 impl ProductionSignatureSemantics<'_> {

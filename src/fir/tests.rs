@@ -2373,7 +2373,7 @@ impl SignatureSemantics for TestSignatureSemantics {
         _refresh_typed_postponed: bool,
         _expected: Option<ResolvedTy>,
         _demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId> {
+    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push("call-expectations".into());
@@ -2384,16 +2384,18 @@ impl SignatureSemantics for TestSignatureSemantics {
         _scope: SignatureScope,
         spelling: &str,
         _origin: OriginId,
-        expected: Option<ResolvedTy>,
+        expected: Option<&CallArgumentExpectation>,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push(format!("callable-reference:{spelling}"));
-        if let Some(declaration) = self.call_dependency {
-            return demand(declaration).map(|signature| signature.result);
+        if let Some(d) = self.call_dependency {
+            return demand(d).map(|signature| signature.result);
         }
-        expected.ok_or_else(|| DiagnosticId::from_raw(2_001))
+        expected
+            .map(|e| e.ty)
+            .ok_or_else(|| DiagnosticId::from_raw(2_001))
     }
 
     fn select_bound_callable_reference(
@@ -2403,13 +2405,13 @@ impl SignatureSemantics for TestSignatureSemantics {
         _origin: OriginId,
         receiver: ResolvedTy,
         _unbound: bool,
-        expected: Option<ResolvedTy>,
+        expected: Option<&CallArgumentExpectation>,
         _demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push(format!("bound-callable-reference:{spelling}"));
-        Ok(expected.unwrap_or(receiver))
+        Ok(expected.map_or(receiver, |expectation| expectation.ty))
     }
 
     fn select_lateinit_initialized(
@@ -2517,7 +2519,7 @@ impl SignatureSemantics for TestSignatureSemantics {
         _refresh_typed_postponed: bool,
         _result_constraint: Option<SignatureCallResultConstraint>,
         _demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId> {
+    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push("member-call-expectations".into());
@@ -2556,7 +2558,7 @@ impl SignatureSemantics for TestSignatureSemantics {
         _scope: SignatureScope,
         callee: ResolvedTy,
         arguments: &[SigCallArgumentProbe<'_>],
-    ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId> {
+    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push("invoke-expectations".into());
@@ -2569,14 +2571,12 @@ impl SignatureSemantics for TestSignatureSemantics {
         signature
             .params
             .iter()
-            .copied()
-            .map(|parameter| {
+            .map(|&parameter| {
                 ResolvedTy::new(parameter)
-                    .map(Some)
+                    .map(|ty| Some(CallArgumentExpectation::plain(ty)))
                     .map_err(|_| DiagnosticId::from_raw(2_004))
             })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Vec::into_boxed_slice)
+            .collect::<Result<Box<[_]>, _>>()
     }
 
     fn make_function_type(

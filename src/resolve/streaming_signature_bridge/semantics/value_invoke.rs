@@ -4,6 +4,97 @@
 use super::*;
 
 impl ProductionSignatureSemantics<'_> {
+    pub(in crate::resolve::streaming_signature_bridge) fn invoke_argument_expectations_for_refresh(
+        &self,
+        scope: crate::fir::SignatureScope,
+        callee: crate::fir::ResolvedTy,
+        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+        refresh_typed_postponed: bool,
+    ) -> Result<Box<[Option<crate::fir::CallArgumentExpectation>]>, crate::fir::DiagnosticId> {
+        if !refresh_typed_postponed
+            && arguments
+                .iter()
+                .all(|argument| matches!(argument, crate::fir::SigCallArgumentProbe::Typed(_)))
+        {
+            return Ok(vec![None; arguments.len()].into_boxed_slice());
+        }
+        let callable = crate::symbol_resolver::classifier_callable_signature(
+            &*self.table.libraries,
+            callee.get().non_null(),
+        );
+        let signature = match callable.map(|ty| ty.kind()) {
+            Some(TyKind::Fun(signature)) => signature,
+            _ => {
+                let (parameters, slots) = self.with_resolver(scope, |resolver| {
+                    let (mut functions, properties) = resolver
+                        .receiver_callables(callee.get(), "invoke")
+                        .into_parts();
+                    functions
+                        .overloads
+                        .retain(|candidate| candidate.flags.operator);
+                    let callables = crate::libraries::Callables::from_parts(functions, properties);
+                    self.receiver_family_postponed_parameters(
+                        resolver,
+                        callables,
+                        crate::resolve::streaming_signature_bridge::postponed_calls::PostponedReceiverCall {
+                            scope,
+                            receiver: callee.get(),
+                            spelling: "invoke",
+                            arguments,
+                            type_arguments: &[],
+                            trailing_lambda: arguments.last().is_some_and(|a| a.trailing_lambda()),
+                        },
+                    )
+                })?;
+                return Ok(Self::postponed_expectations(
+                    arguments,
+                    &slots,
+                    &parameters,
+                    crate::fir::IntegerLiteralBounds::empty(),
+                    refresh_typed_postponed,
+                ));
+            }
+        };
+        if arguments.iter().any(|argument| match argument {
+            crate::fir::SigCallArgumentProbe::Typed(argument) => {
+                argument.name.is_some() || argument.spread
+            }
+            crate::fir::SigCallArgumentProbe::PostponedLambda { name, spread, .. }
+            | crate::fir::SigCallArgumentProbe::PostponedCallableReference {
+                name, spread, ..
+            } => name.is_some() || *spread,
+        }) {
+            return Err(Self::failure());
+        }
+        let implicit_prefix = signature
+            .context_count
+            .saturating_add(usize::from(signature.has_receiver))
+            .min(signature.params.len());
+        let parameters = if signature.params.len() == arguments.len() {
+            &signature.params[..]
+        } else if signature.params.len() - implicit_prefix == arguments.len() {
+            &signature.params[implicit_prefix..]
+        } else {
+            return Err(Self::failure());
+        };
+        parameters
+            .iter()
+            .copied()
+            .map(|parameter| {
+                let expectation = crate::symbol_resolver::classifier_callable_signature(
+                    &*self.table.libraries,
+                    parameter.non_null(),
+                );
+                expectation
+                    .map(crate::fir::ResolvedTy::new)
+                    .transpose()
+                    .map(|expectation| expectation.map(crate::fir::CallArgumentExpectation::plain))
+                    .map_err(|_| Self::failure())
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Vec::into_boxed_slice)
+    }
+
     pub(super) fn select_value_invoke(
         &self,
         scope: crate::fir::SignatureScope,

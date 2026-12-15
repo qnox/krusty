@@ -178,6 +178,7 @@ impl ProductionSignatureSemantics<'_> {
                         &parameters,
                         &selected.call_sig,
                         trailing_lambda,
+                        crate::fir::IntegerLiteralBounds::empty(),
                         refresh_typed_postponed,
                     )
                 });

@@ -94,9 +94,14 @@ impl ProductionSignatureSemantics<'_> {
         mut candidates: Vec<crate::libraries::FunctionInfo>,
         receiver: crate::fir::ResolvedTy,
         unbound: bool,
-        expected: &'static crate::types::FnSig,
+        expected: reference_selection::InstanceReferenceExpectation<'_>,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let reference_selection::InstanceReferenceExpectation {
+            shape: expected,
+            integer_literal_bounds,
+            ..
+        } = expected;
         candidates.retain(|candidate| candidate.kind == crate::libraries::FnKind::Extension);
         for candidate in &mut candidates {
             if let Some(signature) =
@@ -115,6 +120,7 @@ impl ProductionSignatureSemantics<'_> {
             oracle: crate::symbol_resolver::SourceOracle(&source),
             context: crate::assignable::TyCtx::new(),
             binds_reference_contexts: self.headers.scopes.binds_reference_contexts(scope.source),
+            integer_literal_bounds,
         };
         let ExtensionReferenceChoice::Selected(selected) = select_extension_reference(
             &source,
@@ -150,10 +156,16 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         candidates: Vec<crate::libraries::FunctionInfo>,
         expected: &'static crate::types::FnSig,
+        integer_literal_bounds: &crate::fir::IntegerLiteralBounds,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        let selected =
-            self.applicable_receiverless_reference_types(scope, candidates, expected, demand)?;
+        let selected = self.applicable_receiverless_reference_types(
+            scope,
+            candidates,
+            expected,
+            integer_literal_bounds,
+            demand,
+        )?;
         let [selected] = selected.as_slice() else {
             return Err(Self::failure());
         };
@@ -167,6 +179,7 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         candidates: Vec<crate::libraries::FunctionInfo>,
         expected: &'static crate::types::FnSig,
+        integer_literal_bounds: &crate::fir::IntegerLiteralBounds,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Vec<Ty>, crate::fir::DiagnosticId> {
         let mut candidates_with_finalized_signatures = Vec::with_capacity(candidates.len());
@@ -201,13 +214,7 @@ impl ProductionSignatureSemantics<'_> {
         let oracle = crate::symbol_resolver::SourceOracle(&source);
         let context = crate::assignable::TyCtx::new();
         let binds_contexts = self.headers.scopes.binds_reference_contexts(scope.source);
-        let subtype = |a, b| {
-            crate::symbol_resolver::contextual_call_parameters::integer_literal_aware_subtype(
-                a,
-                b,
-                |a, b| crate::assignable::is_subtype(&context, &oracle, a, b),
-            )
-        };
+        let subtype = |a, b| crate::assignable::is_subtype(&context, &oracle, a, b);
         let selected = candidates_with_finalized_signatures
             .into_iter()
             .filter(|candidate| !candidate.callable.suspend || expected.suspend)
@@ -225,11 +232,12 @@ impl ProductionSignatureSemantics<'_> {
                 if specialized != reference_selection::CallableRefSpecialization::Specialized {
                     return None;
                 }
-                reference_selection::parameter_plan(
+                reference_selection::parameter_plan_with_bounds(
                     &candidate.callable.params,
                     &candidate.call_sig,
                     bound_contexts,
                     &expected.params,
+                    integer_literal_bounds,
                     subtype,
                 )?;
                 if !reference_selection::is_compatible(
@@ -817,6 +825,7 @@ struct SignatureReferenceRules<'s> {
     oracle: crate::symbol_resolver::SourceOracle<'s>,
     context: crate::assignable::TyCtx,
     binds_reference_contexts: bool,
+    integer_literal_bounds: &'s crate::fir::IntegerLiteralBounds,
 }
 
 impl ExtensionReferenceRules for SignatureReferenceRules<'_> {
@@ -830,6 +839,15 @@ impl ExtensionReferenceRules for SignatureReferenceRules<'_> {
 
     fn accessible(&self, _function: &crate::libraries::FunctionInfo) -> bool {
         true
+    }
+
+    fn input_fits(&self, expected: Ty, target: Ty) -> bool {
+        reference_selection::input_parameter_fits_with_bounds(
+            expected,
+            target,
+            self.integer_literal_bounds,
+            |actual, target| self.assignable(actual, target),
+        )
     }
 
     fn binds_reference_contexts(&self) -> bool {

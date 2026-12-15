@@ -33,7 +33,14 @@ impl ProductionSignatureSemantics<'_> {
                 self.bound_classifier_identity(declaration),
                 None,
             )),
-            None => self.qualified_scoped_classifier_binding(scope, spelling).0,
+            None => {
+                self.qualified_scoped_classifier_binding(
+                    scope,
+                    spelling,
+                    crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::Type,
+                )
+                .0
+            }
         }
     }
 
@@ -653,7 +660,11 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> (Option<crate::types::TypeName>, Option<String>) {
-        let (selected, failed_segment) = self.qualified_scoped_classifier_binding(scope, spelling);
+        let (selected, failed_segment) = self.qualified_scoped_classifier_binding(
+            scope,
+            spelling,
+            crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::Type,
+        );
         (selected.map(|selected| selected.classifier), failed_segment)
     }
 
@@ -691,6 +702,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
+        mode: crate::symbol_resolver::qualified_classifiers::ClassifierRootMode,
     ) -> (
         Option<crate::symbol_resolver::ScopedClassifier>,
         Option<String>,
@@ -756,7 +768,7 @@ impl ProductionSignatureSemantics<'_> {
             }
             if current.is_none() {
                 let (selection, failed_segment) =
-                    resolver.qualified_scoped_classifier_binding_in_scope(spelling);
+                    resolver.qualified_scoped_classifier_binding_in_scope(spelling, mode);
                 match selection {
                     crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
                         return Some((Some(classifier), None));
@@ -958,28 +970,18 @@ impl ProductionSignatureSemantics<'_> {
         self.qualified_type_scoped_classifier_binding(scope, spelling, true)
     }
 
-    /// The classifier an expression qualifier `qualifier.member` roots at. A bare root that several
+    /// The classifier an expression qualifier `qualifier.member` roots at. A root that several
     /// star imports supply is still a qualifier when exactly one of them has a companion object.
     pub(super) fn expression_qualifier_classifier(
         &self,
         scope: crate::fir::SignatureScope,
         qualifier: &str,
     ) -> Option<crate::types::TypeName> {
-        self.qualified_classifier_or_source_alias(scope, qualifier)
-            .or_else(|| {
-                if qualifier.contains('.') {
-                    return None;
-                }
-                self.with_resolver(scope, |resolver| {
-                    match resolver.scoped_expression_qualifier_in_scope(qualifier) {
-                        crate::symbol_resolver::CandidateSelection::Selected(selected) => {
-                            Some(selected.classifier)
-                        }
-                        _ => None,
-                    }
-                })
-                .ok()
-            })
+        self.classifier_or_source_alias(
+            scope,
+            qualifier,
+            crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::ExpressionQualifier,
+        )
     }
 
     pub(super) fn qualified_classifier_or_source_alias(
@@ -987,10 +989,26 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> Option<crate::types::TypeName> {
-        self.qualified_classifier(scope, spelling).or_else(|| {
-            self.applied_source_alias_expansion(scope, spelling, &[])
-                .and_then(|alias| alias.expansion.non_null().obj_internal())
-        })
+        self.classifier_or_source_alias(
+            scope,
+            spelling,
+            crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::Type,
+        )
+    }
+
+    fn classifier_or_source_alias(
+        &self,
+        scope: crate::fir::SignatureScope,
+        spelling: &str,
+        mode: crate::symbol_resolver::qualified_classifiers::ClassifierRootMode,
+    ) -> Option<crate::types::TypeName> {
+        self.qualified_scoped_classifier_binding(scope, spelling, mode)
+            .0
+            .map(|selected| selected.classifier)
+            .or_else(|| {
+                self.applied_source_alias_expansion(scope, spelling, &[])
+                    .and_then(|alias| alias.expansion.non_null().obj_internal())
+            })
     }
 
     pub(super) fn qualified_receiver_ty(
@@ -1315,7 +1333,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         receiver: Ty,
         call: super::semantics::ReceiverLevelCall<'_, '_>,
-    ) -> Option<Box<[Option<crate::fir::ResolvedTy>]>> {
+    ) -> Option<Box<[Option<crate::fir::CallArgumentExpectation>]>> {
         let super::semantics::ReceiverLevelCall {
             scope,
             spelling,
@@ -1408,6 +1426,7 @@ impl ProductionSignatureSemantics<'_> {
             arguments,
             &slots,
             &shape.argument_parameters,
+            crate::fir::IntegerLiteralBounds::empty(),
             refresh_typed_postponed,
         ))
     }
@@ -1418,7 +1437,8 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         receiver: Ty,
         call: super::semantics::ReceiverLevelCall<'_, '_>,
-    ) -> Result<Option<Box<[Option<crate::fir::ResolvedTy>]>>, crate::fir::DiagnosticId> {
+    ) -> Result<Option<Box<[Option<crate::fir::CallArgumentExpectation>]>>, crate::fir::DiagnosticId>
+    {
         if let Some((parameters, slots)) =
             self.receiver_member_level_expectations(receiver, call)?
         {
@@ -1431,6 +1451,7 @@ impl ProductionSignatureSemantics<'_> {
                 call.arguments,
                 &slots,
                 &parameters,
+                crate::fir::IntegerLiteralBounds::empty(),
                 call.refresh_typed_postponed,
             )));
         }
@@ -1451,7 +1472,7 @@ impl ProductionSignatureSemantics<'_> {
         refresh_typed_postponed: bool,
         expected: Option<Ty>,
         demand: &mut crate::fir::SignatureDemand<'_>,
-    ) -> Result<Box<[Option<crate::fir::ResolvedTy>]>, crate::fir::DiagnosticId> {
+    ) -> Result<Box<[Option<crate::fir::CallArgumentExpectation>]>, crate::fir::DiagnosticId> {
         let call = super::semantics::ReceiverLevelCall {
             scope,
             spelling,
@@ -1473,6 +1494,7 @@ impl ProductionSignatureSemantics<'_> {
                     arguments,
                     &slots,
                     &parameters,
+                    crate::fir::IntegerLiteralBounds::empty(),
                     refresh_typed_postponed,
                 ));
             }

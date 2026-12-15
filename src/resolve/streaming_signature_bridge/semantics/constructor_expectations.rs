@@ -91,7 +91,7 @@ impl ProductionSignatureSemantics<'_> {
         type_arguments: &[Ty],
         trailing_lambda: bool,
         refresh_typed_postponed: bool,
-    ) -> Result<Box<[Option<crate::fir::ResolvedTy>]>, crate::fir::DiagnosticId> {
+    ) -> Result<Box<[Option<crate::fir::CallArgumentExpectation>]>, crate::fir::DiagnosticId> {
         let (parameters, slots) = self.with_resolver(scope, |resolver| {
             let source_probes = arguments
                 .iter()
@@ -197,6 +197,7 @@ impl ProductionSignatureSemantics<'_> {
             arguments,
             &slots,
             &parameters,
+            crate::fir::IntegerLiteralBounds::empty(),
             refresh_typed_postponed,
         ))
     }

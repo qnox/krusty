@@ -29,7 +29,7 @@ pub(crate) mod contextual_call_parameters;
 pub(crate) use classifier_scope::{
     classifier_candidates_at_import_level, classifier_precedence_levels,
     explicit_classifier_candidates, scoped_classifier_candidates_at_import_level,
-    ClassifierImportLevel, ScopedClassifier,
+    unique_companion_candidate, ClassifierImportLevel, ScopedClassifier,
 };
 mod declaration_specificity;
 mod default_call_shape;
@@ -52,8 +52,7 @@ pub use member_property_selection::ShadowingKotlinProperty;
 mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
-mod postponed_lambda_selection;
-pub(crate) use postponed_lambda_selection::refines_by_lambda_result;
+pub(crate) mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
 mod receiver_function_shapes;
@@ -62,7 +61,7 @@ use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
 };
 mod argument_parameter_mapping;
-mod qualified_classifiers;
+pub(crate) mod qualified_classifiers;
 pub(crate) use argument_parameter_mapping::{argument_constraints, value_parameter_of_argument};
 mod raw_member_view;
 pub(crate) use qualified_classifiers::{ClassifierMiss, CompletedClassifierPath};
@@ -102,7 +101,7 @@ pub(crate) use callable_shapes::{
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
     declared_call_shape, fixed_arity_then_fewer_omitted_defaults,
-    retain_most_specific_declarations,
+    retain_most_specific_declarations, retain_most_specific_functions,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,

@@ -366,10 +366,8 @@ struct CheckedDefaultSource {
     items: Vec<crate::fir::DefaultArgumentProvider>,
     /// The source's bound declarations and its checked types, or why its declarations could not
     /// be bound.
-    checked: Result<
-        (crate::fir::ActiveSourceDeclarations, FrontendTypeInfo),
-        DefaultPreparationFailure,
-    >,
+    checked:
+        Result<(crate::fir::ActiveSourceDeclarations, FrontendTypeInfo), DefaultPreparationFailure>,
     diags: crate::diag::DiagSink,
 }
 

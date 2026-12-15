@@ -236,7 +236,7 @@ impl super::SymbolResolver<'_> {
         &self,
         name: &str,
     ) -> CandidateSelection<ScopedClassifier> {
-        select_expression_qualifier(&self.src, self.fn_scope, name)
+        expression_qualifier(&self.src, self.fn_scope, name)
     }
 }
 
@@ -345,37 +345,49 @@ pub(super) fn select(
     scope: Option<FunctionScopeRef<'_>>,
     name: &str,
 ) -> CandidateSelection<ScopedClassifier> {
-    select_with(source, scope, name, choose)
+    scoped_selection_with(source, scope, name, choose)
+}
+
+/// If `candidates` has more than one entry and exactly one of them owns a companion object in
+/// `source`, return that lone companion owner's index; otherwise `None`.
+pub(crate) fn unique_companion_candidate<T>(
+    source: &dyn SymbolSource,
+    candidates: &[T],
+    classifier: impl Fn(&T) -> TypeName,
+) -> Option<usize> {
+    if candidates.len() <= 1 {
+        return None;
+    }
+    let mut with_companion = candidates.iter().enumerate().filter(|(_, candidate)| {
+        source
+            .classifier(classifier(candidate))
+            .is_some_and(|declaration| declaration.companion_object.is_some())
+    });
+    match (with_companion.next(), with_companion.next()) {
+        (Some((index, _)), None) => Some(index),
+        _ => None,
+    }
 }
 
 /// [`select`] for the root of an expression qualifier (`Some.foo`). Where one rung holds several
 /// classifiers, kotlinc keeps those that also denote a value, a class with a companion object, and
 /// only the remaining tie is an ambiguity: a lone companion owner is the qualifier.
-pub(super) fn select_expression_qualifier(
+pub(super) fn expression_qualifier(
     source: &dyn SymbolSource,
     scope: Option<FunctionScopeRef<'_>>,
     name: &str,
 ) -> CandidateSelection<ScopedClassifier> {
-    select_with(source, scope, name, |mut candidates| {
-        if candidates.len() > 1 {
-            let mut with_companion = candidates
-                .iter()
-                .filter(|candidate| {
-                    source
-                        .classifier(candidate.classifier)
-                        .is_some_and(|declaration| declaration.companion_object.is_some())
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            if with_companion.len() == 1 {
-                candidates = std::mem::take(&mut with_companion);
-            }
+    scoped_selection_with(source, scope, name, |mut candidates| {
+        if let Some(index) =
+            unique_companion_candidate(source, &candidates, |candidate| candidate.classifier)
+        {
+            candidates = vec![candidates.swap_remove(index)];
         }
         choose(candidates)
     })
 }
 
-fn select_with(
+fn scoped_selection_with(
     source: &dyn SymbolSource,
     scope: Option<FunctionScopeRef<'_>>,
     name: &str,
