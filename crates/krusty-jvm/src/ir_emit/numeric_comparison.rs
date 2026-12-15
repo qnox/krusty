@@ -47,12 +47,18 @@ impl Emitter<'_> {
         let int_cat = numeric_cmp_int_category(lt, rt);
         // An unsigned zero is the carrier's zero: equality with it is a compare-to-zero branch too
         // (ordering an unsigned value goes through its comparator, never through here).
-        let zero = |e: u32| match self.ir.expr(e) {
-            IrExpr::Const(IrConst::Int(0)) => true,
-            IrExpr::Const(IrConst::UByte(0) | IrConst::UShort(0) | IrConst::UInt(0)) => {
-                matches!(op, Eq | Ne)
+        let zero = |e: u32| {
+            let constant = self.compared_constant(e).or_else(|| match self.ir.expr(e) {
+                IrExpr::Const(constant) => Some(constant.clone()),
+                _ => None,
+            });
+            match constant {
+                Some(IrConst::Int(0) | IrConst::Byte(0) | IrConst::Short(0)) => true,
+                Some(IrConst::UByte(0) | IrConst::UShort(0) | IrConst::UInt(0)) => {
+                    matches!(op, Eq | Ne)
+                }
+                _ => false,
             }
-            _ => false,
         };
         let cmp0_int = if int_cat && zero(rhs) {
             self.emit_value(lhs, code);
@@ -146,6 +152,8 @@ impl Emitter<'_> {
             return None;
         };
         Some(match (constant, type_operand.canonical_semantic()) {
+            (IrConst::Byte(value), Ty::Int) => IrConst::Int(i32::from(*value)),
+            (IrConst::Short(value), Ty::Int) => IrConst::Int(i32::from(*value)),
             (IrConst::Int(value), Ty::Long) => IrConst::Long(i64::from(*value)),
             (IrConst::Int(value), Ty::Float) => IrConst::Float(*value as f32),
             (IrConst::Int(value), Ty::Double) => IrConst::Double(f64::from(*value)),
