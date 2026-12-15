@@ -42,7 +42,6 @@ casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/reifiedIsWithMutable.kt
 casts/mutableCollections/reifiedSafeAsWithMutable.kt
 casts/mutableCollections/safeAsWithMutable.kt
-casts/mutableCollections/weirdMutableCasts.kt
 classDelegation/multipleModules.kt
 classes/kt2566_2.kt
 collections/clashWithInternalMapMethod.kt
@@ -136,8 +135,6 @@ inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
-inlineClasses/boxReturnValueOnOverride/covariantOverrideListVsMutableList.kt
-inlineClasses/boxReturnValueOnOverride/covariantOverrideListVsMutableListGeneric.kt
 inlineClasses/boxReturnValueOnOverride/kt31585.kt
 inlineClasses/boxReturnValueOnOverride/kt31585Generic.kt
 inlineClasses/boxReturnValueOnOverride/kt35234.kt
@@ -145,16 +142,11 @@ inlineClasses/boxReturnValueOnOverride/kt35234Generic.kt
 inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/dnnInValue.kt
-inlineClasses/inlineClassCollection/inlineCollectionOfInlineClass.kt
-inlineClasses/inlineClassCollection/inlineCollectionOfInlineClassGeneric.kt
-inlineClasses/inlineClassCollection/inlineListOfInlineClass.kt
-inlineClasses/inlineClassCollection/inlineListOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/interfaceDelegation/kt38337.kt
 inlineClasses/interfaceDelegation/kt38337Generic.kt
-inlineClasses/removeInInlineCollectionOfInlineClassAsInt.kt
 inlineEvaluationOrder/inlineFunctionAsParameterOfQualifiedCall.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
@@ -219,7 +211,6 @@ secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
 specialBuiltins/bridgeNotEmptyMap.kt
 specialBuiltins/bridges.kt
-specialBuiltins/emptyList.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/notEmptyMap.kt
 specialBuiltins/throwableComplex.kt

@@ -5,16 +5,12 @@
 # The list only shrinks, except that a case new to the lane may be listed in the change that
 # adds it; a case the base already scored fails instead of being re-listed.
 annotations/annotationWithDefaultArgInDifferentModule.kt
-annotations/deserializedLocalClassArgument.kt
 annotations/instances/AnnotationInstantiationWithArray.kt
-annotations/instances/annotationInstances.kt
 annotations/instances/annotationInstancesEmptyDefault.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/annotationWithTypeParameters.kt
-annotations/instances/arraysAndKClass.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/instanceEquality.kt
-annotations/instances/mixedArray.kt
 annotations/instances/multimoduleTypeParams.kt
 annotations/instances/nested.kt
 annotations/instances/repeatableInstantiation.kt
@@ -96,7 +92,6 @@ builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
 callableReference/adaptedReferences/contextPropertyWithSam.kt
 callableReference/adaptedReferences/contextTypeWithSam.kt
 callableReference/adaptedReferences/extensionFunctionAdaptedReferences.kt
-callableReference/adaptedReferences/extensionInSamWithPassedSupertype.kt
 callableReference/adaptedReferences/inlineBound.kt
 callableReference/adaptedReferences/inlineVarargAndDefault.kt
 callableReference/adaptedReferences/innerConstructorToExtensionWithTypeParam.kt
@@ -130,21 +125,13 @@ callableReference/bound/kCallableNameIntrinsic.kt
 callableReference/bound/kt15446.kt
 callableReference/bound/kt44636_localExtension.kt
 callableReference/callableReferenceOfCompanionConst.kt
-callableReference/funInterfaceConstructor/funInterfaceConstructor.kt
-callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
-callableReference/funInterfaceConstructor/funInterfaceConstructorIsKFunction.kt
-callableReference/funInterfaceConstructor/funInterfaceConstructorOfImplicitKFunctionType.kt
 callableReference/function/constructorFromInnerClassWithTypeParam.kt
 callableReference/function/extensionFunctionAsASuperTypePassToSAMInterface.kt
-callableReference/function/extensionFunctionInSAMInterface.kt
-callableReference/function/extensionFunctionWithExtensionInSAMInterface.kt
-callableReference/function/extensionInDelegatedSam.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
 callableReference/function/innerClassConstructorWithTwoReceivers.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/function/local/localLocal.kt
-callableReference/function/nestedExtensionInSAMInterface.kt
 callableReference/function/specialCalls.kt
 callableReference/function/topLevelFromTopLevelUnitManyArgs.kt
 callableReference/genericConstructorReference.kt
@@ -270,7 +257,6 @@ contextParameters/kt66368.kt
 contextParameters/propertyCompoundAssignment.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
-contracts/contractOnContextParameter.kt
 contracts/kt45236.kt
 contracts/listAppend.kt
 controlStructures/breakContinueInExpressions/inlineWithStack.kt
@@ -532,7 +518,6 @@ coroutines/varSpilling/kt83372.kt
 coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/nullSpilling.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt
-coroutines/varSpilling/safeCallElvis.kt
 coroutines/varargCallFromSuspend.kt
 cycles/cycle_for.kt
 dataClasses/components/kt49812.kt
@@ -563,7 +548,6 @@ delegatedProperty/delegateToThis/delegateToOuterThis.kt
 delegatedProperty/delegateToThis/delegateToThis.kt
 delegatedProperty/delegateToThis/delegateToThisByExtension.kt
 delegatedProperty/delegatedOverride.kt
-delegatedProperty/extensionPropertyAndExtensionGetValue.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/kt35707.kt
 delegatedProperty/kt4138.kt
@@ -575,14 +559,10 @@ delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
 delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
 delegatedProperty/optimizedDelegatedProperties/inSeparateModule.kt
 delegatedProperty/optimizedDelegatedProperties/inSeparateModuleWithNonNullParameter.kt
-delegatedProperty/optimizedDelegatedProperties/kt40815_2.kt
-delegatedProperty/optimizedDelegatedProperties/kt40815_3.kt
 delegatedProperty/optimizedDelegatedProperties/kt42253.kt
-delegatedProperty/optimizedDelegatedProperties/kt48825.kt
 delegatedProperty/optimizedDelegatedProperties/mixedArgumentSizes.kt
 delegatedProperty/provideDelegate/delegatedPropertyWithIdProvideDelegate.kt
 delegatedProperty/provideDelegate/inClass.kt
-delegatedProperty/provideDelegate/inlineProvideDelegate.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/provideDelegate/local.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
@@ -597,7 +577,6 @@ delegation/genericProperty.kt
 delegation/hiddenSuperOverrideIn1.0.kt
 delegation/ifWithCallableReferenceInLazy.kt
 delegation/kt30102_comparable.kt
-delegation/kt44199.kt
 delegation/smartCastedDelegation.kt
 destructuringDeclInLambdaParam/extensionComponents.kt
 destructuringDeclInLambdaParam/withIndexed.kt
@@ -751,7 +730,6 @@ ieee754/equalsDouble_properIeeeComparisons.kt
 ieee754/equalsFloat_properIeeeComparisons.kt
 ieee754/equalsNullableDouble_properIeeeComparisons.kt
 ieee754/equalsNullableFloat_properIeeeComparisons.kt
-ieee754/nullableIntEquals.kt
 ieee754/smartCastOnWhenSubjectAfterCheckInBranch_properIeeeComparisons.kt
 ieee754/smartCastToDifferentTypesWithNumericPromotion_properIeeeComparisons.kt
 increment/arrayElement.kt
@@ -851,17 +829,13 @@ inlineClasses/boxReturnValueInLambda/boxNullableIntGeneric2.kt
 inlineClasses/boxReturnValueInLambda/boxNullableIntNullGeneric2.kt
 inlineClasses/boxReturnValueInLambda/kt27586_1.kt
 inlineClasses/boxReturnValueInLambda/kt27586_2.kt
-inlineClasses/boxReturnValueOnOverride/covariantOverrideErasedToAnyGeneric.kt
 inlineClasses/boxReturnValueOnOverride/covariantOverrideListVsMutableList.kt
 inlineClasses/boxReturnValueOnOverride/covariantOverrideListVsMutableListGeneric.kt
-inlineClasses/boxReturnValueOnOverride/genericOverrideGeneric.kt
 inlineClasses/boxReturnValueOnOverride/kt31585.kt
 inlineClasses/boxReturnValueOnOverride/kt31585Generic.kt
 inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/boxReturnValueOnOverride/uncastInlineClassToAnyAndBack.kt
 inlineClasses/boxReturnValueOnOverride/uncastInlineClassToAnyAndBackGeneric.kt
-inlineClasses/boxReturnValueOnOverride/unrelatedGenerics.kt
-inlineClasses/boxReturnValueOnOverride/unrelatedGenericsGeneric.kt
 inlineClasses/boxUnboxInlineClassesWithOperatorsGetSet.kt
 inlineClasses/boxUnboxInlineClassesWithOperatorsGetSetGeneric.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
@@ -913,11 +887,9 @@ inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFun.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClass.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
-inlineClasses/defaultParameterValues/inlineClassPrimaryConstructorGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
 inlineClasses/equalityForIndyLambdaParameter.kt
-inlineClasses/equalsEvaluationOrderPrimitiveGeneric.kt
 inlineClasses/genericUnderlyingValue/array.kt
 inlineClasses/genericUnderlyingValue/simple2.kt
 inlineClasses/hiddenConstructor/sealedClassConstructor.kt
@@ -966,7 +938,6 @@ inlineClasses/kt45991.kt
 inlineClasses/kt47762.kt
 inlineClasses/kt47762Generic.kt
 inlineClasses/kt47823.kt
-inlineClasses/kt70461.kt
 inlineClasses/kt71649.kt
 inlineClasses/mangledDefaultParameterFunction.kt
 inlineClasses/mangledDefaultParameterFunctionGeneric.kt
@@ -1090,7 +1061,6 @@ multiplatform/k2/annotations/optionalExpectationAnnotation.kt
 multiplatform/k2/basic/contextInFakeOverride.kt
 multiplatform/k2/basic/expectActualCallableReference.kt
 multiplatform/k2/basic/expectActualTypealiasCoercion.kt
-multiplatform/k2/basic/extensionFunctionInDelegatedSam.kt
 multiplatform/k2/basic/nameBasedDestructuringFullForm.kt
 multiplatform/k2/basic/nameBasedDestructuringShortForm.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
@@ -1150,10 +1120,6 @@ platformTypes/primitives/hashCode.kt
 platformTypes/primitives/inc.kt
 platformTypes/primitives/notEquals.kt
 platformTypes/primitives/plusAssign.kt
-primitiveTypes/equalityWithObject/boxedEqPrimitiveEvaluationOrder.kt
-primitiveTypes/equalityWithObject/generated/primitiveEqBoxedByte.kt
-primitiveTypes/equalityWithObject/generated/primitiveEqBoxedShort.kt
-primitiveTypes/equalityWithObject/intEqualsNullableInt.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 primitiveTypes/equalsHashCodeToString.kt
@@ -1187,8 +1153,6 @@ ranges/contains/inPrimitiveRange.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/contains/uintInUByteRangeWithPossibleOverflow.kt
 ranges/contains/uintInUShortRangeWithPossibleOverflow.kt
-ranges/expression/openRangeUntil.kt
-ranges/expression/overflowZeroToMinValue.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/forInDownTo/forNullableIntInDownTo.kt
 ranges/forInIndices/forInArrayListIndices.kt
@@ -1204,17 +1168,12 @@ ranges/kt37370a.kt
 ranges/kt47492.kt
 ranges/kt47492a.kt
 ranges/kt47492b.kt
-ranges/literal/overflowZeroToMinValue.kt
 ranges/nullableLoopParameter/progressionExpression.kt
 ranges/nullableLoopParameter/rangeExpression.kt
 ranges/nullableLoopParameter/rangeLiteral.kt
 ranges/unsigned/kt35004.kt
-ranges/unsigned/literal/inexactDownToMinValue.kt
-ranges/unsigned/literal/inexactToMaxValue.kt
 ranges/unsigned/literal/maxValueMinusTwoToMaxValue.kt
-ranges/unsigned/literal/overflowZeroToMinValue.kt
 ranges/unsigned/literal/progressionDownToMinValue.kt
-ranges/unsigned/literal/progressionMaxValueMinusTwoToMaxValue.kt
 ranges/unsigned/nullableLoopParameter/progressionExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeLiteral.kt
@@ -1329,7 +1288,6 @@ regressions/multimodule/multimoduleReifiedCallableOrigins.kt
 regressions/multimodule/sourceLibraryClassIdentity.kt
 regressions/multimodule/sourceLibraryClassLayout.kt
 regressions/multimodule/valueClassBoxedInAnotherModule.kt
-regressions/multimodule/valueClassConstructedInAnotherModule.kt
 regressions/namedInterfaceDelegateOrder.kt
 regressions/nestedGenericCallTakesOutermostParameter.kt
 regressions/nestedResultOnlyCallArgumentOfMemberCall.kt
@@ -1411,7 +1369,6 @@ smartCasts/smartCastOnSuper.kt
 smartCasts/smartCastedGenericWhenSubjectInRangeCheck.kt
 specialBuiltins/bridgeNotEmptyMap.kt
 specialBuiltins/bridges.kt
-specialBuiltins/emptyList.kt
 specialBuiltins/emptyMap.kt
 specialBuiltins/emptyStringMap.kt
 specialBuiltins/irrelevantRemoveAtOverride.kt
@@ -1458,7 +1415,6 @@ typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
 unit/kt3634.kt
 unit/kt4265.kt
-unit/kt51036.kt
 unit/kt56723.kt
 unit/sillyThings.kt
 unitConversion/unitConversionWithKotlinSam.kt

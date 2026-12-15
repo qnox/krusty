@@ -1,14 +1,25 @@
-// TARGET_BACKEND: JVM_IR
-// PLATFORM-SPECIFIC: `Intrinsics.reifiedOperationMarker` and its `checkcast` are JVM bytecode; the
-// program pins that a cast passed straight to a generic parameter carries one marker, as in kotlinc.
-fun <A> take(a: A): A = a
+fun <T> sink(value: T): String = value.toString()
 
-inline fun <reified T> pass(x: Any): T = take(x as T)
+inline fun <reified T> take(value: T): String = value.toString()
 
-inline fun <reified T> passSafely(x: Any): T? = take(x as? T)
+inline fun <reified T> passDirectly(x: Any): String = take(x as T)
+
+inline fun <reified T> passExplicit(x: Any): String = take<T>(x as T)
+
+inline fun <reified T> passToSink(x: Any): String = sink(x as T)
+
+inline fun <reified T, R> wrap(x: Any, block: (T) -> R): R = block(x as T)
+
+inline fun <reified T> castLocal(x: Any): String {
+    val value = x as T
+    return take(value)
+}
 
 fun box(): String {
-    if (pass<String>("O") != "O") return "fail pass"
-    if (passSafely<String>(1) != null) return "fail safe"
-    return pass<String>("K").let { "O" + it }.let { if (it == "OK") it else "fail $it" }
+    val a = passDirectly<Int>(42)
+    val b = passExplicit<String>("ok")
+    val c = passToSink<Int>(9)
+    val d = wrap<Int, String>(7) { it.toString() }
+    val e = castLocal<String>("hi")
+    return if (a == "42" && b == "ok" && c == "9" && d == "7" && e == "hi") "OK" else "$a|$b|$c|$d|$e"
 }
