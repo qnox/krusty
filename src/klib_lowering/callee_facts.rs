@@ -35,27 +35,34 @@ impl Clone for SuperclassAdmissions {
     }
 }
 
-/// The constructors which materialize an ordinary class, by classifier, derived once per class.
+/// What one class contributes to emission, by classifier, derived once per class.
 ///
 /// Whether a class is materialized is a fact about the class, read by each of its members, so the
 /// derivation reads only the frozen facts: [`KlibCalleeFacts::frozen`], without the declarations a
 /// caller layered for one member. Which member asks first then never decides the answer, and every
 /// copy that layers declarations over the frozen facts shares the memo. It is filled only once
 /// emission has begun, when the frozen facts are complete.
-#[derive(Clone, Default)]
-pub(crate) struct ClassMaterializations(Rc<std::cell::RefCell<MaterializedConstructors>>);
+pub(crate) struct ClassMemo<T>(Rc<std::cell::RefCell<HashMap<crate::types::TypeName, T>>>);
 
-/// The constructors that materialize each derived class, or why its derivation failed.
-type MaterializedConstructors =
-    HashMap<crate::types::TypeName, Result<Vec<KlibDependencyCallable>, String>>;
+impl<T> Clone for ClassMemo<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
 
-impl ClassMaterializations {
+impl<T> Default for ClassMemo<T> {
+    fn default() -> Self {
+        Self(Rc::default())
+    }
+}
+
+impl<T: Clone> ClassMemo<T> {
     pub(crate) fn get_or_derive<'a>(
         &self,
         classifier: crate::types::TypeName,
         facts: &KlibCalleeFacts<'a>,
-        derive: impl FnOnce(&KlibCalleeFacts<'a>) -> Result<Vec<KlibDependencyCallable>, String>,
-    ) -> Result<Vec<KlibDependencyCallable>, String> {
+        derive: impl FnOnce(&KlibCalleeFacts<'a>) -> T,
+    ) -> T {
         if let Some(derived) = self.0.borrow().get(&classifier) {
             return derived.clone();
         }
@@ -64,6 +71,18 @@ impl ClassMaterializations {
         derived
     }
 }
+
+/// The exact edges an object's admitted initialization executes, and the library objects it
+/// reads as values.
+#[derive(Clone)]
+pub(crate) struct DeclaredInstancesInitialization {
+    pub(crate) callees: Vec<KlibDependencyCallable>,
+    pub(crate) objects: Vec<crate::metadata::id_signature::KlibPublicIdSignature>,
+}
+
+pub(crate) type ClassMaterializations = ClassMemo<Result<Vec<KlibDependencyCallable>, String>>;
+pub(crate) type ObjectInitializations =
+    ClassMemo<Result<Option<DeclaredInstancesInitialization>, String>>;
 
 /// Frozen dependency declarations by their exact module-qualified KLIB identity.
 #[derive(Clone, Default)]
@@ -78,6 +97,7 @@ pub struct KlibCalleeFacts<'a> {
         Rc<HashMap<crate::libraries::KlibDeclarationSignature, Vec<&'a KlibDependencyCallable>>>,
     superclass_admissions: SuperclassAdmissions,
     class_materializations: ClassMaterializations,
+    object_initializations: ObjectInitializations,
     /// Builtin dispatch facts derived for each exact member identity before common-IR lowering.
     builtin_implementation_facts:
         Rc<HashMap<crate::fir::ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>>,
@@ -796,6 +816,10 @@ impl<'a> KlibCalleeFacts<'a> {
 
     pub(crate) fn class_materializations(&self) -> &ClassMaterializations {
         &self.class_materializations
+    }
+
+    pub(crate) fn object_initializations(&self) -> &ObjectInitializations {
+        &self.object_initializations
     }
 
     pub(crate) fn with_declaration(&self, declaration: KlibBodyCallable<'a>) -> Self {
