@@ -566,6 +566,26 @@ impl KlibDeclarationBodies {
         &self,
         identity: &KlibDependencyCallable,
     ) -> Vec<KlibDependencyCallable> {
+        self.declaring_class_functions(identity, |function| function.constructor)
+    }
+
+    /// The members with a body of the class private to its file that declares the member
+    /// `identity`, each linked as its constructors are: the class is lowered whole, so every
+    /// member it carries is emitted with it.
+    pub(crate) fn declaring_class_members(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Vec<KlibDependencyCallable> {
+        self.declaring_class_functions(identity, |function| {
+            !function.constructor && function.body.is_some()
+        })
+    }
+
+    fn declaring_class_functions(
+        &self,
+        identity: &KlibDependencyCallable,
+        wanted: impl Fn(&crate::metadata::klib_ir::tree::KlibIrFunction) -> bool,
+    ) -> Vec<KlibDependencyCallable> {
         // A member of a class private to its file is serialized under a file-local signature, and
         // a public identity of it names the declaration it inherits.
         let signature = ir_signature(&identity.declaration);
@@ -581,24 +601,36 @@ impl KlibDeclarationBodies {
         class
             .members
             .iter()
-            .filter_map(|candidate| match candidate {
-                KlibIrMember::Function(function) => {
-                    Some(arena.function(*function)).filter(|function| function.constructor)
-                }
-                _ => None,
-            })
-            .filter_map(|constructor| match &constructor.base.symbol.signature {
+            .flat_map(
+                |candidate| -> Vec<&crate::metadata::klib_ir::tree::KlibIrFunction> {
+                    match candidate {
+                        KlibIrMember::Function(function) => vec![arena.function(*function)],
+                        KlibIrMember::Property(property) => property
+                            .getter
+                            .iter()
+                            .chain(&property.setter)
+                            .map(|accessor| arena.function(*accessor))
+                            .collect(),
+                        _ => Vec::new(),
+                    }
+                },
+            )
+            .filter(|function| wanted(function))
+            .filter_map(|function| match &function.base.symbol.signature {
                 KlibIrSignature::Public(signature) => {
                     Some(KlibDeclarationSignature::Public(signature.clone()))
+                }
+                KlibIrSignature::Accessor(signature) => {
+                    Some(KlibDeclarationSignature::Accessor(signature.clone()))
                 }
                 &KlibIrSignature::FileLocal { file, slot } => {
                     Some(KlibDeclarationSignature::FileLocal { file, slot })
                 }
-                KlibIrSignature::Accessor(_) | KlibIrSignature::TypeParameter { .. } => None,
+                KlibIrSignature::TypeParameter { .. } => None,
             })
             .filter_map(|declaration| {
                 match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(constructor) => Some(constructor),
+                    KlibCalleeOrigin::Exact(function) => Some(function),
                     // A public signature of a class private to its library is linked as a
                     // file-local declaration of the library itself.
                     KlibCalleeOrigin::Missing

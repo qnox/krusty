@@ -1,4 +1,4 @@
-//! The constructors of a class private to its file, found from one of its members.
+//! The constructors and members of a class private to its file, found from one of its members.
 
 use super::*;
 use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
@@ -7,7 +7,7 @@ const LIBRARY: &str =
     include_str!("../../../tests/fixtures/klib_private_class_constructors/Library.kt");
 
 #[test]
-fn a_member_of_a_file_private_class_names_the_constructors_of_its_class() {
+fn a_member_of_a_file_private_class_names_the_constructors_and_bodies_of_its_class() {
     let Some(root) = distribution_root() else {
         return;
     };
@@ -75,6 +75,27 @@ fn a_member_of_a_file_private_class_names_the_constructors_of_its_class() {
         constructors.len(),
         1,
         "one constructor of the private class: {constructors:?}"
+    );
+    // The class is lowered whole, so each member with a body is walked too: a file-local member
+    // yields the callees its serialized body makes.
+    let reached: Vec<_> = bodies
+        .declaring_class_members(member)
+        .into_iter()
+        .filter(|identity| {
+            matches!(
+                identity.declaration,
+                crate::libraries::KlibDeclarationSignature::FileLocal { .. }
+            )
+        })
+        .map(|identity| {
+            crate::klib_lowering::emitted_body(bodies, &identity)
+                .callables
+                .len()
+        })
+        .collect();
+    assert!(
+        reached.iter().any(|&callees| callees > 0),
+        "a file-local member of the private class reaches its callees: {reached:?}"
     );
     std::fs::remove_dir_all(work).unwrap();
 }

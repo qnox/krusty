@@ -342,6 +342,12 @@ pub(super) fn declarations(
                     .into_iter()
                     .map(|constructor| (constructor, None)),
             );
+            // And the class's own members, which it is lowered with whole.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_members(bodies, &identity)
+                    .into_iter()
+                    .map(|member| (member, None)),
+            );
             read_values(
                 platform,
                 bodies,

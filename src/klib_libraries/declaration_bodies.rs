@@ -951,7 +951,11 @@ impl KlibDeclarationBodies {
         let signature = ir_signature(&identity.declaration);
         if let KlibDeclarationSignature::FileLocal { .. } = identity.declaration {
             let trees = &self.libraries[*self.modules.get(&identity.module)?];
-            let (arena, function) = trees.file_private_function(&signature)?;
+            // A member of a class private to its file is serialized under a file-local signature
+            // too, among the declarations its library keeps by signature.
+            let (arena, function) = trees
+                .file_private_function(&signature)
+                .or_else(|| trees.local_function(&signature))?;
             return Some((trees, arena, function));
         }
         let trees = &self.libraries[*self

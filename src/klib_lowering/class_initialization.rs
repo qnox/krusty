@@ -1223,6 +1223,16 @@ pub(crate) fn declaring_class_constructors(
     bodies.declaring_class_constructors(identity)
 }
 
+/// The members with a body of the class that declares the member `identity`, a class private to
+/// its file: that class is lowered whole, so a closure that reaches one of its members reaches
+/// the others' callees too.
+pub(crate) fn declaring_class_members(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Vec<KlibDependencyCallable> {
+    bodies.declaring_class_members(identity)
+}
+
 /// The superclass constructor the primary constructor `identity` serializes a delegation to,
 /// read from its body alone. Admitting the class's initialization needs that constructor's own
 /// declaration, so a closure records it before asking.

@@ -59,8 +59,9 @@ pub(crate) use body_unit::{emitted_body, is_private_class_member, EmittedDepende
 pub use callee_facts::KlibCalleeFacts;
 pub(crate) use callee_facts::{CallEdge, DeclaredInstancesInitialization};
 pub(crate) use class_initialization::{
-    declaring_class_constructors, delegated_constructor_chain, delegated_superclass_constructor,
-    initializing_constructors, value_class_overrides, InheritedDefault,
+    declaring_class_constructors, declaring_class_members, delegated_constructor_chain,
+    delegated_superclass_constructor, initializing_constructors, value_class_overrides,
+    InheritedDefault,
 };
 pub(crate) use closure_forms::emitted_closure_function;
 pub(crate) use indices_bounds::bound_member as indices_bound_member;

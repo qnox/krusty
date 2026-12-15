@@ -198,6 +198,10 @@ impl BodyGraph {
                     pending.extend(crate::klib_lowering::declaring_class_constructors(
                         bodies, &identity,
                     ));
+                    // And the class's members are emitted whole with it.
+                    pending.extend(crate::klib_lowering::declaring_class_members(
+                        bodies, &identity,
+                    ));
                     continue;
                 };
                 if realization.dependency_callable.as_ref() != Some(&identity) {
