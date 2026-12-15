@@ -35,7 +35,7 @@ mod ranges;
 
 pub(crate) use super::single_source_lowering::{
     lower_single_source, lower_single_source_with_jvm_stdlib, lower_single_source_with_platform,
-    lower_source_from_set, lower_with_jvm_stdlib_into,
+    lower_source_from_set, lower_source_from_set_with_inlining, lower_with_jvm_stdlib_into,
 };
 use lambda_return_flow::expression_subtree_contains;
 
@@ -2861,7 +2861,7 @@ fn common_ir_sink_consumes_scheduled_function_body_and_defaults() {
     sink.accept_inline_bodies(&index, &inline_bodies).unwrap();
     sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)
         .unwrap();
-    sink.finish(&index).unwrap();
+    sink.finish(&index, |_| false).unwrap();
 
     assert_eq!(ir.functions.len(), 1);
     assert_eq!(ir.functions[0].name, "sum");
@@ -2923,7 +2923,7 @@ fn common_ir_sink_prepares_inline_bodies_before_ordinary_callers() {
     sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)
         .unwrap();
     assert_eq!(sink.attached_body_count(), 2);
-    sink.finish(&index).unwrap();
+    sink.finish(&index, |_| false).unwrap();
     assert!(no_inline_insertions.is_empty());
 }
 

@@ -234,6 +234,89 @@ fn a_caller_owned_variable_does_not_defer_a_definite_bound_violation() {
     );
 }
 
+fn bound_waits(actual: Ty, bound: Ty, enclosing: &str, admits: impl FnMut(Ty, Ty) -> bool) -> bool {
+    let formal = Ty::ty_param("callee:C", bound);
+    let signature = GenericSig {
+        formals: vec!["callee:C".into()],
+        formal_bounds: vec![vec![bound]],
+        receiver: None,
+        params: vec![formal],
+        ret: formal,
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let mut bindings = GSigBinds::default();
+    bindings.insert(crate::types::TyParamName::new("callee:C"), actual);
+    generic_bound_failures_wait_on(
+        &signature,
+        &bindings,
+        &[crate::types::TyParamName::new(enclosing)],
+        admits,
+    )
+}
+
+fn same_type(actual: Ty, bound: Ty) -> bool {
+    actual == bound
+}
+
+#[test]
+fn an_enclosing_variable_does_not_defer_a_classifier_mismatch() {
+    let element = Ty::ty_param("caller:E", Ty::nullable(Ty::obj("kotlin/Any")));
+    let set = Ty::obj_args("kotlin/collections/MutableSet", &[element]);
+    assert!(!bound_waits(
+        set,
+        Ty::obj("kotlin/Number"),
+        "caller:E",
+        same_type
+    ));
+}
+
+#[test]
+fn an_enclosing_variable_does_not_defer_a_nullability_mismatch() {
+    let element = Ty::ty_param("caller:E", Ty::nullable(Ty::obj("kotlin/Any")));
+    let set = Ty::nullable(Ty::obj_args("kotlin/collections/MutableSet", &[element]));
+    let bound = Ty::obj_args("kotlin/collections/MutableSet", &[Ty::String]);
+    assert!(!bound_waits(set, bound, "caller:E", same_type));
+}
+
+#[test]
+fn an_enclosing_variable_defers_a_bound_it_can_satisfy() {
+    let element = Ty::ty_param("caller:E", Ty::nullable(Ty::obj("kotlin/Any")));
+    let actual = Ty::obj_args("test/Box", &[element]);
+    let bound = Ty::obj_args("test/Box", &[Ty::String]);
+    assert!(bound_waits(actual, bound, "caller:E", same_type));
+}
+
+#[test]
+fn an_enclosing_variables_upper_bound_keeps_an_impossible_instantiation_rejected() {
+    let element = Ty::ty_param("caller:E", Ty::Int);
+    let actual = Ty::obj_args("test/Box", &[element]);
+    let bound = Ty::obj_args("test/Box", &[Ty::String]);
+    assert!(!bound_waits(actual, bound, "caller:E", same_type));
+}
+
+#[test]
+fn a_builder_element_defers_a_collection_bound_it_can_meet() {
+    let element = Ty::ty_param("caller:E", Ty::nullable(Ty::obj("kotlin/Any")));
+    let actual = Ty::obj_args("kotlin/collections/MutableSet", &[element]);
+    let bound = Ty::obj_args(
+        "kotlin/collections/MutableCollection",
+        &[Ty::in_projection(Ty::String)],
+    );
+    let admits = |actual: Ty, bound: Ty| {
+        let Some(&actual_argument) = actual.type_args().first() else {
+            return false;
+        };
+        let Some(&bound_argument) = bound.type_args().first() else {
+            return false;
+        };
+        actual_argument
+            .projection_inner()
+            .unwrap_or(actual_argument)
+            == bound_argument.projection_inner().unwrap_or(bound_argument)
+    };
+    assert!(bound_waits(actual, bound, "caller:E", admits));
+}
+
 #[test]
 fn an_open_dependent_bound_does_not_hide_a_concrete_bound_violation() {
     let any = Ty::nullable(Ty::obj("kotlin/Any"));
@@ -1391,4 +1474,143 @@ fn mutually_recursive_classifier_bounds_stop_at_the_incorporation_depth() {
         inferred.lower_inputs.get("callee:B"),
         Some(&vec![Ty::obj_args("test/Nest", &[list(Ty::String)])])
     );
+}
+
+#[test]
+fn return_inference_binds_caller_same_name_type_parameter_through_shared_path() {
+    let any = Ty::obj("kotlin/Any");
+    let any_nullable = Ty::nullable(any);
+    let callee_t = Ty::ty_param("T", any);
+    let source = crate::libraries::EmptySymbolSource;
+
+    let direct_sig = GenericSig {
+        formals: vec!["T".into()],
+        formal_bounds: vec![vec![any]],
+        receiver: None,
+        params: Vec::new(),
+        ret: callee_t,
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+
+    let caller_nonnull_t = Ty::ty_param("T", any);
+    let direct = infer_generic_return_bindings_from_symbols(
+        &source,
+        &direct_sig,
+        caller_nonnull_t,
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(
+        direct.and_then(|binds| binds.get("T").copied()),
+        Some(caller_nonnull_t),
+    );
+
+    let caller_nullable_t = Ty::ty_param("T", any_nullable);
+    let dnn = caller_nullable_t.contributed_through_nullable_formal();
+    let from_dnn =
+        infer_generic_return_bindings_from_symbols(&source, &direct_sig, dnn, |actual, bound| {
+            crate::symbol_resolver::resolution_subtype(&source, actual, bound)
+        });
+    assert_eq!(
+        from_dnn.and_then(|binds| binds.get("T").copied()),
+        Some(dnn)
+    );
+
+    let bound_mismatch_sig = GenericSig {
+        formals: vec!["T".into()],
+        formal_bounds: vec![vec![Ty::obj_args("kotlin/Comparable", &[callee_t])]],
+        receiver: None,
+        params: Vec::new(),
+        ret: callee_t,
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let rejected_nullable = infer_generic_return_bindings_from_symbols(
+        &source,
+        &bound_mismatch_sig,
+        caller_nullable_t,
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(rejected_nullable, None);
+
+    let open_var = Ty::type_variable("T".into(), any);
+    let skipped_open_var = infer_generic_return_bindings_from_symbols(
+        &source,
+        &direct_sig,
+        open_var,
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(skipped_open_var, None);
+
+    let nullable_ret_sig = GenericSig {
+        formals: vec!["T".into()],
+        formal_bounds: vec![vec![any_nullable]],
+        receiver: None,
+        params: Vec::new(),
+        ret: Ty::nullable(Ty::ty_param("T", any_nullable)),
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let nullable_preserved = infer_generic_return_bindings_from_symbols(
+        &source,
+        &nullable_ret_sig,
+        Ty::nullable(caller_nullable_t),
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(
+        nullable_preserved.and_then(|binds| binds.get("T").copied()),
+        Some(caller_nullable_t.contributed_through_nullable_formal()),
+    );
+
+    let boxed_sig = GenericSig {
+        formals: vec!["T".into()],
+        formal_bounds: vec![vec![any]],
+        receiver: None,
+        params: Vec::new(),
+        ret: Ty::obj_args("demo/Box", &[callee_t]),
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let boxed = infer_generic_return_bindings_from_symbols(
+        &source,
+        &boxed_sig,
+        Ty::obj_args("demo/Box", &[caller_nonnull_t]),
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(
+        boxed.and_then(|binds| binds.get("T").copied()),
+        Some(caller_nonnull_t),
+    );
+}
+
+#[test]
+fn return_inference_keeps_same_name_type_param_when_returned_by_lambda_parameter() {
+    let any = Ty::obj("kotlin/Any");
+    let callee_t = Ty::ty_param("T", any);
+    let caller_t = Ty::ty_param("T", any);
+    let source = crate::libraries::EmptySymbolSource;
+
+    let sig = GenericSig {
+        formals: vec!["T".into()],
+        formal_bounds: vec![vec![any]],
+        receiver: None,
+        params: vec![Ty::fun(Vec::new(), callee_t)],
+        ret: Ty::obj_args("demo/Box", &[callee_t]),
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+
+    let retained = infer_generic_return_bindings_from_symbols(
+        &source,
+        &sig,
+        Ty::obj_args("demo/Box", &[caller_t]),
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(
+        retained.and_then(|binds| binds.get("T").copied()),
+        Some(caller_t),
+    );
+
+    let star_projected = infer_generic_return_bindings_from_symbols(
+        &source,
+        &sig,
+        Ty::obj_args("demo/Box", &[Ty::star_projection(any)]),
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(star_projected, None);
 }

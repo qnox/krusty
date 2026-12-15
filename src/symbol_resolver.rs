@@ -20,6 +20,8 @@ mod call_argument;
 mod callable_shapes;
 mod candidate_access;
 mod classifier_associated;
+mod classifier_reference;
+pub(crate) use classifier_reference::ClassifierReferenceStep;
 mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
@@ -72,7 +74,7 @@ pub(crate) use scope_level_values::ScopedValue;
 mod selected_call_instantiation;
 mod separately_mapped_selection;
 pub(crate) use selected_call_instantiation::{
-    declaration_default_callable, selected_default_callable,
+    declaration_default_callable, has_bare_bounded_formal_parameter, selected_default_callable,
 };
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;
@@ -86,7 +88,7 @@ use argument_compatibility::arg_fits;
 use argument_compatibility::{arg_fits_platform, arg_fits_source, untyped_lambda_pertinent};
 pub(crate) use argument_compatibility::{
     function_input_types, lambda_input_types, resolution_subtype, sam_arg_matches,
-    sam_parameters_admit, sam_return_matches,
+    sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
@@ -107,8 +109,8 @@ pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
     applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
     classifier_companion_instance, classifier_value_receiver, direct_supertypes,
-    inherited_classifier_shape, member_scope_receiver, projected_supertypes,
-    supports_member_lookup, ClassifierCompanionInstance,
+    inherited_classifier_shape, member_scope_receiver, projected_supertypes, superclass_chain,
+    superclass_chain_through, supports_member_lookup, ClassifierCompanionInstance,
 };
 use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
@@ -126,25 +128,27 @@ pub(crate) use member_hierarchy::{
     specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
     InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
 };
+#[cfg(test)]
+use member_specialization::bind_member_return;
 pub(crate) use member_specialization::{
-    apply_property_bindings, compose_position as compose_type_position, instantiate_input_slot,
-    instantiate_signature_parameters, instantiate_signature_result, instantiate_slot,
-    instantiate_vararg_element, specialize_inline_collection_transform,
-    specialize_inline_iteration_traversal, specialize_signature_input_type,
-    specialize_signature_output_type, specialize_signature_receiver_type,
-    specialized_function_params, specialized_member_params, InputProjection, TypePosition,
-    UnboundSpecialization,
+    apply_property_bindings, callback_parameter_type, compose_position as compose_type_position,
+    instantiate_input_slot, instantiate_signature_parameters, instantiate_signature_result,
+    instantiate_slot, instantiate_vararg_element, specialize_final_signature_output_type,
+    specialize_inline_collection_transform, specialize_inline_iteration_traversal,
+    specialize_signature_input_type, specialize_signature_output_type,
+    specialize_signature_receiver_type, specialized_function_params, specialized_member_params,
+    InputProjection, TypePosition, UnboundSpecialization,
 };
 use member_specialization::{
-    bind_member_return, bind_member_return_from_call_args_tracking,
-    preserve_receiver_identity_bindings, specialize_call_sig, specialize_callable,
-    specialize_final_signature_output_type, specialize_member_type, MemberReturnCall,
+    bind_function_member_return_tracking, preserve_receiver_identity_bindings, specialize_call_sig,
+    specialize_callable, specialize_member_type,
 };
 #[cfg(test)]
 use overload_selection::fun_return_compatible;
 pub(crate) use overload_selection::{
-    best_by_args, callable_tower_rank, extension_tower_rank, hides_members, site_tower_rank,
-    CandidateSelectionWithTies, ReceiverFunctionSelection, SelectedReceiverFunction,
+    best_by_args, callable_tower_rank, extension_tower_rank, generic_call_admission, hides_members,
+    site_tower_rank, CallAdmission, CandidateSelectionWithTies, ReceiverFunctionSelection,
+    SelectedReceiverFunction,
 };
 use overload_selection::{
     generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
@@ -536,7 +540,7 @@ fn best_callable_member_overload<'a>(
             if param.non_null().fun_arity().is_some() {
                 arg_fits_source(lib, src, param, &arg.ty())
             } else {
-                sam_arg_matches(lib, src, *param, arg.ty())
+                sam_arg_matches(src, *param, arg)
             }
         } else {
             arg_fits_source(lib, src, param, &arg.ty())
@@ -1192,25 +1196,19 @@ impl<'a> SymbolResolver<'a> {
         internal: TypeName,
         name: &str,
     ) -> Option<(Ty, Vec<FunctionInfo>)> {
-        let receiver = classifier_value_receiver(&self.src, internal);
-        let candidates = match receiver {
-            Some(receiver) => {
-                let mut candidates = self
-                    .resolve_symbol(SymRecv::Value(receiver), name, &[], &[])
-                    .map(Symbol::overloads)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|candidate| candidate.kind == FnKind::Member)
-                    .collect::<Vec<_>>();
-                candidates.extend(self.implicit_classifier_callable_candidates(internal, name));
-                candidates
-            }
-            None => self.classifier_static_call_candidates(internal, name)?,
+        let Some((receiver, facets)) = self.classifier_value_member_facets(internal, name) else {
+            return Some((
+                Ty::obj_name(internal),
+                self.classifier_static_call_candidates(internal, name)?,
+            ));
         };
-        Some((
-            receiver.unwrap_or_else(|| Ty::obj_name(internal)),
-            candidates,
-        ))
+        let mut candidates = facets
+            .into_iter()
+            .flat_map(|facets| facets.overloads)
+            .filter(|candidate| candidate.kind == FnKind::Member)
+            .collect::<Vec<_>>();
+        candidates.extend(self.implicit_classifier_callable_candidates(internal, name));
+        Some((receiver, candidates))
     }
 
     /// Select the callable denoted by `Classifier.name(...)` from the provider-normalized
@@ -1346,23 +1344,6 @@ impl<'a> SymbolResolver<'a> {
             TopLevelSelection::Selected(selected) => Some(selected),
             TopLevelSelection::None | TopLevelSelection::Ambiguous(_) => None,
         }
-    }
-
-    /// Normalize a Kotlin function type or SAM classifier to the callable shape used to check a
-    /// postponed lambda. Candidate selection still retains the nominal SAM target separately; this
-    /// operation exposes only its semantic input/result contract.
-    pub(crate) fn functional_expectation(&self, target: Ty) -> Option<Ty> {
-        if target.non_null().is_fun() {
-            return Some(target.non_null());
-        }
-        let sam = semantic_sam_signature(&self.src, target)?;
-        Some(Ty::fun_with_shape(
-            sam.params,
-            sam.ret,
-            sam.context_count,
-            sam.has_receiver,
-            sam.suspend,
-        ))
     }
 
     pub(crate) fn select_symbol(
@@ -2636,23 +2617,7 @@ fn resolved_member_from_info_tracking(
     type_args: &[Ty],
     o: FunctionInfo,
 ) -> (ResolvedMember, GSigBinds) {
-    let (ret, bindings) = o.generic_sig.as_ref().map_or_else(
-        || (o.callable.ret, GSigBinds::default()),
-        |gsig| {
-            bind_member_return_from_call_args_tracking(
-                source,
-                gsig,
-                MemberReturnCall {
-                    receiver: recv,
-                    arguments: args,
-                    type_arguments: type_args,
-                    vararg_index: o.call_sig.vararg_index,
-                    no_infer_params: &o.call_sig.no_infer_params,
-                    provider_return: o.callable.ret,
-                },
-            )
-        },
-    );
+    let (ret, bindings) = bind_function_member_return_tracking(source, &o, recv, args, type_args);
     let ret = o.ret.apply(
         o.generic_sig
             .as_ref()

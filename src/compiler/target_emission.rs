@@ -16,7 +16,7 @@ use crate::diag::{DiagSink, Span};
 use crate::resolve::PassTwoSymbols;
 
 /// One checked source file, waiting for its target emission.
-struct RetainedSourceFile {
+pub(super) struct RetainedSourceFile {
     raw_source: usize,
     ir: crate::ir::IrFile,
     source: crate::fir::SourceFileId,
@@ -56,8 +56,35 @@ impl CheckedModule {
     pub(super) fn transform(
         &mut self,
         transform: &mut dyn super::CheckedModuleTransform,
+        index: &crate::fir::ResolvedModuleIndex,
+        dispatched_classes: &[crate::types::TypeName],
+        same_module_inlining: crate::ir::SameModuleInlining,
+        expands_dependency_inline_calls: bool,
         diags: &mut DiagSink,
     ) {
+        let dependency_templates: Option<
+            std::rc::Rc<dyn crate::fir_lower::DependencyInlineTemplates>,
+        > = if same_module_inlining == crate::ir::SameModuleInlining::ExpandInIr {
+            super::dependency_inline_templates::KlibInlineTemplates::of(
+                self.state.symbols.shared_semantic_platform(),
+                self.state
+                    .symbols
+                    .native_plugins()
+                    .host(&self.state.module_name),
+                expands_dependency_inline_calls,
+            )
+            .map(|templates| {
+                std::rc::Rc::new(templates)
+                    as std::rc::Rc<dyn crate::fir_lower::DependencyInlineTemplates>
+            })
+        } else {
+            None
+        };
+        let context = super::ModuleTransformContext {
+            symbols: &self.state.symbols,
+            index,
+            dependency_templates,
+        };
         let mut files = self
             .files
             .iter_mut()
@@ -67,7 +94,83 @@ impl CheckedModule {
                 callables: &mut file.callables,
             })
             .collect::<Vec<_>>();
-        transform.transform(&mut files, diags);
+        transform.transform(&mut files, &context, diags);
+        drop(files);
+        if diags.has_errors() {
+            return;
+        }
+        let platform = self.state.symbols.semantic_platform();
+        let represented = crate::resolve::RepresentedOverrides::new(platform, dispatched_classes);
+        for file in &mut self.files {
+            if let Err(error) = super::backend_handoff::record_checked_klib_dependency_facts(
+                &mut file.callables,
+                platform,
+                dispatched_classes,
+                &super::backend_handoff::source_read_objects(&file.ir),
+            ) {
+                diags.set_file(file.raw_source as u32);
+                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                return;
+            }
+            if let Err(identity) = super::builtin_implementations::record_checked(
+                &mut file.callables,
+                &file.ir,
+                represented,
+            ) {
+                diags.set_file(file.raw_source as u32);
+                diags.error(
+                    Span::new(0, 0),
+                    format!(
+                        "internal error: transformed IR has no builtin implementation facts for external member {identity:?}"
+                    ),
+                );
+                return;
+            }
+        }
+    }
+
+    /// Record dependency metadata for each transformed source file before target emission consumes
+    /// it.
+    pub(super) fn observe_metadata<M: crate::backend::DependencyMetadata>(
+        &mut self,
+        metadata: &M,
+        state: &mut M::State,
+        diags: &mut DiagSink,
+    ) {
+        let semantic_platform = self.state.symbols.semantic_platform();
+        let native_plugins = self.state.symbols.native_plugins();
+        for retained in &mut self.files {
+            let mut ir = std::mem::replace(&mut retained.ir, crate::ir::IrFile::with_package(None));
+            let mut callables = std::mem::take(&mut retained.callables);
+            let dependency_exports = std::mem::take(&mut retained.dependency_exports);
+            let exports = {
+                let file = CheckedIrFile {
+                    ir,
+                    kind: CheckedIrUnitKind::Source,
+                    source: retained.source,
+                    classifiers: CheckedBackendClassifiers::new(
+                        &self.state.facts,
+                        semantic_platform,
+                    ),
+                    callables,
+                    klib_first_stage_inlining: retained.klib_first_stage_inlining,
+                    klib_dependency_inline_bodies: None,
+                    dependency_exports,
+                    native_plugins,
+                    module_name: &self.state.module_name,
+                    program_module_name: &self.state.module_name,
+                    stems: &self.state.stems,
+                    origins: self.state.file_origins(retained.raw_source),
+                };
+                let exports = metadata.record_ir_file(&file, state, diags);
+                ir = file.ir;
+                callables = file.callables;
+                exports
+            };
+            retained.ir = ir;
+            retained.callables = callables;
+            retained.dependency_exports = exports;
+        }
     }
 }
 
@@ -78,18 +181,32 @@ pub(super) struct RetainedFiles {
     origins: crate::fx_hash::HashMap<usize, crate::fir::OriginStore>,
 }
 
-impl RetainedFiles {
-    /// Keep `file`, a checked source file of the module being checked, for target emission.
-    pub(super) fn retain(&mut self, raw_source: usize, file: CheckedIrFile<'_>) {
+impl RetainedSourceFile {
+    /// What target emission needs of `file`, a checked source file of the module being checked,
+    /// once the borrows of its check are over.
+    pub(super) fn detach(raw_source: usize, file: CheckedIrFile<'_>) -> Self {
         debug_assert_eq!(file.kind, CheckedIrUnitKind::Source);
-        self.files.push(RetainedSourceFile {
+        Self {
             raw_source,
             ir: file.ir,
             source: file.source,
             callables: file.callables,
             klib_first_stage_inlining: file.klib_first_stage_inlining,
             dependency_exports: file.dependency_exports,
-        });
+        }
+    }
+}
+
+impl RetainedFiles {
+    /// Keep `file`, a checked source file of the module being checked, for target emission.
+    pub(super) fn retain(&mut self, raw_source: usize, file: CheckedIrFile<'_>) {
+        self.retain_detached(RetainedSourceFile::detach(raw_source, file));
+    }
+
+    /// Keep a file a pool job detached. Files are kept in source order, whatever order they were
+    /// checked in.
+    pub(super) fn retain_detached(&mut self, file: RetainedSourceFile) {
+        self.files.push(file);
     }
 
     /// Keep the origin store the retained file `raw_source` was checked with.
@@ -214,6 +331,7 @@ pub(super) fn emit_program<B: Backend>(
                 dependency_exports: retained.dependency_exports,
                 native_plugins: state.symbols.native_plugins(),
                 module_name: &state.module_name,
+                program_module_name: &state.module_name,
                 stems: &state.stems,
                 origins: state.file_origins(retained.raw_source),
             };
@@ -258,6 +376,7 @@ pub(super) fn emit_program<B: Backend>(
             backend.enable_library_floating_point_text(target.state);
             dependency_body_emission::DependencyAnchor {
                 module_name: &state.module_name,
+                program_module_name: source.program_module_name,
                 source: source.source,
                 stems: &state.stems,
                 origins: source.origins,

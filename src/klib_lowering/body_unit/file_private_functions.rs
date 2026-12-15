@@ -43,6 +43,9 @@ impl Linker<'_, '_> {
         signature: KlibDeclarationSignature,
         identity: KlibDependencyCallable,
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
+        if let Some(linked) = self.js_external(ir, &identity) {
+            return Ok(linked);
+        }
         let callee_declined = |reason| {
             KlibBodyDeclineReason::CalleeDeclined(Box::new(KlibBodyDecline::new(
                 signature.clone(),

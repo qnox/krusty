@@ -49,7 +49,7 @@ use super::common;
 use super::diagnostic_markers;
 use super::kotlin_diagnostics_jvm_conformance::{
     box_jdks, case_deadline, case_stem, cases, first_line, panic_message, percent, prepare,
-    reference, LineOrigin, PreparedCase, Verdict, CORPORA, REFUSAL_SEPARATOR,
+    reference, runner_has_stdlib, LineOrigin, PreparedCase, Verdict, CORPORA, REFUSAL_SEPARATOR,
 };
 use super::krusty_case_workers::{serve, Reply, Workers};
 
@@ -278,7 +278,10 @@ fn worker_ledger(root: &Path, jdks: &BoxJdkRoots, file: &Path) -> String {
         Ok(prepared) => prepared,
         Err(reason) => return format!("H\tprepare: {reason}"),
     };
-    let classpath = common::classpath_jars_for(&prepared.text);
+    let mut classpath = common::classpath_jars_for(&prepared.text);
+    if !runner_has_stdlib(&box_inventory::key(root, file), &source) {
+        classpath = crate::mock_runtime_support::mock_runtime_classpath(classpath);
+    }
     let jdk = match jdks.for_jdk_kind(&prepared.text) {
         Ok(jdk) => jdk,
         // An uninstalled JDK is the harness's, never the case's: the run fails and refuses blessing.
@@ -727,6 +730,67 @@ mod tests {
             name: name.to_string(),
             range: range.map(|range| (range.start, range.end)),
         }
+    }
+
+    /// A classless builtin (`ExperimentalStdlibApi`, which the runner's mock runtime has no class
+    /// for) still carries its `@RequiresOptIn`, so using a companion it marks is an error, exactly
+    /// as in kotlinc's `annotations/companionObjectUnderRequiresOptIn` case, whose markers are the
+    /// ledger. The case compiles as the lane compiles it (against the mock runtime); this pins the
+    /// complete ledger (names, ranges and count) in the repository, not only in the corpus.
+    #[test]
+    fn a_classless_builtin_marker_reports_the_companion_opt_in_ledger() {
+        let source = "\
+        // LANGUAGE_FEATURE_TOGGLED: ReportOptInUsageOnCompanionObjectAccesses\n\
+        // RENDER_DIAGNOSTICS_FULL_TEXT\n\
+        \n\
+        @RequiresOptIn\n\
+        annotation class ExperimentalForTest\n\
+        \n\
+        class WithMarkedCompanion {\n\
+            @ExperimentalForTest\n\
+            companion object\n\
+        }\n\
+        \n\
+        @ExperimentalForTest\n\
+        class WithMarkedOuter {\n\
+            companion object\n\
+        }\n\
+        \n\
+        @RequiresOptIn(level = RequiresOptIn.Level.WARNING)\n\
+        annotation class ExperimentalForTestWithWarning\n\
+        \n\
+        class WithMarkedCompanionWarning {\n\
+            @ExperimentalForTestWithWarning\n\
+            companion object\n\
+        }\n\
+        \n\
+        class WithExperimentalStdlib {\n\
+            @ExperimentalStdlibApi\n\
+            companion object\n\
+        }\n\
+        \n\
+        typealias WithMarkedCompanionTypealias = WithMarkedCompanion\n\
+        \n\
+        fun test() {\n\
+            val withMarkedCompanion = <!OPT_IN_USAGE_ERROR!>WithMarkedCompanion<!>\n\
+            val withMarkedOuter = <!OPT_IN_USAGE_ERROR!>WithMarkedOuter<!>\n\
+            val withMarkedCompanionWarning = <!OPT_IN_USAGE!>WithMarkedCompanionWarning<!>\n\
+            val withExperimentalStdlibApi = <!OPT_IN_USAGE_ERROR!>WithExperimentalStdlib<!>\n\
+            val withMarkedCompanionViaTypealias = <!OPT_IN_USAGE_ERROR!>WithMarkedCompanionTypealias<!>\n\
+        }\n\
+        \n";
+        let root = std::env::temp_dir().join(format!("krusty-ledger-{}", std::process::id()));
+        let directory = root.join("compiler/testData/diagnostics/tests/annotations");
+        std::fs::create_dir_all(&directory).expect("create the case directory");
+        let file = directory.join("companionObjectUnderRequiresOptIn.kt");
+        std::fs::write(&file, source).expect("write the case");
+        let jdks = box_jdks(&box_inventory::kotlin_checkout(CORPORA[0]));
+        let observed = decode(&worker_ledger(&root, &jdks, &file));
+        std::fs::remove_dir_all(&root).expect("remove the case directory");
+        let version = krusty::kotlin_version::environment_release();
+        let expected = expected(source, version);
+        assert_eq!(expected.len(), 5, "kotlinc's ledger of the case");
+        assert_eq!(observed, Observed::Ledger(expected));
     }
 
     #[test]

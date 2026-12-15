@@ -30,6 +30,8 @@ mod box_lane;
 mod box_lane_klib_route;
 #[path = "box_lane_profile.rs"]
 mod box_lane_profile;
+#[path = "box_plugin_host.rs"]
+mod box_plugin_host;
 #[path = "box_ratchet.rs"]
 mod box_ratchet;
 #[path = "box_reference_classes.rs"]
@@ -66,6 +68,8 @@ mod kotlin_native_multimodule_support;
 mod kotlinc_argument_conformance;
 #[path = "krusty_case_workers.rs"]
 mod krusty_case_workers;
+#[path = "common/mock_runtime.rs"]
+mod mock_runtime_support;
 #[path = "plugin_box_corpus.rs"]
 mod plugin_box_corpus;
 #[path = "common/reference_targets/recorded_library.rs"]

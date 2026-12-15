@@ -411,6 +411,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// A JVM SAM lambda whose type parameter has several bounds instantiates the interface method at
+    /// the parameter's erasure, its first bound, so the metafactory cannot convert the slot to a
+    /// lambda parameter written as another bound, and the program dies at its first call. From 2.5
+    /// kotlinc links the call.
+    JvmSamLambdaBoundErasedSlotFailsToLink {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A JVM function reference constructor calls its bound receiver `receiver0` through 2.4.
     /// From 2.5 kotlinc names that parameter `receiver`.
     BoundFunctionReferenceNumbersReceiver {
@@ -649,6 +659,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Kotlin 2.5 writes the parameters of a callable reference's adapter into a KLIB with the
+    /// `ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE` origin; through 2.4 they are ordinary `DEFINED`
+    /// value parameters.
+    KlibReferenceAdapterParametersHaveAdapterOrigin {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
     /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
     JvmCallableReferenceAdapterReturnHasSourceLine {
@@ -812,7 +831,7 @@ quirks! {
     /// keeps its contexts in its identity, and the JVM compares them either way.
     WasmFusedFunInterfaceReferenceIgnoresContexts {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
@@ -948,6 +967,28 @@ quirks! {
         kind: Defect,
         platforms: [Native],
     }
+    /// When an inlined lambda parameter receives a safe-call primitive smart cast and is then
+    /// stored in a reference slot (`value?.let { val boxed: Any = it; boxed === original }`),
+    /// kotlinc-native keeps the guarded receiver's object box (`true`). kotlinc on the JVM and
+    /// kotlinc-wasm unbox the lambda parameter and box again (`false`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Native.
+    NativeSmartCastReusesGuardedPrimitiveBox {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
+    /// When a nullable primitive safe call passes its smart-cast value through an inline scope
+    /// function whose result returns the receiver (`value?.also {}`), kotlinc-wasm unboxes and
+    /// re-boxes the returned integer (`returned === original` is `false`). kotlinc on the JVM
+    /// and kotlinc-native preserve the original guarded box (`true`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Wasm.
+    WasmSafeCallAlsoReboxesPrimitive {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
     /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
     /// no read of an atomic array but its elements', and reject `size` ("Function invocation is
@@ -993,7 +1034,7 @@ quirks! {
     /// and Kotlin/Wasm leave the value as `Any` and answer `"kept"`.
     WhileBreakPublishesFalseEdge {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [Native],
     }

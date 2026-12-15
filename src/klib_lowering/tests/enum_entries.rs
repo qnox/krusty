@@ -341,7 +341,7 @@ fn an_enum_declaring_only_its_constants_admits_its_initialization() {
 }
 
 #[test]
-fn an_enum_constructor_with_a_defaulted_parameter_keeps_its_target_boundary() {
+fn an_enum_constructor_with_a_defaulted_parameter_admits_its_defaulted_entries() {
     let Some(root) = distribution_root() else {
         return;
     };
@@ -353,11 +353,8 @@ fn an_enum_constructor_with_a_defaulted_parameter_keeps_its_target_boundary() {
         .expect("signed")
         .identity()
         .module;
-    // `RegexOption`'s constants take constructor arguments, which it stores in member properties,
-    // and its constructor's `mask` parameter defaults to `value`. A default value is lowered in
-    // the call frame of a constructor call, not in the entry's initializer frame, so the class is
-    // not admitted: its initialization stays the target's, and the plan declines without an
-    // initialization rather than lowering a partial one.
+    // `RegexOption`'s constants take `value` and leave `mask` to its default (`mask = value`), so
+    // each entry that omits `mask` records `None` at parameter ordinal 1.
     let option =
         KlibPublicIdSignature::classifier(type_name("kotlin/text/RegexOption.IGNORE_CASE"));
     assert!(super::super::enum_classes::authenticate_entry(bodies, module, &option).is_ok());
@@ -367,9 +364,15 @@ fn an_enum_constructor_with_a_defaulted_parameter_keeps_its_target_boundary() {
     let class = facts
         .read_class(type_name(REGEX_OPTION))
         .expect("the closure read the enum");
-    assert!(
-        super::super::class_initialization::declared_instances_plan(class, bodies, &facts)
-            .expect("a defaulted parameter is not a mismatch")
-            .is_none()
-    );
+    let plan = super::super::class_initialization::declared_instances_plan(class, bodies, &facts)
+        .expect("a defaulted parameter is not a mismatch")
+        .expect("RegexOption's initialization and defaulted entries are admitted");
+    let ignore_case = plan
+        .entries
+        .iter()
+        .find(|entry| entry.name == "IGNORE_CASE")
+        .expect("RegexOption.IGNORE_CASE");
+    assert_eq!(ignore_case.arguments.len(), 2);
+    assert!(ignore_case.arguments[0].is_some());
+    assert!(ignore_case.arguments[1].is_none());
 }

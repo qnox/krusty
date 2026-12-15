@@ -17,7 +17,8 @@ use krusty::ir::{
 };
 use krusty::jvm::array_representation::prim_newarray_atype;
 use krusty::jvm::classfile::{
-    ClassWriter, CodeBuilder, InlineSplice, InnerClassResolver, Label, VerifType, MAJOR_JAVA8,
+    ClassWriter, CodeBuilder, InlineSplice, InnerClassResolver, Label, StackSnapshot, VerifType,
+    MAJOR_JAVA8,
 };
 use krusty::jvm::classreader::{MethodCode, C};
 use krusty::jvm::inline::MethodBodies;
@@ -66,6 +67,7 @@ use constructor_descriptors::{
 };
 mod companion_field;
 mod copied_code;
+mod copied_frame_body_locals;
 mod coroutine_machine;
 mod debug_lines;
 mod declaration_annotations;
@@ -236,6 +238,7 @@ use declared_property_accessor::{
     declared_property_accessor_jvm, emit_backing_field_read_adaptation,
     emit_backing_field_write_adaptation,
 };
+pub(crate) use signature_formatter::makes_raw;
 use signature_formatter::{JvmPropertySignatures, JvmSignatureFormatter, Wildcards};
 use singleton_instance::{add_singleton_instance_field, emit_singleton_instance_clinit};
 use synth_debug_tables::attach_synth_debug_tables;
@@ -791,7 +794,7 @@ fn emit_jvm_interface_companion_surface(
                 facade,
             },
             Ty::Unit,
-            clinit_statics.iter().map(|&(_, _, init)| init),
+            interface_block_members::clinit_roots(ir, c, &clinit_statics),
         );
         emitter.enter_class_initializer(env.signature_symbols);
         let mut clinit = CodeBuilder::new(0);
@@ -820,7 +823,7 @@ fn emit_jvm_interface_companion_surface(
     }
 
     add_companion_field(ir, cw, c);
-    static_fields::declare_interface_statics(ir, c, cw);
+    static_fields::declare_interface_statics(ir, c, env, cw);
 }
 
 /// A `ClassWriter` with the per-file [`EmitOptions`] stamped on: the one place emission builds a writer.
@@ -2905,19 +2908,18 @@ fn emit_enum_class(
     // An enum extends the PARAMETERIZED `java.lang.Enum<E>`, so it carries a class `Signature` —
     // whose value interns between the class and superclass names, as ASM visits them.
     let mut cw = new_classifier_writer(ir, c, "java/lang/Enum", env, opts);
-    // An enum with an abstract member is `ACC_ABSTRACT`; one with any bodied entry (so a subclass
-    // extends it) must not be `final`. A plain enum stays `final`.
-    let has_abstract = c.methods.iter().any(|&fid| {
-        !standalone_method_is_elided(ir, fid, env) && ir.functions[fid as usize].body.is_none()
-    });
+    // Abstract enums take `ACC_ABSTRACT`; enums with bodied entries omit `ACC_FINAL`.
+    let has_abstract = c.has_unimplemented_abstract_members
+        || c.methods.iter().any(|&fid| {
+            !standalone_method_is_elided(ir, fid, env) && ir.functions[fid as usize].body.is_none()
+        });
     let has_subclass = c.enum_entries.iter().any(|e| e.subclass.is_some());
     let mut access = class_public_bit(ir, c) | 0x0020 | ACC_ENUM; // [PUBLIC |] SUPER | ENUM
     if has_abstract {
-        access |= 0x0400;
-    } // ABSTRACT
-    if !has_abstract && !has_subclass {
-        access |= 0x0010;
-    } // FINAL
+        access |= 0x0400; // ABSTRACT
+    } else if !has_subclass {
+        access |= 0x0010; // FINAL
+    }
     cw.set_access(access);
     // Every enum extends the generic `java.lang.Enum<Self>`, so kotlinc emits a class `Signature`
     // (`Ljava/lang/Enum<LSelf;>;` plus a raw `L<itf>;` for each superinterface). The erased
@@ -4184,7 +4186,7 @@ struct Emitter<'a> {
     stack_resident_value: Option<u32>,
     /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
     /// need to adapt a value before the selector joins the null arm.
-    active_safe_call_selector: Option<u32>,
+    active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
     /// A chain's receiver temporaries declared after its first guard already jumped to the shared
     /// null exit, by that exit: none of them is assigned on every path into it.
     safe_call_exit_temporaries: HashMap<Label, Vec<u32>>,
@@ -4241,12 +4243,9 @@ struct Emitter<'a> {
     /// marker says where the splice put each one.
     machine_joins: Vec<Label>,
     ret: Ty,
-    /// Active loops: `(continue target, break target, checked common-IR target identity,
-    /// active-finalizer depth on entry)`. FIR checking resolves a source label to a control target;
-    /// lowering replaces its spelling with this generated identity before the backend sees it. The
-    /// depth makes a `break`/`continue` run exactly the finalizers it leaves — those pushed inside
-    /// the loop — and no outer one.
-    loop_stack: Vec<(Label, Label, Option<String>, usize)>,
+    /// Active loops: `OpenLoop` records continue/break targets, common-IR label identity,
+    /// active-finalizer depth, and operand-stack entry height.
+    loop_stack: Vec<non_local_jumps::OpenLoop>,
     /// The loops outside an inline lambda's node, which a `break`/`continue` leaves it for.
     non_local_jumps: non_local_jumps::NonLocalJumps,
     /// Operand-stack verification types sitting BELOW the expression currently being emitted (an
@@ -4281,14 +4280,13 @@ struct Emitter<'a> {
     /// currently being emitted. The checked class identity keeps physical field realization from
     /// recovering the class through its rendered JVM owner name.
     constructor_initializer_class: Option<ClassId>,
-    /// This physical body realizes source class initialization and therefore renders the exact
-    /// anonymous-initializer block identities recorded by common IR. Ordinary functions derived
-    /// from the same source body (notably a value class's `constructor-impl`) keep the provenance
-    /// but do not render constructor boundary entries.
+    /// This body realizes source class initialization, so it renders the recorded initializer blocks.
     render_initializer_boundaries: bool,
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
+    /// Words of the temporary of an elvis whose safe-call left value is being emitted.
+    inside_folded_elvis_safe_call: Option<u16>,
     /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
@@ -4433,6 +4431,7 @@ impl<'a> Emitter<'a> {
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
             inside_condition: false,
+            inside_folded_elvis_safe_call: None,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
@@ -5349,7 +5348,7 @@ impl<'a> Emitter<'a> {
             return;
         };
 
-        let entry_stack = code.stack_height().max(0) as u16;
+        let entry_stack = code.stack_snapshot();
         let end = code.new_label();
         if mode == AssertionMode::Runtime {
             code.ldc_class(&self.owner, self.cw);
@@ -5386,7 +5385,7 @@ impl<'a> Emitter<'a> {
             code.athrow();
         }
         self.bind(end, code);
-        code.set_stack(entry_stack);
+        code.restore_stack(&entry_stack);
     }
 
     /// Whether emitting `e` as a value always transfers control away (returns/throws), so control

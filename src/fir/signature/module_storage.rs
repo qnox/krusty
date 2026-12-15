@@ -96,6 +96,13 @@ impl ResolvedModuleIndex {
                 .values()
                 .map(|hierarchy| hierarchy.len() * std::mem::size_of::<ResolvedAppliedClassifier>())
                 .sum::<usize>()
+            + self.superclass_chains.len()
+                * (std::mem::size_of::<DeclarationId>() + std::mem::size_of::<Box<[TypeName]>>())
+            + self
+                .superclass_chains
+                .values()
+                .map(|chain| chain.len() * std::mem::size_of::<TypeName>())
+                .sum::<usize>()
             + self.override_relations.storage_bytes()
             + self.function_slot_families_storage_bytes()
             + self.inherited.storage_bytes()

@@ -65,6 +65,7 @@ pub use call_metadata::MetadataCallFacts;
 
 use self::ct_sym_index::cached_ct_sym_index;
 use self::jimage_catalog::{cached_jimage_index, JimageIndex};
+pub(in crate::jvm) use self::metadata_alignment::default_bridge_mask_count;
 use self::metadata_alignment::{aligned_meta_callable, aligned_meta_index};
 use self::metadata_indexes::{
     build_entry_ext, build_entry_package_types, build_entry_types, complete_entry_package_types,
@@ -1027,7 +1028,7 @@ struct BuiltinClass {
     formal_bounds: Vec<Vec<Ty>>,
     formal_variances: Vec<crate::types::TypeVariance>,
     members: Vec<BuiltinMember>,
-    constructors: Vec<BuiltinConstructor>,
+    constructors: Vec<builtin_declared_members::BuiltinConstructor>,
     /// Metadata-declared companion source name and exact semantic builtin identity.
     companion_object: Option<(String, TypeName)>,
     kind: crate::libraries::TypeKind,
@@ -1036,6 +1037,7 @@ struct BuiltinClass {
     /// The builtin's own JVM class access flags, as an `InnerClasses` entry records them.
     access: u16,
     nullable_member_returns: Vec<(String, usize)>,
+    declared: builtin_declared_members::BuiltinDeclaredFacts,
 }
 
 /// The generic declaration facts decoded from one builtin classifier. They travel together so no
@@ -1046,14 +1048,6 @@ pub(super) struct BuiltinClassSignature {
     pub(super) formals: Vec<String>,
     pub(super) formal_bounds: Vec<Vec<Ty>>,
     pub(super) supertypes: Vec<Ty>,
-}
-
-struct BuiltinConstructor {
-    params: Vec<Ty>,
-    param_names: Vec<String>,
-    param_defaults: Vec<bool>,
-    vararg: Option<usize>,
-    visibility: crate::types::Visibility,
 }
 
 impl BuiltinsFile {
@@ -1133,21 +1127,10 @@ impl BuiltinsFile {
                     }
                 })
                 .collect();
-            let constructors = class
-                .constructors
-                .into_iter()
-                .map(|constructor| BuiltinConstructor {
-                    params: constructor
-                        .params
-                        .iter()
-                        .map(|parameter| builtin_ty(parameter, &class_bounds))
-                        .collect(),
-                    param_names: constructor.param_names,
-                    param_defaults: constructor.param_defaults,
-                    vararg: constructor.vararg,
-                    visibility: constructor.visibility,
-                })
-                .collect();
+            let constructors = builtin_declared_members::constructors_from_metadata(
+                class.constructors,
+                |parameter| builtin_ty(parameter, &class_bounds),
+            );
             file.classes.insert(
                 canonical,
                 BuiltinClass {
@@ -1165,6 +1148,7 @@ impl BuiltinsFile {
                     is_nested: class.is_nested,
                     access: class.access,
                     nullable_member_returns: class.nullable_member_returns,
+                    declared: (class.annotations, class.enum_entries).into(),
                 },
             );
         }
@@ -1929,6 +1913,7 @@ impl Classpath {
                 jvm_name,
                 desc_params,
                 desc_ret,
+                metadata_alignment::DescriptorShape::Direct,
                 value_underlying,
                 &|name| {
                     self.find_name(name)
@@ -1938,49 +1923,6 @@ impl Classpath {
             .map(|(_, idx)| meta.fn_at(idx))
             .and_then(|f| f.generic_sig.clone())
         })
-    }
-
-    /// The descriptor-aligned source call facts for top-level/static `internal.fn_name`: kept source
-    /// arity, named/default call shape, receiver-lambda annotations, materialization flags, and return
-    /// metadata. Everything is projected from ONE `@Metadata` callable, so overloads cannot drift across
-    /// parallel lookups.
-    pub fn metadata_call_facts(
-        &self,
-        internal: &str,
-        fn_name: &str,
-        desc_params: &[Ty],
-        desc_ret: &Ty,
-        extension: bool,
-        value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    ) -> MetadataCallFacts {
-        self.metadata_call_facts_name(
-            type_name(internal),
-            fn_name,
-            desc_params,
-            desc_ret,
-            extension,
-            value_underlying,
-        )
-    }
-
-    pub fn metadata_call_facts_name(
-        &self,
-        internal: TypeName,
-        fn_name: &str,
-        desc_params: &[Ty],
-        desc_ret: &Ty,
-        extension: bool,
-        value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    ) -> MetadataCallFacts {
-        call_metadata::for_callable(
-            self,
-            internal,
-            fn_name,
-            desc_params,
-            desc_ret,
-            extension,
-            value_underlying,
-        )
     }
 
     /// A facade class's lambda-return-overload Kotlin names, cached (part-merged for a multifile facade).

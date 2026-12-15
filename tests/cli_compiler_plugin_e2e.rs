@@ -1,13 +1,15 @@
 //! The kotlinc-compatible CLI honours compiler-plugin switches instead of dropping them.
 //!
-//! kotlinc loads the jars named by `-Xplugin=<jar>,<jar>` and configures them with
-//! `-P plugin:<id>:<key>=<value>`. krusty cannot execute a JVM FIR/IR plugin, so it resolves each
-//! requested jar against its extension registry (`docs/PLUGIN_API.md`): kotlinx.serialization runs as
-//! krusty's native pass (with an `info:` line saying so), and so do all-open
-//! (`allopen_plugin_e2e`), no-arg (`noarg_plugin_e2e`) and sam-with-receiver
-//! (`sam_with_receiver_plugin_e2e`). Compose runs as a partial native pass that a build is still
-//! refused (`compose_plugin_e2e`); every other plugin fails the compile. Before, the CLI printed
-//! "ignoring unsupported option" and went on to emit a no-arg class with no no-arg constructor.
+//! krusty loads the jars named by `-Xplugin=<jar>,<jar>` and configures them with
+//! `-P plugin:<id>:<key>=<value>`. Built-in plugins resolve against the extension registry
+//! (`docs/PLUGIN_API.md`): kotlinx.serialization runs as krusty's native pass (with an `info:` line
+//! saying so), and so do all-open (`allopen_plugin_e2e`), no-arg (`noarg_plugin_e2e`) and
+//! sam-with-receiver (`sam_with_receiver_plugin_e2e`). Unknown K2 `CompilerPluginRegistrar` jars run
+//! through the out-of-process module-IR plugin host (`plugin_host_compiler_e2e`), whereas legacy
+//! K1-only `ComponentRegistrar` plugins, unreadable jars, and standalone unknown `-P` plugin ids are
+//! refused before compilation. Compose runs as a partial native pass that a build is still refused
+//! (`compose_plugin_e2e`). Before, the CLI printed "ignoring unsupported option" and went on to
+//! emit a no-arg class with no no-arg constructor.
 //!
 //! The reverse holds too: with no plugin requested krusty synthesizes nothing, exactly like kotlinc.
 //!
@@ -26,15 +28,16 @@ const SERIALIZABLE_PROBE: &str = "package probe\n\
      @Serializable data class P(val x: Int, val tags: List<String> = listOf(\"a\"))\n\
      fun main() = println(P(1))\n";
 
-/// A compiler plugin no registry entry answers to, built by the test: a jar whose service file
-/// declares a registrar class, under a name that resembles nothing krusty knows.
+/// A legacy K1-only compiler plugin no registry entry answers to, built by the test: a jar whose
+/// `ComponentRegistrar` service file declares a registrar class that K2 plugin hosting does not
+/// execute.
 fn widget_plugin_jar(dir: &Path) -> PathBuf {
     use std::io::Write;
     let jar = dir.join("widget-compiler-plugin.jar");
     let mut archive = zip::ZipWriter::new(std::fs::File::create(&jar).expect("create the jar"));
     archive
         .start_file(
-            "META-INF/services/org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar",
+            "META-INF/services/org.jetbrains.kotlin.compiler.plugin.ComponentRegistrar",
             zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Stored),
         )
@@ -133,6 +136,22 @@ impl Probe {
     }
 
     fn krusty(&self, classpath: &[PathBuf], switches: &[String]) -> Compiled {
+        self.krusty_with(classpath, switches, &[])
+    }
+
+    /// Write `src` as a sibling file of the probe source, compiled with it.
+    fn sibling(&self, name: &str, src: &str) -> PathBuf {
+        let path = self.dir.join(name);
+        std::fs::write(&path, src).expect("write the sibling source");
+        path
+    }
+
+    fn krusty_with(
+        &self,
+        classpath: &[PathBuf],
+        switches: &[String],
+        siblings: &[PathBuf],
+    ) -> Compiled {
         let out = self.dir.join("krusty");
         let _ = std::fs::remove_dir_all(&out);
         let mut command = Command::new(common::krusty_binary());
@@ -144,6 +163,7 @@ impl Probe {
             .arg("-d")
             .arg(&out)
             .arg(&self.source)
+            .args(siblings)
             .output()
             .expect("run krusty");
         Compiled {
@@ -1109,6 +1129,40 @@ fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
          outside a member function of the atomic's class yet",
         26,
     );
+    // kotlinc's plugin fails on an atomic extension whose receiver a lambda reads when that lambda
+    // is not inlined: the lambda stays a function value and keeps the runtime's wrapper. The
+    // declaration the call selects decides, whatever kind of callee it is.
+    assert_atomicfu_rejects(
+        "atomicfu-extension-materialized-lambda",
+        "fun consume(block: () -> Int): Int = block()\nprivate inline fun AtomicInt.next(): Int = consume { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next()\n}\n",
+        "4:54: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-extension-member-lambda",
+        "class Runner {\nfun consume(block: () -> Int): Int = block()\n}\nprivate inline fun AtomicInt.next(runner: Runner): Int = runner.consume { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next(Runner())\n}\n",
+        "6:75: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-extension-constructor-lambda",
+        "class Holder(val block: () -> Int)\nprivate inline fun AtomicInt.next(): Holder = Holder { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next().block()\n}\n",
+        "4:56: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-extension-dependency-lambda",
+        "private inline fun AtomicInt.next(): Lazy<Int> = lazy { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next().value\n}\n",
+        "3:57: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects_with_sibling(
+        "atomicfu-extension-sibling-lambda",
+        "private inline fun AtomicInt.next(): Int = consume { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next()\n}\n",
+        Some("fun consume(block: () -> Int): Int = block()\n"),
+        "3:54: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
 }
 
 /// The line an error names, and a run of `width` carets under it, as kotlinc's renderer prints a
@@ -1133,6 +1187,18 @@ fn refusal_excerpt(source: &str, error: &str, width: usize) -> String {
 }
 
 fn assert_atomicfu_rejects(name: &str, declarations: &str, error: &str, width: usize) {
+    assert_atomicfu_rejects_with_sibling(name, declarations, None, error, width);
+}
+
+/// [`assert_atomicfu_rejects`] for a module whose second file `sibling` declares what the probe
+/// calls.
+fn assert_atomicfu_rejects_with_sibling(
+    name: &str,
+    declarations: &str,
+    sibling: Option<&str>,
+    error: &str,
+    width: usize,
+) {
     let plugin = krusty::toolchain::atomicfu_compiler_plugin_jar()
         .expect("the atomicfu compiler plugin is provisioned");
     let source = format!("package probe\nimport kotlinx.atomicfu.*\n{declarations}");
@@ -1141,7 +1207,15 @@ fn assert_atomicfu_rejects(name: &str, declarations: &str, error: &str, width: u
         krusty::toolchain::atomicfu_runtime_jar().expect("the atomicfu runtime is provisioned"),
         common::stdlib_jar(),
     ];
-    let compiled = probe.krusty(&classpath, &[format!("-Xplugin={}", plugin.display())]);
+    let siblings: Vec<PathBuf> = sibling
+        .map(|source| probe.sibling("Sibling.kt", &format!("package probe\n{source}")))
+        .into_iter()
+        .collect();
+    let compiled = probe.krusty_with(
+        &classpath,
+        &[format!("-Xplugin={}", plugin.display())],
+        &siblings,
+    );
     let partial = PluginDiagnostic::PartialSubstitution {
         plugin_id: krusty::plugins::cli::ATOMICFU_PLUGIN_ID.to_string(),
     }

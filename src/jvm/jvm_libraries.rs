@@ -3,6 +3,7 @@
 //! resolution and checked FIR see only Kotlin-level `Ty`s and opaque descriptor tokens.
 
 mod builtin_classifier_shapes;
+mod builtin_package_functions;
 mod builtin_property_realization;
 mod builtins_customizer;
 mod callable_availability;
@@ -27,6 +28,7 @@ mod facade_package_callables;
 mod mapped_builtin_faces;
 mod package_companion_extensions;
 mod symbol_source;
+mod value_class_members;
 use classpath_annotation_classes::{
     annotation_element_defaults, classpath_annotation_targets, java_annotation_parameter_list,
 };
@@ -355,28 +357,15 @@ impl JvmLibraries {
             let Some((mut params, physical_ret)) = parse_method_desc(&c.descriptor) else {
                 continue;
             };
-            if is_default && params.len() >= 2 {
-                // A `$default` synthetic appends mask/marker slots that do not identify the source
-                // overload. Remove that ABI tail BEFORE metadata alignment: otherwise the mask of a
-                // two-parameter overload can prefix-match a real third `Int` parameter and make the
-                // longer sibling win. A suspend Continuation precedes this tail and deliberately
-                // remains for the selected metadata declaration to classify and trim generically.
-                params.truncate(params.len() - 2);
-            }
             // Select metadata ONCE from the JVM name and descriptor-derived parameter shape. A
-            // `$default` synthetic has no entry of its own, so its suffix and mask/marker ABI tail are
-            // normalized first; a value-class-mangled name stays intact and matches `MetaFn.jvm_name`.
-            // Suspend-ness is one fact on that exact callable, beside arity/default/return facts —
-            // never a name-wide lookup that can leak to an ordinary same-named sibling.
-            let meta = self.cp.metadata_call_facts_name(
-                c.owner,
-                meta_name,
-                &params,
-                &physical_ret,
-                false,
-                &|name| self.metadata_value_class_underlying(name),
-            );
-            if self.hides_callable(meta.deprecated_hidden, meta.hidden_since, meta.since_kotlin) {
+            // `$default` synthetic has no entry of its own, so `$default` alignment validates its
+            // continuation/mask/marker ABI tail against the declaration; a value-class-mangled name
+            // stays intact and matches `MetaFn.jvm_name`. Suspend-ness is one fact on that exact
+            // callable, beside arity/default/return facts — never a name-wide lookup that can leak
+            // to an ordinary same-named sibling.
+            let meta =
+                self.top_level_call_facts(c.owner, meta_name, is_default, &params, physical_ret);
+            if self.excludes_callable(c.owner, &meta) {
                 continue;
             }
             let source_name = meta.source_name.clone().unwrap_or_else(|| name.to_string());
@@ -408,10 +397,9 @@ impl JvmLibraries {
                 params.clone_from(declared);
             }
             let inline = meta.is_inline;
-            let call_sig = meta.call_sig;
+            let call_sig = meta.call_sig.clone();
             let contract = meta.contract.clone();
             let context_count = meta.context_count;
-            let declared_params = meta.declared_params.clone().map(Vec::into_boxed_slice);
             // Context parameters' metadata nullability rides `platform_nullable_params`; matching
             // applies it arg-driven (Java semantics), but the checker ALSO needs it on the stored
             // callable (context source resolution reads the callable's context param types
@@ -458,6 +446,7 @@ impl JvmLibraries {
                     *parameter = *declared;
                 }
             }
+            let declared_params = Some(meta.declared_or(&params));
             let inline_kind = metadata_inline(inline, meta.has_reified_type_params, c.public);
             let generic_sig_for_callable = meta.generic_sig.clone().or_else(|| {
                 self.callable_generic_sig(
@@ -557,85 +546,7 @@ impl JvmLibraries {
                 &mut overloads,
             );
         }
-        for builtin in self.cp.builtin_package_functions(pkg, name) {
-            if overloads.iter().any(|candidate| {
-                candidate.generic_sig.as_ref().is_some_and(|signature| {
-                    signature.receiver == builtin.generic_sig.receiver
-                        && signature.params == builtin.generic_sig.params
-                        && signature.ret == builtin.generic_sig.ret
-                })
-            }) {
-                continue;
-            }
-            let inline = InlineKind::from_flags(builtin.is_inline, builtin.is_inline);
-            let mut callable = LibraryCallable::library(
-                pkg,
-                name.to_string(),
-                builtin.params.clone(),
-                builtin.ret,
-                builtin.ret,
-                String::new(),
-            );
-            callable.declaration_owner = Some(SemanticCallableOwner::Package(pkg));
-            callable.inline = inline;
-            callable.suspend = builtin.is_suspend;
-            callable.source_receiver = builtin.generic_sig.receiver;
-            callable.generic_sig = Some(Box::new(builtin.generic_sig.clone()));
-            callable.return_value_status = Some(builtin.return_value_status);
-            callable.reified_type_parameter_ordinals = builtin
-                .reified_type_parameter_ordinals
-                .clone()
-                .into_boxed_slice();
-            let kind = if builtin.generic_sig.receiver.is_some() {
-                FnKind::Extension
-            } else {
-                FnKind::TopLevel
-            };
-            let mut function = FunctionInfo::plain(kind, builtin.generic_sig.receiver, callable);
-            function.generic_sig = Some(builtin.generic_sig);
-            function.call_sig = CallSig::metadata_member(
-                function
-                    .generic_sig
-                    .as_ref()
-                    .map_or(0, |signature| signature.params.len()),
-                builtin.param_names,
-                builtin.param_defaults,
-                builtin.vararg,
-            );
-            for (ordinal, identity) in function.call_sig.parameter_identities
-                [..builtin.context_count]
-                .iter_mut()
-                .enumerate()
-            {
-                *identity = crate::fir::ResolvedParameterIdentity::LegacyContextReceiver {
-                    ordinal: ordinal as u32,
-                };
-            }
-            function.call_sig.only_input_type_formals = builtin.only_input_type_formals;
-            function.call_sig.reified_type_parameter_ordinals =
-                builtin.reified_type_parameter_ordinals;
-            function.context_count = builtin.context_count;
-            function.callable.context_count = builtin.context_count;
-            function.visibility = builtin.visibility;
-            function.flags = FnFlags {
-                inline,
-                reified: builtin.has_reified_type_params,
-                suspend: builtin.is_suspend,
-                operator: builtin.is_operator,
-                infix: builtin.is_infix,
-                is_abstract: false,
-                is_final: true,
-                deprecated_hidden: false,
-                inherited_by_delegation: false,
-                signature_polymorphic: false,
-                return_value_status: Some(builtin.return_value_status),
-                realizes_kotlin_property: false,
-            };
-            function.callable.annotations = builtin.annotations;
-            let authority = builtin.compiler_builtin_owner;
-            overloads.push(function);
-            normalize_tail(&self.cp, cm, namespace, name, authority, &mut overloads);
-        }
+        builtin_package_functions::append(&self.cp, cm, pkg, namespace, name, &mut overloads);
         overloads
     }
 
@@ -1435,6 +1346,7 @@ impl JvmLibraries {
                         annotations: &member.annotations,
                     },
                 );
+                value_class_members::realize_hash_code_impl(&ci, m, internal_name, &mut member);
                 if ci.meta.is_data
                     && declaration.is_some_and(|declaration| {
                         declaration.is_synthesized() && declaration.kotlin_name == "copy"
@@ -1443,38 +1355,11 @@ impl JvmLibraries {
                     member.semantic_role = Some(crate::types::SemanticCallRole::DataClassCopy);
                 }
                 if let Some(declaration) = declaration {
-                    let facts = crate::libraries::builtin_declaration::BuiltinMemberDeclaration {
-                        owner: internal_name,
-                        name: &member.name,
-                        params: &member.params,
-                        ret: member.ret,
-                        is_property: false,
-                        is_operator: declaration.is_operator(),
-                        is_infix: declaration.is_infix(),
-                        annotations: &member.annotations,
-                    };
-                    use crate::libraries::builtin_member_realization as rules;
-                    let range = rules::unsigned_range_construction(&facts);
-                    let operation = rules::unsigned_member_operation(&facts);
-                    let unsigned_bitwise = rules::unsigned_bitwise_intrinsic(&facts);
-                    if let Some(realization) =
-                        range.or_else(|| rules::primitive_iterator_next(&facts))
-                    {
-                        member.realization = realization;
-                    }
-                    if let Some((element, operation)) = operation {
-                        unsigned_intrinsics::realize_unsigned_member(
-                            element,
-                            operation,
-                            &mut member,
-                        );
-                    }
-                    if let Some(intrinsic) = unsigned_bitwise {
-                        unsigned_intrinsics::realize_unsigned_bitwise_member(
-                            intrinsic,
-                            &mut member,
-                        );
-                    }
+                    unsigned_intrinsics::realize_declared_member(
+                        internal_name,
+                        declaration,
+                        &mut member,
+                    );
                 }
                 // A concrete Kotlin interface declaration may have no body on the interface at
                 // all. Ordinary calls still dispatch through the interface method, as kotlinc's do;
@@ -3859,6 +3744,7 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
 
 impl JvmLibraries {
     pub fn range_construction(&self, lo: Ty, hi: Ty) -> Option<RangeConstruction> {
+        let (lo, hi) = (lo.range_operand_bound(), hi.range_operand_bound());
         let (internal, elem, trailing_nulls) = match (lo, hi) {
             (Ty::Char, Ty::Char) => ("kotlin/ranges/CharRange", Ty::Char, 0),
             (Ty::UInt, Ty::UInt) => ("kotlin/ranges/UIntRange", Ty::UInt, 1),
@@ -3877,8 +3763,8 @@ impl JvmLibraries {
             _ => return None,
         };
         let prim = type_descriptor(elem);
-        let marker = "Lkotlin/jvm/internal/DefaultConstructorMarker;";
-        let marker_suffix = marker.repeat(trailing_nulls);
+        let (lo_d, hi_d) = (type_descriptor(lo), type_descriptor(hi));
+        let marker_suffix = "Lkotlin/jvm/internal/DefaultConstructorMarker;".repeat(trailing_nulls);
         let through = PlatformRangeCtor {
             internal: internal.to_string(),
             ctor_desc: format!("({prim}{prim}{marker_suffix})V"),
@@ -3886,17 +3772,13 @@ impl JvmLibraries {
         };
         let until = match elem {
             Ty::Double | Ty::Float => None,
-            Ty::UInt => Some(LibraryCallable::declared(
+            Ty::UInt | Ty::ULong => Some(LibraryCallable::declared(
                 type_name("kotlin/ranges/URangesKt"),
-                "until-J1ME1BU",
-                vec![elem, elem],
-                Ty::obj(internal),
-                Ty::obj(internal),
-                format!("({prim}{prim})L{internal};"),
-            )),
-            Ty::ULong => Some(LibraryCallable::declared(
-                type_name("kotlin/ranges/URangesKt"),
-                "until-eb3DHEI",
+                if elem == Ty::UInt {
+                    "until-J1ME1BU"
+                } else {
+                    "until-eb3DHEI"
+                },
                 vec![elem, elem],
                 Ty::obj(internal),
                 Ty::obj(internal),
@@ -3905,10 +3787,10 @@ impl JvmLibraries {
             _ if trailing_nulls == 0 => Some(LibraryCallable::declared(
                 type_name("kotlin/ranges/RangesKt"),
                 "until",
-                vec![elem, elem],
+                vec![lo, hi],
                 Ty::obj(internal),
                 Ty::obj(internal),
-                format!("({prim}{prim})L{internal};"),
+                format!("({lo_d}{hi_d})L{internal};"),
             )),
             _ => None,
         };
@@ -4092,7 +3974,7 @@ mod tests {
         let sam = crate::symbol_resolver::semantic_sam_signature(&libraries, parameter)
             .expect("Supplier SAM declaration");
         assert!(
-            crate::symbol_resolver::sam_return_matches(&libraries, &libraries, sam.ret, Ty::Null,),
+            crate::symbol_resolver::sam_return_matches(&libraries, sam.ret, Ty::Null, false),
             "withInitial parameter={parameter:?}, SAM return={:?}",
             sam.ret,
         );

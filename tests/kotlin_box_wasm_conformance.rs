@@ -1117,6 +1117,33 @@ fun box(): String {{
 }
 
 #[test]
+fn wasm_reified_suspend_inline_extension_from_a_library_runs() {
+    let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
+    let stem = "reifiedSuspendInlineExtension";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{stem} {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_continuation_interceptor_lookup_in_a_suspension_runs() {
+    let source = include_str!("box_regressions/ContinuationInterceptorLookupInSuspension.kt");
+    expect_reference_box(source, "wasmContinuationInterceptorLookup");
+    expect_wasm_box(source, "wasmContinuationInterceptorLookup");
+}
+
+#[test]
 fn wasm_start_coroutine_unintercepted_with_receiver_runs() {
     let source = include_str!("box_regressions/StartCoroutineUninterceptedOrReturnWithReceiver.kt");
     expect_reference_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
@@ -2013,6 +2040,9 @@ fn wasm_whole_catch_programs_realize_their_library_member_calls() {
 #[path = "wasm_escaping_closures.rs"]
 mod escaping_closures;
 
+#[path = "wasm_suspend_copied_parameter.rs"]
+mod suspend_copied_parameter;
+
 #[path = "wasm_default_identity_hash.rs"]
 mod default_identity_hash;
 
@@ -2507,6 +2537,14 @@ fn wasm_links_a_library_s_top_level_function_bodies_from_its_klib() {
 }
 
 #[test]
+fn wasm_classifies_read_object_initializer_target_members_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/dependencyObjectInitTargetMember.kt"),
+        "wasmDependencyObjectInitTargetMember",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_using_its_type_aliases_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryTypeAliases.kt"),
@@ -2519,6 +2557,14 @@ fn wasm_links_a_library_with_annotated_declarations_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryAnnotatedDeclarations.kt"),
         "wasmLibraryAnnotatedDeclarations",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_constant_member_properties_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryConstantMemberProperties.kt"),
+        "wasmLibraryConstantMemberProperties",
     );
 }
 
@@ -2543,6 +2589,14 @@ fn wasm_links_a_library_s_default_arguments_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryDefaultArguments.kt"),
         "wasmLibraryDefaultArguments",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_that_uses_a_class_the_program_redeclares_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryUsesRedeclaredClass.kt"),
+        "wasmLibraryUsesRedeclaredClass",
     );
 }
 

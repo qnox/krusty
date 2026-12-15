@@ -12,8 +12,9 @@ use crate::fx_hash::{HashMap, HashSet};
 use std::collections::VecDeque;
 
 use super::body_lowering::{
-    constant_value, CallLinker, ConstructorRole, LinkedAccessor, LinkedAccessorCall,
-    LinkedCallableReference, LinkedCallee, LinkedConstructor, StaticField,
+    constant_value, CallLinker, ConstructorRole, ConstructorTarget, EmittedProperty,
+    LinkedAccessor, LinkedAccessorCall, LinkedCallableReference, LinkedCallee, LinkedConstructor,
+    StaticField,
 };
 use super::callee_facts::{KlibCalleeFact, KlibCalleeFacts};
 use super::decline::{KlibBodyDecline, KlibBodyDeclineReason};
@@ -42,6 +43,7 @@ mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
 mod inherited_defaults;
+mod js_externals;
 #[cfg(test)]
 pub(crate) use fake_overrides::derive_emitted_body;
 pub(crate) use fake_overrides::emitted_body;
@@ -53,6 +55,7 @@ mod metadata_functions;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
+mod program_linking;
 mod replacement;
 mod sam_placement;
 mod static_properties;
@@ -249,6 +252,9 @@ pub struct DependencyBodyUnit {
     /// Classes an earlier unit of the program materialized and exports the constants or the
     /// instance of: this unit reads them through those exports instead of holding a second copy.
     realized_classes: HashSet<TypeName>,
+    /// The classes of the module being compiled that redeclare a library's class, which this
+    /// unit's bodies reach instead of the library's.
+    program: super::ProgramRedeclarations,
     /// Whether the target lays out a class an earlier unit realized from that unit's record, so
     /// this unit may add final members to it ([`crate::ir::ClassOwnership::EarlierUnit`]).
     adds_members_to_realized_classes: bool,
@@ -312,6 +318,7 @@ impl Default for DependencyBodyUnit {
             classes: HashMap::default(),
             constructors: HashMap::default(),
             realized_classes: HashSet::default(),
+            program: super::ProgramRedeclarations::default(),
             adds_members_to_realized_classes: false,
             authenticated_singleton_dispatches: HashMap::default(),
             authenticated_singleton_classifiers: HashMap::default(),
@@ -744,20 +751,30 @@ impl DependencyBodyUnit {
     pub fn callable_functions(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {
-        self.functions
+        // In function order: the map's own order is randomized per process, and every target
+        // symbol or slot allocated while walking this iterator would inherit it.
+        let mut callable = self
+            .functions
             .iter()
             .filter(|(identity, function)| {
                 !self.private_members.contains_key(*identity)
                     && !self.ir.inline_only_fns.contains(*function)
+                    && !self.ir.js_externals.contains_key(*function)
             })
             .map(|(identity, &function)| (identity, function))
+            .collect::<Vec<_>>();
+        callable.sort_unstable_by_key(|&(_, function)| function);
+        callable.into_iter()
     }
 
     /// Actual constructor initializers materialized in this unit, including abstract classes.
     pub(crate) fn initializing_constructors(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, MaterializedClassConstructor)> {
-        self.constructors.iter().map(|(identity, constructor)| {
+        // In initializer order, for the reason `callable_functions` is in function order.
+        let mut constructors = self.constructors.iter().collect::<Vec<_>>();
+        constructors.sort_unstable_by_key(|(_, constructor)| constructor.initializer);
+        constructors.into_iter().map(|(identity, constructor)| {
             (
                 identity,
                 MaterializedClassConstructor {
@@ -792,6 +809,16 @@ impl DependencyBodyUnit {
         unit
     }
 
+    /// This unit linking every library reference to a class the module being compiled redeclares
+    /// to the module's declaration.
+    pub(crate) fn linking_program_redeclarations(
+        mut self,
+        program: super::ProgramRedeclarations,
+    ) -> Self {
+        self.program = program;
+        self
+    }
+
     /// This unit for a target that lays out a class an earlier unit realized from that unit's
     /// record, so a member this unit needs of such a class is added to it here
     /// ([`crate::backend::Backend::adds_members_to_realized_classes`]).
@@ -815,9 +842,12 @@ impl DependencyBodyUnit {
 
     /// The library and backing field of each top-level property this unit stores.
     pub(crate) fn materialized_statics(&self) -> impl Iterator<Item = (&str, &KlibIrSymbol)> + '_ {
-        self.statics
-            .keys()
-            .map(|(module, field)| (module.as_str(), field))
+        // In slot order, for the reason `callable_functions` is in function order.
+        let mut statics = self.statics.iter().collect::<Vec<_>>();
+        statics.sort_unstable_by_key(|(_, slot)| **slot);
+        statics
+            .into_iter()
+            .map(|((module, field), _)| (module.as_str(), field))
     }
 
     /// Classes owned by this closed unit, keyed by their authenticated constructor.
@@ -932,6 +962,7 @@ impl DependencyBodyUnit {
             classes: &mut self.classes,
             constructors: &mut self.constructors,
             realized_classes: &self.realized_classes,
+            program: &self.program,
             adds_members_to_realized_classes: self.adds_members_to_realized_classes,
             authenticated_singleton_dispatches: &mut self.authenticated_singleton_dispatches,
             authenticated_singleton_classifiers: &mut self.authenticated_singleton_classifiers,
@@ -983,6 +1014,7 @@ struct Linker<'u, 's> {
     classes: &'u mut HashMap<KlibDependencyCallable, crate::ir::ClassId>,
     constructors: &'u mut HashMap<KlibDependencyCallable, MaterializedConstructor>,
     realized_classes: &'u HashSet<TypeName>,
+    program: &'u super::ProgramRedeclarations,
     adds_members_to_realized_classes: bool,
     authenticated_singleton_dispatches: &'u mut HashMap<KlibDependencyCallable, Ty>,
     authenticated_singleton_classifiers: &'u mut HashMap<KlibDependencyCallable, TypeName>,
@@ -1345,8 +1377,8 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.link_constructor_of_local_class(ir, callee)
     }
 
-    fn inherited_getter(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
-        fake_overrides::inherited_getter(self, callee)
+    fn inherited_local_member(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
+        fake_overrides::inherited_local_member(self, callee)
     }
 
     fn inherited_member(&self, callee: &KlibIrSignature) -> Option<KlibIrSignature> {
@@ -1373,11 +1405,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let signature = KlibDeclarationSignature::FileLocal { file, slot };
         // A top-level function private to its file is the declaration of its own tree; every
         // other file-local function the library serializes is a member of a file-local class.
-        match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, &signature)
-        {
+        match self.file_local_origin(file, slot) {
             KlibCalleeOrigin::Exact(
                 identity @ KlibDependencyCallable {
                     declaration: KlibDeclarationSignature::FileLocal { .. },
@@ -1504,6 +1532,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
         ir: &mut IrFile,
         classifier: TypeName,
     ) -> Result<(), KlibBodyDeclineReason> {
+        if self.program_singleton(ir, classifier)? {
+            return Ok(());
+        }
         // The target realizes the value of an object whose representation it owns, as it does for
         // a source reference of that object.
         // An object an earlier unit materialized is read through that unit's export, as its own
@@ -1630,6 +1661,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
             )
         };
         let identity = self.accessor_identity(callee)?;
+        if let Some(linked) = self.program_accessor(ir, &identity)? {
+            return Ok(linked);
+        }
+        if let Some(linked) = self.js_external(ir, &identity) {
+            return Ok(LinkedAccessorCall::Function(linked));
+        }
         // An accessor the unit emits is called as any function of the unit is: a member of a class
         // it materializes, as the class's other members are, or a top-level accessor.
         if let Some(linked) = self.installed_member(ir, &identity)? {
@@ -1685,6 +1722,29 @@ impl<'s> CallLinker for Linker<'_, 's> {
         }
         linked.callable = Some(callable);
         Ok(LinkedAccessorCall::Property(linked))
+    }
+
+    fn link_emitted_property(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibAccessorIdSignature,
+    ) -> Result<Option<EmittedProperty>, KlibBodyDeclineReason> {
+        let identity = self.accessor_identity(callee)?;
+        let Some(linked) = self.private_class_member(ir, &identity)? else {
+            return Ok(None);
+        };
+        let (Callee::Local(getter), Some(owner)) = (linked.callee, linked.receiver) else {
+            return Ok(None);
+        };
+        let Some(name) = callee.property().declaration().segments().last() else {
+            return Ok(None);
+        };
+        Ok(Some(EmittedProperty {
+            name: name.as_str().into(),
+            getter,
+            owner,
+            ret: linked.ret,
+        }))
     }
 
     fn link_reflected_accessor(
@@ -1750,6 +1810,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
         let signature = KlibDeclarationSignature::Public(callee.clone());
         let identity = self.callee_identity(callee)?;
+        if let Some(linked) = self.program_member(ir, &identity)? {
+            return Ok(linked);
+        }
+        if let Some(linked) = self.js_external(ir, &identity) {
+            return Ok(linked);
+        }
         // The active selection decides every call, including one of a function an earlier
         // lowering already put in the unit.
         let root = self.root.filter(|root| &identity == root.identity());
@@ -1942,6 +2008,15 @@ impl<'s> CallLinker for Linker<'_, 's> {
 }
 
 impl<'s> Linker<'_, 's> {
+    /// What the file-local signature `file`/`slot` names in the active module: the one declaration
+    /// of a top-level function private to its file, or a member of a file-local class.
+    pub(super) fn file_local_origin(&self, file: u32, slot: u32) -> KlibCalleeOrigin {
+        self.sources.bodies.linked_origin(
+            &self.active_module,
+            &KlibDeclarationSignature::FileLocal { file, slot },
+        )
+    }
+
     /// A top-level function the unit emits, linked under the active selection: an ordinary
     /// function or a top-level property's accessor, generic or not. A call of it binds the
     /// selected declaration's own type parameters, as a call of any function the unit lowers does.

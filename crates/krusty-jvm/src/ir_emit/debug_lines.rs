@@ -108,6 +108,13 @@ pub(super) fn mark_loop_control(loop_line: Option<u32>, code: &mut CodeBuilder) 
 }
 
 impl Emitter<'_> {
+    /// Whether the line after an inlined call is restored for a call whose result is consumed by
+    /// a condition, or by the elvis whose left value is a safe call (kotlinc's
+    /// `markLineNumberAfterInlineIfNeeded`). Every after-inline line decision shares this rule.
+    pub(super) fn restores_line_after_inline(&self) -> bool {
+        self.inside_condition || self.inside_folded_elvis_safe_call.is_some()
+    }
+
     /// Mark the line a catch-all finalizer copy's block emission marks first.
     ///
     /// A `finally` is emitted inline on the normal path and again at a handler entry, which marks
@@ -597,6 +604,10 @@ impl Emitter<'_> {
         source: krusty::fir::SourceFileId,
     ) -> Option<(String, String)> {
         let identity = self.ir.source_debug.file(source)?;
+        // A default lambda's body is the callee's code of the lambda's own class.
+        if let Some(class) = self.ir.lambda_class_names.get(&function) {
+            return Some((identity.name.to_string(), class.render()));
+        }
         let path = owner.map_or_else(
             || {
                 if self.ir.source_debug.is_current(source) {
@@ -753,6 +764,12 @@ impl Emitter<'_> {
         {
             return;
         }
+        if self
+            .inline_coercions
+            .defer_mark_after_inlined_call(expression)
+        {
+            return;
+        }
         code.line_after_inline(self.inside_condition);
     }
 
@@ -831,6 +848,7 @@ mod tests {
             IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation: 1,
                 depth: 0,
+                default_entry: false,
             },
         );
         let value = ir.add_expr(IrExpr::UnitInstance);

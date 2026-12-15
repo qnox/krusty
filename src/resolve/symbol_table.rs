@@ -17,6 +17,8 @@ pub struct ExtPropSig {
     pub receiver: Ty,
     pub ty: Ty,
     pub is_var: bool,
+    pub is_const: bool,
+    pub compile_time_constant: Option<crate::libraries::LibraryConst>,
     pub is_companion_extension: bool,
     pub is_companion_block_member: bool,
     pub getter_name: String,

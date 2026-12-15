@@ -323,7 +323,7 @@ pub(super) fn try_checked_function_body_rewriting(
     )
 }
 
-fn try_checked_source_set_function_body_rewriting(
+pub(super) fn try_checked_source_set_function_body_rewriting(
     inputs: &[SourceInput<'_>],
     source_index: usize,
     function_name: &str,

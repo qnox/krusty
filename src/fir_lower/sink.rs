@@ -104,34 +104,7 @@ fn lower_property_override_plans(
     index
         .property_overrides(declaration)
         .iter()
-        .map(|edge| crate::ir::IrPropertyOverride {
-            implementation: edge.implementation,
-            implementation_getter: None,
-            implementation_setter: None,
-            implementation_owner: edge.implementation_owner,
-            overridden: edge.overridden,
-            overridden_owner: edge.overridden_owner,
-            overridden_is_interface: edge.overridden_is_interface,
-            name: edge.name.to_string(),
-            declared_type: edge.declared_type.get(),
-            applied_type: edge.applied_type.get(),
-            implementation_type: edge.implementation_type.get(),
-            declared_receiver: edge.declared_receiver.map(crate::fir::ResolvedTy::get),
-            implementation_receiver: edge
-                .implementation_receiver
-                .map(crate::fir::ResolvedTy::get),
-            declared_contexts: edge.declared_contexts.iter().map(|ty| ty.get()).collect(),
-            implementation_contexts: edge
-                .implementation_contexts
-                .iter()
-                .map(|ty| ty.get())
-                .collect(),
-            declared_context_identities: edge.declared_context_identities.clone(),
-            overridden_setter_value: edge.overridden_setter_value.clone(),
-            implementation_mutable: edge.implementation_mutable,
-            has_kotlin_superclass_override: edge.has_kotlin_superclass_override,
-            depth: edge.depth,
-        })
+        .map(crate::ir::IrPropertyOverride::from_resolved)
         .collect()
 }
 
@@ -142,32 +115,7 @@ fn lower_function_override_plans(
     index
         .function_overrides(declaration)
         .iter()
-        .map(|edge| crate::ir::IrFunctionOverride {
-            implementation: edge.implementation,
-            implementation_function: None,
-            implementation_owner: edge.implementation_owner,
-            overridden: edge.overridden,
-            overridden_owner: edge.overridden_owner,
-            overridden_semantic_role: edge.overridden_semantic_role,
-            collection_barrier: edge.collection_barrier,
-            overridden_is_interface: edge.overridden_is_interface,
-            name: edge.name.to_string(),
-            declared_parameters: edge.declared_parameters.iter().map(|ty| ty.get()).collect(),
-            declared_result: edge.declared_result.get(),
-            applied_parameters: edge.applied_parameters.iter().map(|ty| ty.get()).collect(),
-            applied_result: edge.applied_result.get(),
-            implementation_parameters: edge
-                .implementation_parameters
-                .iter()
-                .map(|ty| ty.get())
-                .collect(),
-            implementation_parameter_identities: edge.implementation_parameter_identities.to_vec(),
-            overridden_parameter_identities: edge.overridden_parameter_identities.to_vec(),
-            implementation_result: edge.implementation_result.get(),
-            suspend: edge.suspend,
-            has_kotlin_superclass_override: edge.has_kotlin_superclass_override,
-            depth: edge.depth,
-        })
+        .map(crate::ir::IrFunctionOverride::from_resolved)
         .collect()
 }
 
@@ -221,7 +169,11 @@ impl<'a> CommonIrBodySink<'a> {
         Ok(sink)
     }
 
-    pub fn finish(mut self, index: &ResolvedModuleIndex) -> Result<(), FirFileLoweringFailure> {
+    pub fn finish(
+        mut self,
+        index: &ResolvedModuleIndex,
+        redeclares_dependency: impl Fn(crate::types::TypeName) -> bool,
+    ) -> Result<(), FirFileLoweringFailure> {
         if let Some(failure) = self.failure {
             return Err(failure);
         }
@@ -267,7 +219,7 @@ impl<'a> CommonIrBodySink<'a> {
         finalize_interface_delegations(index, self.ir)?;
         super::inherited_superclass_members::finalize_inherited_superclass_members(index, self.ir)?;
         finalize_data_classes(index, self.ir)?;
-        super::module_declarations::publish_referenced(index, self.ir)?;
+        super::module_declarations::publish_referenced(index, self.ir, redeclares_dependency)?;
         super::companion_blocks::realize_companion_block_calls(self.ir);
         super::class_activation::record(index, self.ir);
         // Equality with a safe-call operand short-circuits the other operand when the receiver is
@@ -895,6 +847,19 @@ impl<'a> CommonIrBodySink<'a> {
                     .insert(classifier_identity, hierarchy)
                     .is_none(),
                 "a source classifier may publish one applied hierarchy per IR file"
+            );
+            assert!(
+                self.ir
+                    .superclass_chains
+                    .insert(
+                        classifier_identity,
+                        index
+                            .superclass_chain(declaration)
+                            .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?
+                            .to_vec(),
+                    )
+                    .is_none(),
+                "a source classifier may publish one superclass chain per IR file"
             );
             if let Some(defaults) = index.inherited_defaults(declaration) {
                 assert!(

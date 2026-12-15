@@ -59,9 +59,14 @@ pub(in super::super) fn splice_immediate_lambda(
             invocation,
             LambdaParameterBinding::Declared {
                 callee: None,
+                default_entry: false,
+                default_lambda: None,
                 specialization: None,
             },
         )
         .ok_or(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin })?;
+    if literal.is_some() {
+        lowering.ir.flatten_inlined_immediate_lambda(implementation);
+    }
     Ok(())
 }

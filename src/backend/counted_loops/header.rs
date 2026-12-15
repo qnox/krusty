@@ -51,6 +51,9 @@ pub(super) struct ProgressionHeader {
     pub(super) last: Operand,
     pub(super) last_is_inclusive: bool,
     pub(super) step: Operand,
+    /// Whether `step` came from negating a constant decreasing-step argument, which a later
+    /// `.reversed()` un-negates with a runtime `unaryMinus` (`ineg`/`lneg`) as kotlinc does.
+    step_is_negated_call: bool,
     pub(super) is_reversed: bool,
     /// Set by a handler that knows the answer; otherwise computed from the constants.
     can_overflow: Option<bool>,
@@ -74,8 +77,9 @@ impl ProgressionHeader {
         if let Some(can_overflow) = self.can_overflow {
             return can_overflow;
         }
-        // kotlinc reads constants through `constLongValue`, which sees no unsigned constant.
-        if is_unsigned(self.ty) {
+        // kotlinc reads constants through `constLongValue`, which sees neither unsigned constants
+        // nor negated-call steps produced by `StepHandler`.
+        if is_unsigned(self.ty) || self.step_is_negated_call {
             return true;
         }
         let (Some(step), Some(last)) = (
@@ -198,11 +202,7 @@ fn step_type(ty: Ty) -> Ty {
 impl Realizer<'_> {
     fn exclusive_bound(&mut self, last: ExprId, direction: Direction, ty: Ty) -> Option<ExprId> {
         let moved = self.moved_bound(last, direction)?;
-        Some(self.ir.add_expr(IrExpr::type_op(
-            crate::ir::IrTypeOp::ImplicitCoercion,
-            moved,
-            ty,
-        )))
+        Some(self.range_bound(moved, ty))
     }
 
     /// `convertToExclusiveUpperBound`/`convertToExclusiveLowerBound` of a constant bound: the
@@ -343,7 +343,7 @@ impl Realizer<'_> {
             FirRangeOperation::Through | FirRangeOperation::DownTo
         );
         let exclusive = (inclusive && self.style == CounterLoopStyle::JavaLike && !is_unsigned(ty))
-            .then(|| self.exclusive_bound(last.value, direction, ty))
+            .then(|| self.exclusive_bound(end, direction, ty))
             .flatten();
         let step_ty = step_type(ty);
         let unit = if direction == Direction::Decreasing {
@@ -363,6 +363,7 @@ impl Realizer<'_> {
             },
             last_is_inclusive: inclusive && exclusive.is_none(),
             step: Operand::stable(step),
+            step_is_negated_call: false,
             is_reversed: false,
             can_overflow: (!inclusive || exclusive.is_some()).then_some(false),
             original_last: exclusive.map(|_| last.value),
@@ -400,6 +401,7 @@ impl Realizer<'_> {
             last: read(last),
             last_is_inclusive: true,
             step,
+            step_is_negated_call: false,
             is_reversed: false,
             can_overflow: None,
             original_last: None,
@@ -410,10 +412,22 @@ impl Realizer<'_> {
     /// `asReversed`: first and last swap and the step is negated, from the inclusive form.
     fn reversed_header(&mut self, header: ProgressionHeader) -> ProgressionHeader {
         let header = header.revert_to_last_inclusive();
+        let step = if header.step_is_negated_call {
+            Operand {
+                value: self.add(IrExpr::PrimitiveNeg {
+                    operand: header.step.value,
+                    ty: header.step_ty,
+                }),
+                can_change: true,
+            }
+        } else {
+            self.negated(header.step, header.step_ty)
+        };
         ProgressionHeader {
             first: header.last,
             last: header.first,
-            step: self.negated(header.step, header.step_ty),
+            step,
+            step_is_negated_call: false,
             is_reversed: !header.is_reversed,
             direction: header.direction.reversed(),
             can_overflow: None,
@@ -434,20 +448,23 @@ impl Realizer<'_> {
     ) -> ProgressionHeader {
         let nested = nested.revert_to_last_inclusive();
         let step_ty = nested.step_ty;
-        let step_argument = self.bound_operand(step, step_ty);
+        let step_argument = self.step_operand(step, step_ty);
         let step_argument_constant = constant_value(self.ir, step_argument.value);
         // A constant step is folded to the step type, so stepping by it is an `iinc`.
         let step_argument = match step_argument_constant {
             Some(value) => Operand::stable(self.add(IrExpr::Const(step_constant(step_ty, value)))),
             None => step_argument,
         };
-        // A constant step equal to the nested one changes nothing.
-        if let (Some(argument), Some(nested_step)) = (
-            step_argument_constant,
-            constant_value(self.ir, nested.step.value),
-        ) {
-            if nested_step.checked_abs() == Some(argument) {
-                return nested;
+        // A constant step equal to the nested one changes nothing, unless the nested decreasing step
+        // was built as a constant `step` argument (which still re-evaluates `getProgressionLastElement`).
+        if !nested.step_is_negated_call {
+            if let (Some(argument), Some(nested_step)) = (
+                step_argument_constant,
+                constant_value(self.ir, nested.step.value),
+            ) {
+                if nested_step.checked_abs() == Some(argument) {
+                    return nested;
+                }
             }
         }
         let mut step_statements = Vec::new();
@@ -477,7 +494,10 @@ impl Realizer<'_> {
             can_change: true,
         };
         let final_step = match nested.direction {
-            Direction::Increasing => Operand::stable(step_argument),
+            Direction::Increasing => match step_argument_slot {
+                None => Operand::stable(step_argument),
+                Some(_) => negated_in_place,
+            },
             Direction::Decreasing => match step_argument_slot {
                 None => {
                     let negated = self.negated(Operand::stable(step_argument), step_ty);
@@ -539,9 +559,11 @@ impl Realizer<'_> {
         };
         let mut prelude = nested.prelude.clone();
         let mut first_statements = Vec::new();
-        let (_, first) = self.loop_temporary(nested.first, nested.ty, &mut first_statements);
+        let first_ty = self.bound_storage_type(nested.first.value, nested.ty);
+        let (_, first) = self.loop_temporary(nested.first, first_ty, &mut first_statements);
         let mut last_statements = Vec::new();
-        let (_, last) = self.loop_temporary(nested.last, nested.ty, &mut last_statements);
+        let last_ty = self.bound_storage_type(nested.last.value, nested.ty);
+        let (_, last) = self.loop_temporary(nested.last, last_ty, &mut last_statements);
         if nested.is_reversed {
             prelude.extend(last_statements);
             prelude.extend(first_statements);
@@ -551,8 +573,11 @@ impl Realizer<'_> {
         }
         prelude.extend(nested_step_statements);
         prelude.extend(step_statements);
-        let unit_step =
-            constant_value(self.ir, final_step.value).is_some_and(|step| step.abs() == 1);
+        let step_is_negated_call = matches!(nested.direction, Direction::Decreasing)
+            && step_argument_slot.is_none()
+            && step_argument_constant.is_some();
+        let unit_step = !step_is_negated_call
+            && constant_value(self.ir, final_step.value).is_some_and(|step| step.abs() == 1);
         let last = if unit_step {
             Operand::stable(last)
         } else {
@@ -560,8 +585,8 @@ impl Realizer<'_> {
             let element_ty = last_element.result;
             // An unsigned progression passes its bounds in their `Int`/`Long` representation
             // (`asElementType().asUnsigned()`) and takes the result back unchanged (`asSigned()`).
-            let first = self.element_representation(first, nested.ty);
-            let last = self.element_representation(last, nested.ty);
+            let first = self.bound_as_counter(first, nested.ty);
+            let last = self.bound_as_counter(last, nested.ty);
             let first = self.as_step_type(first, nested.ty, element_ty);
             let last = self.as_step_type(last, nested.ty, element_ty);
             let element = self.runtime_call(last_element, vec![first, last, final_step.value]);
@@ -587,6 +612,7 @@ impl Realizer<'_> {
             last,
             last_is_inclusive: true,
             step: final_step,
+            step_is_negated_call,
             can_overflow: None,
             original_last: None,
             prelude,
@@ -597,16 +623,25 @@ impl Realizer<'_> {
     /// `checkStepIsPositive`'s failure: `throw IllegalArgumentException("Step must be positive,
     /// was: $step.")`, constructed through the selected stdlib constructor.
     fn illegal_step(&mut self, step: ExprId, failure: &IrRuntimeConstruction) -> ExprId {
-        let step = self.reread(step);
-        let prefix = self.add_checked(
-            IrExpr::Const(IrConst::String("Step must be positive, was: ".into())),
-            Ty::String,
-        );
-        let suffix = self.add_checked(IrExpr::Const(IrConst::String(".".into())), Ty::String);
-        let message = self.add_checked(
-            IrExpr::StringConcat(vec![prefix, step, suffix], IrConcatForm::Template),
-            Ty::String,
-        );
+        let message = if let Some(value) = constant_value(self.ir, step) {
+            self.add_checked(
+                IrExpr::Const(IrConst::String(
+                    format!("Step must be positive, was: {value}.").into(),
+                )),
+                Ty::String,
+            )
+        } else {
+            let step = self.reread(step);
+            let prefix = self.add_checked(
+                IrExpr::Const(IrConst::String("Step must be positive, was: ".into())),
+                Ty::String,
+            );
+            let suffix = self.add_checked(IrExpr::Const(IrConst::String(".".into())), Ty::String);
+            self.add_checked(
+                IrExpr::StringConcat(vec![prefix, step, suffix], IrConcatForm::Template),
+                Ty::String,
+            )
+        };
         let exception = self.add_checked(
             IrExpr::New {
                 internal: failure.classifier,

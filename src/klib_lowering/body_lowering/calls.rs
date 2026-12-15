@@ -55,7 +55,9 @@ impl BodyLowering<'_> {
         }
         let inherited = match self.linker.inherited_member(&access.symbol.signature) {
             Some(member) => Some(member),
-            None => self.linker.inherited_getter(&access.symbol.signature)?,
+            None => self
+                .linker
+                .inherited_local_member(&access.symbol.signature)?,
         };
         let signature = inherited.as_ref().unwrap_or(&access.symbol.signature);
         let callee = match signature {
@@ -208,13 +210,15 @@ impl BodyLowering<'_> {
         } else {
             &primitive.params
         };
+        let ret = if reference_literal { ty } else { primitive.ret };
         let operands = self.call_operands(
             access,
             ty,
             CalleeShape {
                 receiver: primitive.receiver,
                 params,
-                ret: if reference_literal { ty } else { primitive.ret },
+                ret,
+                declared_result: ret,
                 context_count: 0,
                 class_type_parameters: &primitive.class_type_parameters,
                 parameter_defaults: &[],
@@ -411,12 +415,13 @@ impl BodyLowering<'_> {
     }
 
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
-    /// `null`, typed as its non-null type.
+    /// `null`, typed as its non-null type and widened to `ty` when `ty` is a non-null supertype.
     ///
-    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is typed by its type
-    /// argument, and its operand is an argument of `T0?`, converted as any call's argument is. A
-    /// compiler plugin may rewrite the operand after the type argument was inferred, as atomicfu
-    /// replaces a reference atomic's read with the `Any?` read of its field.
+    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is normally typed by
+    /// its type argument, or by a non-null supertype of `T0`, and its operand is an argument of
+    /// `T0?`, converted as any call's argument is. A compiler plugin may rewrite the operand after
+    /// the type argument was inferred, as atomicfu replaces a reference atomic's read with the
+    /// `Any?` read of its field.
     fn not_null_assertion(&mut self, access: &KlibIrMemberAccess, ty: Ty) -> Lowered<ExprId> {
         let (&[Some(operand)], &[Some(asserted)]) = (
             arguments(access).as_slice(),
@@ -428,7 +433,7 @@ impl BodyLowering<'_> {
         };
         let asserted = self.semantic(asserted)?;
         let operand = self.operand(operand, Ty::nullable(asserted))?;
-        if asserted != ty {
+        if asserted.is_nullable() || ty.is_nullable() {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its type argument",
             ));
@@ -439,15 +444,22 @@ impl BodyLowering<'_> {
             .lowered_type(operand)
             .non_null()
             .marked_definitely_not_null();
-        if non_null != ty || ty.is_nullable() {
+        let expected = asserted.marked_definitely_not_null();
+        if non_null != expected {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its operand's non-null type",
             ));
         }
-        Ok(self.ir.add_expr(IrExpr::NotNullAssert {
+        let assertion = self.ir.add_expr(IrExpr::NotNullAssert {
             operand,
             check: crate::ir::NullCheck::Source,
-        }))
+        });
+        let assertion = self.typed(assertion, non_null);
+        if ty == non_null {
+            return Ok(assertion);
+        }
+        self.upcast(assertion, non_null, ty)
+            .ok_or_else(|| mismatch("`CHECK_NOT_NULL` is typed apart from its type argument"))
     }
 
     /// A data class array member, as a call of the array's content extension on the operand.
@@ -627,7 +639,7 @@ impl BodyLowering<'_> {
             ));
         };
         match access.origin.as_deref() {
-            None => {
+            None | Some("EXCL") => {
                 let operand = self.operand(operand, Ty::Boolean)?;
                 Ok(self.ir.add_negation(operand))
             }
@@ -696,14 +708,23 @@ impl BodyLowering<'_> {
             ));
         }
         let func = self.expression(*function)?;
-        let TyKind::Fun(signature) = self.lowered_type(func).non_null().kind() else {
+        let function_type = self.lowered_type(func);
+        let TyKind::Fun(signature) = function_type.non_null().kind() else {
             return Err(mismatch(
                 "a function invocation's value has no function type",
             ));
         };
-        if self.lowered_type(func).kind() != TyKind::Fun(signature) {
-            return unsupported("an invocation of a nullable function value");
-        }
+        // `Function.invoke` is declared on the non-null function class, so a nullable function
+        // value is invoked only under a null proof of this exact read, the same smart cast checked
+        // FIR lowering places; without one it declines, as any other bare smart-cast read does.
+        let func = if function_type.is_nullable() {
+            match self.null_proven_read(*function, func, function_type, function_type.non_null())? {
+                Some(proven) => proven,
+                None => return unsupported("an invocation of a nullable function value"),
+            }
+        } else {
+            func
+        };
         // A context or extension function type's parameters lead with its context parameters and
         // receiver, as the function class's invocation takes them.
         if signature.params.len() != arity || signature.suspend != suspend {
@@ -970,6 +991,7 @@ impl BodyLowering<'_> {
     ) -> Lowered<ExprId> {
         let declared_parameters = linked.params.clone();
         let declared_formals = linked.type_parameters.clone();
+        let declared_result = linked.ret;
         let linked = self.substituted(linked, access)?;
         let operands = self.call_operands(
             access,
@@ -978,6 +1000,7 @@ impl BodyLowering<'_> {
                 receiver: linked.receiver,
                 params: &linked.params,
                 ret: linked.ret,
+                declared_result,
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 parameter_defaults: &linked.parameter_defaults,
@@ -1040,7 +1063,13 @@ impl BodyLowering<'_> {
                 _ => unreachable!("only a unit function or a dependency declares defaults"),
             }
         }
-        let (dispatch_receiver, args) = (operands.receiver, operands.args);
+        let (mut dispatch_receiver, mut args) = (operands.receiver, operands.args);
+        if matches!(&callee, Callee::Local(function) if self.ir.js_externals.contains_key(function))
+        {
+            if let Some(receiver) = dispatch_receiver.take() {
+                args.insert(0, receiver);
+            }
+        }
         // The dependency declaration keeps what it overrides, also when a `super` call runs it.
         let external = match &callee {
             Callee::External { target, .. } => Some(*target),
@@ -1161,6 +1190,7 @@ impl BodyLowering<'_> {
                 receiver: None,
                 params: &local.params,
                 ret: local.ret,
+                declared_result: local.ret,
                 context_count: local.context_count,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
@@ -1230,6 +1260,7 @@ impl BodyLowering<'_> {
                 receiver: None,
                 params: &[parameter],
                 ret: result,
+                declared_result: selected.result,
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
@@ -1268,7 +1299,7 @@ impl BodyLowering<'_> {
             ),
         )?;
         self.ir
-            .mark_unintercepted_suspension(invocation, logical_result);
+            .mark_unintercepted_suspension(invocation, logical_result, None);
         Ok(invocation)
     }
 
@@ -1305,6 +1336,7 @@ impl BodyLowering<'_> {
                 receiver: None,
                 params: &params,
                 ret: result,
+                declared_result: selected.result,
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
@@ -1318,7 +1350,8 @@ impl BodyLowering<'_> {
                 Ok(self.typed(continuation, operands.ret))
             }
             (ContinuationIntrinsic::ReturnIfSuspended, &[outcome]) => {
-                self.ir.mark_unintercepted_suspension(outcome, operands.ret);
+                self.ir
+                    .mark_unintercepted_suspension(outcome, operands.ret, None);
                 Ok(outcome)
             }
             _ => Err(mismatch(
@@ -1358,6 +1391,7 @@ impl BodyLowering<'_> {
                 receiver: None,
                 params: &params,
                 ret: substitute(selected.result),
+                declared_result: selected.result,
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
@@ -1449,6 +1483,12 @@ impl BodyLowering<'_> {
             // An accessor the unit emits is called as any function of the unit is, binding its
             // own type parameters at the access's type arguments.
             LinkedAccessorCall::Function(linked) => return self.linked_call(linked, access, ty),
+            LinkedAccessorCall::Program {
+                property,
+                write,
+                owner,
+                ty: value,
+            } => return self.program_property_access(property, write, owner, value, access, ty),
         };
         if linked.type_parameters.len() != access.type_arguments.len() {
             return Err(mismatch(
@@ -1482,6 +1522,7 @@ impl BodyLowering<'_> {
             &crate::fx_hash::HashMap::default(),
             target,
         )?;
+        let declared_result = linked.ret;
         if !linked.type_parameters.is_empty() {
             // The accessor's own formals are bound here; a declaring-class formal stays as written
             // until the dispatch receiver applies it.
@@ -1507,6 +1548,7 @@ impl BodyLowering<'_> {
                 receiver: linked.receiver,
                 params: &linked.params,
                 ret: linked.ret,
+                declared_result,
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 // An accessor declares no default a call may leave to.
@@ -1587,6 +1629,62 @@ impl BodyLowering<'_> {
         }))))
     }
 
+    /// An access of the property `property` of `owner`, a class the module being compiled
+    /// redeclares, typed `value`: a read, or a write when `write`, through the dispatch receiver
+    /// the library's accessor call passes, as another file of the module accesses the property.
+    fn program_property_access(
+        &mut self,
+        property: crate::fir::PropertyId,
+        write: bool,
+        owner: crate::types::TypeName,
+        value: Ty,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let written = [value];
+        let ret = if write { Ty::Unit } else { value };
+        let CallOperands { receiver, args, .. } = self.call_operands(
+            access,
+            ty,
+            CalleeShape {
+                receiver: Some(Ty::obj_name(owner)),
+                params: if write { &written } else { &[] },
+                ret,
+                declared_result: ret,
+                context_count: 0,
+                class_type_parameters: &[],
+                parameter_defaults: &[],
+                vararg: None,
+                declaration: None,
+            },
+        )?;
+        let operation = match (write, args.as_slice()) {
+            (false, []) => IrCheckedOperation::PropertyRead {
+                target: property,
+                dispatch_receiver: receiver,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                substitutions: Vec::new(),
+            },
+            (true, [value]) => IrCheckedOperation::PropertyWrite {
+                target: property,
+                dispatch_receiver: receiver,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                value: *value,
+                substitutions: Vec::new(),
+            },
+            _ => {
+                return Err(mismatch(
+                    "a property access passes another number of arguments",
+                ))
+            }
+        };
+        let expression = self.ir.add_expr(IrExpr::Checked(Box::new(operation)));
+        self.ir.dispatch_classes.insert(expression, owner);
+        Ok(self.typed(expression, if write { Ty::Unit } else { value }))
+    }
+
     /// A call's dispatch receiver and arguments, each read at the callee's declared type, after
     /// checking that the call has the callee's result type and passes every parameter. A member
     /// of a generic class is read at its class's type arguments, which the dispatch receiver's type
@@ -1608,6 +1706,7 @@ impl BodyLowering<'_> {
         }
         let mut arguments = arguments.into_iter();
         let mut bindings = crate::fx_hash::HashMap::default();
+        let mut erased_receiver = false;
         let (receiver, receiver_type) = match callee.receiver {
             None => (None, None),
             Some(declared) => {
@@ -1619,7 +1718,8 @@ impl BodyLowering<'_> {
                 if callee.class_type_parameters.is_empty() {
                     (Some(self.operand(argument, declared)?), Some(declared))
                 } else {
-                    let lowered = self.expression(argument)?;
+                    let (lowered, erased) = self.generic_receiver(argument, declared)?;
+                    erased_receiver = erased;
                     let applied = self.class_arguments(lowered, declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
@@ -1639,11 +1739,18 @@ impl BodyLowering<'_> {
             crate::types::TyKind::Nullable(inner) => Ty::nullable(inner.projection_read_ty()),
             _ => substitute(callee.ret).projection_read_ty(),
         };
-        let ret = if self.linker.same_type(ret, ty) {
-            ty
+        let erased_receiver_formals = if erased_receiver {
+            callee.class_type_parameters
         } else {
-            return Err(mismatch("a call is typed apart from its callee's result"));
+            &[]
         };
+        let ret = super::call_result_types::checked_call_result(
+            callee.declared_result,
+            erased_receiver_formals,
+            ret,
+            ty,
+            |left, right| self.linker.same_type(left, right),
+        )?;
         let params = callee
             .params
             .iter()
@@ -1709,6 +1816,34 @@ impl BodyLowering<'_> {
             .collect::<Vec<_>>();
         let parameters = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
         crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
+    }
+
+    /// Read a generic member's receiver and apply its authenticated coercion. An erased atomic
+    /// read carries only the receiver's class, so its formals are captured from stars.
+    fn generic_receiver(
+        &mut self,
+        argument: KlibIrExprId,
+        declared: Ty,
+    ) -> Lowered<(ExprId, bool)> {
+        let lowered = self.expression(argument)?;
+        let actual = self.lowered_type(lowered);
+        if !actual.is_nullable() {
+            return Ok((lowered, false));
+        }
+        if let Some(proven) = self.null_proven_read(argument, lowered, actual, actual.non_null())? {
+            return Ok((proven, false));
+        }
+        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+        if actual == any_nullable {
+            if let Some(owner) = declared.kotlin_class_internal() {
+                let stars = vec![Ty::star_projection(any_nullable); declared.type_args().len()];
+                let projected = Ty::obj_args_name(owner, &stars);
+                if let Some(read) = self.atomic_reference_read(lowered, actual, projected) {
+                    return Ok((read, true));
+                }
+            }
+        }
+        Ok((lowered, false))
     }
 
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver
@@ -2119,6 +2254,8 @@ struct CalleeShape<'a> {
     receiver: Option<Ty>,
     params: &'a [Ty],
     ret: Ty,
+    /// The callee's result before any of the call's type arguments were applied.
+    declared_result: Ty,
     context_count: usize,
     class_type_parameters: &'a [String],
     /// Whether each parameter declares a default a call may leave it to.

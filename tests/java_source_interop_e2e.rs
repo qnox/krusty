@@ -674,7 +674,14 @@ public class Other {
 "#,
         ),
     ];
-    let classes = common::classes_against_kotlinc_module(&sources);
+    let settings = krusty::language_settings::LanguageSettings::for_release(
+        krusty::kotlin_version::environment_release(),
+        krusty::language_version::LanguageVersion::V2_4,
+        None,
+        &[],
+    )
+    .expect("Kotlin 2.4 language settings");
+    let classes = common::classes_against_kotlinc_module_with_settings(&sources, &settings);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
@@ -706,6 +713,9 @@ const val STRING_EQ: Boolean = Bar.STRING_EQ
 const val STRING_NE: Boolean = Bar.STRING_NE
 const val STRING_EQ_FALSE: Boolean = Bar.STRING_EQ_FALSE
 const val STRING_JOINED_EQ: Boolean = Bar.STRING_JOINED_EQ
+const val PLAIN: String = Bar.PLAIN
+const val TEXT_CONST: String = Bar.TEXT
+const val JOINED_CONST: String = Bar.JOINED
 
 fun readRuntime(): Int = Bar.NOT_CONSTANT
 fun text(): String = Bar.TEXT

@@ -456,3 +456,50 @@ fun box(): String {
         );
     }
 }
+
+#[test]
+fn suspend_inline_builder_keeps_the_number_unbox_after_the_safe_call() {
+    // PLATFORM-SPECIFIC: compares kotlinc's complete JVM instruction sequence for `collect`.
+    const SOURCE: &str = r#"
+suspend fun collect(value: Int?): List<Pair<String, Int>> = buildList {
+    value?.let { add("key" to it) }
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("SuspendSafeNumber.kt", SOURCE)]);
+    let (reference, krusty) = classes.class_listing("SuspendSafeNumberKt");
+    let reference = common::method_instructions(&reference, " collect(");
+    let krusty = common::method_instructions(&krusty, " collect(");
+    assert!(!reference.is_empty());
+    assert_eq!(krusty, reference);
+}
+
+#[test]
+fn suspend_safe_call_boxes_a_primitive_again_at_an_identity_observer() {
+    let source = include_str!("kotlinc_defects/nativeSmartCastReusesGuardedPrimitiveBox.kt");
+    let reference = common::kotlinc_box_result(source);
+    assert_eq!(reference, "OK");
+    assert_eq!(
+        common::expect_box_run_with_stdlib_diverging(
+            source,
+            "NativeSmartCastReusesGuardedPrimitiveBox",
+            "unexpected identity: true",
+        ),
+        reference,
+    );
+}
+
+#[test]
+fn erased_safe_call_arguments_preserve_kotlinc_object_identity() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/erasedSafeCallIdentity.kt"),
+        "ErasedSafeCallIdentity",
+    );
+}
+
+#[test]
+fn erased_safe_call_result_preserves_jvm_and_native_object_identity() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("kotlinc_defects/wasmSafeCallAlsoReboxesPrimitive.kt"),
+        "ErasedSafeCallAlsoIdentity",
+    );
+}

@@ -217,7 +217,7 @@ fn primitive_unary_operation(
 }
 
 /// Whether the declaration is `Boolean.not()`.
-fn is_boolean_not(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+pub(crate) fn is_boolean_not(facts: &BuiltinMemberDeclaration<'_>) -> bool {
     facts.owner.matches("kotlin/Boolean")
         && facts.name == "not"
         && facts.is_operator
@@ -261,7 +261,7 @@ fn primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerInt
 
 /// Whether the declaration is a builtin scalar `compareTo` operator over two numeric, two `Char`
 /// or two `Boolean` values.
-fn is_primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+pub(crate) fn is_primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> bool {
     if facts.name != "compareTo"
         || !facts.is_operator
         || facts.params.len() != 1
@@ -279,29 +279,104 @@ fn is_primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> bool {
     }
 }
 
-fn primitive_bit_operation(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntrinsic> {
+/// Exact operand and lowering facts for a builtin primitive binary operator (`plus`, `minus`,
+/// `times`, `div`, `rem`, bitwise binary, or shift).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PrimitiveBinarySignature {
+    pub(crate) operation: crate::fir::FirBinaryOperation,
+    pub(crate) zero_divisor: Option<super::ZeroDivisorCheck>,
+    pub(crate) lhs_target: Ty,
+    pub(crate) rhs_target: Ty,
+}
+
+/// Exact signature recognition for builtin primitive binary operators and bitwise/shift infixes.
+pub(crate) fn primitive_binary_signature(
+    facts: &BuiltinMemberDeclaration<'_>,
+) -> Option<PrimitiveBinarySignature> {
+    if let Some(intrinsic) = primitive_binary_operation(facts) {
+        let operation = match intrinsic {
+            PrimitiveBinaryIntrinsic::Add => crate::fir::FirBinaryOperation::Add,
+            PrimitiveBinaryIntrinsic::Subtract => crate::fir::FirBinaryOperation::Subtract,
+            PrimitiveBinaryIntrinsic::Multiply => crate::fir::FirBinaryOperation::Multiply,
+            PrimitiveBinaryIntrinsic::Divide => crate::fir::FirBinaryOperation::Divide,
+            PrimitiveBinaryIntrinsic::Remainder => crate::fir::FirBinaryOperation::Remainder,
+        };
+        let zero_divisor = super::ZeroDivisorCheck::for_primitive(intrinsic, facts.ret);
+        let (lhs_target, rhs_target) =
+            if owner_scalar(facts.owner) == Some(Scalar::Char) && facts.ret == Ty::Char {
+                (Ty::Char, Ty::Int)
+            } else {
+                let target = facts.ret.canonical_semantic().non_null();
+                (target, target)
+            };
+        return Some(PrimitiveBinarySignature {
+            operation,
+            zero_divisor,
+            lhs_target,
+            rhs_target,
+        });
+    }
+    let (operation, lhs_target, rhs_target) = bitwise_binary_call(facts)?;
+    Some(PrimitiveBinarySignature {
+        operation,
+        zero_divisor: None,
+        lhs_target,
+        rhs_target,
+    })
+}
+
+/// Exact signature recognition for builtin scalar unary operators (`unaryPlus`, `unaryMinus`,
+/// and `inv`).
+pub(crate) fn primitive_unary_call(
+    facts: &BuiltinMemberDeclaration<'_>,
+) -> Option<crate::fir::FirUnaryOperation> {
+    if let Some(unary) = primitive_unary_operation(facts) {
+        return Some(match unary {
+            PrimitiveUnaryIntrinsic::Identity => crate::fir::FirUnaryOperation::Identity,
+            PrimitiveUnaryIntrinsic::Negate => crate::fir::FirUnaryOperation::Negate,
+        });
+    }
+    is_primitive_bit_not(facts).then_some(crate::fir::FirUnaryOperation::BitwiseNot)
+}
+
+/// Whether `facts` is the exact `kotlin.String.plus(Any?): String` member declaration.
+pub(crate) fn is_string_plus_member_declaration(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+    facts.owner.matches("kotlin/String")
+        && facts.name == "plus"
+        && facts.is_operator
+        && facts.params == [Ty::nullable(Ty::obj("kotlin/Any"))]
+        && facts.ret == Ty::String
+}
+
+fn is_primitive_bit_not(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+    let Some(receiver) = owner_scalar(facts.owner) else {
+        return false;
+    };
+    facts.name == "inv"
+        && matches!(receiver, Scalar::Int | Scalar::Long)
+        && facts.params.is_empty()
+        && facts.ret == receiver.ty()
+}
+
+fn bitwise_binary_call(
+    facts: &BuiltinMemberDeclaration<'_>,
+) -> Option<(crate::fir::FirBinaryOperation, Ty, Ty)> {
     let receiver = owner_scalar(facts.owner)?;
     let receiver_ty = receiver.ty();
     match facts.name {
-        "inv"
-            if matches!(receiver, Scalar::Int | Scalar::Long)
-                && facts.params.is_empty()
-                && facts.ret == receiver_ty =>
-        {
-            Some(CompilerIntrinsic::PrimitiveBitNot)
-        }
         "and" | "or" | "xor"
             if facts.is_infix
                 && matches!(receiver, Scalar::Int | Scalar::Long | Scalar::Boolean)
                 && facts.params == [receiver_ty]
                 && facts.ret == receiver_ty =>
         {
-            Some(match facts.name {
-                "and" => CompilerIntrinsic::PrimitiveBitAnd,
-                "or" => CompilerIntrinsic::PrimitiveBitOr,
-                "xor" => CompilerIntrinsic::PrimitiveBitXor,
+            let operation = match facts.name {
+                "and" => crate::fir::FirBinaryOperation::BitwiseAnd,
+                "or" => crate::fir::FirBinaryOperation::BitwiseOr,
+                "xor" => crate::fir::FirBinaryOperation::BitwiseXor,
                 _ => return None,
-            })
+            };
+            Some((operation, receiver_ty, receiver_ty))
         }
         "shl" | "shr" | "ushr"
             if facts.is_infix
@@ -309,15 +384,34 @@ fn primitive_bit_operation(facts: &BuiltinMemberDeclaration<'_>) -> Option<Compi
                 && facts.params == [Ty::Int]
                 && facts.ret == receiver_ty =>
         {
-            Some(match facts.name {
-                "shl" => CompilerIntrinsic::PrimitiveShiftLeft,
-                "shr" => CompilerIntrinsic::PrimitiveShiftRight,
-                "ushr" => CompilerIntrinsic::PrimitiveUnsignedShiftRight,
+            let operation = match facts.name {
+                "shl" => crate::fir::FirBinaryOperation::ShiftLeft,
+                "shr" => crate::fir::FirBinaryOperation::ShiftRight,
+                "ushr" => crate::fir::FirBinaryOperation::UnsignedShiftRight,
                 _ => return None,
-            })
+            };
+            Some((operation, receiver_ty, Ty::Int))
         }
         _ => None,
     }
+}
+
+fn primitive_bit_operation(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntrinsic> {
+    if is_primitive_bit_not(facts) {
+        return Some(CompilerIntrinsic::PrimitiveBitNot);
+    }
+    let (operation, _, _) = bitwise_binary_call(facts)?;
+    Some(match operation {
+        crate::fir::FirBinaryOperation::BitwiseAnd => CompilerIntrinsic::PrimitiveBitAnd,
+        crate::fir::FirBinaryOperation::BitwiseOr => CompilerIntrinsic::PrimitiveBitOr,
+        crate::fir::FirBinaryOperation::BitwiseXor => CompilerIntrinsic::PrimitiveBitXor,
+        crate::fir::FirBinaryOperation::ShiftLeft => CompilerIntrinsic::PrimitiveShiftLeft,
+        crate::fir::FirBinaryOperation::ShiftRight => CompilerIntrinsic::PrimitiveShiftRight,
+        crate::fir::FirBinaryOperation::UnsignedShiftRight => {
+            CompilerIntrinsic::PrimitiveUnsignedShiftRight
+        }
+        _ => return None,
+    })
 }
 
 fn range_result(left: Scalar, right: Scalar) -> Option<Ty> {
@@ -344,9 +438,9 @@ fn range_result(left: Scalar, right: Scalar) -> Option<Ty> {
     }
 }
 
-/// `UInt.rangeTo`/`rangeUntil` and their `ULong` counterparts, which kotlinc constructs as directly
-/// as the builtin range operators. Their declarations come from the unsigned value classes' Kotlin
-/// metadata rather than `.kotlin_builtins`.
+/// `UByte`/`UShort`/`UInt`/`ULong` `rangeTo`/`rangeUntil`, which kotlinc constructs as directly
+/// as the builtin range operators (`UByte` and `UShort` widen to `UIntRange`). Their declarations
+/// come from the unsigned value classes' Kotlin metadata rather than `.kotlin_builtins`.
 pub(crate) fn unsigned_range_construction(
     facts: &BuiltinMemberDeclaration<'_>,
 ) -> Option<MemberRealization> {
@@ -356,7 +450,11 @@ pub(crate) fn unsigned_range_construction(
         "rangeUntil" => true,
         _ => return None,
     };
-    let (element, range) = if facts.owner == wk::uint() {
+    let (element, range) = if facts.owner == wk::ubyte() {
+        (Ty::UByte, wk::uint_range())
+    } else if facts.owner == wk::ushort() {
+        (Ty::UShort, wk::uint_range())
+    } else if facts.owner == wk::uint() {
         (Ty::UInt, wk::uint_range())
     } else if facts.owner == wk::ulong() {
         (Ty::ULong, wk::ulong_range())
@@ -644,6 +742,15 @@ fn array_access(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntrinsi
     }
 }
 
+/// Whether the declaration is a scalar primitive conversion (`toByte`..`toChar`) or unsigned
+/// carrier conversion (`UInt.toInt`, `ULong.toLong`).
+pub(crate) fn is_numeric_conversion(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+    let scalar_conversion = facts.params.is_empty()
+        && owner_scalar(facts.owner).is_some_and(|scalar| scalar != Scalar::Boolean)
+        && conversion_result(facts.name) == Some(facts.ret);
+    scalar_conversion || unsigned_carrier_conversion(facts)
+}
+
 /// Attach a compiler realization only to an exact normalized builtin declaration.
 pub(crate) fn realization(facts: BuiltinMemberDeclaration<'_>) -> MemberRealization {
     if let Some(intrinsic) = array_access(&facts) {
@@ -668,13 +775,7 @@ pub(crate) fn realization(facts: BuiltinMemberDeclaration<'_>) -> MemberRealizat
         return MemberRealization::Intrinsic(CompilerIntrinsic::PrimitiveUnary(operation));
     }
 
-    if facts.params.is_empty()
-        && receiver.is_some_and(|scalar| scalar != Scalar::Boolean)
-        && conversion_result(facts.name) == Some(facts.ret)
-    {
-        return MemberRealization::Intrinsic(CompilerIntrinsic::NumericConversion);
-    }
-    if unsigned_carrier_conversion(&facts) {
+    if is_numeric_conversion(&facts) {
         return MemberRealization::Intrinsic(CompilerIntrinsic::NumericConversion);
     }
 
@@ -698,12 +799,7 @@ pub(crate) fn realization(facts: BuiltinMemberDeclaration<'_>) -> MemberRealizat
         return MemberRealization::Intrinsic(CompilerIntrinsic::BooleanNot);
     }
 
-    if facts.owner.matches("kotlin/String")
-        && facts.name == "plus"
-        && facts.is_operator
-        && facts.params == [Ty::nullable(Ty::obj("kotlin/Any"))]
-        && facts.ret == Ty::String
-    {
+    if is_string_plus_member_declaration(&facts) {
         return MemberRealization::Intrinsic(CompilerIntrinsic::StringPlus);
     }
 
