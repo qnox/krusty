@@ -14,6 +14,7 @@ use krusty::backend::interface_identity::{member_identity, property_member_ident
 use krusty::fir::ResolvedFunctionOverrideTarget;
 
 use super::super::super::laid_out_classes::{BridgeEntry, DependencyImplementation};
+use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
 
 #[cfg(test)]
 mod property_identity_tests;
@@ -407,7 +408,7 @@ impl FileLowering<'_> {
         target: BridgeEntry,
         declared: &(Vec<Ty>, Ty),
         implemented: &(Vec<Ty>, Ty),
-        checks: &[Option<Ty>],
+        checks: &[BridgeArgumentCheck],
     ) -> Result<FuncId, Unsupported> {
         let mut params = vec![any()];
         params.extend(declared.0.iter().copied());
@@ -561,48 +562,62 @@ impl FileLowering<'_> {
                     ResolvedFunctionOverrideTarget::External(_) => None,
                 };
                 // An interface of this module implementing the member stands at its own number
-                // of the type's interface table; a class's implementation, at its slot.
-                // A bridge dispatches through a slot, so only a class's implementation is bridged.
-                if let Some(number) = implementation
-                    .filter(|_| representation_alike && edge.implementation_function.is_none())
+                // of the type's interface table unless a special collection bridge needs to guard
+                // narrowed parameters before calling it; a class's implementation stands at its slot.
+                let implementation_function = edge.implementation_function.or_else(|| {
+                    implementation.and_then(|callable| {
+                        self.ir.checked_callable_functions.get(&callable).copied()
+                    })
+                });
+                let checks =
+                    self.ir
+                        .override_bridge_checks(self.classifiers, edge, implementation_function);
+                let needs_special_guard =
+                    edge.declared_parameters
+                        .iter()
+                        .zip(&checks)
+                        .any(|(&declared, check)| {
+                            self.carrier(declared) == Carrier::Ref
+                                && matches!(check, BridgeArgumentCheck::SpecialReject { .. })
+                        });
+                let interface_number = implementation
+                    .filter(|_| edge.implementation_function.is_none())
                     .and_then(|callable| {
                         self.slot_plan
                             .interfaces()
                             .number(PlanKey::Callable(callable))
-                    })
-                {
-                    implemented.push((identity, DependencyImplementation::Interface(number)));
-                    continue;
+                    });
+                if representation_alike && !needs_special_guard {
+                    if let Some(number) = interface_number {
+                        implemented.push((identity, DependencyImplementation::Interface(number)));
+                        continue;
+                    }
                 }
-                let function = edge
-                    .implementation_function
-                    .or_else(|| {
-                        implementation.and_then(|callable| {
-                            self.ir.checked_callable_functions.get(&callable).copied()
-                        })
-                    })
-                    .ok_or_else(|| {
-                        declined!(
-                            "an implementation of a dependency's interface member with no body \
-                             here (`{}.{}`)",
-                            self.kotlin_name(owner),
-                            edge.name
-                        )
-                    })?;
+                let function = implementation_function.ok_or_else(|| {
+                    declined!(
+                        "an implementation of a dependency's interface member with no body \
+                         here (`{}.{}`)",
+                        self.kotlin_name(owner),
+                        edge.name
+                    )
+                })?;
                 let key = model::function_key(self.ir, owner, function);
                 // The erased entry checks each argument against the override's own parameter, as
-                // kotlinc's bridge casts it, wherever the two erase differently.
-                let checks = self
-                    .ir
-                    .override_bridge_checks(self.classifiers, edge, function);
-                let carried_alike =
-                    representation_alike && checks.iter().all(|check| check.is_none());
-                // A final member a base class emits from its body holds no slot: its function
-                // stands in the record as it is, the receiver being the instance it is called on.
-                if representation_alike
-                    && edge.implementation_function == Some(function)
-                    && self.model.slot(owner, &key).is_none()
-                {
+                // kotlinc's bridge casts it, wherever the two erase differently (or guards a
+                // collection special bridge's foreign arguments).
+                let carried_alike = representation_alike
+                    && !needs_special_guard
+                    && !checks
+                        .iter()
+                        .any(|check| matches!(check, BridgeArgumentCheck::Cast(_)));
+                // A final member a base class emits from its body, or an interface default needing
+                // a collection special-bridge wrapper, holds no vtable slot and dispatches to the
+                // function outright; binding the default's body directly instead of through its
+                // interface-table number is sound because the owner has no vtable slot for `key`.
+                let direct_target = (representation_alike
+                    && edge.implementation_function == Some(function))
+                    || (edge.implementation_function.is_none() && interface_number.is_some());
+                if direct_target && self.model.slot(owner, &key).is_none() {
                     if carried_alike {
                         if let Some(declared) =
                             self.functions.get(function as usize).copied().flatten()

@@ -1,6 +1,6 @@
 //! JVM layout for safe-call guards and chains.
 
-use super::{discard, when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Ty};
+use super::{when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Ty};
 
 /// The selector being emitted and the local its guard proved non-null on that path.
 pub(super) struct ActiveSafeCallSelector {
@@ -87,7 +87,8 @@ impl Emitter<'_> {
                     let entry_stack = code.stack_snapshot();
                     let elvis = self.ir.elvis_safe_call_guards.contains(&expression);
                     let (value_ty, selector_to_unit) = if elvis {
-                        (Some(self.when_value_ty(expression)), false)
+                        let ty = self.when_value_ty(expression);
+                        (when::keeps_discarded_value(true, ty).then_some(ty), false)
                     } else {
                         let scalar = self.discarded_safe_call_scalar_wrapper(*selector);
                         let selector_to_unit = scalar.is_some()
@@ -110,9 +111,7 @@ impl Emitter<'_> {
                         selector_to_unit,
                         code,
                     );
-                    if value_ty.is_some() && !self.diverges(expression) {
-                        discard(result_ty, code);
-                    }
+                    when::discard_joined_value(value_ty.is_some(), result_ty, code);
                     return true;
                 }
             }
