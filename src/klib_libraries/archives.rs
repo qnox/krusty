@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::klib::{KlibArchive, KlibError, KlibManifest};
 use crate::metadata::semantic::{parse_package_fragment_checked, PackageFragmentDecodeError};
 
+use super::compiled_entries::CompiledEntries;
 use super::inventory::{ArchivePackageInput, PackageInventory};
 use super::parameter_defaults::ParameterDefaults;
 use super::{
@@ -586,6 +587,15 @@ impl<'a> OpenedKlibLibraries<'a> {
             .map_err(KlibLibrariesOpenError::Bodies)?
             .linked_by(signature_link);
         let body_snapshot = platform_module.as_ref().map(|platform_module| {
+            if signature_link.uses_whole_program_owners() {
+                return crate::libraries::DependencyBodySnapshot::for_whole_program(
+                    body_provider_snapshots
+                        .into_iter()
+                        .map(|(_, snapshot)| snapshot)
+                        .collect(),
+                    signature_link,
+                );
+            }
             let reachable = bodies.body_provider_modules(platform_module);
             crate::libraries::DependencyBodySnapshot::new(
                 body_provider_snapshots
@@ -779,6 +789,16 @@ fn package_fragments(
     intrinsic_platform: Option<super::target_intrinsics::TargetIntrinsicPlatform>,
     native_interop_library: bool,
 ) -> Result<Vec<ArchivePackageInput>, KlibLibrariesOpenError> {
+    // The serialized IR says which signature a call to each function links to, which a compiler
+    // plugin's appended parameters change from the one its metadata mangles to.
+    let compiled = if archive.has_main_ir() {
+        let trees = super::shared_trees::SharedTrees::process()
+            .main_declaration_trees(archive)
+            .map_err(|error| shared_trees_error(library, error))?;
+        CompiledEntries::of(trees)
+    } else {
+        CompiledEntries::default()
+    };
     archive
         .package_fragments()
         .into_iter()
@@ -810,6 +830,7 @@ fn package_fragments(
                 module: Some(module.to_owned()),
                 intrinsic_platform,
                 native_interop_library,
+                compiled: compiled.clone(),
             })
         })
         .collect()
