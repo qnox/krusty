@@ -307,6 +307,9 @@ impl KlibIrArena {
                 continue;
             };
             let function = self.function(*function);
+            if !function.constructor {
+                continue;
+            }
             let Some(KlibIrBody::Block(statements)) = &function.body else {
                 continue;
             };
@@ -316,6 +319,9 @@ impl KlibIrArena {
             let KlibIrExprKind::DelegatingConstructorCall(access) = &self.expr(*first).kind else {
                 continue;
             };
+            if self.class_declares_constructor(class, &access.symbol) {
+                continue;
+            }
             let crate::metadata::klib_ir::KlibIrSignature::Public(callee) =
                 &access.symbol.signature
             else {
@@ -329,20 +335,35 @@ impl KlibIrArena {
         }
         roots
     }
+
+    fn class_declares_constructor(&self, class: &KlibIrClass, symbol: &KlibIrSymbol) -> bool {
+        class.members.iter().any(|member| match member {
+            KlibIrMember::Function(function) => {
+                let function = self.function(*function);
+                function.constructor && function.base.symbol == *symbol
+            }
+            _ => false,
+        })
+    }
 }
 
 impl KlibIrArena {
-    /// The expressions the members of `class` evaluate: member and accessor bodies with their
-    /// parameter defaults, field initializers and anonymous initializers. A constructor and a class
-    /// nested in `class` are not included.
-    pub(crate) fn class_member_roots(&self, class: &KlibIrClass) -> Vec<KlibIrExprId> {
+    /// The expressions emitted with a materialized local class. Its members and accessors have
+    /// bodies and defaults, its constructors have their own defaults and secondary bodies, and
+    /// its fields and anonymous initializers run during construction.
+    pub(crate) fn class_materialization_roots(&self, class: &KlibIrClass) -> Vec<KlibIrExprId> {
         let mut roots = Vec::new();
+        let has_primary = class.members.iter().any(|member| match member {
+            KlibIrMember::Function(function) => self.function(*function).is_primary_constructor(),
+            _ => false,
+        });
         let push_function = |function: KlibIrFunctionId, roots: &mut Vec<KlibIrExprId>| {
             let function = self.function(function);
             if function.constructor {
-                return;
-            }
-            if let Some(KlibIrBody::Block(statements)) = &function.body {
+                if has_primary && !function.is_primary_constructor() {
+                    self.push_secondary_constructor_roots(class, function, roots);
+                }
+            } else if let Some(KlibIrBody::Block(statements)) = &function.body {
                 push_executable_statements(self, statements, roots);
             }
             roots.extend(
@@ -371,6 +392,30 @@ impl KlibIrArena {
             self.push_member_initializer_roots(member, &mut roots);
         }
         roots
+    }
+
+    fn push_secondary_constructor_roots(
+        &self,
+        class: &KlibIrClass,
+        function: &KlibIrFunction,
+        roots: &mut Vec<KlibIrExprId>,
+    ) {
+        let Some(KlibIrBody::Block(statements)) = &function.body else {
+            return;
+        };
+        let Some((KlibIrStatement::Expression(delegate), statements)) = statements.split_first()
+        else {
+            return;
+        };
+        let KlibIrExprKind::DelegatingConstructorCall(access) = &self.expr(*delegate).kind else {
+            return;
+        };
+        if self.class_declares_constructor(class, &access.symbol) {
+            // The initializer takes this constructor's exact target ordinal from its class.
+            // Only the delegation's argument expressions and the remaining body reach callees.
+            push_access_arguments(access, roots);
+            push_executable_statements(self, statements, roots);
+        }
     }
 
     /// Only the field and anonymous-initializer expressions run by class initialization. Ordinary
@@ -980,6 +1025,11 @@ pub struct KlibIrFunction {
 }
 
 impl KlibIrFunction {
+    pub(crate) fn is_primary_constructor(&self) -> bool {
+        const PRIMARY: u64 = 1 << 15;
+        self.constructor && self.base.flags & PRIMARY != 0
+    }
+
     /// The synthetic body of an enum's compiler-generated member (`values`, `valueOf` or the
     /// `entries` getter): the producer's own record that the backend provides the implementation.
     pub fn enum_special_member(&self) -> Option<KlibIrSyntheticBody> {

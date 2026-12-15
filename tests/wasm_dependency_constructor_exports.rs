@@ -87,6 +87,22 @@ fn wasm_official_dependency_secondary_constructors_delegate_through_each_other()
     );
 }
 
+#[test]
+fn wasm_official_file_private_secondary_constructors_use_their_own_delegations() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryConstructors.kt"),
+        "DependencyPrivateSecondaryConstructors",
+    );
+}
+
+#[test]
+fn wasm_official_file_private_class_of_secondary_constructors_only_is_initialized_by_one() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryOnlyConstructors.kt"),
+        "DependencyPrivateSecondaryOnlyConstructors",
+    );
+}
+
 /// Generic classes, a generic superclass and a secondary constructor of a generic class lower
 /// from the official producer's bodies.
 #[test]
@@ -358,6 +374,9 @@ fn run_against_official_producer(source: &str, name: &str) {
 /// beyond the module graph's own reference arguments.
 fn run_against_official_producer_with(source: &str, name: &str, producer_arguments: &[&str]) {
     for target in WasmTarget::ALL {
+        let prepared =
+            krusty::conformance::prepare_test_source(source, WasmLane { target }.test_target());
+        let source = prepared.as_str();
         let consumer =
             compile_against_official_producer_with(source, name, target, producer_arguments);
         assert!(
