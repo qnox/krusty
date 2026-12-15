@@ -11,6 +11,7 @@ use crate::klib::KlibArchive;
 use crate::metadata::builder::FnMeta;
 use crate::metadata::klib_fragment::{package_fragment, KlibFileMembers};
 use crate::metadata::semantic::parse_package_fragment_checked;
+use crate::symbol_source::SymbolSource;
 use crate::types::{type_name, Ty};
 
 fn fragment(function: &str) -> Vec<u8> {
@@ -149,4 +150,40 @@ fn two_archives_of_one_module_never_reach_publication() {
         error.to_string(),
         "KLIB libraries 0 and 1 both claim module repeated"
     );
+}
+
+#[test]
+fn a_declaration_is_found_by_name_before_anything_loaded_its_package() {
+    let alias = crate::metadata::klib_fragment::package_fragment(
+        &["lazy_probe"],
+        &crate::metadata::klib_fragment::KlibFileMembers {
+            file_name: "aliases.kt".into(),
+            functions: Vec::new(),
+            properties: Vec::new(),
+            constants: Vec::new(),
+            aliases: vec![crate::metadata::builder::TypeAliasMeta {
+                name: "ProbeAlias".into(),
+                formals: Vec::new(),
+                expansion: Ty::String,
+                visibility: crate::types::Visibility::Public,
+                expansion_spelling: Default::default(),
+                decl_order: 0,
+                nested: false,
+            }],
+        },
+        &[],
+        true,
+    );
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(location("probe").into())
+        .with_archive_bytes(klib_bytes("probe", &[("lazy_probe", vec![alias])]))])
+    .expect("the fixture opens");
+    let record = libraries.symbols(
+        crate::symbol_source::SymbolNamespace::Package(type_name("lazy_probe")),
+        "ProbeAlias",
+    );
+    assert_eq!(record.classifier_name, Some(type_name("kotlin/String")));
+    assert!(matches!(
+        record.classifier_declaration,
+        Some(crate::libraries::ClassifierDeclaration::TypeAlias(_))
+    ));
 }

@@ -474,6 +474,12 @@ impl PackageInventory {
         }
     }
 
+    /// Load `package`, which interns the identity of each declaration it publishes. A probe that
+    /// reads only interned identities calls this first.
+    pub(super) fn load_package(&self, package: TypeName) {
+        let _ = self.merged(package);
+    }
+
     pub(super) fn package_exists(&self, parent: TypeName, name: &str) -> bool {
         existing_type_name_child(parent, name).is_some_and(|child| self.namespaces.contains(&child))
     }

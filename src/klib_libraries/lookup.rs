@@ -85,7 +85,10 @@ pub(super) fn declared_symbols(
     name: &str,
 ) -> ResolvedSymbols {
     // A probe never interns its leaf: only an already-interned identity can name a published
-    // classifier.
+    // classifier, and a package interns its declarations' identities when it is loaded.
+    if let SymbolNamespace::Package(package) = namespace {
+        inventory.load_package(package);
+    }
     let declared_identity = namespace.existing_classifier(name);
     let alias = declared_identity.and_then(|identity| inventory.type_alias(identity));
     let declared = declared_identity.filter(|identity| inventory.classifier(*identity).is_some());
