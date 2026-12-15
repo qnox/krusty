@@ -161,6 +161,8 @@ static const KType *const kt_collection_interfaces[] = {
 static const KType *const kt_entry_interfaces[] = {&kt_type_mutable_map_entry,
                                                    &kt_type_map_entry};
 static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface};
+static const KType *const kt_mutable_iterator_interfaces[] = {&kt_type_mutable_iterator_interface,
+                                                              &kt_type_iterator_interface};
 
 /* The abstract classes a set and the views extend, which a program sees only as a superclass. */
 #define KT_ABSTRACT(identifier, package, simple, parent)                                           \
@@ -227,8 +229,8 @@ KT_MAP_CLASS(static, kt_type_entries_view, "kotlin.collections.", "HashMapEntryS
         .super = &kt_type_hash_map_itr,                                                            \
         .vtable = kt_any_vtable,                                                                   \
         .vtable_length = 3,                                                                        \
-        .interfaces = kt_iterator_interfaces,                                                      \
-        .interface_count = 1,                                                                      \
+        .interfaces = kt_mutable_iterator_interfaces,                                              \
+        .interface_count = 2,                                                                      \
         .walk_has_next = kt_map_iterator_has_next,                                                 \
         .walk_next = kt_map_iterator_next};
 KT_MAP_ITERATOR(kt_type_keys_iterator, "KeysItr")

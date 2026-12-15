@@ -474,6 +474,8 @@ extern const KType kt_type_kmutable_property2;
    has instances of its own; each lists its own bases. */
 extern const KType kt_type_iterator_interface;
 extern const KType kt_type_list_iterator_interface;
+extern const KType kt_type_mutable_iterator_interface;
+extern const KType kt_type_mutable_list_iterator_interface;
 extern const KType kt_type_iterable_interface;
 extern const KType kt_type_mutable_iterable_interface;
 extern const KType kt_type_collection_interface;
