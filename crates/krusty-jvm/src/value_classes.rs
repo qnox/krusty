@@ -1008,12 +1008,7 @@ pub(crate) fn lower_value_classes(
     for (fid, name, params, ret) in declared_sigs {
         ir.vc_declared_sigs.insert(fid, (name, params, ret));
     }
-    for (fid, idx, ty) in default_boxed {
-        ir.default_stub_boxed_params
-            .entry(fid)
-            .or_default()
-            .push((idx, ty));
-    }
+    crate::default_parameter_representation::record_stub_boxed_params(ir, default_boxed);
     // A reference-underlying lambda own-param arrives BOXED (`LX;`) at the REAL implementation's
     // `FunctionN.invoke(Object)` boundary, while its body was lowered against the erased convention
     // (the slot as the underlying). Rewrite every implementation-body read to `unbox-impl` so each use
@@ -3188,6 +3183,9 @@ pub(crate) fn lower_value_classes(
             field_getters: &field_getters,
             carrier_unboxes: &carrier_unboxes,
         };
+        let receiver = usize::from(
+            ir.functions[function].is_static && ir.functions[function].dispatch_receiver.is_some(),
+        );
         for (parameter, default) in defaults.iter().enumerate() {
             let Some(default) = *default else {
                 continue;
@@ -3201,7 +3199,7 @@ pub(crate) fn lower_value_classes(
                 .and_then(|boxed| {
                     boxed
                         .iter()
-                        .find_map(|(index, ty)| (*index == parameter).then_some(*ty))
+                        .find_map(|(index, ty)| (*index == parameter + receiver).then_some(*ty))
                 })
             {
                 target = Ty::nullable(boxed);
