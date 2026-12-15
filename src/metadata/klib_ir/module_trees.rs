@@ -417,10 +417,23 @@ impl KlibIrModuleTrees {
         &self,
         signature: &KlibIrSignature,
     ) -> Option<&[KlibIrSymbol]> {
-        let entry = self.function_entry(signature)?;
+        let entry = match signature {
+            KlibIrSignature::FileLocal { .. } => self.local_function_entry(signature),
+            _ => self.function_entry(signature),
+        }?;
         self.file_annotations
             .get(self.slots[entry.tree as usize].file as usize)
             .map(Vec::as_slice)
+    }
+
+    /// The exact function root declared under a file-local slot. Accessor slots and nested
+    /// functions can also be file-local, but never declare a top-level host function.
+    pub(crate) fn file_private_function_root(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        let entry = self.local_function_entry(signature)?;
+        (entry.locator == Locator::Root).then(|| self.resolve_function(entry, signature))?
     }
 
     /// The original source file of a function indexed under `signature`, including a prepared

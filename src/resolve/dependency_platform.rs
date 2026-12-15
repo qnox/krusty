@@ -557,6 +557,10 @@ impl SemanticPlatform for DependencyPlatform {
         self.platform.klib_dependency_body_facts()
     }
 
+    fn dependency_decode_failure(&self) -> Option<String> {
+        self.platform.dependency_decode_failure()
+    }
+
     fn dependency_access_policy(&self) -> &dyn crate::libraries::DependencyAccessPolicy {
         self.platform.dependency_access_policy()
     }
@@ -1132,5 +1136,27 @@ mod tests {
         let merged = merge_type(&TypeVisibility::default(), primary, source);
 
         assert_eq!(merged.enum_entries, ["FIRST", "SECOND"]);
+    }
+
+    struct FailingDependency;
+
+    impl SymbolSource for FailingDependency {}
+
+    impl SemanticPlatform for FailingDependency {
+        fn dependency_decode_failure(&self) -> Option<String> {
+            Some("a dependency declaration failed to decode".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_dependency_decode_failure_is_forwarded_past_the_source_symbols() {
+        let platform = DependencyPlatform::new(
+            Box::new(FailingDependency),
+            crate::resolve::SymbolTable::default(),
+        );
+        assert_eq!(
+            platform.dependency_decode_failure().as_deref(),
+            Some("a dependency declaration failed to decode")
+        );
     }
 }
