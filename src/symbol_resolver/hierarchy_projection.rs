@@ -360,7 +360,7 @@ pub(super) fn receiver_hierarchy(source: &dyn SymbolSource, receiver: Ty) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assignable::{is_assignable, TyCtx};
+    use crate::assignable::{is_assignable, is_subtype, TyCtx};
     use crate::libraries::{function_classifiers, Callables, LibraryType, ResolvedSymbols};
     use crate::symbol_resolver::SourceOracle;
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
@@ -538,7 +538,7 @@ mod tests {
     }
 
     fn admits(actual: Ty, expected: Ty) -> bool {
-        is_assignable(
+        is_subtype(
             &TyCtx::new(),
             &SourceOracle(&FunctionClassifiers),
             actual,
@@ -651,8 +651,20 @@ mod tests {
             reference,
             Ty::fun_suspend(vec![Ty::Int], Ty::String)
         ));
+        assert!(is_assignable(
+            &TyCtx::new(),
+            &SourceOracle(&FunctionClassifiers),
+            reference,
+            Ty::fun_suspend(vec![Ty::Int], Ty::String),
+        ));
         let suspended = Ty::obj_args("kotlin/reflect/KSuspendFunction1", &[Ty::Int, Ty::String]);
         assert!(!admits(suspended, function));
+        assert!(!is_assignable(
+            &TyCtx::new(),
+            &SourceOracle(&FunctionClassifiers),
+            suspended,
+            function,
+        ));
         assert!(admits(
             suspended,
             Ty::fun_suspend(vec![Ty::Int], Ty::String),
