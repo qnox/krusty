@@ -23,7 +23,7 @@ pub struct IrGenericSig {
     pub supers: Vec<Ty>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IrTypeParameter {
     pub name: String,
     pub semantic_name: String,
