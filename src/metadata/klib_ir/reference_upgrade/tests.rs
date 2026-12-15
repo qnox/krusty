@@ -309,20 +309,18 @@ fn a_reference_that_is_not_plain_keeps_its_serialized_form() {
         );
     }
     let plain = access(&target, split(None, None, vec![None]));
-    let suspend = fixture("KSuspendFunction", 1);
-    for (case, mut fixture) in [("a suspend reference", suspend)] {
-        assert_eq!(
-            upgrade(
-                &mut fixture.arena,
-                Some(fixture.reference),
-                &plain,
-                None,
-                &mut locals()
-            ),
+    let mut suspend = fixture("KSuspendFunction", 1);
+    assert_eq!(
+        upgrade(
+            &mut suspend.arena,
+            Some(suspend.reference),
+            &plain,
             None,
-            "{case}"
-        );
-    }
+            &mut locals()
+        ),
+        None,
+        "a suspend reference"
+    );
     let star = simple(
         &mut arena,
         "kotlin/reflect/KFunction0",
