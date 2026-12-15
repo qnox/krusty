@@ -122,6 +122,7 @@ pub(super) fn array_member(array: Ty, operation: IrIntrinsic) -> Option<CallTarg
             name: "T".to_owned(),
             id: crate::metadata::semantic::KotlinTypeParameterId(0),
             nullable: false,
+            type_annotations: Box::default(),
         }
     } else {
         // Boundary conversion: the mangler signs the metadata class id.
@@ -220,6 +221,7 @@ pub(super) fn reference_array_factory() -> Option<CallTarget> {
         name: "T".to_owned(),
         id,
         nullable: false,
+        type_annotations: Box::default(),
     };
     let parameter = KotlinType::Class {
         internal: "kotlin/Array".to_owned(),
