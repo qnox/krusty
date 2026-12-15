@@ -16,7 +16,7 @@ private value class Label(val text: String)
 OPTIONAL_JVM_INLINE_ANNOTATION
 private value class Positive(val amount: Int) {
     init {
-        if (amount <= 0) throw IllegalArgumentException("not positive")
+        require(amount > 0) { "not positive" }
     }
 }
 

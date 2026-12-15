@@ -1838,10 +1838,31 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         // A nested generic call is typed provisionally before its selected outer parameter is
         // known. This includes an unqualified outer call whose argument wraps the nested call
         // (`consume(value?.choose { ... })`), as well as qualified and receiver call shapes.
+        // A direct nested call of an unqualified call is typed against its parameter only when
+        // some candidate declares a bare bounded formal there (`destination: C` with
+        // `C : MutableCollection<in String>`): the bound is the only shape that parameter gives it.
+        let bare_bounded_parameter = !qualified
+            && arguments.iter().any(
+                |argument| matches!(argument, Probe::Typed(argument) if argument.contextual_call),
+            )
+            && self
+                .with_resolver(scope, |resolver| {
+                    Some(
+                        resolver
+                            .accessible_top_level_candidates(spelling)
+                            .iter()
+                            .any(|candidate| {
+                                candidate.generic_sig.as_ref().is_some_and(
+                                    crate::symbol_resolver::has_bare_bounded_formal_parameter,
+                                )
+                            }),
+                    )
+                })
+                .unwrap_or(false);
         if !super::postponed_calls::call_expectation_lookup_required(
             arguments,
             refresh_typed_postponed,
-            qualified,
+            qualified || bare_bounded_parameter,
         ) {
             return Ok(vec![None; arguments.len()].into_boxed_slice());
         }
