@@ -284,6 +284,35 @@ pub(super) fn collect(
     functions
 }
 
+/// Match recorded inline-parameter modifiers to `identities`: non-inline functions record none
+/// (every non-receiver parameter is plain), while a non-empty modifier list must name one entry
+/// for every non-extension-receiver parameter without padding.
+fn parameter_inline_modifiers(
+    identities: &[crate::ir::IrParameterIdentity],
+    declared_modifiers: &[crate::types::InlineParameterModifier],
+) -> Option<Vec<crate::types::InlineParameterModifier>> {
+    let non_receiver_count = identities
+        .iter()
+        .filter(|identity| identity.role != IrParameterRole::ExtensionReceiver)
+        .count();
+    if !declared_modifiers.is_empty() && declared_modifiers.len() != non_receiver_count {
+        return None;
+    }
+    let mut declared = declared_modifiers.iter().copied();
+    let mut modifiers = Vec::with_capacity(identities.len());
+    for identity in identities {
+        let modifier = if identity.role == IrParameterRole::ExtensionReceiver
+            || declared_modifiers.is_empty()
+        {
+            crate::types::InlineParameterModifier::None
+        } else {
+            declared.next()?
+        };
+        modifiers.push(modifier);
+    }
+    Some(modifiers)
+}
+
 pub(super) fn prepared_function(
     ir: &IrFile,
     file_name: &str,
@@ -375,18 +404,13 @@ pub(super) fn prepared_function(
         None if dispatch_receiver.is_some() && !inline => None,
         None => return None,
     };
-    // The declared modifiers skip the extension receiver, which the identities include.
-    let mut declared_modifiers = declared_modifiers.into_iter();
+    let inline_modifiers = parameter_inline_modifiers(identities, &declared_modifiers)?;
     let parameters = identities
         .iter()
         .zip(&declared)
+        .zip(inline_modifiers)
         .enumerate()
-        .map(|(index, (identity, &ty))| {
-            let inline_modifier = if identity.role == IrParameterRole::ExtensionReceiver {
-                crate::types::InlineParameterModifier::None
-            } else {
-                declared_modifiers.next().unwrap_or_default()
-            };
+        .map(|(index, ((identity, &ty), inline_modifier))| {
             let name = match (&identity.source_name, identity.role) {
                 (Some(name), _) => name.clone(),
                 (None, IrParameterRole::ExtensionReceiver) => "<this>".to_owned(),
@@ -2039,5 +2063,55 @@ mod tests {
             }
             std::fs::remove_dir_all(root).expect("remove fixture directory");
         }
+    }
+
+    #[test]
+    fn parameter_inline_modifiers_reject_short_non_empty_lists_and_keep_non_inline_plain() {
+        use crate::ir::IrParameterIdentity;
+        use crate::types::InlineParameterModifier;
+
+        let identities = [
+            IrParameterIdentity::extension_receiver(),
+            IrParameterIdentity::source("transform"),
+            IrParameterIdentity::source("fallback"),
+        ];
+
+        assert_eq!(
+            parameter_inline_modifiers(&identities, &[]),
+            Some(vec![
+                InlineParameterModifier::None,
+                InlineParameterModifier::None,
+                InlineParameterModifier::None,
+            ])
+        );
+        assert_eq!(
+            parameter_inline_modifiers(&identities, &[InlineParameterModifier::Crossinline]),
+            None,
+        );
+        assert_eq!(
+            parameter_inline_modifiers(
+                &identities,
+                &[
+                    InlineParameterModifier::Crossinline,
+                    InlineParameterModifier::Noinline,
+                    InlineParameterModifier::None,
+                ],
+            ),
+            None,
+        );
+        assert_eq!(
+            parameter_inline_modifiers(
+                &identities,
+                &[
+                    InlineParameterModifier::Crossinline,
+                    InlineParameterModifier::Noinline,
+                ],
+            ),
+            Some(vec![
+                InlineParameterModifier::None,
+                InlineParameterModifier::Crossinline,
+                InlineParameterModifier::Noinline,
+            ])
+        );
     }
 }
