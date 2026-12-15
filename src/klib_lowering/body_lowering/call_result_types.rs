@@ -34,11 +34,30 @@ pub(super) fn checked_call_result(
     if (erased_class_formal
         && matches!(serialized.kind(), TyKind::TyParam(_, bound) if bound == applied))
         || same_type(applied, serialized)
+        || drops_argument_nullability(applied, serialized)
     {
         Ok(serialized)
     } else {
         Err(mismatch("a call is typed apart from its callee's result"))
     }
+}
+
+/// Whether `serialized` is `applied` with the nullability of its type arguments dropped:
+/// `arrayOfNulls<String>(n)` answers `Array<String?>`, which the inlined `Array(n) { ... }`
+/// constructor serializes as the `Array<String>` it is read as once its elements are stored. The
+/// arguments' nullability is erased in the value's representation, so both name one array.
+fn drops_argument_nullability(applied: Ty, serialized: Ty) -> bool {
+    let (TyKind::Obj(applied_name, applied_arguments), TyKind::Obj(name, arguments)) =
+        (applied.kind(), serialized.kind())
+    else {
+        return false;
+    };
+    applied_name == name
+        && applied_arguments.len() == arguments.len()
+        && applied_arguments
+            .iter()
+            .zip(arguments.iter())
+            .all(|(left, right)| left == right || (left.is_nullable() && left.non_null() == *right))
 }
 
 /// Whether `ty` names, at any depth, a type parameter of the declaration `callee`.
