@@ -6,6 +6,7 @@ use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 use crate::libraries::ExternalCallableRealization;
 
 mod bound_extensions;
+mod private_sealed_class;
 
 struct ProducerDirectory(PathBuf);
 
