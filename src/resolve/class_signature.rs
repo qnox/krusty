@@ -361,6 +361,9 @@ pub struct ClassSig {
     pub generated_nested_classifiers: Vec<crate::types::GeneratedClassifierFact>,
     pub props: Vec<(String, Ty, bool)>, // backing-field properties (name, type, is_var)
     pub declared_props: HashMap<String, DeclaredPropertySig>,
+    /// Declared properties displaced from `declared_props` by a same-named property in the same
+    /// classifier (an invalid source redeclaration whose header identity is still indexed).
+    pub redeclared_props: Vec<(String, DeclaredPropertySig)>,
     /// Context-parameter properties are overloadable by their context shape and may share a name
     /// with an ordinary stored property.
     pub contextual_props: HashMap<String, Vec<DeclaredPropertySig>>,
@@ -566,6 +569,7 @@ impl ClassSig {
             generated_nested_classifiers: Vec::new(),
             props: Vec::new(),
             declared_props: HashMap::default(),
+            redeclared_props: Vec::new(),
             contextual_props: HashMap::default(),
             constants: HashMap::default(),
             member_ext_props: HashMap::default(),
@@ -689,6 +693,21 @@ pub(super) fn module_member_lambda_params(
             .cloned()
             .unwrap_or(params),
     )
+}
+
+/// Insert a declared property into the name-keyed table, preserving any displaced property whose
+/// stable header identity is still published.
+pub(crate) fn record_declared_property(
+    declared_props: &mut HashMap<String, DeclaredPropertySig>,
+    redeclared_props: &mut Vec<(String, DeclaredPropertySig)>,
+    name: String,
+    property: DeclaredPropertySig,
+) {
+    if let Some(displaced) = declared_props.insert(name.clone(), property) {
+        if displaced.stable_declaration.is_some() {
+            redeclared_props.push((name, displaced));
+        }
+    }
 }
 
 impl ClassSig {

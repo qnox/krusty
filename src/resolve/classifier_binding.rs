@@ -388,17 +388,15 @@ impl Checker<'_> {
                 CandidateSelectionWithTies::Ambiguous(candidates)
                     if mode == QualifiedRoot::ReceiverRoot =>
                 {
-                    let mut with_companion = candidates.iter().copied().filter(|candidate| {
-                        source
-                            .classifier(*candidate)
-                            .is_some_and(|declaration| declaration.companion_object.is_some())
-                    });
-                    match (with_companion.next(), with_companion.next()) {
-                        (Some(lone), None) => {
-                            tie_broken = true;
-                            CandidateSelectionWithTies::Selected(lone)
-                        }
-                        _ => CandidateSelectionWithTies::Ambiguous(candidates),
+                    if let Some(index) = crate::symbol_resolver::unique_companion_candidate(
+                        &source,
+                        &candidates,
+                        |c| *c,
+                    ) {
+                        tie_broken = true;
+                        CandidateSelectionWithTies::Selected(candidates[index])
+                    } else {
+                        CandidateSelectionWithTies::Ambiguous(candidates)
                     }
                 }
                 other => other,

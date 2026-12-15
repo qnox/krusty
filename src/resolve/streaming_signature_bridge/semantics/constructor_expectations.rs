@@ -89,7 +89,7 @@ impl ProductionSignatureSemantics<'_> {
         type_arguments: &[Ty],
         trailing_lambda: bool,
         refresh_typed_postponed: bool,
-    ) -> Result<Box<[crate::fir::SigCallArgumentExpectation]>, crate::fir::DiagnosticId> {
+    ) -> Result<Box<[Option<crate::fir::CallArgumentExpectation>]>, crate::fir::DiagnosticId> {
         let (parameters, slots) = self.with_resolver(scope, |resolver| {
             let source_probes = arguments
                 .iter()
@@ -192,15 +192,13 @@ impl ProductionSignatureSemantics<'_> {
             };
             Some((parameters, source_indices.into_iter().map(Some).collect()))
         })?;
-        Ok(
-            crate::resolve::signature_call_expectations::postponed_expectations(
-                arguments,
-                &slots,
-                &parameters,
-                &[],
-                refresh_typed_postponed,
-            ),
-        )
+        Ok(Self::postponed_expectations(
+            arguments,
+            &slots,
+            &parameters,
+            crate::fir::IntegerLiteralBounds::empty(),
+            refresh_typed_postponed,
+        ))
     }
 
     /// `parameters` of one mapped candidate projected onto source-argument order; the extra

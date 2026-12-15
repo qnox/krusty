@@ -731,14 +731,14 @@ pub trait SignatureSemantics:
         refresh_typed_postponed: bool,
         expected: Option<ResolvedTy>,
         demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId>;
+    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId>;
 
     fn select_callable_reference(
         &self,
         scope: SignatureScope,
         spelling: &str,
         origin: OriginId,
-        expected: Option<ResolvedTy>,
+        expected: Option<&CallArgumentExpectation>,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
@@ -749,7 +749,7 @@ pub trait SignatureSemantics:
         origin: OriginId,
         receiver: ResolvedTy,
         unbound: bool,
-        expected: Option<ResolvedTy>,
+        expected: Option<&CallArgumentExpectation>,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
@@ -848,7 +848,7 @@ pub trait SignatureSemantics:
         refresh_typed_postponed: bool,
         result_constraint: Option<SignatureCallResultConstraint>,
         demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId>;
+    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId>;
 
     fn select_binary(
         &self,
@@ -919,7 +919,7 @@ pub trait SignatureSemantics:
         scope: SignatureScope,
         callee: ResolvedTy,
         arguments: &[SigCallArgumentProbe<'_>],
-    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId>;
+    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId>;
 
     fn make_function_type(
         &self,

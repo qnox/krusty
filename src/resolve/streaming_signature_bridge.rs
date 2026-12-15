@@ -1422,14 +1422,6 @@ impl ProductionSignatureSemantics<'_> {
         }
     }
 
-    pub(super) fn enter_deferred_body(&self, declaration: crate::fir::DeclarationId) {
-        self.deferred_body_depth.borrow_mut().enter(declaration);
-    }
-
-    pub(super) fn exit_deferred_body(&self, declaration: crate::fir::DeclarationId) {
-        self.deferred_body_depth.borrow_mut().exit(declaration);
-    }
-
     fn demanded_source_signature(
         &self,
         declaration: Option<crate::fir::DeclarationId>,
@@ -2632,11 +2624,7 @@ pub(crate) fn finalized_streamed_signature_index(
                     if in_enum_entry {
                         compact_header_seed(headers, stub.id)
                     } else {
-                        // The name-keyed symbol table keeps one property per name; a duplicate the
-                        // source declares anyway (a hidden redeclaration) has only its header.
-                        stable_members
-                            .property(stub.id)
-                            .or_else(|| compact_header_seed(headers, stub.id))
+                        stable_members.property(stub.id)
                     }
                 }
                 DeclarationKind::Constructor => stable_members.constructor(stub.id).or_else(|| {

@@ -526,6 +526,166 @@ impl ProductionSignatureSemantics<'_> {
         }
     }
 
+    /// Project the selected callable's parameter types back onto postponed source arguments. An
+    /// explicit fixed-point refresh also projects callable shapes onto materialized arguments; the
+    /// evaluator retains which of those arguments were originally postponed. The shared argument
+    /// mapper owns named/default/trailing-lambda placement; this inversion only preserves the
+    /// many-source-arguments-to-one-vararg relationship which a parameter-slot vector cannot
+    /// represent. Positional vararg arguments expect the element type, while named/spread arguments
+    /// expect the declared array type.
+    pub(super) fn postponed_expectations(
+        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+        slots: &[Option<usize>],
+        parameters: &[Ty],
+        integer_literal_bounds: &crate::fir::IntegerLiteralBounds,
+        refresh_typed_postponed: bool,
+    ) -> Box<[Option<crate::fir::CallArgumentExpectation>]> {
+        let mut expectations = vec![None; arguments.len()];
+        for (slot, source) in slots.iter().enumerate() {
+            let Some(source) = *source else {
+                continue;
+            };
+            let Some(&parameter) = parameters.get(slot) else {
+                continue;
+            };
+            expectations[source] = Self::argument_expectation(
+                &arguments[source],
+                parameter,
+                integer_literal_bounds,
+                refresh_typed_postponed,
+            );
+        }
+        expectations.into_boxed_slice()
+    }
+
+    pub(super) fn postponed_call_expectations(
+        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
+        parameters: &[Ty],
+        call_sig: &crate::libraries::CallSig,
+        trailing_lambda: bool,
+        integer_literal_bounds: &crate::fir::IntegerLiteralBounds,
+        refresh_typed_postponed: bool,
+    ) -> Option<Box<[Option<crate::fir::CallArgumentExpectation>]>> {
+        let names = Self::probe_argument_names(arguments);
+        let sources = (0..arguments.len()).collect::<Vec<_>>();
+        let slots = crate::libraries::map_call_args(
+            &sources,
+            Some(&names),
+            crate::libraries::ParameterSlots::of(call_sig, parameters.len()),
+            trailing_lambda,
+        )
+        .ok()?;
+        let mut expectations = vec![None; arguments.len()];
+        for (source, argument) in arguments.iter().enumerate() {
+            let parameter = slots
+                .iter()
+                .position(|slot| *slot == Some(source))
+                .or(call_sig.vararg_index)?;
+            let mut expected = *parameters.get(parameter)?;
+            let whole_vararg = call_sig.vararg_index == Some(parameter)
+                && match argument {
+                    crate::fir::SigCallArgumentProbe::Typed(argument) => {
+                        argument.name.is_some() || argument.spread
+                    }
+                    crate::fir::SigCallArgumentProbe::PostponedLambda { name, spread, .. }
+                    | crate::fir::SigCallArgumentProbe::PostponedCallableReference {
+                        name,
+                        spread,
+                    } => name.is_some() || *spread,
+                };
+            if call_sig.vararg_index == Some(parameter) && !whole_vararg {
+                expected = expected.array_read_elem().unwrap_or(expected);
+            }
+            expectations[source] = Self::argument_expectation(
+                argument,
+                expected,
+                integer_literal_bounds,
+                refresh_typed_postponed,
+            );
+        }
+        Some(expectations.into_boxed_slice())
+    }
+
+    fn argument_expectation(
+        argument: &crate::fir::SigCallArgumentProbe<'_>,
+        expected: Ty,
+        integer_literal_bounds: &crate::fir::IntegerLiteralBounds,
+        refresh_typed_postponed: bool,
+    ) -> Option<crate::fir::CallArgumentExpectation> {
+        let contextual_call = matches!(
+            argument,
+            crate::fir::SigCallArgumentProbe::Typed(argument) if argument.contextual_call
+        );
+        let postponed_reference = matches!(
+            argument,
+            crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. }
+        );
+        let postponed_callable = postponed_reference
+            || matches!(
+                argument,
+                crate::fir::SigCallArgumentProbe::PostponedLambda { .. }
+            );
+        let typed_refresh = refresh_typed_postponed && argument.is_typed();
+        if !contextual_call && !postponed_callable && !typed_refresh {
+            return None;
+        }
+        let ty = (contextual_call || expected.non_null().is_fun())
+            .then(|| crate::fir::ResolvedTy::new(expected).ok())
+            .flatten()?;
+        Some(
+            if postponed_reference && !integer_literal_bounds.is_empty() {
+                crate::fir::CallArgumentExpectation::with_integer_literal_bounds(
+                    ty,
+                    integer_literal_bounds.clone(),
+                )
+            } else {
+                crate::fir::CallArgumentExpectation::plain(ty)
+            },
+        )
+    }
+
+    /// Normalize selected declaration parameters into the callable shapes used to materialize
+    /// postponed lambdas and references. Package, top-level, classifier, and receiver expectation
+    /// paths all consume this operation; none may independently reinterpret SAMs or lambda receiver
+    /// metadata.
+    pub(super) fn functional_parameter_shapes(
+        resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+        selected: &crate::libraries::FunctionInfo,
+        parameters: impl IntoIterator<Item = Ty>,
+    ) -> Vec<Ty> {
+        parameters
+            .into_iter()
+            .enumerate()
+            .map(|(parameter_index, parameter)| {
+                let expectation = resolver
+                    .functional_expectation(parameter)
+                    .unwrap_or(parameter);
+                let TyKind::Fun(signature) = expectation.non_null().kind() else {
+                    return expectation;
+                };
+                let has_receiver = selected
+                    .call_sig
+                    .lambda_receiver_params
+                    .get(parameter_index)
+                    .copied()
+                    .unwrap_or(false);
+                let context_count = selected
+                    .call_sig
+                    .lambda_context_counts
+                    .get(parameter_index)
+                    .copied()
+                    .unwrap_or(signature.context_count);
+                Ty::fun_with_shape(
+                    signature.params.clone(),
+                    signature.ret,
+                    context_count,
+                    has_receiver || signature.has_receiver,
+                    signature.suspend,
+                )
+            })
+            .collect()
+    }
+
     /// Commit the constraint `actual <: expected` puts on the active postponed variables `actual`
     /// mentions: a selected extension property's declared receiver read on `Buildee<FT>`, or the
     /// `Unit` result a lambda's discarded tail relates to.

@@ -265,8 +265,11 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         fn materialize_argument<'a, S: SignatureSemantics>(
             semantics: &S,
             argument: &'a SigCallArgument,
-            expectation: SigCallArgumentExpectation,
-            evaluation: &mut ExpressionEvaluation<'a, '_>,
+            expectation: Option<&CallArgumentExpectation>,
+            graph: &'a SignatureGraph,
+            demand: &mut SignatureDemand<'_>,
+            memo: &mut HashMap<SigExprId, ResolvedTy>,
+            computing: &mut crate::fx_hash::HashSet<SigExprId>,
         ) -> Result<ResolvedSigCallArgument<'a>, DiagnosticId> {
             let owner = evaluation.owner;
             let graph = evaluation.graph;
@@ -307,6 +310,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     wrapped_contextual_call: false,
                 });
             }
+            let expectation = expectation.map(|expectation| expectation.ty);
             let Some(SigExpr::ContextualFunction {
                 parameters,
                 result,
@@ -631,7 +635,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             materialized: &mut [Option<ResolvedSigCallArgument<'a>>],
             scheduler: &mut postponed_arguments::Scheduler,
             arguments: &'a [SigCallArgument],
-            expectations: &[SigCallArgumentExpectation],
+            expectations: &[Option<CallArgumentExpectation>],
             evaluation: ExpressionEvaluation<'a, '_>,
         ) -> Result<(), DiagnosticId> {
             let ExpressionEvaluation {
@@ -644,7 +648,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let mut first_failure = None;
             for index in postponed_arguments::argument_order(probes, expectations, arguments, graph)
             {
-                let expectation = expectations.get(index).copied().unwrap_or_default();
+                let expectation = expectations.get(index).and_then(|e| e.as_ref());
                 if !scheduler.has_cross_argument_refinement() {
                     let mut sub_evaluation = ExpressionEvaluation {
                         owner,
@@ -662,7 +666,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         Ok(resolved) => {
                             probes[index] = SigCallArgumentProbe::Typed(resolved);
                             materialized[index] = Some(resolved);
-                            scheduler.record(index, expectation.ty, Vec::new());
+                            scheduler.record(index, expectation.cloned(), Vec::new());
                             return Ok(());
                         }
                         Err(failure) => {
@@ -694,7 +698,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     Ok((resolved, memo_entries)) => {
                         probes[index] = SigCallArgumentProbe::Typed(resolved);
                         materialized[index] = Some(resolved);
-                        scheduler.record(index, expectation.ty, memo_entries);
+                        scheduler.record(index, expectation.cloned(), memo_entries);
                         return Ok(());
                     }
                     Err(failure) => {
@@ -717,7 +721,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             materialized: &mut [Option<ResolvedSigCallArgument<'a>>],
             scheduler: &mut postponed_arguments::Scheduler,
             arguments: &'a [SigCallArgument],
-            expectations: &[SigCallArgumentExpectation],
+            expectations: &[Option<CallArgumentExpectation>],
             evaluation: ExpressionEvaluation<'a, '_>,
         ) -> Result<bool, DiagnosticId> {
             let ExpressionEvaluation {
@@ -730,7 +734,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let Some(index) = scheduler.refresh_candidate(materialized, expectations) else {
                 return Ok(false);
             };
-            let expectation = expectations.get(index).copied().unwrap_or_default();
+            let expectation = expectations.get(index).and_then(|e| e.as_ref());
             scheduler.invalidate(index, memo);
             let (resolved, memo_entries) = postponed_arguments::transactional(
                 semantics,
@@ -754,15 +758,18 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             )?;
             probes[index] = SigCallArgumentProbe::Typed(resolved);
             materialized[index] = Some(resolved);
-            scheduler.record(index, expectation.ty, memo_entries);
+            scheduler.record(index, expectation.cloned(), memo_entries);
             Ok(true)
         }
 
         fn evaluate_callable_reference<S: SignatureSemantics>(
             semantics: &S,
             expression: SigExprId,
-            expected: Option<ResolvedTy>,
-            evaluation: &mut ExpressionEvaluation<'_, '_>,
+            expected: Option<&CallArgumentExpectation>,
+            graph: &SignatureGraph,
+            demand: &mut SignatureDemand<'_>,
+            memo: &mut HashMap<SigExprId, ResolvedTy>,
+            computing: &mut crate::fx_hash::HashSet<SigExprId>,
         ) -> Result<ResolvedTy, DiagnosticId> {
             let owner = evaluation.owner;
             let graph = evaluation.graph;
@@ -1054,9 +1061,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             for (index, argument) in call_arguments.iter().enumerate() {
                 resolved_arguments.push(match materialized[index] {
                     Some(argument) => argument,
-                    None => {
-                        let mut sub_evaluation = ExpressionEvaluation {
-                            owner,
+                    None => with_nested_result_variables(
+                        semantics,
+                        scope,
+                        matches!(
+                            graph.expr(argument.value),
+                            Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
+                        ),
+                        materialize_argument(
+                            semantics,
+                            argument,
+                            expectations.get(index).and_then(|e| e.as_ref()),
                             graph,
                             demand,
                             memo,
@@ -1471,9 +1486,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             for (index, argument) in call_arguments.iter().enumerate() {
                 resolved_arguments.push(match materialized[index] {
                     Some(argument) => argument,
-                    None => {
-                        let mut sub_evaluation = ExpressionEvaluation {
-                            owner,
+                    None => with_nested_result_variables(
+                        semantics,
+                        scope,
+                        matches!(
+                            graph.expr(argument.value),
+                            Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
+                        ),
+                        materialize_argument(
+                            semantics,
+                            argument,
+                            expectations.get(index).and_then(|e| e.as_ref()),
                             graph,
                             demand,
                             memo,
@@ -1710,19 +1733,16 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                     semantics, owner, expected, graph, demand, memo, computing,
                                 )
                             })
-                            .transpose()?;
-                        let mut sub_evaluation = ExpressionEvaluation {
-                            owner,
+                            .transpose()?
+                            .map(CallArgumentExpectation::plain);
+                        evaluate_callable_reference(
+                            semantics,
+                            expression,
+                            expected.as_ref(),
                             graph,
                             demand,
                             memo,
                             computing,
-                        };
-                        evaluate_callable_reference(
-                            semantics,
-                            expression,
-                            expected,
-                            &mut sub_evaluation,
                         )
                     }
                     SigExpr::BoundCallableReference { target, .. } => {
@@ -1736,19 +1756,16 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                     semantics, owner, expected, graph, demand, memo, computing,
                                 )
                             })
-                            .transpose()?;
-                        let mut sub_evaluation = ExpressionEvaluation {
-                            owner,
+                            .transpose()?
+                            .map(CallArgumentExpectation::plain);
+                        evaluate_callable_reference(
+                            semantics,
+                            expression,
+                            expected.as_ref(),
                             graph,
                             demand,
                             memo,
                             computing,
-                        };
-                        evaluate_callable_reference(
-                            semantics,
-                            expression,
-                            expected,
-                            &mut sub_evaluation,
                         )
                     }
                     SigExpr::ClassLiteral {
@@ -2007,8 +2024,10 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         let mut resolved_arguments = Vec::new();
                         for (index, argument) in graph.call_arguments(arguments).iter().enumerate()
                         {
-                            let mut sub_evaluation = ExpressionEvaluation {
-                                owner,
+                            resolved_arguments.push(materialize_argument(
+                                semantics,
+                                argument,
+                                expectations.get(index).and_then(|e| e.as_ref()),
                                 graph,
                                 demand,
                                 memo,
