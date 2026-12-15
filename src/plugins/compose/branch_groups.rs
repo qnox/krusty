@@ -12,30 +12,45 @@ use super::source_facts::{BranchGroup, RestartableFunction};
 pub(super) fn place(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableFunction) {
     let composer = composer_value(facts);
     for statement in &facts.branches {
-        let IrExpr::When { branches, origin } = ir.exprs[statement.statement as usize].clone()
-        else {
-            unreachable!("a branched statement is a `when`");
-        };
-        let mut groups = statement.groups.iter();
-        let mut wrapped = Vec::with_capacity(statement.groups.len());
-        for (condition, result) in branches {
-            let group = groups.next().expect("a group for each source branch");
-            debug_assert_eq!(group.result, Some(result));
-            wrapped.push((condition, in_group(ir, runtime, composer, group, result)));
+        for (index, group) in statement.groups.iter().enumerate() {
+            // The groups after the source branches are the `else` kotlinc adds to the chain's last
+            // `if`: the empty block common lowering already made, or one it did not.
+            let owner = statement
+                .owners
+                .get(index)
+                .copied()
+                .unwrap_or(statement.last);
+            match group.result {
+                Some(result) => {
+                    let wrapped = in_group(ir, runtime, composer, group, result);
+                    replace_result(ir, owner, result, wrapped);
+                }
+                None => {
+                    let empty = ir.add_expr(IrExpr::Block {
+                        stmts: Vec::new(),
+                        value: None,
+                    });
+                    let wrapped = in_group(ir, runtime, composer, group, empty);
+                    let IrExpr::When { branches, .. } = &mut ir.exprs[owner as usize] else {
+                        unreachable!("a branch's owner is a `when`");
+                    };
+                    branches.push((None, wrapped));
+                }
+            }
         }
-        if let Some(group) = groups.next() {
-            // kotlinc's added `else` is an empty block, at the end of the statement.
-            let empty = ir.add_expr(IrExpr::Block {
-                stmts: Vec::new(),
-                value: None,
-            });
-            wrapped.push((None, in_group(ir, runtime, composer, group, empty)));
-        }
-        ir.exprs[statement.statement as usize] = IrExpr::When {
-            branches: wrapped,
-            origin,
-        };
     }
+}
+
+/// Make `wrapped` the result of `owner`'s branch that was `result`.
+fn replace_result(ir: &mut IrFile, owner: ExprId, result: ExprId, wrapped: ExprId) {
+    let IrExpr::When { branches, .. } = &mut ir.exprs[owner as usize] else {
+        unreachable!("a branch's owner is a `when`");
+    };
+    let branch = branches
+        .iter_mut()
+        .find(|(_, branch)| *branch == result)
+        .expect("the owner has the branch");
+    branch.1 = wrapped;
 }
 
 /// `result` between the start and end of `group`; a group without calls ends as it starts, ahead
