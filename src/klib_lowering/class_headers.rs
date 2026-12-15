@@ -206,7 +206,7 @@ fn receiver_named_class() -> &'static KlibIrClass {
 /// Whether a class member with these declaration flags, in a class with these, is one its
 /// library's metadata does not publish: a private member, an internal one, or one of an internal
 /// class. Only bodies of the library call it.
-fn is_unpublished_member(member_flags: u64, class_flags: u64) -> bool {
+pub(super) fn is_unpublished_member(member_flags: u64, class_flags: u64) -> bool {
     use crate::metadata::semantic::declaration_visibility;
     use crate::types::Visibility;
     matches!(
