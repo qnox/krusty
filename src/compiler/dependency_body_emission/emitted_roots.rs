@@ -295,6 +295,7 @@ pub(super) fn declarations(
                 platform,
                 bodies,
                 capabilities.callees,
+                &identity.module,
                 &emitted.objects,
                 &mut state,
             )?;
@@ -357,6 +358,7 @@ pub(super) fn declarations(
                 platform,
                 bodies,
                 capabilities.callees,
+                &identity.module,
                 &emitted.objects,
                 &mut state,
             )?;
@@ -384,6 +386,7 @@ pub(super) fn declarations(
                 platform,
                 bodies,
                 capabilities.callees,
+                &identity.module,
                 &emitted.objects,
                 &mut state,
             )?;
@@ -430,6 +433,7 @@ pub(super) fn declarations(
                         platform,
                         bodies,
                         capabilities.callees,
+                        &identity.module,
                         &emitted.objects,
                         &mut state,
                     )?;
@@ -537,7 +541,14 @@ pub(super) fn declarations(
                 let objects = initialization
                     .objects()
                     .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
-                read_values(platform, bodies, &facts, &objects, &mut state)?;
+                read_values(
+                    platform,
+                    bodies,
+                    &facts,
+                    &identity.module,
+                    &objects,
+                    &mut state,
+                )?;
             } else if let Some(callees) = facts
                 .target_class_constructor_callees(&identity, bodies)
                 .map_err(|reason| format!("an invalid target class constructor: {reason:?}"))?
@@ -735,7 +746,14 @@ pub(super) fn declarations(
                     .check_superclass_delegation(delegation, bodies)
                     .map_err(|reason| format!("an invalid superclass delegation: {reason:?}"))?;
             }
-            read_values(platform, bodies, &facts, &emitted.objects, &mut state)?;
+            read_values(
+                platform,
+                bodies,
+                &facts,
+                &identity.module,
+                &emitted.objects,
+                &mut state,
+            )?;
             // A `super` call runs the interface body it names without dispatch, so the unit
             // emits that body as a callable entry even where no class inherits it.
             for target in emitted
@@ -869,20 +887,30 @@ fn read_values(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
     facts: &crate::klib_lowering::KlibCalleeFacts<'_>,
+    module: &str,
     objects: &[crate::metadata::id_signature::KlibPublicIdSignature],
     state: &mut ClosureState<'_, '_>,
 ) -> Result<(), String> {
-    for classifier in objects
-        .iter()
-        .filter_map(crate::klib_lowering::object_classifier)
-    {
+    for (signature, classifier) in objects.iter().filter_map(|signature| {
+        Some((
+            signature,
+            crate::klib_lowering::object_classifier(signature)?,
+        ))
+    }) {
         if (state.capabilities.target_represents_classifier)(classifier)
             || state.capabilities.unit.reads_realized(classifier)
         {
             continue;
         }
+        // An object a compiler plugin added to the reading library's IR has no provider record;
+        // its serialized declaration is its contract, as for one of its members.
         let Some(class) = platform
             .klib_body_class_contract(classifier)
+            .or_else(|| {
+                crate::klib_lowering::serialized_class_contract(
+                    bodies, module, signature, classifier,
+                )
+            })
             .filter(|class| class.declares_instances() && class.emits_members())
         else {
             continue;
@@ -1171,7 +1199,14 @@ fn walk_declared_instances(
         }
     }
     // The objects the initialization reads are materialized with this one.
-    read_values(platform, bodies, facts, &initialization.objects, walk)
+    read_values(
+        platform,
+        bodies,
+        facts,
+        &class.module,
+        &initialization.objects,
+        walk,
+    )
 }
 
 /// The library objects the emitted source reads as values, which a support unit materializes:
