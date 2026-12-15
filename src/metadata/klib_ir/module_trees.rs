@@ -753,9 +753,27 @@ impl KlibIrModuleTrees {
         file: u32,
         path: &crate::metadata::id_signature::KlibDeclarationPath,
     ) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        self.file_private_class_in(Some(file), path)
+    }
+
+    /// The class private to a file of this library whose file-private identity has the paths
+    /// `path`, whichever file declares it. `None` unless exactly one class has them.
+    pub(crate) fn file_private_class_named(
+        &self,
+        path: &crate::metadata::id_signature::KlibDeclarationPath,
+    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        self.file_private_class_in(None, path)
+    }
+
+    fn file_private_class_in(
+        &self,
+        file: Option<u32>,
+        path: &crate::metadata::id_signature::KlibDeclarationPath,
+    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
         let mut found = None;
         for signature in self.local_class_signatures() {
-            if !matches!(&signature, KlibIrSignature::FileLocal { file: owner, .. } if *owner == file)
+            if !matches!(&signature, KlibIrSignature::FileLocal { file: owner, .. }
+                if file.is_none_or(|file| *owner == file))
                 || !matches!(
                     self.file_private_identity(&signature),
                     Some(KlibDeclarationSignature::Public(class))
