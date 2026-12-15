@@ -254,6 +254,18 @@ impl IrFile {
             .any(|edge| edge.implementation_function == Some(function))
     }
 
+    /// Whether `edge` names `function` as its implementation: exactly, as a delegation forwarder
+    /// does, or by the callable identity a source override keeps.
+    pub(crate) fn edge_implements(&self, edge: &IrFunctionOverride, function: FunId) -> bool {
+        edge.implementation_function == Some(function)
+            || match edge.implementation {
+                crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                    self.checked_callable_functions.get(&callable) == Some(&function)
+                }
+                crate::fir::ResolvedFunctionOverrideTarget::External(_) => false,
+            }
+    }
+
     /// The source member functions of `owner` that override one of `Any`'s
     /// `equals`/`hashCode`/`toString`, each with the `Any` member it overrides, by the frontend's
     /// override edges. The structural trio common lowering generates is not one of them: a value

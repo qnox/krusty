@@ -656,7 +656,7 @@ impl Emitter<'_> {
     /// call has handed its slots back, and the inlined body reuses them as kotlinc's does.
     fn inline_splice_base(&self, frame_size: u16) -> u16 {
         self.temporaries
-            .live()
+            .live_to_clear()
             .into_iter()
             .map(|(slot, ty)| slot + slot_words(ty))
             .fold(
@@ -2198,6 +2198,8 @@ mod tests {
             defining_class: "Test".to_string(),
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
+            jumps_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         }
     }
 

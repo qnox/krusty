@@ -111,14 +111,10 @@ impl IrFile {
     /// overrides something keeps its table entry, so the member it overrides is never reached
     /// through an abstract slot: emitting no body for it is declined where that body is needed.
     fn overrides_a_member(&self, function: super::FunId) -> bool {
-        self.function_overrides.values().flatten().any(|edge| {
-            edge.implementation_function == Some(function)
-                || matches!(
-                    &edge.implementation,
-                    crate::fir::ResolvedFunctionOverrideTarget::Module(callable)
-                        if self.checked_callable_functions.get(callable) == Some(&function)
-                )
-        })
+        self.function_overrides
+            .values()
+            .flatten()
+            .any(|edge| self.edge_implements(edge, function))
     }
 
     /// Whether `function` has an implementation a table slot can name: a body, or the entry a

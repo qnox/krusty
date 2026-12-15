@@ -55,7 +55,9 @@ impl BodyLowering<'_> {
         }
         let inherited = match self.linker.inherited_member(&access.symbol.signature) {
             Some(member) => Some(member),
-            None => self.linker.inherited_getter(&access.symbol.signature)?,
+            None => self
+                .linker
+                .inherited_local_member(&access.symbol.signature)?,
         };
         let signature = inherited.as_ref().unwrap_or(&access.symbol.signature);
         let callee = match signature {
@@ -413,12 +415,13 @@ impl BodyLowering<'_> {
     }
 
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
-    /// `null`, typed as its non-null type.
+    /// `null`, typed as its non-null type and widened to `ty` when `ty` is a non-null supertype.
     ///
-    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is typed by its type
-    /// argument, and its operand is an argument of `T0?`, converted as any call's argument is. A
-    /// compiler plugin may rewrite the operand after the type argument was inferred, as atomicfu
-    /// replaces a reference atomic's read with the `Any?` read of its field.
+    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is normally typed by
+    /// its type argument, or by a non-null supertype of `T0`, and its operand is an argument of
+    /// `T0?`, converted as any call's argument is. A compiler plugin may rewrite the operand after
+    /// the type argument was inferred, as atomicfu replaces a reference atomic's read with the
+    /// `Any?` read of its field.
     fn not_null_assertion(&mut self, access: &KlibIrMemberAccess, ty: Ty) -> Lowered<ExprId> {
         let (&[Some(operand)], &[Some(asserted)]) = (
             arguments(access).as_slice(),
@@ -430,7 +433,7 @@ impl BodyLowering<'_> {
         };
         let asserted = self.semantic(asserted)?;
         let operand = self.operand(operand, Ty::nullable(asserted))?;
-        if asserted != ty {
+        if asserted.is_nullable() || ty.is_nullable() {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its type argument",
             ));
@@ -441,15 +444,22 @@ impl BodyLowering<'_> {
             .lowered_type(operand)
             .non_null()
             .marked_definitely_not_null();
-        if non_null != ty || ty.is_nullable() {
+        let expected = asserted.marked_definitely_not_null();
+        if non_null != expected {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its operand's non-null type",
             ));
         }
-        Ok(self.ir.add_expr(IrExpr::NotNullAssert {
+        let assertion = self.ir.add_expr(IrExpr::NotNullAssert {
             operand,
             check: crate::ir::NullCheck::Source,
-        }))
+        });
+        let assertion = self.typed(assertion, non_null);
+        if ty == non_null {
+            return Ok(assertion);
+        }
+        self.upcast(assertion, non_null, ty)
+            .ok_or_else(|| mismatch("`CHECK_NOT_NULL` is typed apart from its type argument"))
     }
 
     /// A data class array member, as a call of the array's content extension on the operand.
@@ -629,7 +639,7 @@ impl BodyLowering<'_> {
             ));
         };
         match access.origin.as_deref() {
-            None => {
+            None | Some("EXCL") => {
                 let operand = self.operand(operand, Ty::Boolean)?;
                 Ok(self.ir.add_negation(operand))
             }
@@ -698,14 +708,23 @@ impl BodyLowering<'_> {
             ));
         }
         let func = self.expression(*function)?;
-        let TyKind::Fun(signature) = self.lowered_type(func).non_null().kind() else {
+        let function_type = self.lowered_type(func);
+        let TyKind::Fun(signature) = function_type.non_null().kind() else {
             return Err(mismatch(
                 "a function invocation's value has no function type",
             ));
         };
-        if self.lowered_type(func).kind() != TyKind::Fun(signature) {
-            return unsupported("an invocation of a nullable function value");
-        }
+        // `Function.invoke` is declared on the non-null function class, so a nullable function
+        // value is invoked only under a null proof of this exact read, the same smart cast checked
+        // FIR lowering places; without one it declines, as any other bare smart-cast read does.
+        let func = if function_type.is_nullable() {
+            match self.null_proven_read(*function, func, function_type, function_type.non_null())? {
+                Some(proven) => proven,
+                None => return unsupported("an invocation of a nullable function value"),
+            }
+        } else {
+            func
+        };
         // A context or extension function type's parameters lead with its context parameters and
         // receiver, as the function class's invocation takes them.
         if signature.params.len() != arity || signature.suspend != suspend {

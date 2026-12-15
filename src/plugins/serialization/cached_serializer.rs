@@ -346,24 +346,14 @@ pub(super) fn frontend_is_polymorphic_base(
     header.is_abstract && !header.is_sealed && header.kind == crate::libraries::TypeKind::Class
 }
 
-/// `Reflection.getOrCreateKotlinClass(<classifier>.class)`: the `KClass` literal kotlinc passes to
-/// a runtime serializer.
+/// The `KClass` literal (`<classifier>::class`) a runtime serializer is constructed with. The
+/// target chooses the class-token representation.
 pub(super) fn kclass_literal(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    let classlit = ir.add_expr(IrExpr::ClassConst {
-        internal: Some(classifier),
-    });
-    let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlin/jvm/internal/Reflection"),
-            name: "getOrCreateKotlinClass".to_string(),
-            descriptor: "(Ljava/lang/Class;)Lkotlin/reflect/KClass;".to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![classlit],
-    });
-    declare_runtime_call(ir, call, &[class_ty("java/lang/Class")]);
-    call
+    ir.add_expr(IrExpr::KClassLiteral {
+        classifier: Some(Ty::obj_name(classifier)),
+        value: None,
+        type_argument: false,
+    })
 }
 
 /// `new PolymorphicSerializer(<classifier>::class, <annotations>)`.
@@ -683,5 +673,23 @@ mod tests {
                 && spreads.is_empty()
                 && elements.is_empty()
         ));
+    }
+
+    #[test]
+    fn a_runtime_serializer_receives_the_neutral_class_literal() {
+        let classifier = type_name("sample/Shape");
+        let mut ir = IrFile::default();
+
+        let literal = kclass_literal(&mut ir, classifier);
+
+        assert!(matches!(
+            ir.expr(literal),
+            IrExpr::KClassLiteral {
+                classifier: Some(ty),
+                value: None,
+                type_argument: false,
+            } if *ty == Ty::obj_name(classifier)
+        ));
+        assert!(ir.call_declared_params.is_empty());
     }
 }

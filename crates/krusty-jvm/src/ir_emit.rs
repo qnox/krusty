@@ -238,6 +238,7 @@ use declared_property_accessor::{
     declared_property_accessor_jvm, emit_backing_field_read_adaptation,
     emit_backing_field_write_adaptation,
 };
+pub(crate) use signature_formatter::makes_raw;
 use signature_formatter::{JvmPropertySignatures, JvmSignatureFormatter, Wildcards};
 use singleton_instance::{add_singleton_instance_field, emit_singleton_instance_clinit};
 use synth_debug_tables::attach_synth_debug_tables;
@@ -2907,19 +2908,18 @@ fn emit_enum_class(
     // An enum extends the PARAMETERIZED `java.lang.Enum<E>`, so it carries a class `Signature` —
     // whose value interns between the class and superclass names, as ASM visits them.
     let mut cw = new_classifier_writer(ir, c, "java/lang/Enum", env, opts);
-    // An enum with an abstract member is `ACC_ABSTRACT`; one with any bodied entry (so a subclass
-    // extends it) must not be `final`. A plain enum stays `final`.
-    let has_abstract = c.methods.iter().any(|&fid| {
-        !standalone_method_is_elided(ir, fid, env) && ir.functions[fid as usize].body.is_none()
-    });
+    // Abstract enums take `ACC_ABSTRACT`; enums with bodied entries omit `ACC_FINAL`.
+    let has_abstract = c.has_unimplemented_abstract_members
+        || c.methods.iter().any(|&fid| {
+            !standalone_method_is_elided(ir, fid, env) && ir.functions[fid as usize].body.is_none()
+        });
     let has_subclass = c.enum_entries.iter().any(|e| e.subclass.is_some());
     let mut access = class_public_bit(ir, c) | 0x0020 | ACC_ENUM; // [PUBLIC |] SUPER | ENUM
     if has_abstract {
-        access |= 0x0400;
-    } // ABSTRACT
-    if !has_abstract && !has_subclass {
-        access |= 0x0010;
-    } // FINAL
+        access |= 0x0400; // ABSTRACT
+    } else if !has_subclass {
+        access |= 0x0010; // FINAL
+    }
     cw.set_access(access);
     // Every enum extends the generic `java.lang.Enum<Self>`, so kotlinc emits a class `Signature`
     // (`Ljava/lang/Enum<LSelf;>;` plus a raw `L<itf>;` for each superinterface). The erased
