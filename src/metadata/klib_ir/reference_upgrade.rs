@@ -8,7 +8,7 @@
 //! decoded body meets one reference form whichever compiler produced the library.
 //!
 //! Only a plain reference is upgraded: one without an adaptation origin, whose type is a
-//! non-suspend reflective function type (`KFunctionN`) with every type argument given, and which
+//! non-suspend function type (`FunctionN` or `KFunctionN`) with every type argument given, and which
 //! binds at most one receiver and no regular argument. Any other reference keeps its serialized
 //! form, which the consumers decline as before.
 
@@ -62,7 +62,10 @@ pub(super) fn upgrade(
 }
 
 /// The `invoke` member the reference type implements, its invocation parameter types and its
-/// result type, for a non-null, non-suspend `KFunctionN` with every type argument given.
+/// result type, for a non-null, non-suspend `FunctionN` or `KFunctionN` with every type argument
+/// given. A producer that retypes a reference as the plain function type, as the Compose compiler
+/// does for a composable function value, leaves the member of that very class as the one the
+/// reference implements.
 fn reference_type(
     arena: &KlibIrArena,
     ty: KlibIrTypeId,
@@ -85,7 +88,7 @@ fn reference_type(
         return None;
     }
     let family = function_classifiers::classifier(classifier_name(class).ok()?)?;
-    if !family.is_reflective() || family.is_suspend() || arguments.len() != family.arity() + 1 {
+    if family.is_suspend() || arguments.len() != family.arity() + 1 {
         return None;
     }
     let mut types = arguments

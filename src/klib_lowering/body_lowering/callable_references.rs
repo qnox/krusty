@@ -11,20 +11,32 @@ impl BodyLowering<'_> {
         reference: super::super::callable_references::DeclarationReference<'_>,
         nominal: Ty,
     ) -> Lowered<ExprId> {
-        let TyKind::Obj(_, arguments) = nominal.kind() else {
-            return Err(mismatch(
-                "a declaration reference without its nominal function type",
-            ));
+        // A reference of a reflective function type is nominal; one the producer typed as the plain
+        // function type is that function type already.
+        let (arguments, function_type) = match nominal.kind() {
+            TyKind::Obj(_, arguments) if arguments.len() == reference.arity + 1 => (
+                arguments.to_vec(),
+                Ty::fun(
+                    arguments[..reference.arity].to_vec(),
+                    arguments[reference.arity],
+                ),
+            ),
+            TyKind::Fun(signature)
+                if !signature.suspend
+                    && !signature.has_receiver
+                    && signature.context_count == 0
+                    && signature.params.len() == reference.arity =>
+            {
+                let mut arguments = signature.params.to_vec();
+                arguments.push(signature.ret);
+                (arguments, nominal)
+            }
+            _ => {
+                return Err(mismatch(
+                    "a declaration reference without its function type",
+                ))
+            }
         };
-        if arguments.len() != reference.arity + 1 {
-            return Err(mismatch(
-                "a declaration reference with an inconsistent type application",
-            ));
-        }
-        let function_type = Ty::fun(
-            arguments[..reference.arity].to_vec(),
-            arguments[reference.arity],
-        );
         let function = self.arena.function(reference.invoke);
         let bound_count = usize::from(reference.receiver.is_some());
         let header =
