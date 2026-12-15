@@ -76,7 +76,7 @@ pub(crate) use declaration_inventory::record_referenced as record_referenced_val
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, IrTypeOp, ValueClassAdapter};
 use krusty::jvm::method_descriptors::jvm_tys;
 use krusty::jvm::names::{method_descriptor, property_getter_name, type_descriptor};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
@@ -2568,16 +2568,15 @@ pub(crate) fn lower_value_classes(
                             ))
                     {
                         ops.push((*arg, repr_ctx.box_op(*arg, x)));
-                        if reference_returns::is_upcast(classifiers, *op, type_operand, x) {
+                        if ir.written_casts.contains(&id)
+                            && reference_returns::is_upcast(classifiers, *op, type_operand, x)
+                        {
                             strip.push((id, *arg));
                         }
                     }
                 }
                 if to_self
-                    && matches!(
-                        op,
-                        krusty::ir::IrTypeOp::Cast | krusty::ir::IrTypeOp::CastNonNull
-                    )
+                    && matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
                     && type_operand.is_nullable()
                 {
                     let fq = type_operand.non_null().obj_internal().unwrap();
@@ -2745,24 +2744,21 @@ pub(crate) fn lower_value_classes(
                         ops.push((*arg, BoxOp::Unbox(x)));
                     }
                 }
-                // A checked coercion from a value class to a reference supertype (`X` -> `Any`, an
-                // interface, or an erased type parameter) is itself a representation boundary. Realize
-                // the value-class box on the operand before the ordinary JVM coercion sees its carrier;
-                // otherwise a primitive carrier would be wrapped as `Integer` instead of `X`. The common
-                // boundary helper also recognizes an exact reference underlying and leaves that identity
-                // conversion alone.
+                // Box a value class at a supertype `ImplicitCoercion`; elide an upcast once boxed.
                 if !sole_property_coercions.contains(&id)
                     && is_ref(type_operand)
                     && matches!(target(type_operand, &under), Target::Boxed | Target::Other)
-                {
-                    record_value_boundary(
+                    && reference_returns::record_implicit_supertype_coercion(
                         &mut ops,
+                        classifiers,
                         &ir.exprs,
                         &repr_ctx,
                         *arg,
                         *type_operand,
                         &under,
-                    );
+                    )
+                {
+                    strip.push((id, *arg));
                 }
             }
             value_boundaries::record_receiver_boundary(&mut ops, &ir.exprs, &repr_ctx, id, &under);
@@ -3252,6 +3248,7 @@ pub(crate) fn lower_value_classes(
             stmts: vec![],
             value: Some(operand),
         };
+        ir.take_physical_type(id);
     }
     // A cast that was STRIPPED (its operand is already the underlying) is now a `Block` — the
     // retarget's `TypeOp` match simply skips it, so a node in both lists is harmless.
