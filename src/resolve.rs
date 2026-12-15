@@ -507,6 +507,7 @@ mod type_parameter_owners;
 use type_parameter_owners::ty_param_names_into;
 mod checked_source_results;
 mod cyclic_upper_bounds;
+mod equality_operand;
 mod resolved_bound_view;
 mod type_argument_arity;
 mod uninferred_call_results;
@@ -588,8 +589,8 @@ use streaming_signature_bridge::*;
 pub(crate) use streaming_signature_bridge::{
     extract_source_contract_candidates, finalize_streamed_top_level_conflicts,
     finalized_streamed_signature_index, install_streamed_anonymous_capture_declarations,
-    install_streamed_plugin_declarations, publish_checked_default_local_signatures,
-    publish_checked_inline_local_signatures, publish_checked_local_signatures_in_pass_two_root,
+    publish_checked_default_local_signatures, publish_checked_inline_local_signatures,
+    publish_checked_local_signatures_in_pass_two_root,
 };
 #[cfg(test)]
 pub(crate) use streaming_signature_bridge::{
@@ -8381,7 +8382,9 @@ impl<'a> Checker<'a> {
                         {
                             None
                         } else {
-                            Some(self.expr(scope, *argument))
+                            self.check_call_argument_or_postpone_context_sensitive_name(
+                                scope, *argument,
+                            )
                         }
                     })
                     .collect::<Vec<_>>();
@@ -10118,17 +10121,12 @@ impl<'a> Checker<'a> {
                     matches!(self.file.expr(argument), Expr::Name(name)
                         if self.local_callable_type(scope, name).is_some())
                 });
-                let has_context_sensitive_name_argument = args.iter().any(|&argument| {
-                    self.postponed_context_sensitive_name(scope, argument)
-                        .is_some()
-                });
                 let lexical_value_claims_call =
                     self.lexical_value_claims_call_with_arguments(scope, &fname, args);
                 let toplevel_partial: Option<Vec<Option<Ty>>> = if !lexical_value_claims_call
                     && (has_lambda_argument
                         || has_callable_ref_argument
-                        || has_function_value_argument
-                        || has_context_sensitive_name_argument)
+                        || has_function_value_argument)
                 {
                     Some(
                         args.iter()
@@ -10136,11 +10134,12 @@ impl<'a> Checker<'a> {
                                 if matches!(
                                     self.file.expr(a),
                                     Expr::Lambda { .. } | Expr::CallableRef { .. }
-                                ) || self.postponed_context_sensitive_name(scope, a).is_some()
-                                {
+                                ) {
                                     None
                                 } else {
-                                    Some(self.expr(scope, a))
+                                    self.check_call_argument_or_postpone_context_sensitive_name(
+                                        scope, a,
+                                    )
                                 }
                             })
                             .collect(),
@@ -11506,6 +11505,26 @@ impl<'a> Checker<'a> {
                                 } else {
                                     parameter
                                 };
+                                if self.postponed_context_sensitive_name(a).is_some()
+                                    || self.may_postpone_context_sensitive_name(scope, a)
+                                {
+                                    if self.postponed_context_sensitive_name(a).is_none() {
+                                        if let Some(checked) = self
+                                            .check_call_argument_or_postpone_context_sensitive_name(
+                                                scope, a,
+                                            )
+                                        {
+                                            return checked;
+                                        }
+                                    }
+                                    return if self
+                                        .context_sensitive_argument_matches(scope, a, expected)
+                                    {
+                                        self.expr_expected(scope, a, expected)
+                                    } else {
+                                        Ty::Error
+                                    };
+                                }
                                 // A callee-owned type variable that has not received any evidence
                                 // is an inference variable, not a concrete contextual expectation.
                                 // Probe an ordinary value/call first so its result can constrain the
@@ -11522,9 +11541,7 @@ impl<'a> Checker<'a> {
                                                 )
                                         })
                                     });
-                                if has_open_callee_formal
-                                    && !self.context_sensitive_argument_matches(scope, a, expected)
-                                {
+                                if has_open_callee_formal {
                                     return self.expr(scope, a);
                                 }
                                 // `@Exact` is tested against the argument's semantic type after
@@ -11594,8 +11611,13 @@ impl<'a> Checker<'a> {
                             call_fn_name.as_deref(),
                         );
                     }
-                    if self.postponed_context_sensitive_name(scope, a).is_some() {
+                    if self.postponed_context_sensitive_name(a).is_some() {
                         return Ty::Error;
+                    }
+                    if self.may_postpone_context_sensitive_name(scope, a) {
+                        return self
+                            .check_call_argument_or_postpone_context_sensitive_name(scope, a)
+                            .unwrap_or(Ty::Error);
                     }
                     // A callable reference whose parameter still mentions an open formal, or a
                     // nested call typed before any candidate supplies its parameter, is a probe:
@@ -22952,6 +22974,8 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         reflective_callable_references: crate::fx_hash::HashSet::default(),
         misfit_callable_references: crate::fx_hash::HashSet::default(),
         checked_calls: Vec::new(),
+        defer_context_sensitive_name: None,
+        postponed_context_sensitive_names: crate::fx_hash::HashSet::default(),
         retained_member_extensions: Default::default(),
         checked_call_argument: None,
         exhaustive_whens: when_exhaustiveness::ExhaustiveWhens::default(),
@@ -24740,6 +24764,10 @@ struct Checker<'a> {
     misfit_callable_references: crate::fx_hash::HashSet<ExprId>,
     /// The calls whose value arguments are being checked, and the argument [`Self::check_argument_expected`] is committing to its parameter, so a misfit reference knows whether it is postponed into a call.
     checked_calls: Vec<ExprId>,
+    /// Expression currently probed under CSR deferral so unresolved bare names wait for a parameter.
+    defer_context_sensitive_name: Option<ExprId>,
+    /// Bare-name call arguments whose scope lookup was deferred for CSR expected-type matching.
+    postponed_context_sensitive_names: crate::fx_hash::HashSet<ExprId>,
     retained_member_extensions: member_extension_calls::RetainedMemberExtensions,
     checked_call_argument: Option<ExprId>,
     exhaustive_whens: when_exhaustiveness::ExhaustiveWhens,
@@ -29416,75 +29444,6 @@ impl<'a> Checker<'a> {
 
     fn inherited_nested_type_name(&self, name: &str) -> InheritedNestedClassifier {
         self.inherited_nested_type_with_owner(name).0
-    }
-
-    fn classifier_property_for_owner(
-        &self,
-        owner: TypeName,
-        name: &str,
-    ) -> Option<(TypeName, crate::libraries::ClassifierProperty)> {
-        let classifier = self.resolved_type_name(owner)?;
-        if name == "entries" {
-            crate::trace_compiler!(
-                "resolve",
-                "classifier entries owner={owner} enum={} enabled={} prioritized={}",
-                classifier.is_enum(),
-                self.file.language.enum_entries_enabled,
-                self.file.language.prioritized_enum_entries,
-            );
-        }
-        if classifier.is_enum_entry(name) {
-            return None;
-        }
-        if name == "entries" && classifier.is_enum() && !self.file.language.enum_entries_enabled {
-            return None;
-        }
-        Some((owner, classifier.classifier_property(owner, name)?))
-    }
-
-    /// Compile-time constant contributed by a classifier's companion declaration. The provider
-    /// publishes the semantic constant payload on that companion; explicit qualification and the
-    /// expected-type classifier rung both consume this same operation and record the selected value.
-    fn classifier_companion_constant(
-        &self,
-        owner: TypeName,
-        name: &str,
-    ) -> Option<crate::libraries::LibraryConst> {
-        let source = self.fed_source();
-        let companion = source.classifier(owner)?.companion_object.as_ref()?.1;
-        source.classifier(companion)?.constants.get(name).cloned()
-    }
-
-    /// Read a property through a classifier's companion singleton. Source qualification makes the
-    /// receiver implicit (`Owner.member`), while the committed access retains its exact singleton
-    /// dispatch for checked FIR.
-    fn read_classifier_companion_member(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        owner: TypeName,
-        name: &str,
-    ) -> Option<Ty> {
-        let receiver = self.classifier_companion_receiver(owner)?;
-        let ty = self.read_implicit_receiver_name(scope, expression, name, receiver)?;
-        self.mark_implicit_receiver_selection(expression, receiver);
-        Some(ty)
-    }
-
-    fn classifier_companion_receiver(&self, owner: TypeName) -> Option<ImplicitReceiver> {
-        let companion = self.resolved_type_name(owner)?.companion_object.as_ref()?.1;
-        let singleton = self.classifier_singleton_value(companion)?;
-        Some(ImplicitReceiver {
-            receiver_role: None,
-            ty: Ty::obj_name(singleton.classifier),
-            declared_ty: Ty::obj_name(singleton.classifier),
-            identity: (0, 0),
-            extension_receiver: None,
-            class_receiver: false,
-            current: false,
-            receiver_depth: 0,
-            dsl_shadowed: false,
-        })
     }
 
     /// Source classes in lexical precedence order, including static enclosing classes.
@@ -34909,8 +34868,10 @@ impl<'a> Checker<'a> {
         {
             return expected;
         }
-        if self.context_sensitive_argument_matches(scope, argument, expected) {
-            return self.expr_expected(scope, argument, expected);
+        if let Some(actual) =
+            self.commit_postponed_context_sensitive_name(scope, argument, expected)
+        {
+            return actual;
         }
         // A literal's probe type (`Int`/`UInt`) is only its no-context default. Once overload and
         // generic inference select a concrete parameter, commit the contextual scalar type here so
@@ -35314,6 +35275,10 @@ impl<'a> Checker<'a> {
             actual
         } else if self.file.collection_literal_calls.contains(&argument.0) {
             self.expr_expected(scope, argument, expected)
+        } else if let Some(committed) =
+            self.commit_postponed_context_sensitive_name(scope, argument, expected)
+        {
+            committed
         } else if matches!(self.file.expr(argument), Expr::CallableRef { .. })
             && expected.non_null().is_fun()
         {
@@ -36728,7 +36693,9 @@ impl<'a> Checker<'a> {
             self.expr_inner(scope, e, expected, value_required)
         });
         let t = self.completed_call_result(e, t, expected);
-        expression_finalization::finalize(self, scope, e, t);
+        if !self.postponed_context_sensitive_names.contains(&e) {
+            expression_finalization::finalize(self, scope, e, t);
+        }
         self.active_lexical_policies.truncate(policy_depth);
         self.expectation_frames.pop();
         self.expr_depth -= 1;
@@ -37158,9 +37125,11 @@ impl<'a> Checker<'a> {
         let partial: Vec<Option<Ty>> = args
             .iter()
             .map(|&arg| {
-                (!self.file.is_callable_syntax(arg)
-                    && self.postponed_context_sensitive_name(scope, arg).is_none())
-                .then(|| self.expr(scope, arg))
+                (!self.file.is_callable_syntax(arg))
+                    .then(|| {
+                        self.check_call_argument_or_postpone_context_sensitive_name(scope, arg)
+                    })
+                    .flatten()
             })
             .collect();
         let lambda_params = self
@@ -37370,7 +37339,8 @@ impl<'a> Checker<'a> {
                     self.file.expr(x),
                     Expr::Lambda { .. } | Expr::CallableRef { .. } | Expr::Elvis { .. }
                 ))
-                .then(|| self.expr(scope, x))
+                .then(|| self.check_call_argument_or_postpone_context_sensitive_name(scope, x))
+                .flatten()
             })
             .collect();
         let arg_names = self.file.call_arg_names.get(&call.0).cloned();
@@ -37894,7 +37864,7 @@ impl<'a> Checker<'a> {
                     .is_some_and(|arguments| !arguments.is_empty());
                 self.record_flexible_call_inputs(e, Some(receiver), explicit);
                 self.record_flexible_nullable_result(e);
-                return self.checking_call(e, |c| {
+                return self.checking_call(scope, e, |c| {
                     c.expr_inner_safe_call(scope, e, expected, receiver, name, args)
                 });
             }
@@ -38084,8 +38054,9 @@ impl<'a> Checker<'a> {
                     .is_some_and(|arguments| !arguments.is_empty());
                 self.record_flexible_call_inputs(e, receiver, explicit);
                 let span = self.span(e);
-                let called = self
-                    .checking_call(e, |c| c.check_call(scope, e, callee, &args, span, expected));
+                let called = self.checking_call(scope, e, |c| {
+                    c.check_call(scope, e, callee, &args, span, expected)
+                });
                 // The callee's own return may not be determined yet — its body is an expression the
                 // walk could not type. Ask for that declaration rather than taking the marker as
                 // the call's type, which would publish it into whatever this call initializes.
@@ -39773,6 +39744,13 @@ impl<'a> Checker<'a> {
         expected: Option<Ty>,
     ) -> Ty {
         self.declined_read_targets.remove(&self.span(e));
+        let defer_for_csr = expected.is_none()
+            && self.defer_context_sensitive_name == Some(e)
+            && self
+                .file
+                .language
+                .context_sensitive_resolution_using_expected_type;
+        self.postponed_context_sensitive_names.remove(&e);
         // Expression checking can be revisited while inference settles. Only the binding selected
         // by this check may provide anonymous-super capture provenance.
         self.anonymous_super_read_provenance.remove(&e);
@@ -40256,6 +40234,9 @@ impl<'a> Checker<'a> {
                                 .or_else(|| self.context_sensitive_name_ty(scope, e, &n, expected))
                             {
                                 ty
+                            } else if defer_for_csr {
+                                self.postponed_context_sensitive_names.insert(e);
+                                Ty::Error
                             } else {
                                 match self.demand_name.and_then(|demand| demand(&n)) {
                                     Some(ty) => ty,
@@ -40328,6 +40309,9 @@ impl<'a> Checker<'a> {
                     ty
                 } else if let Some(ty) = self.context_sensitive_name_ty(scope, e, &n, expected) {
                     ty
+                } else if defer_for_csr {
+                    self.postponed_context_sensitive_names.insert(e);
+                    Ty::Error
                 } else if let Some(qualifier) = qualifier_without_value {
                     self.classifier_without_companion(e, qualifier)
                 } else if let Some(ty) = name_read_demand::unresolved_name(self, scope, e, &n) {
@@ -40402,56 +40386,10 @@ impl<'a> Checker<'a> {
             let eager_rhs = self.evaluated_cast_scope(scope, lhs);
             let scope = eager_rhs.as_ref().unwrap_or(scope);
             let equality = matches!(op, BinOp::Eq | BinOp::Ne);
-            fn contains_bottom_evidence(ty: Ty) -> bool {
-                match ty.kind() {
-                    TyKind::Nothing | TyKind::Null => true,
-                    TyKind::Nullable(inner)
-                    | TyKind::PlatformNullable(inner)
-                    | TyKind::MutabilityFlexible(inner)
-                    | TyKind::InProjection(inner)
-                    | TyKind::OutProjection(inner)
-                    | TyKind::StarProjection(inner) => contains_bottom_evidence(inner),
-                    TyKind::Obj(_, arguments) => {
-                        arguments.iter().copied().any(contains_bottom_evidence)
-                    }
-                    TyKind::Fun(function) => {
-                        function
-                            .params
-                            .iter()
-                            .copied()
-                            .any(contains_bottom_evidence)
-                            || contains_bottom_evidence(function.ret)
-                    }
-                    _ => false,
-                }
-            }
-            let rt = if equality
-                && lt != Ty::Error
-                && !lt.mentions_pending()
-                && self
-                    .file
-                    .language
-                    .context_sensitive_resolution_using_expected_type
-                && matches!(self.file.expr(rhs), Expr::Name(_))
-            {
-                self.expr_expected(scope, rhs, lt)
+            let rt = if equality && lt != Ty::Error {
+                self.equality_operand_type(scope, lt, rhs)
             } else {
-                let provisional = self.expr(scope, rhs);
-                if equality
-                    && lt != Ty::Error
-                    && !lt.mentions_pending()
-                    && self.call_result_can_bind_expected(rhs, lt)
-                    && (self.unbound_contextual_result_signature(rhs).is_some()
-                        || contains_bottom_evidence(provisional))
-                {
-                    // Generic construction is bidirectional in equality without the context-sensitive
-                    // name feature (`known == Box(null)` solves `Box<T : Any>`): probe the generic
-                    // signature, then commit the left operand's type as the result expectation. Bare
-                    // enum entries and nested classifier names stay gated by that feature.
-                    self.expr_expected(scope, rhs, lt)
-                } else {
-                    provisional
-                }
+                self.expr(scope, rhs)
             };
             if equality {
                 let ty = self.check_equality_expression(scope, e, op, [(lhs, lt), (rhs, rt)]);

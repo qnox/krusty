@@ -208,6 +208,18 @@ pub(super) fn declare(
     ir.mark_synthetic_class(serializer_identity);
     ir.mark_deprecated_class(serializer_identity);
     let serializer_class = ir.add_class(ser);
+    if let Some(owner_provenance) = ir.local_class_name_provenance.get(&class_id).cloned() {
+        ir.local_class_name_provenance.insert(
+            serializer_class,
+            crate::ir::IrLocalClassNameProvenance {
+                source: owner_provenance.source,
+                lexical_owner: Some(crate::ir::IrLocalClassOwner::Class(class_id)),
+                segments: vec![SERIALIZER_OBJECT_NAME.to_owned()].into_boxed_slice(),
+                ordinal: None,
+                parents: Box::default(),
+            },
+        );
+    }
     if is_generic {
         // A generic serializer's primary constructor only builds the descriptor and is private;
         // the public constructor takes the type-parameter serializers and delegates to it.
