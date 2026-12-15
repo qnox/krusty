@@ -205,6 +205,8 @@ mod tests {
         // `worker_pool` is the process's one pool of threads. A krusty process that serves
         // requests runs them on it, so that requests and the batches inside each compilation
         // share the same fixed threads.
+        // `plugin_ir_apply` owns module-IR plugin session emission driven out-of-process by
+        // `krusty-cli` through `krusty-plugin-host`.
         assert_allowed_external_crate_modules_in_tree(
             "crates/krusty-cli/src",
             &[
@@ -217,6 +219,7 @@ mod tests {
                 "language_settings",
                 "language_version",
                 "native",
+                "plugin_ir_apply",
                 "plugins",
                 "source",
                 "worker_pool",
@@ -1319,6 +1322,7 @@ mod tests {
             "types",
         ];
         assert_allowed_crate_modules("src/plugin_ir_apply.rs", &allowed);
+        assert_allowed_crate_modules_in_tree("src/plugin_ir_apply", &allowed);
     }
 
     #[test]
