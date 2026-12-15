@@ -97,9 +97,13 @@ fn a_nothing_function_ending_in_try_finally_is_lowered() {
         .collect::<Vec<_>>();
     assert!(!objects.is_empty());
     let image = krusty_native::link_program_with_libraries(&objects, &imports, target).unwrap();
-    let output =
-        common::native_backend::run_native_image(&image, "NothingFunctionEndsInTryFinally", &[], &[])
-            .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
+    let output = common::native_backend::run_native_image(
+        &image,
+        "NothingFunctionEndsInTryFinally",
+        &[],
+        &[],
+    )
+    .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
     assert!(
         output.status.success(),
         "{}",
