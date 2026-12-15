@@ -1775,17 +1775,12 @@ impl BodyLowering<'_> {
                 same_erased_upper_bound,
             } => self.ir.add_expr(
                 IrExpr::type_op(
-                    // A smart cast to `Nothing?` records that the value is null: the read keeps
-                    // its own representation, and kotlinc emits no cast for it. A flow-selected
-                    // view of a reified type parameter is an implicit cast: only an explicit
-                    // `as T` carries `reifiedOperationMarker`.
-                    if to.get().is_reference()
-                        && to.get().non_null() != Ty::Nothing
-                        && !self.is_reified_type_parameter(to.get())
-                    {
-                        IrTypeOp::Cast
-                    } else {
+                    // A flow-selected view of a reified type parameter is an implicit cast: only
+                    // an explicit `as T` carries `reifiedOperationMarker`.
+                    if self.is_reified_type_parameter(to.get()) {
                         IrTypeOp::ImplicitCoercion
+                    } else {
+                        IrTypeOp::smart_cast(to.get())
                     },
                     expression,
                     to.get(),
