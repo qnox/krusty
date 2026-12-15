@@ -1763,15 +1763,30 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             )
             && self
                 .with_resolver(scope, |resolver| {
+                    let has_bare = |candidate: &crate::libraries::FunctionInfo| {
+                        candidate
+                            .generic_sig
+                            .as_ref()
+                            .is_some_and(crate::symbol_resolver::has_bare_bounded_formal_parameter)
+                    };
                     Some(
                         resolver
                             .accessible_top_level_candidates(spelling)
                             .iter()
-                            .any(|candidate| {
-                                candidate.generic_sig.as_ref().is_some_and(
-                                    crate::symbol_resolver::has_bare_bounded_formal_parameter,
-                                )
-                            }),
+                            .any(has_bare)
+                            || self
+                                .implicit_receivers(scope)
+                                .into_iter()
+                                .chain(self.enclosing_lexical_singleton_receivers(scope))
+                                .any(|receiver| {
+                                    resolver
+                                        .receiver_callables(receiver, spelling)
+                                        .into_parts()
+                                        .0
+                                        .overloads
+                                        .iter()
+                                        .any(has_bare)
+                                }),
                     )
                 })
                 .unwrap_or(false);
@@ -1780,26 +1795,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             refresh_typed_postponed,
             qualified || bare_bounded_parameter,
         ) {
-            if !qualified
-                && super::postponed_calls::call_expectation_lookup_required(
-                    arguments,
-                    refresh_typed_postponed,
-                    true,
-                )
-            {
-                if let Ok(expectations) = self.bare_member_call_expectations(
-                    scope,
-                    spelling,
-                    arguments,
-                    &resolved_type_arguments,
-                    trailing_lambda,
-                    refresh_typed_postponed,
-                    expected.map(crate::fir::ResolvedTy::get),
-                    demand,
-                ) {
-                    return Ok(expectations);
-                }
-            }
             return Ok(vec![None; arguments.len()].into_boxed_slice());
         }
         if qualified {

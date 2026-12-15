@@ -144,17 +144,18 @@ pub(super) enum UpperBoundDiagnostic {
     Array,
 }
 
-/// Report cyclic and array upper bounds among a declaration's type `parameters`, from its written
-/// bounds (`owner` name, written span and the declaring parameter's span) beside the resolved type
-/// of each bound. `identities` are the declaration's own type-parameter identities in declaration
-/// order. `record` receives each report; the result says, per bound, whether it closes a cycle and
-/// so must constrain nothing.
+/// Report cyclic and (on JVM targets) array upper bounds among a declaration's type `parameters`,
+/// from its written bounds (`owner` name, written span and the declaring parameter's span) beside
+/// the resolved type of each bound. `identities` are the declaration's own type-parameter
+/// identities in declaration order. `record` receives each report; the result says, per bound,
+/// whether it closes a cycle and so must constrain nothing.
 pub(super) fn report<'a>(
     parameters: &[String],
     written: impl Iterator<Item = (&'a str, Span, Span)>,
     resolved: &[Ty],
     identities: &[&str],
     at_classifier_bound: bool,
+    forbid_array_upper_bounds: bool,
     record: &mut dyn FnMut(UpperBoundDiagnostic, Span, String),
 ) -> Vec<bool> {
     let bounds = written
@@ -170,12 +171,16 @@ pub(super) fn report<'a>(
     for (span, message) in analysis.reports {
         record(UpperBoundDiagnostic::Cyclic, span, message);
     }
-    report_array_upper_bounds(
-        parameters,
-        bounds.iter().map(|bound| (bound.owner, bound.owner_span)),
-        resolved,
-        &mut |span, message| record(UpperBoundDiagnostic::Array, span, message),
-    );
+    // `UPPER_BOUND_CANNOT_BE_ARRAY` is a JVM-only restriction in kotlinc; Native, Wasm, and JS
+    // allow array types as upper bounds.
+    if forbid_array_upper_bounds {
+        report_array_upper_bounds(
+            parameters,
+            bounds.iter().map(|bound| (bound.owner, bound.owner_span)),
+            resolved,
+            &mut |span, message| record(UpperBoundDiagnostic::Array, span, message),
+        );
+    }
     analysis.cyclic
 }
 
@@ -286,6 +291,40 @@ mod tests {
                     "Upper bound of type parameter cannot be an array.".to_string()
                 ),
             ]
+        );
+
+        let cyclic_span = Span::new(110, 120);
+        let check_report = |forbid_array_upper_bounds: bool| {
+            let mut emitted = Vec::new();
+            let cyclic = report(
+                &names(&["T", "A"]),
+                [
+                    ("T", cyclic_span, cyclic_span),
+                    ("A", Span::new(130, 140), span_b),
+                ]
+                .into_iter(),
+                &[
+                    Ty::ty_param("T", Ty::obj("kotlin/Any")),
+                    Ty::array(Ty::String),
+                ],
+                &["T", "A"],
+                true,
+                forbid_array_upper_bounds,
+                &mut |kind, span, _| emitted.push((kind, span)),
+            );
+            assert_eq!(cyclic, vec![true, false]);
+            emitted
+        };
+        assert_eq!(
+            check_report(true),
+            vec![
+                (UpperBoundDiagnostic::Cyclic, cyclic_span),
+                (UpperBoundDiagnostic::Array, span_b),
+            ]
+        );
+        assert_eq!(
+            check_report(false),
+            vec![(UpperBoundDiagnostic::Cyclic, cyclic_span)]
         );
     }
 }
