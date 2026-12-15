@@ -2211,3 +2211,14 @@ fn generic_value_class_primitive_bounded_defaults_match_kotlinc() {
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn nullable_value_class_lambda_return_matches_kotlinc() {
+    let source = include_str!("box_regressions/nullableValueClassLambdaReturn.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let classes =
+        common::classes_against_kotlinc_module(&[("NullableValueClassLambdaReturn.kt", &source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(&source, "NullableValueClassLambdaReturn");
+}
