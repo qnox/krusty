@@ -2109,3 +2109,65 @@ fn enum_implements_interface_abstract_member_parity() {
         }
     }
 }
+
+#[test]
+fn inline_lambda_dead_named_long_local_reserves_two_slots_before_lvt_pruning() {
+    let source = r#"
+inline fun catchFailure(block: () -> Unit): Throwable? = try {
+    block()
+    null
+} catch (e: Throwable) {
+    e
+}
+
+fun withoutDead(): Throwable? = catchFailure {
+    throw IllegalArgumentException()
+}
+
+fun withDeadLoop(): Throwable? = catchFailure {
+    for (i in 7L downTo 1L step -1L) {}
+}
+
+fun withDeadUnsignedLoop(): Throwable? = catchFailure {
+    for (i in 7uL downTo 1uL step -1L) {}
+}
+
+fun withDeadZeroStepLoop(): Throwable? = catchFailure {
+    for (i in 7L downTo 1L step 0L) {}
+}
+
+fun withDeadUnsignedZeroStepLoop(): Throwable? = catchFailure {
+    for (i in 7uL downTo 1uL step 0L) {}
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("DeadInlineLocals.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn annotation_impl_kclass_array_constructor_matches_kotlinc() {
+    let source = r#"
+import kotlin.reflect.KClass
+
+annotation class KClassAnn(
+    val single: KClass<*>,
+    val first: Array<KClass<*>>,
+    val second: Array<KClass<*>>,
+)
+
+fun make(): KClassAnn = KClassAnn(String::class, arrayOf(Int::class), arrayOf(Long::class))
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("KClassAnn.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn nullable_primitive_equality_negated_inequality_and_narrow_zero_match_kotlinc() {
+    let source = include_str!("box_regressions/nullablePrimitiveEquality.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("NullablePrimitiveEquality.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}

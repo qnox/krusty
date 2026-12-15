@@ -98,7 +98,7 @@ impl<'a> BodyLowering<'a> {
     pub(in super::super) fn enum_entry_arguments(
         mut self,
         class: ClassId,
-        entries: &[(crate::ir::IrConstructorTarget, &[KlibIrExprId])],
+        entries: &[(crate::ir::IrConstructorTarget, &[Option<KlibIrExprId>])],
     ) -> Lowered<()> {
         if entries.len() != self.ir.classes[class as usize].enum_entries.len() {
             return Err(mismatch(
@@ -107,7 +107,7 @@ impl<'a> BodyLowering<'a> {
         }
         for (ordinal, &(constructor, arguments)) in entries.iter().enumerate() {
             let owner = &self.ir.classes[class as usize];
-            let parameters = if constructor.primary() {
+            let parameters: Vec<Ty> = if constructor.primary() {
                 owner
                     .ctor_args
                     .iter()
@@ -123,15 +123,20 @@ impl<'a> BodyLowering<'a> {
                     "an enum constant passes another number of arguments than its constructor takes",
                 ));
             }
-            let arguments = arguments
-                .iter()
-                .zip(&parameters)
-                .map(|(&argument, &ty)| self.operand(argument, ty))
-                .collect::<Lowered<Vec<_>>>()?;
+            let mut lowered = Vec::with_capacity(arguments.len());
+            let mut default_parameters = Vec::new();
+            for (index, (&argument, &ty)) in arguments.iter().zip(&parameters).enumerate() {
+                match argument {
+                    Some(argument) => lowered.push(self.operand(argument, ty)?),
+                    None => default_parameters
+                        .push(u32::try_from(index).expect("a parameter ordinal fits u32")),
+                }
+            }
             let entry = &mut self.ir.classes[class as usize].enum_entries[ordinal];
-            entry.args = arguments;
+            entry.args = lowered;
             entry.constructor = constructor;
             entry.constructor_parameter_types = parameters;
+            entry.default_parameters = default_parameters;
         }
         Ok(())
     }
@@ -220,6 +225,7 @@ impl<'a> BodyLowering<'a> {
                 plan.declaring,
                 plan.receiver_ty,
                 &plan.fields,
+                plan.value,
             ),
         );
         self = self.reading_outer_instance(plan.class, plan.outer);
@@ -236,6 +242,9 @@ impl<'a> BodyLowering<'a> {
         let mut stmts = Vec::new();
         for step in &plan.steps {
             let statement = match step {
+                // A value class's box stores the value its construction receives: only its
+                // initializer blocks run.
+                InitializationStep::Field { .. } if plan.value => continue,
                 InitializationStep::Field { index, value } => {
                     let receiver = self.read(plan.receiver_symbol)?;
                     self.initializer_store(plan.fields[*index as usize].symbol, receiver, *value)?

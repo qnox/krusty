@@ -21,7 +21,7 @@ use crate::ir::{
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{
-    KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess,
+    KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::{EqualityMode, Ty, TyKind};
@@ -413,12 +413,13 @@ impl BodyLowering<'_> {
     }
 
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
-    /// `null`, typed as its non-null type.
+    /// `null`, typed as its non-null type and widened to `ty` when `ty` is a non-null supertype.
     ///
-    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is typed by its type
-    /// argument, and its operand is an argument of `T0?`, converted as any call's argument is. A
-    /// compiler plugin may rewrite the operand after the type argument was inferred, as atomicfu
-    /// replaces a reference atomic's read with the `Any?` read of its field.
+    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is normally typed by
+    /// its type argument, or by a non-null supertype of `T0`, and its operand is an argument of
+    /// `T0?`, converted as any call's argument is. A compiler plugin may rewrite the operand after
+    /// the type argument was inferred, as atomicfu replaces a reference atomic's read with the
+    /// `Any?` read of its field.
     fn not_null_assertion(&mut self, access: &KlibIrMemberAccess, ty: Ty) -> Lowered<ExprId> {
         let (&[Some(operand)], &[Some(asserted)]) = (
             arguments(access).as_slice(),
@@ -430,7 +431,7 @@ impl BodyLowering<'_> {
         };
         let asserted = self.semantic(asserted)?;
         let operand = self.operand(operand, Ty::nullable(asserted))?;
-        if asserted != ty {
+        if asserted.is_nullable() || ty.is_nullable() {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its type argument",
             ));
@@ -441,15 +442,22 @@ impl BodyLowering<'_> {
             .lowered_type(operand)
             .non_null()
             .marked_definitely_not_null();
-        if non_null != ty || ty.is_nullable() {
+        let expected = asserted.marked_definitely_not_null();
+        if non_null != expected {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its operand's non-null type",
             ));
         }
-        Ok(self.ir.add_expr(IrExpr::NotNullAssert {
+        let assertion = self.ir.add_expr(IrExpr::NotNullAssert {
             operand,
             check: crate::ir::NullCheck::Source,
-        }))
+        });
+        let assertion = self.typed(assertion, non_null);
+        if ty == non_null {
+            return Ok(assertion);
+        }
+        self.upcast(assertion, non_null, ty)
+            .ok_or_else(|| mismatch("`CHECK_NOT_NULL` is typed apart from its type argument"))
     }
 
     /// A data class array member, as a call of the array's content extension on the operand.
@@ -669,8 +677,11 @@ impl BodyLowering<'_> {
                     KlibIrExprKind::Call { access, .. } => {
                         access.origin.as_deref() == Some("NOT_IN")
                     }
-                    KlibIrExprKind::Block { origin, .. } => {
+                    KlibIrExprKind::Block {
+                        origin, statements, ..
+                    } => {
                         origin.as_deref() == Some("INLINE_ARGS_CONTAINER")
+                            && matches!(statements.last(), Some(KlibIrStatement::Expression(_)))
                     }
                     _ => false,
                 };
