@@ -72,7 +72,7 @@ pub(crate) use specialized_lambda_classes::SpecializedLambdaClasses;
 pub(crate) mod suspend_lambda;
 mod tail_forward;
 mod value_class_results;
-pub(crate) use value_class_results::{box_may_be_null, completion_box};
+pub(crate) use value_class_results::{box_may_be_null, completion_box, unboxed_carrier};
 use value_class_results::{boxed_carrier, boxed_on_resume, resumed_box, resumed_carrier};
 mod value_liveness;
 

@@ -118,7 +118,13 @@ pub(super) fn restore_boxed_suspension_tails(
 /// Unlike [`box_tail`] (which only boxes the syntactic `constructor-impl`/`unbox-impl` forms), this boxes
 /// EVERY unboxed tail — `this`, a captured field, a library call returning the unboxed underlying — since
 /// the declared value-class return `X` fixes what the box must be. Uniform across all value classes.
-pub(super) fn box_ref_tail(ir: &mut IrFile, id: ExprId, x: TypeName, inputs: ReprInputs<'_>) {
+pub(super) fn box_ref_tail(
+    ir: &mut IrFile,
+    id: ExprId,
+    x: TypeName,
+    inputs: ReprInputs<'_>,
+    fresh: &mut u32,
+) {
     // A structural intrinsic point may contain an inlined user block whose own tail has a different
     // type (`suspendCoroutineUninterceptedOrReturn<T> { ... }` may end in a `Unit` block). Its exact physical result belongs
     // to the point as a whole; never recurse through that semantic boundary and reinterpret the block
@@ -134,30 +140,59 @@ pub(super) fn box_ref_tail(ir: &mut IrFile, id: ExprId, x: TypeName, inputs: Rep
         IrExpr::When { branches, .. } => {
             let rs: Vec<ExprId> = branches.iter().map(|(_, r)| *r).collect();
             for r in rs {
-                box_ref_tail(ir, r, x, inputs);
+                box_ref_tail(ir, r, x, inputs, fresh);
             }
         }
         IrExpr::Block { value: Some(v), .. } => {
             let v = *v;
-            box_ref_tail(ir, v, x, inputs);
+            box_ref_tail(ir, v, x, inputs, fresh);
         }
         IrExpr::Block { value: None, stmts } => {
             if let Some(&last) = stmts.last() {
-                box_ref_tail(ir, last, x, inputs);
+                box_ref_tail(ir, last, x, inputs, fresh);
             }
         }
         IrExpr::Return(Some(v)) => {
             let v = *v;
-            box_ref_tail(ir, v, x, inputs);
+            box_ref_tail(ir, v, x, inputs, fresh);
         }
         _ => {
             // Already a boxed `X` (a `box-impl` result, a call/slot typed `X`, a `?.`-`when` box) → leave it;
             // otherwise the tail is the unboxed underlying and must be boxed to `X`.
-            if !inputs.over(ir).is_boxed_vc(id, x) {
+            if let Some(carrier) = reference_tail_carrier(ir, id, x) {
+                ir.set_physical_type(id, carrier);
+                if crate::suspend::box_may_be_null(ir, x, carrier) {
+                    box_wrap_nullable(ir, id, x, inputs.under, *fresh);
+                    *fresh += 1;
+                } else {
+                    box_wrap(ir, id, x);
+                }
+            } else if !inputs.over(ir).is_boxed_vc(id, x) {
                 box_wrap(ir, id, x);
             }
         }
     }
+}
+
+/// A suspend producer's checked logical result still names the value class after lowering.
+/// Its recorded transport decides what the tail holds, including a coercion to that carrier.
+fn reference_tail_carrier(ir: &IrFile, id: ExprId, target: TypeName) -> Option<Ty> {
+    let (producer, coercion) = match ir.exprs[id as usize] {
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } => (arg, Some(type_operand)),
+        _ => (id, None),
+    };
+    let result = ir.value_class_suspend_calls.get(&producer).copied();
+    let (classifier, carrier) = crate::suspend::unboxed_carrier(result)?;
+    (classifier == target
+        && coercion.is_none_or(|ty| {
+            ty.non_null().canonical_semantic() == carrier.non_null().canonical_semantic()
+        }))
+    .then_some(carrier)
 }
 
 /// Box the tail of a NULLABLE value-class return `X?` (boxed descriptor `LX;`). Recurses `when`/block/
