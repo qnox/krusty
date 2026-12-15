@@ -112,7 +112,6 @@ coroutines/tryFinallyInsideInlineLambda.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 dataClasses/unitComponent.kt
-delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
 delegatedProperty/delegateToConstVal.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
