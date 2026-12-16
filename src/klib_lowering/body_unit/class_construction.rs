@@ -435,6 +435,7 @@ impl<'u, 's> Linker<'u, 's> {
                 super::PendingInitialization::OwnDelegation {
                     secondary,
                     arguments: delegation.arguments,
+                    prefix: delegation.prefix,
                 },
             )),
             value_member: Some(super::MemberClass {

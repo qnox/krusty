@@ -635,6 +635,9 @@ pub(super) struct OwnDelegation<'a, 'b> {
     /// The delegation's arguments, in the target constructor's parameter order; none for each
     /// parameter it leaves to its default.
     pub(super) arguments: Vec<Option<KlibIrExprId>>,
+    /// The temporaries that evaluate the delegation's arguments, which the compiler introduces
+    /// for named or reordered ones, before the call.
+    pub(super) prefix: &'b [KlibIrStatement],
     /// The statements the constructor runs after the delegation.
     pub(super) statements: &'b [KlibIrStatement],
 }
@@ -721,10 +724,6 @@ fn own_delegation_from<'a, 'b>(
     let Some(target_signature) = constructor_of_same_class(access, primary_signature) else {
         return Ok(None);
     };
-    // Temporaries that evaluate the delegation's arguments keep the boundary.
-    if !prefix.is_empty() {
-        return Ok(None);
-    }
     let target = KlibDependencyCallable {
         module: contract.module.clone(),
         declaration: KlibDeclarationSignature::Public(target_signature.clone()),
@@ -802,6 +801,7 @@ fn own_delegation_from<'a, 'b>(
         target,
         target_selected,
         arguments,
+        prefix,
         statements,
     }))
 }
@@ -976,6 +976,7 @@ fn own_delegation_callees(
     let roots = parameter_defaults(delegation.header.function)
         .into_iter()
         .chain(delegation.arguments.iter().flatten().copied())
+        .chain(arena.statement_expression_roots(delegation.prefix))
         .chain(arena.statement_expression_roots(delegation.statements))
         .collect();
     Ok(Some(
