@@ -734,7 +734,7 @@ pub enum IrExpr {
         index: u32,
         receiver: ExprId,
         args: Vec<Option<ExprId>>,
-        type_arguments: Box<[Ty]>,
+        type_arguments: Box<[Option<Ty>]>,
     },
     /// Read a checked enum entry constant. Classifier plus declaration-owned entry name is the
     /// backend-neutral semantic identity; a target chooses its physical representation.

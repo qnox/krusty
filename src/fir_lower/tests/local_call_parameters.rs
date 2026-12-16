@@ -84,26 +84,172 @@ fn generic_local_function_calls_record_type_arguments_and_validate() {
         "GenericLocalCalls",
     );
     assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+    let outer_fn = ir
+        .functions
+        .iter()
+        .position(|function| function.name == "outer")
+        .expect("outer function") as u32;
+    let names = ir
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(idx, function)| format!("{idx}:{}", function.name))
+        .collect::<Vec<_>>();
+    let forward_fn =
+        ir.functions
+            .iter()
+            .position(|function| function.name.contains("forwardOuter"))
+            .unwrap_or_else(|| panic!("forwardOuter function among {names:?}")) as u32;
+    let outer_t = ir.signatures[&outer_fn]
+        .declared_type_parameters()
+        .next()
+        .expect("outer declares T")
+        .semantic_name
+        .as_str();
+    let forward_s = ir.signatures[&forward_fn]
+        .declared_type_parameters()
+        .next()
+        .expect("forwardOuter declares S")
+        .semantic_name
+        .as_str();
     let has_direct_int = ir.exprs.iter().any(|expr| {
         matches!(
             expr,
             IrExpr::Call { callee, .. }
-                if matches!(&**callee, Callee::Local { type_arguments, .. } if type_arguments.as_ref() == [Ty::Int])
+                if matches!(&**callee, Callee::Local { type_arguments, .. } if type_arguments.as_ref() == [Some(Ty::Int)])
         )
     });
     assert!(
         has_direct_int,
-        "direct generic local call must record [Int]"
+        "direct generic local call must record [Some(Int)]"
     );
     let has_defaulted_string = ir.exprs.iter().any(|expr| {
         matches!(
             expr,
             IrExpr::Call { callee, .. }
-                if matches!(&**callee, Callee::LocalWithDefaults { type_arguments, .. } if type_arguments.as_ref() == [Ty::String])
+                if matches!(&**callee, Callee::LocalWithDefaults { type_arguments, .. } if type_arguments.as_ref() == [Some(Ty::String)])
         )
     });
     assert!(
         has_defaulted_string,
-        "defaulted generic local call must record [String]"
+        "defaulted generic local call must record [Some(String)]"
+    );
+    let has_forwarded_s = ir.exprs.iter().any(|expr| {
+        matches!(
+            expr,
+            IrExpr::Call { callee, .. }
+                if matches!(
+                    &**callee,
+                    Callee::LocalWithDefaults { type_arguments, .. }
+                        if matches!(
+                            type_arguments.as_ref(),
+                            [Some(ty)] if matches!(
+                                ty.kind(),
+                                crate::types::TyKind::TyParam(name, _) if name.as_str() == forward_s
+                            )
+                        )
+                )
+        )
+    });
+    assert!(
+        has_forwarded_s,
+        "forwardOuter call to localId must record [Some(S)]"
+    );
+    let has_outer_t = ir.exprs.iter().any(|expr| {
+        matches!(
+            expr,
+            IrExpr::Call { callee, .. }
+                if matches!(
+                    &**callee,
+                    Callee::Local { type_arguments, .. }
+                        if matches!(
+                            type_arguments.as_ref(),
+                            [Some(ty)] if matches!(
+                                ty.kind(),
+                                crate::types::TyKind::TyParam(name, _) if name.as_str() == outer_t
+                            )
+                        )
+                )
+        )
+    });
+    assert!(
+        has_outer_t,
+        "outer call to forwardOuter must record [Some(T)]"
+    );
+}
+
+#[test]
+fn checked_local_call_type_arguments_retains_unbound_slots_and_rejects_duplicates() {
+    use crate::fir::{
+        DeclarationId, FirTypeSubstitution, ResolvedModuleIndex, ResolvedTy,
+        ResolvedTypeParameterFlags,
+    };
+    use crate::ir::{IrFunction, IrGenericSig, IrTypeParameter};
+
+    let any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let mut index = ResolvedModuleIndex::default();
+    let param = index
+        .publish_type_parameter(
+            DeclarationId::from_raw(0),
+            0,
+            "T",
+            "demo.f::T",
+            ResolvedTypeParameterFlags::default(),
+            [(any, false)],
+        )
+        .unwrap();
+    let mut ir = IrFile::default();
+    let fun_id = ir.add_fun(IrFunction {
+        name: "f".to_owned(),
+        params: Vec::new(),
+        ret: Ty::Unit,
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    ir.signatures.insert(
+        fun_id,
+        IrGenericSig {
+            type_params: vec![IrTypeParameter {
+                name: "T".to_owned(),
+                semantic_name: "demo.f::T".to_owned(),
+                bounds: vec![(any, false)],
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: false,
+                erased_upper_bound: Some(any),
+            }],
+            params: Vec::new(),
+            ret: Some(Ty::Unit),
+            supers: Vec::new(),
+        },
+    );
+
+    let unbound =
+        crate::fir_lower::source_calls::checked_local_call_type_arguments(&ir, &index, fun_id, &[])
+            .unwrap();
+    assert_eq!(unbound.as_ref(), [None]);
+
+    let int_sub = FirTypeSubstitution {
+        parameter: crate::fir::FirTypeParameterRef::Module(param),
+        reified: false,
+        value: ResolvedTy::new(Ty::Int).unwrap(),
+        reified_runtime: ResolvedTy::new(Ty::Int).unwrap(),
+        additional_bounds: Box::new([]),
+    };
+    let duplicate = crate::fir_lower::source_calls::checked_local_call_type_arguments(
+        &ir,
+        &index,
+        fun_id,
+        &[int_sub.clone(), int_sub],
+    )
+    .unwrap_err();
+    assert_eq!(
+        duplicate,
+        crate::fir_lower::FirLoweringFailure::DuplicateLocalTypeArgument {
+            function: fun_id,
+            parameter: "demo.f::T".to_owned(),
+        }
     );
 }

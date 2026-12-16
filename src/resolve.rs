@@ -2127,7 +2127,7 @@ pub struct ResolvedLocalFunctionCall {
     pub provided_arg_count: usize,
     pub context_args: Vec<ResolvedContextArgument>,
     pub receiver: Option<ExprId>,
-    pub type_arguments: Box<[Ty]>,
+    pub type_arguments: Box<[Option<Ty>]>,
 }
 
 #[derive(Clone, Debug)]
@@ -2754,7 +2754,7 @@ pub enum ExprLowering {
     LocalFunction {
         stmt_id: StmtId,
         bound_receiver: bool,
-        type_arguments: Box<[Ty]>,
+        type_arguments: Box<[Option<Ty>]>,
     },
     /// A local function reference whose expected shape applies defaults or packs a vararg.
     AdaptedLocalFunctionRef {
@@ -2766,7 +2766,7 @@ pub enum ExprLowering {
         /// Declared types of the leading context parameters the reference site binds
         /// (`CallableReferencesToContextual`); empty when it binds none.
         bound_context_types: Vec<Ty>,
-        type_arguments: Box<[Ty]>,
+        type_arguments: Box<[Option<Ty>]>,
     },
     /// A fun-interface constructor reference (`::Action`) after ordinary SAM discovery and generic
     /// specialization. Checked FIR consumes this complete semantic method shape directly.

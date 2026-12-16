@@ -125,6 +125,27 @@ impl BodyFirChecker<'_> {
             .map(Vec::into_boxed_slice)
     }
 
+    pub(super) fn published_optional_parameter_types(
+        &self,
+        span: Option<crate::diag::Span>,
+        parameters: &[Option<Ty>],
+    ) -> Result<Box<[Option<ResolvedTy>]>, BodyCheckFailure> {
+        parameters
+            .iter()
+            .copied()
+            .map(|parameter| {
+                parameter
+                    .map(|parameter| {
+                        ResolvedTy::new(parameter.approximate_lambda_captures()).map_err(|error| {
+                            self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
+                        })
+                    })
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Vec::into_boxed_slice)
+    }
+
     /// Return the call-site-specialized semantic parameter list for one selected declaration.
     ///
     /// Resolver selection records inferred/explicit type arguments separately from the declaration

@@ -739,7 +739,9 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             *ret = ty(*ret, names);
         }
         Callee::Local { type_arguments, .. } | Callee::LocalWithDefaults { type_arguments, .. } => {
-            tys(type_arguments, names);
+            for value in type_arguments.iter_mut().flatten() {
+                *value = ty(*value, names);
+            }
         }
         Callee::LocalDefault(_) => {}
     }
@@ -933,7 +935,11 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             *ret = ty(*ret, names);
         }
         IrExpr::Lambda { sam: Some(sam), .. } => sam_target(sam, names),
-        IrExpr::MethodCall { type_arguments, .. } => tys(type_arguments, names),
+        IrExpr::MethodCall { type_arguments, .. } => {
+            for value in type_arguments.iter_mut().flatten() {
+                *value = ty(*value, names);
+            }
+        }
         IrExpr::Try {
             catches, result, ..
         } => {

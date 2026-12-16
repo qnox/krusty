@@ -2226,13 +2226,12 @@ impl BodyLowering<'_> {
     }
 
     /// Checked type arguments passed to a same-file generic `function`, in the order of its
-    /// declared type parameters. Fails unless every own parameter of `function` has a single
-    /// checked substitution.
+    /// declared type parameters.
     fn local_call_type_arguments(
         &self,
         function: crate::ir::FunId,
         substitutions: &[crate::fir::FirTypeSubstitution],
-    ) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+    ) -> Result<Box<[Option<Ty>]>, super::FirLoweringFailure> {
         checked_local_call_type_arguments(self.ir, self.index, function, substitutions)
     }
 
@@ -2433,7 +2432,53 @@ pub(super) fn checked_local_call_type_arguments(
     index: &crate::fir::ResolvedModuleIndex,
     function: crate::ir::FunId,
     substitutions: &[crate::fir::FirTypeSubstitution],
-) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+) -> Result<Box<[Option<Ty>]>, super::FirLoweringFailure> {
+    checked_call_type_arguments(
+        ir,
+        index,
+        function,
+        substitutions.iter().map(|substitution| {
+            (
+                substitution.parameter,
+                substitution.value.get(),
+                substitution
+                    .additional_bounds
+                    .iter()
+                    .map(|bound| bound.get()),
+            )
+        }),
+    )
+}
+
+pub(super) fn checked_ir_call_type_arguments(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: &[crate::ir::IrCheckedSubstitution],
+) -> Result<Box<[Option<Ty>]>, super::FirLoweringFailure> {
+    checked_call_type_arguments(
+        ir,
+        index,
+        function,
+        substitutions.iter().map(|substitution| {
+            (
+                substitution.parameter,
+                substitution.value,
+                substitution.additional_bounds.iter().copied(),
+            )
+        }),
+    )
+}
+
+fn checked_call_type_arguments<B>(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: impl IntoIterator<Item = (crate::fir::FirTypeParameterRef, Ty, B)>,
+) -> Result<Box<[Option<Ty>]>, super::FirLoweringFailure>
+where
+    B: IntoIterator<Item = Ty>,
+{
     let Some(signature) = ir.signatures.get(&function) else {
         return Ok(Box::default());
     };
@@ -2442,8 +2487,8 @@ pub(super) fn checked_local_call_type_arguments(
         return Ok(Box::default());
     }
     let mut arguments = vec![None; declared.len()];
-    for substitution in substitutions {
-        let crate::fir::FirTypeParameterRef::Module(parameter) = substitution.parameter else {
+    for (parameter, primary, additional_bounds) in substitutions {
+        let crate::fir::FirTypeParameterRef::Module(parameter) = parameter else {
             continue;
         };
         let Some(semantic) = index.type_parameter_semantic_name(parameter) else {
@@ -2456,37 +2501,22 @@ pub(super) fn checked_local_call_type_arguments(
             continue;
         };
         if arguments[slot].is_some() {
-            return Err(super::FirLoweringFailure::MissingLocalTypeArguments {
+            return Err(super::FirLoweringFailure::DuplicateLocalTypeArgument {
                 function,
-                expected: declared.len(),
-                actual: arguments.iter().flatten().count(),
+                parameter: semantic.to_owned(),
             });
         }
-        let value = if substitution.additional_bounds.is_empty() {
-            substitution.value.get()
+        let mut additional = additional_bounds.into_iter().peekable();
+        let value = if additional.peek().is_none() {
+            primary
         } else {
-            let mut parts = Vec::with_capacity(1 + substitution.additional_bounds.len());
-            parts.push(substitution.value.get());
-            parts.extend(
-                substitution
-                    .additional_bounds
-                    .iter()
-                    .map(|bound| bound.get()),
-            );
+            let mut parts = vec![primary];
+            parts.extend(additional);
             Ty::intersection(&parts)
         };
         arguments[slot] = Some(value);
     }
-    let actual = arguments.iter().flatten().count();
-    arguments
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .map(Vec::into_boxed_slice)
-        .ok_or(super::FirLoweringFailure::MissingLocalTypeArguments {
-            function,
-            expected: declared.len(),
-            actual,
-        })
+    Ok(arguments.into_boxed_slice())
 }
 
 /// A lambda literal, or a callable reference whose adapter is that literal, stays in the argument

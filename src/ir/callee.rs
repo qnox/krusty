@@ -23,7 +23,7 @@ pub enum IrCallOperator {
 pub enum Callee {
     Local {
         function: FunId,
-        type_arguments: Box<[Ty]>,
+        type_arguments: Box<[Option<Ty>]>,
     },
     /// A static method defined on a class in this IR file. Unlike [`Callee::Local`], whose owner is
     /// the file facade, this carries the declaring class explicitly. The `FunId` keeps the call tied
@@ -56,7 +56,7 @@ pub enum Callee {
     LocalWithDefaults {
         function: FunId,
         defaults: Box<[u32]>,
-        type_arguments: Box<[Ty]>,
+        type_arguments: Box<[Option<Ty>]>,
     },
     Intrinsic {
         operation: IrIntrinsic,

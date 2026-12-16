@@ -317,7 +317,7 @@ impl BodyFirChecker<'_> {
                     .transpose()?,
                 context_arguments: Box::new([]),
                 adaptation: Some(Box::new(adaptation)),
-                type_arguments: self.published_parameter_types(span, &type_arguments)?,
+                type_arguments: self.published_optional_parameter_types(span, &type_arguments)?,
             });
         }
 
@@ -348,7 +348,7 @@ impl BodyFirChecker<'_> {
                     .transpose()?,
                 context_arguments: Box::new([]),
                 adaptation: None,
-                type_arguments: self.published_parameter_types(span, &type_arguments)?,
+                type_arguments: self.published_optional_parameter_types(span, &type_arguments)?,
             });
         }
 

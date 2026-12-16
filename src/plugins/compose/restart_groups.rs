@@ -1962,16 +1962,7 @@ fn recompose_lambda(
     if defaults {
         args.push(ir.add_expr(IrExpr::GetValue(parameters + ints)));
     }
-    let type_arguments: Box<[Ty]> =
-        ir.signatures
-            .get(&function)
-            .map_or_else(Box::default, |signature| {
-                signature
-                    .declared_type_parameters()
-                    .map(crate::ir::IrTypeParameter::ty)
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice()
-            });
+    let type_arguments = ir.declared_type_arguments(function);
     let restart = match dispatch_receiver {
         // A member is called on the receiver the lambda captured.
         Some(receiver) => {
@@ -2240,11 +2231,11 @@ mod tests {
             ret: Ty::Unit,
             body: None,
             is_static: false,
-            dispatch_receiver: Some(crate::types::type_name("sample/Host")),
+            dispatch_receiver: Some(crate::types::type_name("sample/ComposeHost")),
         });
         ir.signatures
             .insert(member_callee, generic_signature(false));
-        let mut class_decl = IrClass::synthetic(crate::types::type_name("sample/Host"));
+        let mut class_decl = IrClass::synthetic(crate::types::type_name("sample/ComposeHost"));
         class_decl.methods.push(member_callee);
         let class = ir.add_class(class_decl);
         assert_eq!(class, 0);
@@ -2254,7 +2245,7 @@ mod tests {
             callee: Box::new(Callee::LocalWithDefaults {
                 function: top_callee,
                 defaults: Box::new([]),
-                type_arguments: Box::new([Ty::String]),
+                type_arguments: Box::new([Some(Ty::String)]),
             }),
             dispatch_receiver: None,
             args: vec![arg],
@@ -2295,7 +2286,7 @@ mod tests {
             ir.expr(call),
             IrExpr::Call { callee, .. }
                 if matches!(&**callee, Callee::Local { function, type_arguments }
-                    if *function == top_callee && type_arguments.as_ref() == [Ty::String])
+                    if *function == top_callee && type_arguments.as_ref() == [Some(Ty::String)])
         ));
 
         let runtime = dummy_runtime();
@@ -2332,7 +2323,7 @@ mod tests {
                     crate::ir::IrLiftingSequence {
                         source: crate::fir::SourceFileId::from_raw(0),
                         owner: "sample".into(),
-                        container: "Host".into(),
+                        container: "ComposeHost".into(),
                     },
                     0,
                 ),
@@ -2352,7 +2343,7 @@ mod tests {
             ir.expr(stmts[0]),
             IrExpr::Call { callee, .. }
                 if matches!(&**callee, Callee::Local { function, type_arguments }
-                    if *function == top_callee && type_arguments.as_ref() == [formal_ty])
+                    if *function == top_callee && type_arguments.as_ref() == [Some(formal_ty)])
         ));
 
         let member_lambda = recompose_lambda(
@@ -2382,7 +2373,7 @@ mod tests {
                     },
                     TrackedParameter {
                         name: "$this".to_string(),
-                        ty: Ty::obj("sample/Host"),
+                        ty: Ty::obj("sample/ComposeHost"),
                         used: false,
                         default: None,
                         lambda: None,
@@ -2397,7 +2388,7 @@ mod tests {
                     crate::ir::IrLiftingSequence {
                         source: crate::fir::SourceFileId::from_raw(0),
                         owner: "sample".into(),
-                        container: "Host".into(),
+                        container: "ComposeHost".into(),
                     },
                     1,
                 ),
@@ -2421,7 +2412,7 @@ mod tests {
                 index: 0,
                 type_arguments,
                 ..
-            } if type_arguments.as_ref() == [formal_ty]
+            } if type_arguments.as_ref() == [Some(formal_ty)]
         ));
         assert_eq!(ir.validate_semantic_contracts(), Ok(()));
     }

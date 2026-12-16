@@ -1983,7 +1983,13 @@ impl BodyLowering<'_> {
             // with no substitutions recorded on the call.
             let bound =
                 self.bind_type_arguments(&linked.type_parameters, access, &captured, None)?;
-            *type_arguments = bound.values;
+            *type_arguments = bound
+                .values
+                .iter()
+                .copied()
+                .map(Some)
+                .collect::<Vec<_>>()
+                .into_boxed_slice();
             let bindings = bound.bindings;
             // A member of a generic class keeps naming its class's type parameters, which
             // [`Self::call_operands`] binds from the dispatch receiver's type.

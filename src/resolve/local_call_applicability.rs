@@ -101,18 +101,19 @@ pub(super) fn score(
     })
 }
 
-/// Bound type arguments for a local function call in declaration-formal order.
+/// Bound type arguments for a local function call in declaration-formal order. Unbound formals
+/// keep their slot as `None` so later formals stay aligned.
 pub(super) fn bound_local_type_arguments(
     signature: &Signature,
     bindings: &crate::symbol_resolver::GSigBinds,
-) -> Box<[Ty]> {
+) -> Box<[Option<Ty>]> {
     let Some(generic) = signature.generic_sig.as_ref() else {
         return Box::default();
     };
     generic
         .formals
         .iter()
-        .filter_map(|formal| bindings.get(formal.as_str()).copied())
+        .map(|formal| bindings.get(formal.as_str()).copied())
         .collect::<Vec<_>>()
         .into_boxed_slice()
 }
@@ -128,7 +129,7 @@ impl Checker<'_> {
         candidate_arg_tys: &Option<Vec<Ty>>,
         fname: &str,
         sig: &mut Signature,
-    ) -> Box<[Ty]> {
+    ) -> Box<[Option<Ty>]> {
         let Some(generic) = sig.generic_sig.clone() else {
             return Box::default();
         };

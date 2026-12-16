@@ -900,6 +900,7 @@ fn publish_property_members(
 /// once every body has been consumed. This clones those functions onto the copy, appends the
 /// backing fields materialized with them, and fills property-override accessors from the clone map.
 pub(super) fn publish_accessors(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
 ) -> Result<(), super::super::FirLoweringFailure> {
     let mut done = HashSet::<ClassId>::default();
@@ -916,13 +917,14 @@ pub(super) fn publish_accessors(
         pending.sort_unstable();
         for copy_id in pending {
             done.insert(copy_id);
-            publish_one_copy(ir, copy_id)?;
+            publish_one_copy(index, ir, copy_id)?;
         }
     }
     Ok(())
 }
 
 fn publish_one_copy(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
     copy_id: ClassId,
 ) -> Result<(), super::super::FirLoweringFailure> {
@@ -1072,7 +1074,7 @@ fn publish_one_copy(
     };
     let regenerated = specialize(ir, nested, &spec.bindings, &spec.reified_bindings, &site)?;
     rename_regenerated_classes(ir, copy_id, &regenerated, &spec, &site);
-    retarget_copied_property_calls(ir, copy_id, source, source_name, &clones)?;
+    retarget_copied_property_calls(index, ir, copy_id, source, source_name, &clones)?;
     finalize_construction_signature(ir, copy_id, &spec, source_name)?;
     synchronize_copy_constructions(ir, copy_id, source_name)?;
     if let Some(record) = ir.specialized_anonymous_classes.get_mut(&copy_id) {
@@ -1224,6 +1226,7 @@ fn specialization_descends_from(
 /// A field-backed access keeps its checked operation and records the copy as its dispatch class,
 /// which projects the declaration's layout onto the copy's own storage in every backend.
 fn retarget_copied_property_calls(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
     copy_id: ClassId,
     source: ClassId,
@@ -1275,63 +1278,76 @@ fn retarget_copied_property_calls(
             operations.push(expression);
         }
     }
+    let context = CopiedPropertyContext {
+        copy_id,
+        source,
+        source_name,
+        lineage: &lineage,
+        clones,
+    };
     for expression in operations {
-        retarget_property_operation(
-            ir,
-            expression,
-            copy_id,
-            source,
-            source_name,
-            &lineage,
-            clones,
-        )?;
+        retarget_property_operation(index, ir, expression, &context)?;
     }
     Ok(())
 }
 
-fn retarget_property_operation(
-    ir: &mut crate::ir::IrFile,
-    expression: ExprId,
+struct CopiedPropertyContext<'a> {
     copy_id: ClassId,
     source: ClassId,
     source_name: TypeName,
-    lineage: &[(ClassId, TypeName)],
-    clones: &HashMap<FunId, FunId>,
+    lineage: &'a [(ClassId, TypeName)],
+    clones: &'a HashMap<FunId, FunId>,
+}
+
+fn retarget_property_operation(
+    module_index: &crate::fir::ResolvedModuleIndex,
+    ir: &mut crate::ir::IrFile,
+    expression: ExprId,
+    context: &CopiedPropertyContext<'_>,
 ) -> Result<(), super::super::FirLoweringFailure> {
+    let &CopiedPropertyContext {
+        copy_id,
+        source,
+        source_name,
+        lineage,
+        clones,
+    } = context;
     let IrExpr::Checked(operation) = ir.expr(expression).clone() else {
         return Ok(());
     };
-    let (target, dispatch_receiver, extension_receiver, context_arguments, value) = match *operation
-    {
-        crate::ir::IrCheckedOperation::PropertyRead {
-            target,
-            dispatch_receiver,
-            extension_receiver,
-            context_arguments,
-            ..
-        } => (
-            target,
-            dispatch_receiver,
-            extension_receiver,
-            context_arguments,
-            None,
-        ),
-        crate::ir::IrCheckedOperation::PropertyWrite {
-            target,
-            dispatch_receiver,
-            extension_receiver,
-            context_arguments,
-            value,
-            ..
-        } => (
-            target,
-            dispatch_receiver,
-            extension_receiver,
-            context_arguments,
-            Some(value),
-        ),
-        _ => return Ok(()),
-    };
+    let (target, dispatch_receiver, extension_receiver, context_arguments, substitutions, value) =
+        match *operation {
+            crate::ir::IrCheckedOperation::PropertyRead {
+                target,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                substitutions,
+            } => (
+                target,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                substitutions,
+                None,
+            ),
+            crate::ir::IrCheckedOperation::PropertyWrite {
+                target,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                value,
+                substitutions,
+            } => (
+                target,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                substitutions,
+                Some(value),
+            ),
+            _ => return Ok(()),
+        };
     let Some(layout) = copied_property_layout(ir, target, lineage) else {
         return Ok(());
     };
@@ -1373,6 +1389,12 @@ fn retarget_property_operation(
     if let Some(function) = accessor {
         let cloned =
             cloned_lineage_method(ir, function, declaring_class, source, clones, source_name)?;
+        let type_arguments = super::super::source_calls::checked_ir_call_type_arguments(
+            ir,
+            module_index,
+            cloned,
+            &substitutions,
+        )?;
         let index = ir.classes[copy_id as usize]
             .methods
             .iter()
@@ -1391,7 +1413,7 @@ fn retarget_property_operation(
             index,
             receiver,
             args,
-            type_arguments: Box::default(),
+            type_arguments,
         };
         return Ok(());
     }

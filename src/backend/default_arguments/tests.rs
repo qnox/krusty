@@ -1436,4 +1436,108 @@ fn an_entry_keeps_the_checked_facts_frozen_for_its_defaults() {
     assert_eq!(facts.singleton_dispatch(next), dispatch);
 }
 
+#[test]
+fn generic_default_entries_forward_declared_type_arguments() {
+    let mut ir = IrFile::default();
+    let any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let t_param = crate::ir::IrTypeParameter {
+        name: "T".to_owned(),
+        semantic_name: "fn::T".to_owned(),
+        bounds: vec![(any, false)],
+        variance: crate::types::TypeVariance::Invariant,
+        reified: false,
+        captured_from_enclosing: false,
+        erased_upper_bound: Some(any),
+    };
+    let captured_outer = crate::ir::IrTypeParameter {
+        name: "Outer".to_owned(),
+        semantic_name: "outer::O".to_owned(),
+        bounds: vec![(any, false)],
+        variance: crate::types::TypeVariance::Invariant,
+        reified: false,
+        captured_from_enclosing: true,
+        erased_upper_bound: Some(any),
+    };
+    let formal_ty = t_param.ty();
+    let default_val = int(&mut ir, 7);
+
+    let body = int(&mut ir, 0);
+    let top = declare(
+        &mut ir,
+        "top",
+        vec![formal_ty, Ty::Int],
+        Ty::Unit,
+        Some(body),
+        None,
+    );
+    with_defaults(&mut ir, top, vec![None, Some(default_val)]);
+    ir.signatures.insert(
+        top,
+        crate::ir::IrGenericSig {
+            type_params: vec![captured_outer, t_param.clone()],
+            params: vec![formal_ty, Ty::Int],
+            ret: Some(Ty::Unit),
+            supers: Vec::new(),
+        },
+    );
+    ir.checked_callable_functions
+        .insert(CallableId::from_raw(1), top);
+
+    let owner = type_name("demo/Host");
+    let member_body = int(&mut ir, 0);
+    let member = declare(
+        &mut ir,
+        "member",
+        vec![formal_ty, Ty::Int],
+        Ty::Unit,
+        Some(member_body),
+        Some(owner),
+    );
+    with_defaults(&mut ir, member, vec![None, Some(default_val)]);
+    ir.signatures.insert(
+        member,
+        crate::ir::IrGenericSig {
+            type_params: vec![t_param],
+            params: vec![formal_ty, Ty::Int],
+            ret: Some(Ty::Unit),
+            supers: Vec::new(),
+        },
+    );
+    ir.checked_callable_functions
+        .insert(CallableId::from_raw(2), member);
+    method_of(&mut ir, "demo/Host", member);
+
+    realize(
+        &mut ir,
+        &mut CheckedBackendCallables::default(),
+        |_| false,
+        |_| false,
+        &[],
+    );
+
+    assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+
+    let top_entry = ir.default_entries[&top];
+    let top_body = ir.functions[top_entry as usize].body.unwrap();
+    let IrExpr::Block { stmts, .. } = ir.expr(top_body) else {
+        panic!("expected entry block");
+    };
+    assert!(matches!(
+        ir.expr(*stmts.last().unwrap()),
+        IrExpr::Call { callee, .. }
+            if matches!(&**callee, Callee::Local { function, type_arguments }
+                if *function == top && type_arguments.as_ref() == [Some(formal_ty)])
+    ));
+
+    let member_entry = ir.default_entries[&member];
+    let member_body = ir.functions[member_entry as usize].body.unwrap();
+    let IrExpr::Block { stmts, .. } = ir.expr(member_body) else {
+        panic!("expected member entry block");
+    };
+    assert!(matches!(
+        ir.expr(*stmts.last().unwrap()),
+        IrExpr::MethodCall { type_arguments, .. } if type_arguments.as_ref() == [Some(formal_ty)]
+    ));
+}
+
 mod constructors;

@@ -210,7 +210,7 @@ impl BodyLowering<'_> {
         extension_receiver: Option<crate::fir::FirReceiver>,
         arguments: &[crate::fir::FirCallArgument],
         parameter_types: &[crate::fir::ResolvedTy],
-        type_arguments: &[crate::fir::ResolvedTy],
+        type_arguments: &[Option<crate::fir::ResolvedTy>],
     ) -> Result<(ExprId, Ty), FirLoweringFailure> {
         let (realization, external) = self.local_function(&target)?;
         let captures = if external {
@@ -282,7 +282,10 @@ impl BodyLowering<'_> {
             let source = self.converted_type(*source, *conversion)?;
             *value = self.coerce_to_declared(*value, source, declared);
         }
-        let type_arguments = type_arguments.iter().map(|ty| ty.get()).collect::<Vec<_>>();
+        let type_arguments = type_arguments
+            .iter()
+            .map(|ty| ty.map(|ty| ty.get()))
+            .collect::<Vec<_>>();
         let call = self.materialize_local_call(
             &target,
             &realization,
@@ -302,7 +305,7 @@ impl BodyLowering<'_> {
         captures: Vec<ExprId>,
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
-        type_arguments: &[Ty],
+        type_arguments: &[Option<Ty>],
     ) -> Result<ExprId, FirLoweringFailure> {
         let expected_type_arguments = self
             .ir
@@ -851,7 +854,10 @@ impl BodyLowering<'_> {
         } else {
             None
         };
-        let type_arguments = type_arguments.iter().map(|ty| ty.get()).collect::<Vec<_>>();
+        let type_arguments = type_arguments
+            .iter()
+            .map(|ty| ty.map(|ty| ty.get()))
+            .collect::<Vec<_>>();
         let call = self.materialize_local_call(
             target,
             realization,
@@ -2031,7 +2037,7 @@ pub(super) fn record_lifting_sites(
 pub(super) struct LocalReferenceBindings<'a> {
     pub(super) extension_receiver: Option<crate::fir::FirReceiver>,
     pub(super) context_arguments: &'a [crate::fir::FirReceiver],
-    pub(super) type_arguments: &'a [crate::fir::ResolvedTy],
+    pub(super) type_arguments: &'a [Option<crate::fir::ResolvedTy>],
 }
 
 /// The lowered values a local callable reference captures: the reference site's context
@@ -2040,7 +2046,7 @@ struct LocalReferenceValues<'a> {
     contexts: &'a [ExprId],
     captures: &'a [ExprId],
     extension_receiver: Option<ExprId>,
-    type_arguments: &'a [crate::fir::ResolvedTy],
+    type_arguments: &'a [Option<crate::fir::ResolvedTy>],
 }
 
 /// Shared lambda origin specification recorded for both source-checked lambdas and plugin lambdas.

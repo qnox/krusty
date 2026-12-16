@@ -92,6 +92,11 @@ pub enum FirLoweringFailure {
         expected: usize,
         actual: usize,
     },
+    /// Checked substitutions for a same-module call bound one declared formal more than once.
+    DuplicateLocalTypeArgument {
+        function: crate::ir::FunId,
+        parameter: String,
+    },
     /// Checked value parameters must match the declaration after removing captures and receiver.
     MalformedLocalCallParameters {
         target: FirLocalCallableRef,
