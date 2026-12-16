@@ -58,6 +58,7 @@ mod suspend_results;
 mod synth_members;
 pub(crate) use declaration_inventory::ModuleValueClasses;
 mod tail_boxing;
+mod type_operation_boundaries;
 mod type_operation_roles;
 mod unboxing_rewrites;
 mod underlying_getter;
@@ -76,7 +77,7 @@ pub(crate) use declaration_inventory::record_referenced as record_referenced_val
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, IrTypeOp, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, ValueClassAdapter};
 use krusty::jvm::method_descriptors::jvm_tys;
 use krusty::jvm::names::{method_descriptor, property_getter_name, type_descriptor};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
@@ -2510,68 +2511,21 @@ pub(crate) fn lower_value_classes(
                     }
                 }
             }
-            // A type op (`as`/`is`) on an unboxed value class is a REFERENCE-position boundary:
-            //   * to the value class ITSELF (`as X`) — identity; strip the `checkcast X` (the value is
-            //     the underlying, not a box; the cast would `ClassCastException`).
-            //   * to a SUPERTYPE (`as Any`, `is Comparable`) — box the value first (the box carries
-            //     that type); `instanceof` and a downcast run on the box; an upcast needs no cast.
-            if let IrExpr::TypeOp {
-                op:
-                    op @ (krusty::ir::IrTypeOp::Cast
-                    | krusty::ir::IrTypeOp::CastNonNull
-                    | krusty::ir::IrTypeOp::SafeCast
-                    | krusty::ir::IrTypeOp::InstanceOf
-                    | krusty::ir::IrTypeOp::NotInstanceOf),
-                arg,
-                type_operand,
-                ..
-            } = &ir.exprs[id as usize]
-            {
-                let to_self = type_operand
-                    .non_null()
-                    .obj_internal()
-                    .is_some_and(|fq_name| under.contains_key(&fq_name));
-                if let Repr::Unboxed(x) = repr_ctx.repr(*arg) {
-                    if to_self
-                        && matches!(
-                            op,
-                            krusty::ir::IrTypeOp::Cast | krusty::ir::IrTypeOp::CastNonNull
-                        )
-                        // A cast feeding `unbox-impl` must NOT be stripped — its operand is statically
-                        // typed unboxed (`Result` lambda param) but actually a BOX, so the `checkcast` is
-                        // required for the `unbox-impl` receiver to verify.
-                        && !unbox_receiver_casts.contains(&id)
-                    {
-                        strip.push((id, *arg));
-                    } else if (!to_self && is_ref(type_operand))
-                        // `is X` on the unboxed value itself: the underlying is not an `X` instance, so
-                        // the `instanceof X` must run on the box, like the supertype case.
-                        || (to_self
-                            && matches!(
-                                op,
-                                krusty::ir::IrTypeOp::InstanceOf | krusty::ir::IrTypeOp::NotInstanceOf
-                            ))
-                    {
-                        ops.push((*arg, repr_ctx.box_op(*arg, x)));
-                        if ir.written_casts.contains(&id)
-                            && reference_returns::is_upcast(classifiers, *op, type_operand, x)
-                        {
-                            strip.push((id, *arg));
-                        }
-                    }
-                }
-                if to_self
-                    && matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
-                    && type_operand.is_nullable()
-                {
-                    let fq = type_operand.non_null().obj_internal().unwrap();
-                    if !nullable_is_boxed(fq, &under)
-                        && !matches!(repr_ctx.repr(id), Repr::Boxed(boxed) if boxed == fq)
-                    {
-                        retarget.push((id, erase(&under[&fq], &under)));
-                    }
-                }
-            }
+            type_operation_boundaries::record(
+                &type_operation_boundaries::Context {
+                    ir,
+                    classifiers,
+                    repr: &repr_ctx,
+                    under: &under,
+                    unbox_receiver_casts: &unbox_receiver_casts,
+                },
+                id,
+                &mut type_operation_boundaries::Outcomes {
+                    ops: &mut ops,
+                    strip: &mut strip,
+                    retarget: &mut retarget,
+                },
+            );
             // A semantic `ImplicitCoercion(Object -> X)` already is the complete representation
             // boundary; the backend realizes its selected target adapter. This pass only handles the
             // distinct sole-field case below, where the coercion's TARGET is the underlying and the
@@ -3238,6 +3192,7 @@ pub(crate) fn lower_value_classes(
             value: Some(operand),
         };
         ir.take_physical_type(id);
+        type_operation_roles::retire_unbox_type_operation_receiver(ir, id);
     }
     // A cast that was STRIPPED (its operand is already the underlying) is now a `Block` — the
     // retarget's `TypeOp` match simply skips it, so a node in both lists is harmless.
