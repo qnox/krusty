@@ -51,6 +51,9 @@ impl BodyLowering<'_, '_, '_> {
             None if ty.non_null().obj_internal() == Some(krusty::types::wk::any()) => {
                 self.file.import_data("kt_type_any")?
             }
+            // `Nothing` has no instance, so no type check names it, but `Nothing::class` is a class
+            // literal like any other and the runtime's `kt_type_nothing` is its class.
+            None if ty.non_null() == Ty::Nothing => self.file.import_data("kt_type_nothing")?,
             None => return Err(declined!("a class literal of `{ty:?}`")),
         };
         let address = self.data_address(descriptor);
