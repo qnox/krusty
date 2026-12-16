@@ -41,8 +41,9 @@ pub struct KlibDeclarationBodies {
     wasm_js_libraries: HashSet<usize>,
     modules: HashMap<String, usize>,
     /// The functions each library declares in its metadata alone, which its trees do not
-    /// serialize; usually none.
-    metadata_functions: Vec<Vec<KlibIrSignature>>,
+    /// serialize. A Native interop library declares every direct C function and struct accessor
+    /// here, so membership is a set lookup shared with the library's archive, not a scan.
+    metadata_functions: Vec<std::sync::Arc<HashSet<KlibIrSignature>>>,
     /// The producer-declared module graph. These are manifest `depends` edges, not the roles the
     /// current compilation assigned its inputs.
     dependencies: HashMap<String, Vec<String>>,
@@ -114,7 +115,7 @@ pub struct KlibBodyLibrary {
     dependencies: Vec<String>,
     trees: std::sync::Arc<KlibIrModuleTrees>,
     /// Functions the library declares in its metadata alone, which its trees do not serialize.
-    metadata_functions: Vec<KlibIrSignature>,
+    metadata_functions: std::sync::Arc<HashSet<KlibIrSignature>>,
     is_wasm_js: bool,
 }
 
@@ -134,7 +135,7 @@ impl KlibBodyLibrary {
             module: manifest.unique_name()?.to_owned(),
             dependencies: manifest.depends().into_iter().map(str::to_owned).collect(),
             trees,
-            metadata_functions: Vec::new(),
+            metadata_functions: Default::default(),
             is_wasm_js: manifest.builtins_platform() == Some("WASM")
                 && manifest.targets().contains(&"wasm-js"),
         })
@@ -147,7 +148,7 @@ impl KlibBodyLibrary {
         mut self,
         signatures: impl IntoIterator<Item = KlibIrSignature>,
     ) -> Self {
-        self.metadata_functions.extend(signatures);
+        std::sync::Arc::make_mut(&mut self.metadata_functions).extend(signatures);
         self
     }
 
@@ -171,7 +172,7 @@ impl KlibBodyLibrary {
             module,
             dependencies: dependencies.into_iter().collect(),
             trees: std::sync::Arc::new(trees),
-            metadata_functions: Vec::new(),
+            metadata_functions: Default::default(),
             is_wasm_js: false,
         }
     }
@@ -497,7 +498,7 @@ impl KlibDeclarationBodies {
                 for signature in input
                     .trees
                     .function_signatures()
-                    .chain(&input.metadata_functions)
+                    .chain(input.metadata_functions.iter())
                 {
                     if let Some(previous) =
                         owners.insert((input.module.as_str(), signature), library)
@@ -524,18 +525,21 @@ impl KlibDeclarationBodies {
                 .map(|input| (input.module.as_str(), input.dependencies.as_slice())),
         );
         let input_order = libraries.iter().map(|input| input.module.clone()).collect();
+        let wasm_js_libraries = libraries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, library)| library.is_wasm_js.then_some(index))
+            .collect();
+        let direct_member_slots = (0..libraries.len()).map(|_| Default::default()).collect();
+        let (trees, metadata_functions) = libraries
+            .into_iter()
+            .map(|input| (input.trees, input.metadata_functions))
+            .unzip();
         Ok(Self {
-            direct_member_slots: (0..libraries.len()).map(|_| Default::default()).collect(),
-            wasm_js_libraries: libraries
-                .iter()
-                .enumerate()
-                .filter_map(|(index, library)| library.is_wasm_js.then_some(index))
-                .collect(),
-            metadata_functions: libraries
-                .iter()
-                .map(|input| input.metadata_functions.clone())
-                .collect(),
-            libraries: libraries.into_iter().map(|input| input.trees).collect(),
+            direct_member_slots,
+            wasm_js_libraries,
+            metadata_functions,
+            libraries: trees,
             modules,
             input_order,
             library_order,
@@ -564,7 +568,7 @@ impl KlibDeclarationBodies {
     fn library_signatures(&self, library: usize) -> impl Iterator<Item = &KlibIrSignature> {
         self.libraries[library]
             .function_signatures()
-            .chain(&self.metadata_functions[library])
+            .chain(self.metadata_functions[library].iter())
     }
 
     /// These bodies as a program linking them under `link` reaches them.
