@@ -638,6 +638,38 @@ fun box(): String {
     );
 }
 
+/// A conversion inside an anonymous object, declared where it stands or regenerated at an inline
+/// call, belongs to the container kotlinc-wasm calls `<no name provided>`, whatever file holds the
+/// call. The expected names are kotlinc-wasm's for this program (2.4.21), taken by running it
+/// there.
+#[test]
+fn wasm_sam_conversions_inside_anonymous_objects_print_their_class_names() {
+    expect_wasm_box(
+        r##"fun interface F { fun go(x: Int): Int }
+interface Maker { fun make(): Any }
+
+val anon: Maker = object : Maker { override fun make(): Any = F { it } }
+
+inline fun inl(): Maker = object : Maker { override fun make(): Any = F { it + 1 } }
+
+fun name(value: Any): String {
+    val text = "$value"
+    val at = text.indexOf('@')
+    if (at < 0) return "no hash: $text"
+    for (c in text.substring(at + 1)) if (c !in '0'..'9') return "bad hash: $text"
+    return text.substring(0, at)
+}
+
+fun box(): String {
+    val result = name(anon.make()) + " " + name(inl().make())
+    val expected = "<no name provided>.sam\$F$0 <no name provided>.sam\$F$0"
+    return if (result == expected) "OK" else result
+}
+"##,
+        "wasmSamConversionAnonymousContainerNames",
+    );
+}
+
 /// A lambda another file converts to its own `fun interface` at its top level, one the box
 /// converts, and a `var` erased to `Any` holding one print kotlinc-wasm's class names, whichever
 /// file comes first.
