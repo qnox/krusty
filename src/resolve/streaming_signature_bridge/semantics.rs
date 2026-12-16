@@ -1962,7 +1962,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 value_parameters: mut specialized_parameters,
                 kinds,
                 slots,
-            } = Self::select_mapped_top_level_candidate(
+            } = Self::mapped_top_level_expectation(
                 resolver,
                 spelling,
                 &candidates,
