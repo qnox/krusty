@@ -134,9 +134,11 @@ impl BodyFirChecker<'_> {
             .map(equality_operand_type);
         // A primitive-typed call result that carries kotlinc's `EnhancedNullability` (a Java
         // `E!` bound to `Int`, as `ArrayList<Int>.get` returns it) may still be null at run time,
-        // so equality compares it as it does `Int?`: a null check, then the unbox.
+        // so equality compares it as it does `Int?`: a null check, then the unbox. A floating
+        // operand stays a plain float: kotlinc compares it by `Number.floatValue` and IEEE order.
         let [lhs_ty, rhs_ty] = [(lhs, lhs_ty), (rhs, rhs_ty)].map(|(operand, ty)| {
-            if self.info.enhanced_values.contains(&operand) {
+            if self.info.enhanced_values.contains(&operand) && !matches!(ty, Ty::Float | Ty::Double)
+            {
                 ty.nullable_boxed().unwrap_or(ty)
             } else {
                 ty
