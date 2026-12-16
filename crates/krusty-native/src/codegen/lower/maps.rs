@@ -190,6 +190,12 @@ fn set_symbol(
         ("remove", [element], Ty::Boolean) if mutates && element.is_reference() => {
             ("kt_set_remove", vec![any(), any()], Ty::Boolean)
         }
+        ("removeAll", [elements], Ty::Boolean) if mutates && elements.is_reference() => {
+            ("kt_set_remove_all", vec![any(), any()], Ty::Boolean)
+        }
+        ("retainAll", [elements], Ty::Boolean) if mutates && elements.is_reference() => {
+            ("kt_set_retain_all", vec![any(), any()], Ty::Boolean)
+        }
         ("clear", [], Ty::Unit) if mutates => ("kt_map_clear", vec![any()], Ty::Unit),
         _ => return None,
     })

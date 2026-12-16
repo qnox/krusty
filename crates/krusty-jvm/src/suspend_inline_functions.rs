@@ -20,11 +20,15 @@ use krusty::ir::{ClassId, ExprId, IrClass, IrExpr, IrFile};
 use krusty::types::InlineExpansionMode;
 
 /// Whether `fid` is a `suspend inline` function only ever inlined: a reified one, whose body
-/// needs its call site's types, or a private one. Its method keeps the marked body and no
-/// continuation class is written for it.
+/// needs its call site's types, a private one, or an inline-only function (`@InlineOnly` or a
+/// retained cross-file template). Its method keeps the marked body and no continuation class is
+/// written for it here.
 pub(crate) fn keeps_marked_body(ir: &IrFile, fid: u32) -> bool {
     is_suspend_inline(ir, fid)
-        && (crate::ir_emit::is_reifiable(ir, fid) || ir.method_visibility(fid).is_private())
+        && (crate::ir_emit::is_reifiable(ir, fid)
+            || ir.method_visibility(fid).is_private()
+            || ir.inline_only_fns.contains(&fid)
+            || ir.foreign_inline_templates.contains(&fid))
 }
 
 /// Why a suspend function keeps its marked body in a `name$$forInline` copy beside its machine.
@@ -204,4 +208,37 @@ pub(crate) fn inlined_invokes(
         .map(|suspension| suspension.call)
         .filter(|&call| spliced(call))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::ir::IrFunction;
+    use krusty::types::Ty;
+
+    #[test]
+    fn foreign_suspend_inline_template_keeps_marked_body_without_for_inline_copy() {
+        let mut ir = IrFile::default();
+        let fid = ir.add_fun(IrFunction {
+            name: "prepareGet".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.inline_fns.insert(fid);
+        ir.suspend_funs.push(fid);
+        assert!(!keeps_marked_body(&ir, fid));
+        assert_eq!(
+            for_inline_copy(&ir, fid),
+            Some(ForInlineCopy::InlineFunction)
+        );
+
+        ir.foreign_inline_templates.insert(fid);
+        ir.inline_only_fns.insert(fid);
+        assert!(keeps_marked_body(&ir, fid));
+        assert_eq!(for_inline_copy(&ir, fid), None);
+    }
 }

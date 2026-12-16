@@ -1459,16 +1459,10 @@ impl ProductionSignatureSemantics<'_> {
                 crate::symbol_resolver::CallArgKind::Typed(Ty::Error)
             }
             crate::fir::SigCallArgumentProbe::Typed(argument) => Self::call_argument_kind(argument),
-            crate::fir::SigCallArgumentProbe::PostponedLambda {
-                parameter_count,
-                implicit_it,
-                ..
-            } => {
-                let probe = if *implicit_it {
-                    Ty::Error
-                } else {
-                    Ty::fun(vec![Ty::Error; *parameter_count as usize], Ty::Error)
-                };
+            crate::fir::SigCallArgumentProbe::PostponedLambda { .. } => {
+                let probe = argument
+                    .postponed_lambda_parameter_types()
+                    .map_or(Ty::Error, |params| Ty::fun(params, Ty::Error));
                 crate::symbol_resolver::CallArgKind::LambdaLiteral(probe)
             }
             crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. } => {
