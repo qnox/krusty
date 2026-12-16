@@ -18,8 +18,8 @@ fn whole_program_links_unique_accessor_signatures_without_manifest_edges() {
 
     for (policy, links_accessors) in [
         (KlibSignatureLink::DeclaringModule, false),
-        (KlibSignatureLink::LastLibrary, false),
-        (KlibSignatureLink::FirstLibraryExceptInline, false),
+        (KlibSignatureLink::LastLibrary, true),
+        (KlibSignatureLink::FirstLibraryExceptInline, true),
         (KlibSignatureLink::FirstLibrary, true),
         (KlibSignatureLink::FirstLibraryAfterInlineExpansion, true),
     ] {
