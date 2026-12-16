@@ -1698,6 +1698,8 @@ pub struct FirBody {
     /// Local-storage blocks originating from postfix `++`/`--`, whose checked shape snapshots the
     /// old value.
     postfix_updates: HashSet<FirExprId>,
+    /// Compiler-synthesized temporaries whose constant initializers fold away in lowering.
+    foldable_temporaries: HashSet<LocalValueId>,
     /// Context arguments checking selected from the scope rather than from the call's source
     /// arguments: a read of a context parameter or an implicit receiver, passed where the callee
     /// takes it. An explicit context argument is an ordinary source argument and is not listed.
@@ -1792,6 +1794,7 @@ impl FirBody {
             settled_class_names: HashMap::default(),
             source_forms: HashMap::default(),
             postfix_updates: HashSet::default(),
+            foldable_temporaries: HashSet::default(),
             implicit_context_arguments: HashSet::default(),
             receiver_ordered_context_arguments: HashSet::default(),
             inlined_call_conversions: HashSet::default(),
@@ -2520,6 +2523,14 @@ impl FirBody {
         self.postfix_updates.contains(&block)
     }
 
+    pub(crate) fn record_foldable_temporary(&mut self, value: LocalValueId) {
+        self.foldable_temporaries.insert(value);
+    }
+
+    pub(crate) fn is_foldable_temporary(&self, value: LocalValueId) -> bool {
+        self.foldable_temporaries.contains(&value)
+    }
+
     pub(crate) fn record_implicit_context_argument(&mut self, value: FirExprId) {
         self.implicit_context_arguments.insert(value);
     }
@@ -2848,7 +2859,8 @@ impl FirBody {
                 .values()
                 .map(|name| std::mem::size_of::<LocalValueId>() + name.len())
                 .sum::<usize>()
-            + self.destructuring_loop_containers.len() * std::mem::size_of::<LocalValueId>()
+            + (self.destructuring_loop_containers.len() + self.foldable_temporaries.len())
+                * std::mem::size_of::<LocalValueId>()
             + self.debug_lines.payload_bytes()
             + self.default_values.len() * std::mem::size_of::<FirDefaultValue>()
             + self.context_receiver_types.len() * std::mem::size_of::<ResolvedTy>()

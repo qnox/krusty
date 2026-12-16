@@ -235,6 +235,13 @@ enum LoweringState {
     Uncomputed,
     Computing,
     Lowered(ExprId),
+    Folded,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FoldedTemporary {
+    source: crate::fir::FirExprId,
+    lowered: ExprId,
 }
 
 pub fn lower_body(
@@ -440,6 +447,7 @@ struct BodyLowering<'a> {
     crossinline_reads: HashMap<ExprId, u32>,
     implicit_receiver_capture_slots: Vec<(crate::fir::FirImplicitReceiverCapture, u32)>,
     shared_locals: HashMap<crate::fir::LocalValueId, crate::fir::ResolvedTy>,
+    folded_temporaries: HashMap<crate::fir::LocalValueId, FoldedTemporary>,
     /// Checked source-binding reassignment facts, inventoried before expression lowering so every
     /// declaration form has the same answer independent of lowering order.
     binding_stability: HashMap<crate::fir::LocalValueId, crate::ir::IrBindingStability>,
@@ -812,6 +820,7 @@ impl<'a> BodyLowering<'a> {
             crossinline_reads: HashMap::default(),
             implicit_receiver_capture_slots,
             shared_locals: directly_shared_locals(body),
+            folded_temporaries: HashMap::default(),
             binding_stability: binding_stability::inventory(body),
             local_class_captures: HashMap::default(),
             local_callable_scopes,

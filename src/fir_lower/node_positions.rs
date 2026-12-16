@@ -67,8 +67,15 @@ impl BodyLowering<'_> {
         let builds_block = match &self.body.expr(single)?.kind {
             FirExprKind::SafeCall { .. } | FirExprKind::Elvis { .. } => true,
             FirExprKind::Block { .. } => {
-                self.body.source_form(single) != Some(crate::fir::FirSourceForm::IndexedUpdate)
-                    || !self.ir.splices_indexed_update_into_enclosing_block()
+                let lowered_as_block = matches!(
+                    self.expression_state(single),
+                    Some(super::LoweringState::Lowered(id))
+                        if matches!(self.ir.expr(id), crate::ir::IrExpr::Block { .. })
+                );
+                lowered_as_block
+                    && (self.body.source_form(single)
+                        != Some(crate::fir::FirSourceForm::IndexedUpdate)
+                        || !self.ir.splices_indexed_update_into_enclosing_block())
             }
             FirExprKind::When {
                 subject_variable, ..

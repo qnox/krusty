@@ -131,39 +131,8 @@ impl BodyFirChecker<'_> {
         origin: OriginId,
     ) -> Result<BoundOperand, BodyCheckFailure> {
         let initializer = self.expression(operand)?;
-        // A checked constant is already a reusable value. Bind its expression identity without
-        // allocating a local or introducing a runtime store and reload.
-        if self
-            .body
-            .expr(initializer)
-            .is_some_and(|expression| matches!(expression.kind, FirExprKind::Constant(_)))
-        {
-            let previous = self.expression_substitutions.insert(operand, initializer);
-            return Ok(BoundOperand {
-                key: operand,
-                previous,
-                statement: None,
-            });
-        }
         let ty = self.expression_type(operand)?;
-        let local = self.allocate_local();
-        let statement = self.body.add_statement(FirStatement {
-            origin,
-            kind: FirStatementKind::Local {
-                target: local,
-                ty,
-                mutable: false,
-                lateinit: false,
-                deferred: false,
-                initializer: Some(initializer),
-                conversion: None,
-            },
-        });
-        let read = self.body.add_expr(FirExpr {
-            origin,
-            ty,
-            kind: FirExprKind::ValueRead(local),
-        });
+        let (statement, read, _) = self.bind_foldable_temporary(origin, ty, initializer);
         let previous = self.expression_substitutions.insert(operand, read);
         Ok(BoundOperand {
             key: operand,

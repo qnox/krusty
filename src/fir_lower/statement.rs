@@ -11,9 +11,26 @@ impl BodyLowering<'_> {
         &mut self,
         statement_id: FirStatementId,
     ) -> Result<ExprId, FirLoweringFailure> {
+        self.statement_inner(statement_id, false)
+            .map(|statement| statement.expect("only block statements fold"))
+    }
+
+    pub(super) fn block_statement(
+        &mut self,
+        statement_id: FirStatementId,
+    ) -> Result<Option<ExprId>, FirLoweringFailure> {
+        self.statement_inner(statement_id, true)
+    }
+
+    fn statement_inner(
+        &mut self,
+        statement_id: FirStatementId,
+        allow_fold: bool,
+    ) -> Result<Option<ExprId>, FirLoweringFailure> {
         match self.statement_state(statement_id) {
-            Some(LoweringState::Lowered(statement)) => return Ok(statement),
-            Some(LoweringState::Computing) => {
+            Some(LoweringState::Lowered(statement)) => return Ok(Some(statement)),
+            Some(LoweringState::Folded) if allow_fold => return Ok(None),
+            Some(LoweringState::Folded | LoweringState::Computing) => {
                 return Err(FirLoweringFailure::RecursiveStatement(statement_id));
             }
             Some(LoweringState::Uncomputed) => {}
@@ -39,6 +56,27 @@ impl BodyLowering<'_> {
                 let init = initializer
                     .map(|initializer| self.expression_with_conversion(initializer, *conversion))
                     .transpose()?;
+                if let (true, Some(source), Some(lowered_init)) = (allow_fold, *initializer, init) {
+                    if self.body.is_foldable_temporary(*target)
+                        && !*lateinit
+                        && !*deferred
+                        && conversion.is_none()
+                        && self.shared_local_type(*target).is_none()
+                        && self.body.debug_value_name(*target).is_none()
+                        && self.body.expr(source).is_some_and(|node| node.ty == *ty)
+                        && matches!(self.ir.expr(lowered_init), IrExpr::Const(_))
+                    {
+                        self.folded_temporaries.insert(
+                            *target,
+                            super::FoldedTemporary {
+                                source,
+                                lowered: lowered_init,
+                            },
+                        );
+                        self.set_statement_state(statement_id, LoweringState::Folded);
+                        return Ok(None);
+                    }
+                }
                 if let Some(initializer) = init {
                     self.ir.mark_early_inline_result_adaptation(initializer);
                 }
@@ -235,7 +273,7 @@ impl BodyLowering<'_> {
             }
         }
         self.set_statement_state(statement_id, LoweringState::Lowered(lowered));
-        Ok(lowered)
+        Ok(Some(lowered))
     }
 }
 
