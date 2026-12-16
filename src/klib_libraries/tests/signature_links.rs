@@ -123,39 +123,53 @@ fn a_serialized_fake_override_uses_the_linked_class_and_its_declared_supertype()
         .expect("the initializer lambda names the exact inherited member");
     assert_eq!(found_module, module);
 
+    let owner_class = ("inherited_owner", "Counter");
+    let alternate_class = ("inherited_alternate", "AlternateCounter");
+    // The class each policy links `ChildCounter` to when two libraries serialize it: the first
+    // library of the input order, the last of kotlinc's library order, or the first of that order.
+    // `related_caller` lists the owner as a dependency, which kotlinc's order places before it.
     let cases = [
-        (KlibSignatureLink::DeclaringModule, false),
-        (KlibSignatureLink::LastLibrary, false),
-        (KlibSignatureLink::FirstLibraryExceptInline, false),
-        (KlibSignatureLink::FirstLibrary, true),
-        (KlibSignatureLink::FirstLibraryAfterInlineExpansion, true),
+        (KlibSignatureLink::DeclaringModule, None),
+        (
+            KlibSignatureLink::LastLibrary,
+            Some([alternate_class, owner_class, alternate_class]),
+        ),
+        (
+            KlibSignatureLink::FirstLibraryExceptInline,
+            Some([owner_class, alternate_class, owner_class]),
+        ),
+        (
+            KlibSignatureLink::FirstLibrary,
+            Some([owner_class, alternate_class, alternate_class]),
+        ),
+        (
+            KlibSignatureLink::FirstLibraryAfterInlineExpansion,
+            Some([owner_class, alternate_class, alternate_class]),
+        ),
     ];
-    for (policy, whole_program) in cases {
+    for (policy, winners) in cases {
+        let whole_program = winners.is_some();
         for (inputs, declared_owner, expected) in [
             (vec![caller.clone()], false, None),
             (
                 vec![caller.clone(), owner.clone()],
                 false,
-                whole_program.then_some(("inherited_owner", "Counter")),
+                whole_program.then_some(owner_class),
             ),
             (
                 vec![caller.clone(), owner.clone(), alternate.clone()],
                 false,
-                whole_program.then_some(("inherited_owner", "Counter")),
+                winners.map(|winners| winners[0]),
             ),
             (
                 vec![caller.clone(), alternate.clone(), owner.clone()],
                 false,
-                whole_program.then_some(("inherited_alternate", "AlternateCounter")),
+                winners.map(|winners| winners[1]),
             ),
             (
                 vec![related_caller.clone(), alternate.clone(), owner.clone()],
                 true,
-                Some(if whole_program {
-                    ("inherited_alternate", "AlternateCounter")
-                } else {
-                    ("inherited_owner", "Counter")
-                }),
+                Some(winners.map_or(owner_class, |winners| winners[2])),
             ),
         ] {
             let libraries = KlibLibraries::open_linked(&inputs, policy).unwrap();
