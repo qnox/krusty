@@ -288,7 +288,6 @@ controlStructures/forArrayList.kt
 controlStructures/forArrayListMultiDecl.kt
 controlStructures/forInArray/forInArraySpecializedToUntil.kt
 controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
-controlStructures/forInArray/forInFieldUpdatedInLoopBody.kt
 controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/forInCharSequenceWithIndex/forInCharSequenceWithIndexCheckSideEffects.kt
 controlStructures/forInCharSequenceWithIndex/forInCharSequenceWithIndexNoElementVarCheckSideEffects.kt
@@ -1056,7 +1055,6 @@ ktype/nonReified_class.kt
 ktype/nonReified_fun.kt
 ktype/nonReified_reifiedUpperBound.kt
 labels/propertyAccessorFunctionLiteral.kt
-labels/propertyAccessorInnerExtensionFun.kt
 lambda/lambda10.kt
 lambda/lambda4.kt
 lambda/lambda8.kt

@@ -4,8 +4,9 @@
 //! Override resolution selects the members and the direct superinterface each is inherited
 //! through ([`krusty::fir::ResolvedInheritedDefault`]); this module maps one record to its JVM
 //! name, descriptor, flags and instructions, written at the position its class kind gives it:
-//! after the bridges' predecessors for an ordinary class, and beside its static before the private
-//! primary constructor for a value class.
+//! after declared and frontend-generated members (before `@JvmOverloads` and lifted callables)
+//! for ordinary and enum classes, and beside its `-impl` static before the private primary
+//! constructor for a value class.
 
 use super::*;
 use krusty::types::TyKind;
