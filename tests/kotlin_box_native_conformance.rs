@@ -650,6 +650,26 @@ fn native_ensure_capacity_on_a_built_array_list_does_not_check_mutability() {
 }
 
 #[test]
+fn native_library_constructor_delegation_runs_its_argument_temporaries() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyConstructsThroughDelegationTemporaries.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyConstructsThroughDelegationTemporaries",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(
+            source,
+            "DependencyBodyConstructsThroughDelegationTemporaries"
+        ),
+        Outcome::Pass,
+        "a library constructor must evaluate its delegation's temporaries before the call"
+    );
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
