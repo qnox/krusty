@@ -11,8 +11,9 @@ fun box(): String {
     val w: Walk = Sub()
     if (w.label() != "sub") return "F1"
     if (w.fin() != "fin") return "F2"
+    val it: Iterator<Int> = w
     var s = 0
-    while (w.hasNext()) s += w.next()
+    for (x in it) s += x
     if (s != 1) return "F3"
     return "OK"
 }
