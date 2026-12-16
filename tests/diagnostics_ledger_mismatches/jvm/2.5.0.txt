@@ -3338,7 +3338,6 @@ compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/inheritGen
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/kotlinAndJavaCollections.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/superTraitAndDelegationToTraitImpl.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/twoTraitsAndOwnFunction.kt
-compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/typeMappedToJava.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/typeParameterWithTwoBounds.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/typeParameterWithTwoBoundsInWhere.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/finalMembersFromBuiltIns/enumMembers.kt
