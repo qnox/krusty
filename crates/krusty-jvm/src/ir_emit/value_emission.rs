@@ -1798,8 +1798,9 @@ impl super::Emitter<'_> {
                 args,
                 params,
                 ret,
+                owner,
             } => {
-                self.emit_function_invocation(e, *func, args, params, code);
+                self.emit_function_invocation(e, *func, args, params, *owner, code);
                 self.finish_function_invocation_result(e, *ret, code);
             }
             _ => {}

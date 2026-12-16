@@ -310,14 +310,23 @@ impl Emitter<'_> {
         let start = code.new_label();
         let end = code.new_label();
         let after = code.new_label();
+        let entry_stack = code.stack_snapshot();
+        let saves_stack = !code.is_dead() && entry_stack.height() != 0;
 
         // kotlinc opens every protected region with a `nop` carrying the `try` keyword's line, so the
         // region starts at an instruction of its own rather than sharing the body's first one. The
-        // exception table's `from` is that `nop`. `visitTry` marks the line before its region's
-        // start label is bound, so that label stands after the line number, right before the `nop`.
+        // exception table's `from` is that `nop`. `visitTry` marks the line before `saveStackBeforeTry`
+        // and its region's start label is bound, so that label stands right before the `nop`, with
+        // the save stores ahead of the protected region and the restores inside `try` and `catch`.
         self.mark_expression_start(expression, code);
+        if saves_stack {
+            code.save_stack_before_try();
+        }
         self.bind(start, code);
         code.nop();
+        if saves_stack {
+            code.restore_stack_in_try_catch();
+        }
         let body_diverges = if is_stmt {
             self.discarding_diverges(body)
         } else {
@@ -450,6 +459,7 @@ impl Emitter<'_> {
             // body leaves the stream dead exactly here, so binding must revive on the range it guards
             // rather than on an incoming branch.
             code.bind_handler(handler, &typed_catch_ranges);
+            code.set_stack_widths([1]);
             // kotlinc marks the clause's own line, its `catch` keyword's, at the handler's entry: the
             // store of the caught exception belongs to the clause, not to its body's first line.
             if let Some(line) = c.line {
@@ -494,6 +504,10 @@ impl Emitter<'_> {
                 code.invokestatic(marker, 2, 0);
             }
             store(exc_ty, cslot, code);
+            if saves_stack {
+                code.restore_stack_in_try_catch();
+                code.restore_stack(&entry_stack);
+            }
             let local_start =
                 (code.bytes.len() <= u16::MAX as usize).then_some(code.bytes.len() as u16);
             let cbody_start = code.new_label();
@@ -599,6 +613,7 @@ impl Emitter<'_> {
             // Exception edge — see the `catch` handler above; this one guards the body and every
             // catch body (`fin_ranges`), which are complete by now.
             code.bind_handler(fin_handler, &fin_ranges);
+            code.set_stack_widths([1]);
             let thr_ty = Ty::obj("java/lang/Throwable");
             // kotlinc enters the caught throwable as a temporary at the handler, above whatever the
             // `try` still holds (its result temporary), and leaves it after the reload that
@@ -644,6 +659,11 @@ impl Emitter<'_> {
             // numeric key into the semantic slot map.
             let result_lease = result_slot.map(|slot| self.lease_temporary(slot, rt));
             self.bind(after, code);
+            if inline_cleanup_result {
+                code.restore_stack_with_result(&entry_stack, slot_words(rt) as u8);
+            } else {
+                code.restore_stack(&entry_stack);
+            }
             if let Some(slot) = result_slot.filter(|_| !inline_cleanup_result && !discarded) {
                 // A declaration's initializer line is marked before its saved value is read.
                 if self.declared_try == Some(expression) {
