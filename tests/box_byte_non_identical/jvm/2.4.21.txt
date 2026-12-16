@@ -94,7 +94,6 @@ callableReference/adaptedReferences/extensionFunctionAdaptedReferences.kt
 callableReference/adaptedReferences/inlineBound.kt
 callableReference/adaptedReferences/inlineVarargAndDefault.kt
 callableReference/adaptedReferences/innerConstructorToExtensionWithTypeParam.kt
-callableReference/adaptedReferences/largeVararg.kt
 callableReference/adaptedReferences/localFunctionWithDefault.kt
 callableReference/adaptedReferences/suspendConversion/crossInline.kt
 callableReference/adaptedReferences/suspendConversion/inlineAdaptedWithCoercionToUnit.kt
@@ -132,7 +131,6 @@ callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/function/local/localLocal.kt
 callableReference/function/specialCalls.kt
-callableReference/function/topLevelFromTopLevelUnitManyArgs.kt
 callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
 callableReference/kt47988.kt
@@ -658,9 +656,6 @@ funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
 function/manglingImportedFromObjectWithNI.kt
-function/referenceBigArity.kt
-functions/bigArity/function255.kt
-functions/bigArity/invokeLambda.kt
 functions/defaultargs.kt
 functions/defaultargs4.kt
 functions/defaultargs6.kt
