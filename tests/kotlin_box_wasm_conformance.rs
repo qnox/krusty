@@ -1096,6 +1096,14 @@ fn wasm_library_suspend_coroutine_runs() {
 }
 
 #[test]
+fn wasm_a_suspend_lambda_with_a_unit_parameter_runs() {
+    expect_wasm_box(
+        include_str!("box_regressions/suspendLambdaUnitParameter.kt"),
+        "wasmSuspendLambdaUnitParameter",
+    );
+}
+
+#[test]
 fn wasm_suspension_as_library_property_receiver_runs() {
     let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
     expect_reference_box(source, "wasmSuspensionAsLibraryPropertyReceiver");

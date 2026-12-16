@@ -68,31 +68,6 @@ pub(super) fn secondary_body<'a>(
     Ok(Some((access, statements)))
 }
 
-/// Whether the serialized parameter type `serialized` is the declared one `declared`. A compiler
-/// plugin can widen a function type of a constructor before serializing it (Compose adds
-/// `Composer` and `Int` before the result of a `@Composable` function type), which metadata still
-/// states as written; compiled-entry pairing proves the declaration's identity by mangling.
-fn parameter_agrees(declared: crate::types::Ty, serialized: crate::types::Ty) -> bool {
-    use crate::types::TyKind;
-    if declared == serialized {
-        return true;
-    }
-    let (TyKind::Fun(declared_signature), TyKind::Fun(serialized_signature)) =
-        (declared.non_null().kind(), serialized.non_null().kind())
-    else {
-        return false;
-    };
-    declared.is_nullable() == serialized.is_nullable()
-        && declared_signature.context_count == serialized_signature.context_count
-        && declared_signature.has_receiver == serialized_signature.has_receiver
-        && declared_signature.suspend == serialized_signature.suspend
-        && declared_signature.ret == serialized_signature.ret
-        && serialized_signature.params.len() > declared_signature.params.len()
-        && serialized_signature
-            .params
-            .starts_with(&declared_signature.params)
-}
-
 pub(super) fn authenticate(
     selected: KlibBodyCallable<'_>,
     bodies: &KlibDeclarationBodies,
@@ -154,6 +129,9 @@ pub(super) fn authenticate(
     }
     let mut symbols = HashSet::default();
     let mut varargs = VarargParameters::default();
+    // A call is checked against what the library's IR serializes, which a compiler plugin may have
+    // widened beyond the declared parameter types.
+    let mut serialized = Vec::with_capacity(function.regular_parameters.len());
     for (index, parameter) in function.regular_parameters.iter().enumerate() {
         let ty = semantic_type(header.arena, &header.types, parameter.ty)?;
         // A compiler plugin may widen a parameter's function type before serializing it; a call
@@ -178,6 +156,7 @@ pub(super) fn authenticate(
                 "a constructor value parameter disagrees with its declaration",
             ));
         }
+        serialized.push(ty);
         if let Some(element) = parameter.vararg_element_type {
             varargs.record(
                 index,
@@ -207,6 +186,7 @@ pub(super) fn authenticate(
             "a constructor result is not its declared class application",
         ));
     }
+    declaration.params = serialized;
     Ok(match outer {
         Some(outer) => declaration.with_outer_instance(outer),
         None => declaration,
