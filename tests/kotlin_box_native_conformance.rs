@@ -669,6 +669,12 @@ fn native_library_suspend_coroutine_runs() {
 }
 
 #[test]
+fn native_a_suspend_lambda_with_a_unit_parameter_runs() {
+    let source = include_str!("box_regressions/suspendLambdaUnitParameter.kt");
+    expect_native_klib_box(source, "nativeSuspendLambdaUnitParameter");
+}
+
+#[test]
 fn native_suspension_as_library_property_receiver_runs() {
     let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
     expect_native_klib_box(source, "nativeSuspensionAsLibraryPropertyReceiver");

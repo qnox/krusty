@@ -246,6 +246,9 @@ pub(super) fn realize(
         } else {
             source_parameters[(slot - receiver_slots) as usize]
         };
+        // A `Unit` parameter is a value the machine keeps like any other: its frame field is the
+        // `kotlin/Unit` object, so the constructor takes that object too.
+        let ty = crate::types::stored_value_ty(ty);
         ctor_args.push(IrCtorArg {
             name: None,
             context_kind: crate::types::ContextParameterKind::None,
