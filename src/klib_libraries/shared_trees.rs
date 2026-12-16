@@ -87,7 +87,7 @@ impl SharedTrees {
                     decoded.insert(
                         fingerprint,
                         Arc::clone(&slot),
-                        retained_bytes(archive.frozen_bytes()),
+                        retained_bytes(archive.semantic_bytes()),
                     );
                     slot
                 }

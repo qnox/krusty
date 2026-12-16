@@ -881,6 +881,14 @@ fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
 }
 
 #[test]
+fn wasm_math_floor_and_ceil_round_toward_the_right_infinity() {
+    expect_wasm_box(
+        include_str!("box_regressions/mathFloorCeil.kt"),
+        "mathFloorCeil",
+    );
+}
+
+#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),
@@ -1092,6 +1100,14 @@ fn wasm_library_suspend_coroutine_runs() {
     expect_wasm_box(
         include_str!("box_regressions/librarySuspendCoroutine.kt"),
         "wasmLibrarySuspendCoroutine",
+    );
+}
+
+#[test]
+fn wasm_a_suspend_lambda_with_a_unit_parameter_runs() {
+    expect_wasm_box(
+        include_str!("box_regressions/suspendLambdaUnitParameter.kt"),
+        "wasmSuspendLambdaUnitParameter",
     );
 }
 

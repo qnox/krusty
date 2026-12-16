@@ -377,6 +377,16 @@ fn collection_symbol(
             vec![any(), any()],
             Ty::Boolean,
         ),
+        ("removeAll", [elements], Ty::Boolean) if mutates && elements.is_reference() => (
+            "kt_mutable_collection_remove_all",
+            vec![any(), any()],
+            Ty::Boolean,
+        ),
+        ("retainAll", [elements], Ty::Boolean) if mutates && elements.is_reference() => (
+            "kt_mutable_collection_retain_all",
+            vec![any(), any()],
+            Ty::Boolean,
+        ),
         ("addAll", [elements], Ty::Boolean) if mutates && elements.is_reference() => (
             collection_add_all_symbol(profile),
             vec![any(), any()],

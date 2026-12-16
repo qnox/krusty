@@ -287,6 +287,65 @@ fn wasm_official_inherited_module_sam_members_reach_their_own_implementation() {
     );
 }
 
+/// Kotlin/Wasm 2.0.0 reads a mutable loop variable directly under its null guard.
+#[test]
+fn wasm_legacy_dependency_checks_mutable_loop_guard_lifetimes() {
+    let source = include_str!("fixtures/klib_legacy_mutable_loop_guard/Main.kt");
+    let producer = include_str!("fixtures/klib_legacy_mutable_loop_guard/Producer.kt");
+    let archive = include_bytes!("fixtures/klib_legacy_mutable_loop_guard/mutableLoopGuard.klib");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, "legacyMutableLoopGuard") {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let work =
+        crate::common::scratch_dir().expect("allocate the mutable loop guard fixture directory");
+    let producer_path = work.join("Producer.kt");
+    let consumer_path = work.join("Main.kt");
+    let library_path = work.join("mutableLoopGuard.klib");
+    std::fs::write(&producer_path, producer).expect("write the reference producer");
+    std::fs::write(&consumer_path, source).expect("write the reference consumer");
+    std::fs::write(&library_path, archive).expect("write the Kotlin/Wasm 2.0.0 archive");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program(
+        backend.compilation_target(),
+        &work,
+        &[producer_path, consumer_path],
+    )
+    .expect("the exact Wasm reference compiler is provisioned")
+    .expect("the mutable loop guard program runs");
+    assert_eq!(reference, "OK\n");
+
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_dependency_consumer(library_path, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let mut node = Command::new("node");
+    node.arg("--no-warnings").arg(work.join("box.mjs"));
+    let run = crate::reference_recording_support::run_program_bounded(node);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), reference.as_bytes());
+    std::fs::remove_dir_all(work).expect("remove the mutable loop guard fixture directory");
+}
+
 /// Kotlin/Wasm 2.0.0 writes ordinary member and extension iterator loops with unmarked calls.
 #[test]
 fn wasm_dependency_preserves_defined_iterator_loop_binding() {
@@ -346,6 +405,72 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
     assert_eq!(run.stderr.as_slice(), b"");
     assert_eq!(run.stdout.as_slice(), reference.as_bytes());
     std::fs::remove_dir_all(work).expect("remove the iterator-loop fixture directory");
+}
+
+/// A Kotlin/Wasm library whose manifest lists no `depends` edge to the library that declares the
+/// signatures it references still links to that owner: kotlinc-wasm 2.5.0 compiled and ran this
+/// program, `tests/fixtures/klib_whole_program_link/README.md` records how, and printed `OK`.
+/// kotlinc cannot write the edge-less manifest, so the shared multimodule corpus cannot express
+/// it. The Native counterpart is `tests/klib_whole_program_link_e2e.rs`.
+#[test]
+fn wasm_links_an_exact_owner_its_producer_manifest_does_not_list() {
+    let source = include_str!("fixtures/klib_whole_program_link/Main.kt");
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_whole_program_link");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, "wholeProgramLink") {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let compilation_target = backend.compilation_target();
+    let libraries = krusty_wasm::open_program_libraries(
+        [KlibLibraryInput::platform_stdlib(
+            krusty::toolchain::kotlin_stdlib_klib(compilation_target)
+                .expect("the exact target stdlib"),
+            KlibStdlibSemantics::Wasm,
+        )],
+        [
+            KlibLibraryInput::dependency(fixtures.join("owner.klib")),
+            KlibLibraryInput::dependency(fixtures.join("caller.klib")),
+        ],
+        krusty::kotlin_version::ReferenceProfile::of_release(
+            krusty::kotlin_version::environment_release(),
+        ),
+    )
+    .expect("the edge-less caller and its owner open as one program");
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_program_consumer(libraries, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    let work = crate::common::scratch_dir().expect("allocate the whole-program fixture directory");
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let run = crate::common::run_freshly_written(
+        Command::new("node")
+            .arg("--no-warnings")
+            .arg(work.join("box.mjs")),
+    )
+    .expect("run the Wasm program with Node.js");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), b"OK\n");
+    std::fs::remove_dir_all(work).expect("remove the whole-program fixture directory");
 }
 
 /// Run the shared two-module program through the product producer, then compile its consumer
@@ -475,11 +600,21 @@ fn emit_dependency_consumer(
         KlibLibraryInput::dependency(library),
     ])
     .expect("the actual official producer artifact and target stdlib");
+    emit_program_consumer(libraries, inputs, stems, backend)
+}
+
+/// The consumer `inputs` analyzed and emitted against the already linked `libraries`.
+fn emit_program_consumer(
+    libraries: KlibLibraries,
+    inputs: &[krusty::source::SourceInput<'_>],
+    stems: &[String],
+    backend: &WasmBackend,
+) -> (Vec<krusty::compiler::Artifact>, DiagSink) {
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         inputs,
         krusty::frontend::PlatformProvider::new(
-            compilation_target,
+            backend.compilation_target(),
             Box::new(libraries.for_compilation()),
         ),
         &krusty::features::Session::new(krusty::features::LangFeatures::from_environment(), "box"),
