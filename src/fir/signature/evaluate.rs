@@ -163,8 +163,26 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 ..
             }) = graph.expr(argument.value)
             {
+                let parameter_types = if implicit_it {
+                    Box::default()
+                } else {
+                    graph
+                        .operands(parameters)
+                        .iter()
+                        .map(|parameter| match graph.expr(*parameter) {
+                            Some(SigExpr::ContextualParameter(_) | SigExpr::ImplicitIt { .. }) => {
+                                Ok(None)
+                            }
+                            _ => evaluate_expression(
+                                semantics, *parameter, graph, demand, memo, computing,
+                            )
+                            .map(Some),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                        .into_boxed_slice()
+                };
                 return Ok(SigCallArgumentProbe::PostponedLambda {
-                    parameter_count: parameters.len,
+                    parameter_types,
                     implicit_it,
                     name,
                     spread: argument.spread,

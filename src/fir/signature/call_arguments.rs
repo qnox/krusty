@@ -49,11 +49,11 @@ pub struct ResolvedSigCallArgument<'a> {
     pub wrapped_contextual_call: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SigCallArgumentProbe<'a> {
     Typed(ResolvedSigCallArgument<'a>),
     PostponedLambda {
-        parameter_count: u32,
+        parameter_types: Box<[Option<ResolvedTy>]>,
         implicit_it: bool,
         name: Option<&'a str>,
         spread: bool,
@@ -89,6 +89,26 @@ impl<'a> SigCallArgumentProbe<'a> {
     /// Whether this argument is already typed rather than a postponed literal or reference.
     pub fn is_typed(&self) -> bool {
         matches!(self, SigCallArgumentProbe::Typed(_))
+    }
+
+    /// The postponed lambda's explicit value-parameter types (with unannotated parameters as
+    /// `Ty::Error`), or `None` when the lambda uses an implicit `it` parameter or this probe is
+    /// not a postponed lambda.
+    pub fn postponed_lambda_parameter_types(&self) -> Option<Vec<crate::types::Ty>> {
+        let Self::PostponedLambda {
+            parameter_types,
+            implicit_it,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        (!*implicit_it).then(|| {
+            parameter_types
+                .iter()
+                .map(|ty| ty.map_or(crate::types::Ty::Error, ResolvedTy::get))
+                .collect()
+        })
     }
 
     /// A callable reference has a natural type, so a call whose candidates disagree on its

@@ -31,7 +31,7 @@ pub(super) fn cache_budget() -> usize {
     })
 }
 
-/// The estimated bytes a decode of `frozen_bytes` of archive channels keeps resident.
-pub(super) fn retained_bytes(frozen_bytes: usize) -> usize {
-    frozen_bytes.saturating_mul(EXPANSION)
+/// The estimated bytes a decode of `semantic_bytes` of archive channels keeps resident.
+pub(super) fn retained_bytes(semantic_bytes: usize) -> usize {
+    semantic_bytes.saturating_mul(EXPANSION)
 }

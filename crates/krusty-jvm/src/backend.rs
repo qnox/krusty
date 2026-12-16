@@ -359,6 +359,8 @@ fn run_backend_passes_after_plugins(
     )?;
     facts.override_results.collection_signatures =
         crate::collection_override_signatures::select(ir, classpath);
+    facts.override_results.collection_boxed_parameters =
+        crate::collection_boxed_parameters::select(ir, classpath, facts.jvm_default);
     // An abstract class's materialized builtin members precede bridge derivation: their final
     // bridges are ones a subclass inherits rather than declares.
     let abstract_overrides = crate::abstract_builtin_overrides::select(ir, classpath, classifiers)?;
@@ -2546,6 +2548,97 @@ mod tests {
             offenders.is_empty(),
             "checked FIR lowering must not assign backend bridge barriers:\n{}",
             offenders.join("\n")
+        );
+    }
+
+    #[test]
+    fn skips_preceding_foreign_suspend_inline_template_without_colliding_with_local_overload() {
+        use krusty::ir::IrFile;
+        let mut ir = IrFile::default();
+        let add_fn = |ir: &mut IrFile, name: &str, body| {
+            ir.add_fun(krusty::ir::IrFunction {
+                name: name.to_string(),
+                params: Vec::new(),
+                ret: Ty::Int,
+                body,
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: Vec::new(),
+            })
+        };
+        let target = add_fn(&mut ir, "step", None);
+        ir.suspend_funs.push(target);
+
+        let add_suspend_call = |ir: &mut IrFile| {
+            let call = ir.add_expr(krusty::ir::IrExpr::Call {
+                callee: Box::new(krusty::ir::Callee::Local(target)),
+                dispatch_receiver: None,
+                args: Vec::new(),
+            });
+            ir.suspend_calls.insert(call, Ty::Int);
+            call
+        };
+
+        let f1 = add_suspend_call(&mut ir);
+        let f2 = add_suspend_call(&mut ir);
+        let fret = ir.add_expr(krusty::ir::IrExpr::Return(Some(f2)));
+        let fbody = ir.add_expr(krusty::ir::IrExpr::Block {
+            stmts: vec![f1, fret],
+            value: None,
+        });
+        let foreign = add_fn(&mut ir, "prepareGet", Some(fbody));
+        ir.facts_mut(foreign).source_name = Some("prepareGet".into());
+        ir.function_position_mut(foreign).decl_line = Some(5);
+        ir.inline_fns.insert(foreign);
+        ir.inline_only_fns.insert(foreign);
+        ir.foreign_inline_templates.insert(foreign);
+        ir.suspend_funs.push(foreign);
+
+        let l1 = add_suspend_call(&mut ir);
+        let l2 = add_suspend_call(&mut ir);
+        let lret = ir.add_expr(krusty::ir::IrExpr::Return(Some(l2)));
+        let lbody = ir.add_expr(krusty::ir::IrExpr::Block {
+            stmts: vec![l1, lret],
+            value: None,
+        });
+        let local = add_fn(&mut ir, "prepareGet", Some(lbody));
+        ir.facts_mut(local).source_name = Some("prepareGet".into());
+        ir.facts_mut(local).source_order = Some(0);
+        ir.facts_mut(local).continuation_ordinal = Some(1);
+        ir.function_position_mut(local).decl_line = Some(10);
+        ir.inline_fns.insert(local);
+        ir.suspend_funs.push(local);
+
+        let mut continuation_metadata = crate::suspend::ContinuationMetadataMap::default();
+        let mut default_call_operands =
+            crate::default_call_operands::DefaultCallOperands::default();
+        let mut emit_time_machines = crate::suspend::EmitTimeMachines::default();
+        let mut suspended_result_returns = Default::default();
+        let mut intrinsic_probe_continuations = Default::default();
+        let mut specialized_lambda_classes = crate::suspend::SpecializedLambdaClasses::default();
+
+        assert!(crate::suspend::lower_suspend(
+            &mut ir,
+            "demo/ConsumerKt",
+            crate::suspend::SuspendLoweringFacts {
+                continuation_metadata: &mut continuation_metadata,
+                default_call_operands: &mut default_call_operands,
+                emit_time_machines: &mut emit_time_machines,
+                suspended_result_returns: &mut suspended_result_returns,
+                intrinsic_probe_continuations: &mut intrinsic_probe_continuations,
+                specialized_lambda_classes: &mut specialized_lambda_classes,
+            },
+            true,
+        ));
+
+        let class_names: Vec<String> = ir.classes.iter().map(|c| c.fq_name().to_owned()).collect();
+        assert_eq!(class_names, vec!["demo/ConsumerKt$prepareGet$1"]);
+        assert!(!ir.suspend_declared_sigs.contains_key(&foreign));
+        assert!(ir.functions[foreign as usize].params.is_empty());
+        assert!(
+            !ir.declaration_paths
+                .contains_key(&type_name("demo/ConsumerKt$prepareGet$2")),
+            "foreign template must not publish a duplicate continuation declaration path"
         );
     }
 

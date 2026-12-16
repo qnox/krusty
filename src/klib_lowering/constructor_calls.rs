@@ -53,7 +53,7 @@ pub(super) fn authenticate(
     selected: KlibBodyCallable<'_>,
     bodies: &KlibDeclarationBodies,
 ) -> Result<ConstructorDeclaration, KlibBodyDeclineReason> {
-    let declaration = authenticate_declaration(selected)?;
+    let mut declaration = authenticate_declaration(selected)?;
     let header = class_headers::authenticate(selected, bodies)?;
     let function = header.function;
     require_constructor_kind(function)?;
@@ -110,6 +110,9 @@ pub(super) fn authenticate(
     }
     let mut symbols = HashSet::default();
     let mut varargs = VarargParameters::default();
+    // A call is checked against what the library's IR serializes, which a compiler plugin may have
+    // widened beyond the declared parameter types.
+    let mut serialized = Vec::with_capacity(function.regular_parameters.len());
     for (index, parameter) in function.regular_parameters.iter().enumerate() {
         let ty = semantic_type(header.arena, &header.types, parameter.ty)?;
         let expected_type = match compiled_parameters {
@@ -129,6 +132,7 @@ pub(super) fn authenticate(
                 "a constructor value parameter disagrees with its declaration",
             ));
         }
+        serialized.push(ty);
         if let Some(element) = parameter.vararg_element_type {
             varargs.record(
                 index,
@@ -158,6 +162,7 @@ pub(super) fn authenticate(
             "a constructor result is not its declared class application",
         ));
     }
+    declaration.params = serialized;
     Ok(match outer {
         Some(outer) => declaration.with_outer_instance(outer),
         None => declaration,
