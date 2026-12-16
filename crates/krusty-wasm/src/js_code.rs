@@ -41,6 +41,7 @@ pub(super) enum JsResult {
 
 pub(super) enum JsSource {
     Inline(String),
+    /// A read of the global the host binds under the name.
     GlobalBinding(String),
     GlobalCall(String),
 }
@@ -381,6 +382,39 @@ mod tests {
             Some(
                 "  '0': (p0, p1) => kotlinStringFromJs(((receiver, flag) => receiver[\"method\"](flag))(p0, Boolean(p1)), true),"
             )
+        );
+    }
+
+    #[test]
+    fn a_global_function_is_called_through_a_loader_binding_with_its_arguments() {
+        let mut functions = JsFunctions::default();
+        functions.functions.push(JsFunction {
+            source: JsSource::GlobalCall("setTimeout".to_string()),
+            crossings: vec![Crossing::Number, Crossing::Boolean],
+            result: JsResult::Direct,
+        });
+        let table = functions.module_binding("globals");
+        assert_eq!(
+            functions.loader_globals(&table),
+            "const globals = {\n  '0': (...args) => setTimeout(...args),\n};\n"
+        );
+        assert_eq!(
+            functions.loader_imports("exports", &table),
+            "const js_code = {\n  '0': (p0, p1) => globals['0'](p0, Boolean(p1)),\n};\n"
+        );
+    }
+
+    #[test]
+    fn a_global_function_named_like_the_rest_parameter_is_not_shadowed() {
+        let mut functions = JsFunctions::default();
+        functions.functions.push(JsFunction {
+            source: JsSource::GlobalCall("args".to_string()),
+            crossings: vec![Crossing::Number],
+            result: JsResult::Direct,
+        });
+        assert_eq!(
+            functions.loader_globals("globals"),
+            "const globals = {\n  '0': (...$args) => args(...$args),\n};\n"
         );
     }
 
