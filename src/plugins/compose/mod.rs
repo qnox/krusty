@@ -40,7 +40,7 @@ use crate::plugins::{
 };
 
 /// The runtime's `@Composable` annotation.
-const COMPOSABLE: &str = "androidx/compose/runtime/Composable";
+const COMPOSABLE: &str = crate::libraries::COMPOSABLE_ANNOTATION;
 
 /// The operands appended to a function type marked by the Compose runtime annotation.
 pub(crate) fn authenticates_compiled_function_type(

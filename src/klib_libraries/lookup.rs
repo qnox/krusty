@@ -263,7 +263,7 @@ pub(super) fn published_function(
     function.default_values = signed.defaults.clone();
     // Over every logical parameter, context parameters first, as the callee's parameter index
     // counts them.
-    let composable = crate::types::type_name("androidx/compose/runtime/Composable");
+    let composable = crate::types::type_name(crate::libraries::COMPOSABLE_ANNOTATION);
     function.call_sig.composable_params = function
         .semantic_params()
         .iter()
