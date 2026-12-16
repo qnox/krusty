@@ -70,6 +70,12 @@ pub trait CoroutineRepresentation {
     /// value. Continuation fields already have their storage default.
     fn temporary_initializer(&self, ty: &Ty) -> Option<IrConst>;
 
+    /// Whether the target can split a value conditional directly in a local initializer when each
+    /// suspending branch is already a single suspension point.
+    fn keeps_direct_suspending_initializer(&self) -> bool {
+        true
+    }
+
     /// The type of a temporary in the caller that holds a same-file suspend call's result, given
     /// the callee's `declared` result and the callee's own type parameters, which the caller does
     /// not declare. A target that stores the value as the callee declares it keeps `declared`.
