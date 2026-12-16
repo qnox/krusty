@@ -843,7 +843,7 @@ supported-kotlin:
 # Newest stable Kotlin reference version — krusty's release version (without the build suffix).
 # A pre-release can sort last and still not be this version.
 max-version:
-    @grep -vE '^\s*(#|$)' {{manifest}} | awk '{print $1}' | bash scripts/sort-kotlin-versions.sh | awk '!/-/ { stable = $0 } END { print stable }'
+    @scripts/max-kotlin-version.sh {{manifest}}
 
 # JSON array of supported Kotlin reference versions, for the GitHub Actions test matrix.
 matrix-json:

@@ -71,7 +71,7 @@ else
   # Without `just` the reference compiler and the Kotlin/Native distribution are still provisioned
   # (by the same scripts the recipes call), so tests that need either never see them missing.
   # The box corpus and plugin corpora need `just`; a run that reads them requires it.
-  v="${KRUSTY_LANGUAGE_VERSION:-$(grep -vE '^\s*(#|$)' kotlin-versions | awk '{print $1}' | bash scripts/sort-kotlin-versions.sh | awk '!/-/ { stable = $0 } END { print stable }')}"
+  v="${KRUSTY_LANGUAGE_VERSION:-$(scripts/max-kotlin-version.sh)}"
   if [ -z "${KRUSTY_KOTLINC:-}" ]; then
     kotlinc_launcher="$(scripts/provision-kotlinc.sh "$v" "$PWD/target/cache/kotlinc/$v")"
     export KRUSTY_KOTLINC="$kotlinc_launcher"
