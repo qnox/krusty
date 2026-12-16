@@ -439,6 +439,12 @@ fn native_dependency_interface_call_reaches_a_unit_parameter_implementor() {
 }
 
 #[test]
+fn native_array_list_ensure_capacity_grows_its_storage() {
+    let source = include_str!("box_regressions/arrayListEnsureCapacity.kt");
+    expect_native_klib_box(source, "nativeArrayListEnsureCapacity");
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
