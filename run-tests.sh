@@ -71,9 +71,15 @@ else
   # Without `just` the reference compiler and the Kotlin/Native distribution are still provisioned
   # (by the same scripts the recipes call), so tests that need either never see them missing.
   # The box corpus and plugin corpora need `just`; a run that reads them requires it.
-  v="$(grep -vE '^\s*(#|$)' kotlin-versions | awk '{print $1}' | bash scripts/sort-kotlin-versions.sh | awk '!/-/ { stable = $0 } END { print stable }')"
-  export KRUSTY_KOTLINC="${KRUSTY_KOTLINC:-$(scripts/provision-kotlinc.sh "$v" "$PWD/target/cache/kotlinc/$v")}"
-  export KRUSTY_KOTLIN_NATIVE="${KRUSTY_KOTLIN_NATIVE:-$(scripts/kotlin-native.sh "$v" "$PWD/target/cache/kotlin-native")}"
+  v="${KRUSTY_LANGUAGE_VERSION:-$(grep -vE '^\s*(#|$)' kotlin-versions | awk '{print $1}' | bash scripts/sort-kotlin-versions.sh | awk '!/-/ { stable = $0 } END { print stable }')}"
+  if [ -z "${KRUSTY_KOTLINC:-}" ]; then
+    kotlinc_launcher="$(scripts/provision-kotlinc.sh "$v" "$PWD/target/cache/kotlinc/$v")"
+    export KRUSTY_KOTLINC="$kotlinc_launcher"
+  fi
+  if [ -z "${KRUSTY_KOTLIN_NATIVE:-}" ]; then
+    kotlin_native_root="$(scripts/kotlin-native.sh "$v" "$PWD/target/cache/kotlin-native")"
+    export KRUSTY_KOTLIN_NATIVE="$kotlin_native_root"
+  fi
 fi
 
 # Default to the fast-iteration `gate` profile (unoptimized → seconds-long rebuilds, but with
