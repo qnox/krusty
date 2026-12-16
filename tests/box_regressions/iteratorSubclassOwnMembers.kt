@@ -12,7 +12,7 @@ fun box(): String {
     if (w.label() != "sub") return "F1"
     if (w.fin() != "fin") return "F2"
     var s = 0
-    for (x in w) s += x
+    while (w.hasNext()) s += w.next()
     if (s != 1) return "F3"
     return "OK"
 }
