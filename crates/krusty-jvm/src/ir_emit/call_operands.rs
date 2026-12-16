@@ -270,23 +270,17 @@ impl Emitter<'_> {
                             .copied()
                     });
                 let target_jvm = ir_ty_to_jvm(&target);
-                let source_jvm = if source == Ty::Nothing {
-                    Ty::obj("java/lang/Void")
-                } else {
-                    source
-                };
+                let source_jvm = krusty::jvm::method_descriptors::jvm_declared_ty(&source);
                 if source_jvm.is_jvm_scalar() && target_jvm.is_reference() {
                     this.box_scalar_as_reference(source_jvm, source_jvm, target, code);
-                } else if source_jvm.is_reference()
-                    && target_jvm.is_jvm_scalar()
-                    && this.value_class_box(source_jvm).is_none()
-                    && !code.is_dead()
+                } else if source_jvm.is_reference() && target_jvm.is_jvm_scalar() && !code.is_dead()
                 {
-                    unbox_prim_from(
-                        this.cw,
-                        code,
+                    this.adapt_physical_operand(
                         source_jvm,
-                        semantic_scalar_adapter(declared.unwrap_or(target), target_jvm),
+                        declared.unwrap_or(target),
+                        declared,
+                        target,
+                        code,
                     );
                 } else {
                     this.coerce_declared_reference(source_jvm, declared, target, code);
