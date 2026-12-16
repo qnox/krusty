@@ -238,18 +238,11 @@ fn authenticate_in_place(
         placement,
         &function.declaration,
     )?;
-    function.target_intrinsic = super::super::target_intrinsics::authenticate_js_reference(
+    function.target_intrinsic = super::super::target_intrinsics::authenticate(
         authority.intrinsic_platform,
         placement,
-        function,
-    )
-    .or_else(|| {
-        super::super::target_intrinsics::authenticate(
-            authority.intrinsic_platform,
-            placement,
-            &function.declaration,
-        )
-    });
+        &function.declaration,
+    );
     function.direct_c_function = super::super::direct_c_calls::runtime_entry_unless_realized(
         authority.intrinsic_platform,
         &function.declaration,

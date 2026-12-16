@@ -41,7 +41,7 @@ mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
 mod js_externals;
-mod js_references;
+pub(super) mod js_references;
 pub(super) mod library_members;
 mod linear_memory;
 mod local_delegates;
@@ -70,7 +70,6 @@ pub(super) use shared_cells::parameter_carrier;
 
 pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerIntrinsic) -> bool {
     is_scalar_operation(operation)
-        || js_references::is_conversion(operation)
         || intrinsic_operations::member_operation(operation).is_some()
         || IrBinOp::of_primitive_operator(operation).is_some()
         || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableMessage
@@ -1883,109 +1882,27 @@ impl<'a> Body<'a> {
                 args,
             } if let Callee::External {
                 target,
-                params,
                 ret,
                 defaults,
                 extension_receiver_parameter,
                 ..
             } = &**call_callee
-                && let Some(operation) = self
-                    .callables
-                    .callable(*target)
-                    .and_then(|fact| fact.compiler_operation())
-                    .and_then(intrinsic_operations::member_operation) =>
-            {
-                intrinsic_operations::call_frame(
-                    operation,
-                    params,
-                    *ret,
-                    defaults,
-                    *extension_receiver_parameter,
-                )?;
-                self.intrinsic(operation, dispatch_receiver, &args)?;
-            }
-            IrExpr::Call {
-                callee: ref call_callee,
-                dispatch_receiver: Some(receiver),
-                args,
-            } if function_values::is_function_value_invocation(self.ir, self.callables, id)
-                && let Callee::External { params, ret, .. } = &**call_callee =>
-            {
-                self.invoke_function(receiver, &args, params, *ret)?;
-            }
-            IrExpr::Call {
-                dispatch_receiver: Some(receiver),
-                args,
-                ..
-            } if let Some(member) = any_members::call_member(self.ir, self.callables, id) => {
-                self.dependency_any_member_call(member, receiver, &args)?;
-            }
-            IrExpr::Call {
-                callee: ref call_callee,
-                dispatch_receiver: Some(receiver),
-                args,
-            } if let Callee::External {
-                target, defaults, ..
-            } = &**call_callee
                 && defaults.is_empty()
-                && self
+                && let Some(conversion) = self
                     .callables
                     .callable(*target)
-                    .is_some_and(string_builders::declared_by_string_builder) =>
-            {
-                self.string_builder_call(*target, receiver, &args)?;
-            }
-            IrExpr::Call {
-                callee: ref call_callee,
-                dispatch_receiver,
-                args,
-            } if let Callee::External {
-                target,
-                params,
-                ret,
-                defaults,
-                extension_receiver_parameter: None,
-                ..
-            } = &**call_callee
-                && defaults.is_empty()
-                && self.scalar_operation_of(*target).is_some() =>
-            {
-                self.scalar_operation_call(id, *target, dispatch_receiver, params, *ret, &args)?;
-            }
-            IrExpr::Call {
-                callee: ref call_callee,
-                dispatch_receiver,
-                args,
-            } if let Callee::External {
-                target,
-                params,
-                ret,
-                defaults,
-                extension_receiver_parameter,
-                ..
-            } = &**call_callee
-                && let Some(operation) = self
-                    .callables
-                    .callable(*target)
-                    .and_then(|fact| fact.compiler_operation())
-                    .filter(|operation| js_references::is_conversion(*operation)) =>
+                    .and_then(js_references::call_of) =>
             {
                 // Source calls carry the extension in the receiver slot. Linked KLIB calls
-                // record the same operand in the declaration header's parameter list.
-                let receiver = match (
-                    dispatch_receiver,
-                    args.as_slice(),
-                    params.as_slice(),
-                    *extension_receiver_parameter,
-                    defaults.as_slice(),
-                ) {
-                    (Some(receiver), [], [], None, []) => receiver,
-                    (None, [receiver], [_], Some(0), []) => *receiver,
+                // record the same operand as the declaration header's first argument.
+                let receiver = match (dispatch_receiver, args.as_slice(), *extension_receiver_parameter) {
+                    (Some(receiver), [], None) => receiver,
+                    (None, [receiver], Some(0)) => *receiver,
                     _ => {
                         return Err("a JavaScript reference conversion with malformed operands".into())
                     }
                 };
-                self.js_reference_conversion(operation, receiver, *ret)?;
+                self.js_reference_conversion(conversion, receiver, *ret)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
