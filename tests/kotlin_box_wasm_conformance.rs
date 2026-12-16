@@ -880,6 +880,16 @@ fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
     );
 }
 
+/// An inlined default lambda's parameter is stored again inside its frame, under the value it
+/// already holds: the redeclaration reads the earlier binding.
+#[test]
+fn wasm_an_inlined_default_lambda_restores_its_parameters_and_captures() {
+    expect_wasm_box(
+        include_str!("box_regressions/inlineDefaultLambdaParametersAndCaptures.kt"),
+        "inlineDefaultLambdaParametersAndCaptures",
+    );
+}
+
 #[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(

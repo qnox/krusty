@@ -459,6 +459,14 @@ fn native_library_generic_any_override_uses_the_canonical_vtable_slot() {
     );
 }
 
+/// An inlined default lambda's parameter is stored again inside its frame, under the value it
+/// already holds: the redeclaration reads the earlier binding.
+#[test]
+fn native_an_inlined_default_lambda_restores_its_parameters_and_captures() {
+    let source = include_str!("box_regressions/inlineDefaultLambdaParametersAndCaptures.kt");
+    expect_native_klib_box(source, "nativeInlineDefaultLambdaParametersAndCaptures");
+}
+
 #[test]
 fn native_a_hash_set_copies_the_collection_it_is_given() {
     let source = include_str!("box_regressions/hashSetCopyConstructor.kt");

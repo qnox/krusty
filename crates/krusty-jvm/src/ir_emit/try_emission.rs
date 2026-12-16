@@ -543,7 +543,7 @@ impl Emitter<'_> {
                         local_variable_desc(exc_ty),
                     );
                     if let Some(frame) = self.active_inline_frame_identity() {
-                        code.add_inline_frame_catch(frame, entry);
+                        code.add_inline_frame_row_before_marker(frame, entry);
                     } else {
                         code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
                     }
