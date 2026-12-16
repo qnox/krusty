@@ -1134,6 +1134,23 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
     );
 }
 
+/// A library body constructs a value class with its defaulted parameter omitted.
+#[test]
+fn native_official_dependency_body_constructs_value_class_with_default() {
+    // PLATFORM-SPECIFIC: `@JvmInline` is optional only on the JVM, and the Native producer
+    // rejects it in platform sources; the portable program is the shared multi-module regression.
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyConstructsValueClassWithDefault.kt"
+    );
+    let stem = "DependencyBodyConstructsValueClassWithDefault";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the whole producer and consumer");
+    compile_native_against_official_producer(
+        &source.replace("OPTIONAL_JVM_INLINE_ANNOTATION", ""),
+        stem,
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
