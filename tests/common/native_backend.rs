@@ -237,7 +237,7 @@ impl NativeBox {
     }
 }
 
-fn native_box_outcome(src: &str, stem: &str, target: krusty_native::NativeTarget) -> NativeBox {
+pub fn native_box_outcome(src: &str, stem: &str, target: krusty_native::NativeTarget) -> NativeBox {
     native_sources_outcome(&[(stem, src)], target, None)
 }
 

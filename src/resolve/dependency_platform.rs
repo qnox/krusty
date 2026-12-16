@@ -372,11 +372,8 @@ impl SymbolSource for DependencyPlatform {
         self.platform.external_callable_by_dependency(identity)
     }
 
-    fn runtime_callbacks(
-        &self,
-        entry: &crate::libraries::KlibDependencyCallable,
-    ) -> Vec<crate::libraries::KlibDependencyCallable> {
-        self.platform.runtime_callbacks(entry)
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.platform.runtime_export_roots()
     }
 
     fn is_platform_stdlib_dependency(

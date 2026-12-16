@@ -1642,31 +1642,28 @@ impl KlibDeclarationBodies {
                     KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
                 },
             )
-            .chain(self.runtime_callbacks(identity))
             .collect()
     }
 
-    /// The functions of `identity`'s library that the C runtime calls while it runs the entry
-    /// `identity` is bound to: what a call of the entry reaches although no Kotlin body calls it.
-    pub(crate) fn runtime_callbacks(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Vec<KlibDependencyCallable> {
-        let Some((arena, function)) = self.function(identity) else {
+    /// The public functions the libraries serialize with `@ExportForCppRuntime(symbol)` for a
+    /// `symbol` the target's C runtime references, in a stable order: modules as the program lists
+    /// them, each module's by symbol.
+    pub(crate) fn runtime_exports(&self, symbols: &HashSet<String>) -> Vec<KlibDependencyCallable> {
+        if symbols.is_empty() {
             return Vec::new();
-        };
-        let Some(entry) = super::runtime_entry_symbol(arena, function) else {
-            return Vec::new();
-        };
-        let Some(&library) = self.modules.get(&identity.module) else {
-            return Vec::new();
-        };
-        super::runtime_entry_callbacks(entry)
-            .filter_map(|symbol| self.libraries[library].runtime_export(symbol))
-            .filter_map(declaration_signature)
-            .map(|declaration| KlibDependencyCallable {
-                module: identity.module.clone(),
-                declaration,
+        }
+        self.input_order
+            .iter()
+            .filter_map(|module| Some((module, &self.libraries[*self.modules.get(module)?])))
+            .flat_map(|(module, library)| {
+                library
+                    .runtime_exports(symbols)
+                    .into_iter()
+                    .filter_map(declaration_signature)
+                    .map(|declaration| KlibDependencyCallable {
+                        module: module.clone(),
+                        declaration,
+                    })
             })
             .collect()
     }

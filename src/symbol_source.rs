@@ -483,13 +483,10 @@ pub trait SymbolSource {
         None
     }
 
-    /// The exact declarations the target runtime calls back into while it runs the runtime entry
-    /// `entry` is bound to: functions the library exports to the C runtime, which no Kotlin body
-    /// calls. A call of the entry reaches them, so they are executable roots wherever it is.
-    fn runtime_callbacks(
-        &self,
-        _entry: &crate::libraries::KlibDependencyCallable,
-    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+    /// The serialized functions the target's C runtime calls: those a library exports with
+    /// `@ExportForCppRuntime` under a symbol the runtime references. Nothing in Kotlin calls them,
+    /// so they are roots of the program, as Kotlin/Native keeps every such export.
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
         Vec::new()
     }
 
@@ -753,13 +750,10 @@ impl SymbolSource for CompositeSource<'_> {
             .find_map(|child| child.external_callable_by_dependency(identity))
     }
 
-    fn runtime_callbacks(
-        &self,
-        entry: &crate::libraries::KlibDependencyCallable,
-    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
         self.children
             .iter()
-            .flat_map(|child| child.runtime_callbacks(entry))
+            .flat_map(|child| child.runtime_export_roots())
             .collect()
     }
 

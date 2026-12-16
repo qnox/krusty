@@ -253,14 +253,6 @@ pub(super) fn declarations(
         if !visited.insert(identity.clone()) {
             continue;
         }
-        // A runtime entry a body reaches calls back into the functions its library exports, which
-        // no expression calls: they are reached wherever the entry is.
-        state.pending.extend(
-            bodies
-                .runtime_callbacks(&identity)
-                .into_iter()
-                .map(|callback| (callback, None)),
-        );
         // A private member of a materialized class has no provider declaration; the member calling it
         // authenticates its class, and it is emitted as that member is. So has an internal member,
         // or a member of an internal class, which a body of its library calls from any class or
@@ -1200,21 +1192,7 @@ pub(super) fn ordinary_roots<'a>(
     let target_represents_classifier = capabilities.represents_classifier;
     let mut roots = Vec::new();
     let mut seen = HashSet::default();
-    let mut targets = emitted_file_targets(source)?;
-    // A runtime entry the file emits calls back into the functions its library exports, which no
-    // expression calls: they are roots wherever the entry is.
-    let callbacks = targets
-        .iter()
-        .flat_map(|&(expression, target, _)| {
-            source
-                .callables
-                .runtime_callbacks(target)
-                .iter()
-                .map(move |&callback| (expression, callback, false))
-        })
-        .collect::<Vec<_>>();
-    targets.extend(callbacks);
-    for (expression, target, construction) in targets {
+    for (expression, target, construction) in emitted_file_targets(source)? {
         let callable = source
             .callables
             .callable(target)

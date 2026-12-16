@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use super::common::expect_native_exit_report;
+use super::common::native_backend::{native_box_outcome, NativeBox};
 use krusty::conformance::TestTarget;
 use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 
@@ -804,6 +804,41 @@ fn native_string_builder_delete_at_removes_one_unit() {
         include_str!("box_regressions/StringBuilderDeleteAt.kt"),
         "nativeStringBuilderDeleteAt",
     );
+}
+
+/// Require the native backend to LOWER `src` and the program to END ABNORMALLY with exit status
+/// `code`, and its whole stderr, less the stack-frame lines kotlinc-native prints (`    at …`, its
+/// addresses differ on every run, and `    ... and N more …`), to be exactly `report`. A host
+/// without the Native KLIB or runtime fails the test: it must never pass without having run.
+fn expect_native_exit_report(src: &str, stem: &str, code: i32, report: &str) {
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    match native_box_outcome(src, stem, target) {
+        NativeBox::Exited {
+            code: ended,
+            stdout,
+            stderr,
+        } => {
+            assert_eq!(ended, Some(code), "{stem}: stderr {stderr:?}");
+            assert_eq!(stdout, "", "{stem}");
+            let frames_removed: String = stderr
+                .lines()
+                .filter(|line| !line.starts_with("    at ") && !line.starts_with("    ... and "))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            assert_eq!(frames_removed, report, "{stem}");
+        }
+        NativeBox::Unavailable => panic!("{stem}: the Native target is unavailable"),
+        NativeBox::Declined(reason) => {
+            panic!("{stem}: the native backend must lower this program — {reason}")
+        }
+        NativeBox::Answered(answer) => {
+            panic!("{stem}: it ran to completion, answering {answer:?}")
+        }
+        failure => panic!(
+            "{stem}: the native backend ran it wrong — {}",
+            failure.as_failure()
+        ),
+    }
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.processUnhandledException` exists only on Native, so there is
@@ -1627,6 +1662,113 @@ fn native_virtual_getter_reads_a_captured_inline_parameter_from_an_official_klib
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/objectCapturesInlineParameter.kt"),
         "objectCapturesInlineParameter",
+    );
+}
+
+/// Compile `box()` returning `"OK"` against the Native stdlib, as a program whose runtime
+/// references the `@ExportForCppRuntime` symbols `runtime_exports`, and run it.
+fn run_native_ok_program_over_runtime_exports(
+    target: NativeTarget,
+    runtime_exports: &[&str],
+) -> (Outcome, Vec<Vec<u8>>) {
+    let source = "fun box(): String = \"OK\"\n";
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(
+        krusty::compilation_target::CompilationTarget::Native,
+    )
+    .expect("the Native stdlib KLIB");
+    let (libraries, native_imports) = krusty_native::NativeKlibInputs::open(
+        &[krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+            stdlib,
+            krusty::klib_libraries::KlibStdlibSemantics::Native,
+        )],
+        target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
+    )
+    .map(krusty_native::NativeKlibInputs::into_parts)
+    .expect("the Native stdlib");
+    let libraries = libraries.with_runtime_exports(
+        runtime_exports
+            .iter()
+            .map(|name| name.to_string())
+            .collect(),
+    );
+    let mut diags = krusty::diag::DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &[krusty::source::SourceInput::kotlin(source).with_file_stem("runtimeExports")],
+        krusty::frontend::PlatformProvider::new(
+            krusty::compilation_target::CompilationTarget::Native,
+            Box::new(libraries),
+        ),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "runtimeExports",
+        ),
+        &mut diags,
+    );
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .with_entry_module("runtimeExports".to_owned())
+        .verified();
+    let artifacts = krusty::compiler::emit_analyzed(
+        analysis,
+        &["runtimeExports".to_owned()],
+        &backend,
+        &mut diags,
+    );
+    assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
+    let objects = artifacts
+        .iter()
+        .filter(|(name, _)| name.ends_with(".o"))
+        .map(|(_, object)| object.clone())
+        .collect();
+    let work = super::common::scratch_dir().expect("scratch directory");
+    let outcome = NativeLane {
+        target: Some(target),
+    }
+    .run_artifacts(
+        &work,
+        "runtimeExports",
+        "exports",
+        source,
+        box_lane::CompiledProgram {
+            artifacts,
+            native_imports,
+        },
+    );
+    std::fs::remove_dir_all(work).expect("remove the scratch directory");
+    (outcome, objects)
+}
+
+/// Whether one of the program's objects defines `symbol` as a global.
+fn objects_define(objects: &[Vec<u8>], symbol: &str) -> bool {
+    use object::{Object, ObjectSymbol};
+    objects.iter().any(|bytes| {
+        object::File::parse(bytes.as_slice())
+            .expect("a relocatable object")
+            .symbols()
+            .any(|candidate| {
+                candidate.is_global() && !candidate.is_undefined() && candidate.name() == Ok(symbol)
+            })
+    })
+}
+
+// PLATFORM-SPECIFIC: the C runtime calls library functions back through `@ExportForCppRuntime`
+// symbols, which exists only on Native.
+#[test]
+fn native_program_defines_the_library_exports_its_runtime_references() {
+    let target = host().expect("the Native KLIB and runtime are required for this test");
+    let hook = "Kotlin_runUnhandledExceptionHook";
+    let (outcome, objects) = run_native_ok_program_over_runtime_exports(target, &[hook]);
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(
+        objects_define(&objects, hook),
+        "the library's hook runner is emitted under the symbol the runtime references"
+    );
+    let (outcome, objects) = run_native_ok_program_over_runtime_exports(target, &[]);
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(
+        !objects_define(&objects, hook),
+        "a program whose runtime references no export carries none"
     );
 }
 
