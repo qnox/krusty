@@ -2127,6 +2127,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(func, &args, &params, ret),
             IrExpr::RefNew { elem, init } => self.ref_new(elem, init),
             IrExpr::RefGet { holder, elem } => self.ref_get(holder, elem),

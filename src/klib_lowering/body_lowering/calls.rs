@@ -757,6 +757,7 @@ impl BodyLowering<'_> {
             args,
             params,
             ret: signature.ret,
+            owner: None,
         });
         if suspend {
             self.ir.suspend_calls.insert(invocation, signature.ret);
