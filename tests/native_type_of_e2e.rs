@@ -7,8 +7,8 @@
 
 use super::common::{
     expect_box_ok_files_with_stdlib, expect_box_ok_with_stdlib,
-    expect_box_run_with_stdlib_diverging, expect_native_box, expect_native_decline,
-    expect_native_sources, expect_native_sources_decline, kotlin_native_box,
+    expect_box_run_with_stdlib_diverging, expect_native_box, expect_native_sources,
+    expect_native_sources_decline, kotlin_native_box,
 };
 
 fn both(source: &str, stem: &str) {
@@ -265,9 +265,8 @@ fn a_ktype_another_file_implements_declines_its_member_reads() {
 
 #[test]
 fn an_iterator_type_is_not_a_mutable_iterator_type() {
-    // kotlinc-native tells the two classes apart. The runtime marks both with one `Iterator`
-    // marker, so `MutableIterator` has no descriptor of its own here and declines rather than
-    // pass for `Iterator`.
+    // kotlinc-native tells the two classes apart, and so does the runtime: `MutableIterator` has a
+    // descriptor of its own, distinct from `Iterator`'s.
     let both_types = "import kotlin.reflect.typeOf\n\
          class X\n\
          fun box(): String {\n\
@@ -281,10 +280,10 @@ fn an_iterator_type_is_not_a_mutable_iterator_type() {
             "kotlinc-native's answer"
         );
     }
-    expect_native_decline(
+    expect_native_box(
         both_types,
         "TypeOfMutableIterator",
-        "has no runtime descriptor",
+        "false|kotlin.collections.Iterator<X>|kotlin.collections.MutableIterator<X>",
     );
     let read_only = "import kotlin.reflect.typeOf\n\
          class X\n\

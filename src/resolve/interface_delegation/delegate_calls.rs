@@ -163,6 +163,10 @@ fn delegate_function_call(
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
     let candidates = available.functions().iter().filter(|function| {
         function.kind == FnKind::Member
+            && !matches!(
+                function.visibility,
+                crate::types::Visibility::Private | crate::types::Visibility::PackagePrivate
+            )
             && crate::symbol_resolver::function_override_input_slots_match(
                 source,
                 &declaration,
