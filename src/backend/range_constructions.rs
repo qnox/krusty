@@ -128,7 +128,6 @@ mod tests {
                 default_parameters: Default::default(),
                 composable_parameters: Default::default(),
                 synthetic_parameters: Default::default(),
-                klib_compiled_function_parameters: None,
                 target_scheme: None,
             })
         }
