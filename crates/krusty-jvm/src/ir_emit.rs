@@ -30,6 +30,7 @@ use krusty::types::{stored_value_ty, Ty, TyKind, TypeName, TypeVariance};
 
 mod access_bridges;
 mod accessor_emission_order;
+use accessor_emission_order::has_ctor_marker_accessor;
 mod annotation_impl;
 mod annotation_interface;
 mod array_elements;
@@ -278,15 +279,6 @@ use storage_kind::{
     companion_of_interface, declared_jvm_interface, field_in_static_storage, is_jvm_interface,
     object_static_storage, static_storage,
 };
-
-fn has_ctor_marker_accessor(ir: &IrFile, class: &IrClass) -> bool {
-    // An INTERFACE's companion self-constructs in its own `<clinit>` (no cross-class construction),
-    // so kotlinc emits no marker ctor for it.
-    class.has_primary_ctor
-        && (class.is_sealed
-            || (class.is_companion && !companion_of_interface(ir, class))
-            || ir.has_value_param_ctor(&class.fq_name()))
-}
 
 /// Whether the primary's marker accessor follows the members as a companion's or a hidden
 /// value-class primary's does. A sealed class's accessors are `constructor_accessors`' to emit.
