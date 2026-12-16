@@ -294,6 +294,21 @@ pub fn collection_signature_policy_for_declaration(
         .map(|(_, _, _, policy)| *policy)
 }
 
+/// Whether kotlinc boxes an `int`-carried parameter of an override of this builtin declaration
+/// (`MutableCollection.remove(Object)Z`), avoiding a JVM descriptor collision with
+/// `java.util.List.remove(int)`.
+pub fn boxes_int_carried_collection_parameter(
+    declaration_owner: TypeName,
+    source_name: &str,
+    descriptor: &str,
+    kind: MappedBuiltinMemberKind,
+) -> bool {
+    kind == MappedBuiltinMemberKind::Function
+        && declaration_owner == type_name("kotlin/collections/MutableCollection")
+        && source_name == "remove"
+        && descriptor == "(Ljava/lang/Object;)Z"
+}
+
 /// One metadata-declared Kotlin builtin member paired with its exact JVM realization.
 ///
 /// Source and physical names deliberately remain separate. The declaring Kotlin identity and full

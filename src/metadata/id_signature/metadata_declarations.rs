@@ -72,6 +72,7 @@ impl SignatureType for KotlinType {
                 id: *id,
                 nullable: *nullable,
             },
+            KotlinType::Dynamic => TypeView::Dynamic,
             KotlinType::InProjection(inner) => TypeView::In(inner),
             KotlinType::OutProjection(inner) => TypeView::Out(inner),
             KotlinType::Star => TypeView::Star,
