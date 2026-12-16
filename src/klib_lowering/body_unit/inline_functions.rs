@@ -11,7 +11,7 @@ use crate::fir::ExternalCallableId;
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::inline_expansion::{InlineBodySplice, InlineOperand, SplicedResult};
-use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile};
+use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrTypeOp};
 use crate::libraries::{KlibBodyCallable, KlibDependencyCallable};
 use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction};
@@ -582,6 +582,21 @@ impl Expansion {
         argument: ExprId,
         statements: &mut Vec<ExprId>,
     ) -> Result<Option<u32>, KlibBodyDeclineReason> {
+        // A lambda coerced to another function type, as binding a generic callee's type arguments
+        // coerces it, is the same lambda: function types share one representation.
+        let mut argument = argument;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = ir.expr(argument)
+        {
+            if !matches!(type_operand.kind(), TyKind::Fun(_)) {
+                break;
+            }
+            argument = *arg;
+        }
         let lambda = match ir.expr(argument).clone() {
             // A parameter of an enclosing expansion passed on keeps standing in its lambda.
             IrExpr::GetValue(slot)
@@ -933,6 +948,27 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
         match ir.expr(expression) {
             IrExpr::InvokeFunction { func, args, .. } if expected(*func) => {
                 pending.extend(args.iter().copied());
+                continue;
+            }
+            // A parameter passed on to another inline function's inlined parameter stays in
+            // place: that call expands it, and declines when the callee needs it as a value.
+            IrExpr::Call {
+                dispatch_receiver,
+                args,
+                ..
+            } if matches!(inline_callee(ir, expression), Ok(Some(_))) => {
+                let Ok(Some(callee)) = inline_callee(ir, expression) else {
+                    unreachable!("the callee was just proved inline")
+                };
+                let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
+                pending.extend(dispatch_receiver.iter().copied());
+                for (position, argument) in args.iter().enumerate() {
+                    let passed_on = modes.get(position) == Some(&InlineExpansionMode::Splice)
+                        && expected(*argument);
+                    if !passed_on {
+                        pending.push(*argument);
+                    }
+                }
                 continue;
             }
             IrExpr::Lambda { captures, .. } => {
