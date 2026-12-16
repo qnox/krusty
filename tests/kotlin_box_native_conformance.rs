@@ -2496,3 +2496,24 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
         "nativeLibraryValueClasses",
     );
 }
+
+/// `Nothing::class` has no instance to read a descriptor from, but Kotlin/Native still answers a
+/// class literal of it, named `Nothing`.
+#[test]
+fn native_a_class_literal_of_nothing_names_the_nothing_class() {
+    let source = include_str!("box_regressions/nativeNothingClassLiteral.kt");
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeNothingClassLiteral",
+        &[(
+            "nativeNothingClassLiteral.kt".to_string(),
+            source.to_string(),
+        )],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeNothingClassLiteral");
+}

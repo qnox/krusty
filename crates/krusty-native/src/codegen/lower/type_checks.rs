@@ -199,6 +199,8 @@ impl<'a> FileLowering<'a> {
             Ty::Float => "kt_type_float",
             Ty::Double => "kt_type_double",
             Ty::Unit => "kt_type_unit",
+            // `Nothing` has no instance, but `Nothing::class` is a class literal like any other.
+            Ty::Nothing => "kt_type_nothing",
             // The four unsigned types. Each is a descriptor of its own precisely so that an `is`
             // against it can answer, and so that `1u as? Int` cannot.
             Ty::UByte => "kt_type_ubyte",
