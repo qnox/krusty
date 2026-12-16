@@ -519,7 +519,7 @@ fn compiler_diagnostics_with_args(
     result
 }
 
-/// The default `krusty` CLI compile, inside this process. Classpath indexes stay in
+/// The default `krusty` CLI compile, inside this process. A compile builds a classpath of its own with
 /// [`common::fresh_classpath`], and the rendered streams match the CLI: located diagnostics on
 /// stderr, `ok: emitted …` on stdout, and a non-zero status when the compile has errors.
 fn krusty_cli_diagnostics_in_process(
