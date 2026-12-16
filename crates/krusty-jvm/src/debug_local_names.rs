@@ -211,7 +211,8 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
         | IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | IrDebugLocalProvenance::DeadDefaultBranch
-        | IrDebugLocalProvenance::DefaultLambdaBranch => None,
+        | IrDebugLocalProvenance::DefaultLambdaBranch
+        | IrDebugLocalProvenance::DefaultLambdaParameter { .. } => None,
     }
 }
 
@@ -302,6 +303,7 @@ pub(super) fn render(
         // into a further expansion suffixes it, one `$iv` per enclosing expansion.
         Some(
             IrDebugLocalProvenance::InlineLambdaParameter { depth }
+            | IrDebugLocalProvenance::DefaultLambdaParameter { depth }
             | IrDebugLocalProvenance::DestructuredParameterComponent { depth },
         ) => {
             let mut rendered = source?.to_owned();
