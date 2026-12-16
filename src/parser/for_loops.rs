@@ -31,6 +31,7 @@ impl Parser<'_> {
                 // Full form (`for ([val a, val b] in …)`): each component carries its own
                 // `val`/`var`. A full-form PAREN component binds by property name; the classic
                 // keyword-less short form stays positional (unless the short-form flag is on).
+                let kw_span = self.tok().span;
                 let is_var = self.at(TokenKind::KwVar);
                 let had_kw = is_var || self.at(TokenKind::KwVal);
                 if had_kw {
@@ -46,6 +47,8 @@ impl Parser<'_> {
                     self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
                 let n = self.ident_or_error("variable name");
                 let name_span = self.declaration_name_span;
+                let entry_span = if had_kw { kw_span } else { name_span };
+                let mut property_span = name_span;
                 let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
                 let implicit =
                     close == TokenKind::RParen && (self.syntax.short_form_destructuring || had_kw);
@@ -55,10 +58,15 @@ impl Parser<'_> {
                     close == TokenKind::RParen,
                     had_kw,
                     &mut entry_type,
+                    &mut property_span,
                 );
                 entries.push(DestructureEntry {
                     name: n,
                     name_span,
+                    entry_span,
+                    property_span,
+                    entry_line: 0,
+                    property_line: 0,
                     mutable: is_var,
                     ignored,
                 });
