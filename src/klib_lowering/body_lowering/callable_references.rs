@@ -239,8 +239,7 @@ impl BodyLowering<'_> {
             return unsupported("a reference to a private member or extension");
         };
         let function = *function;
-        self.linker
-            .reflect_local_formals(self.ir, signature, function)?;
+        self.linker.reflect_local_formals(self.ir, function)?;
         let name = self.ir.functions[function as usize].name.as_str().into();
         Ok(LinkedCallableReference {
             target: LinkedReferenceTarget::PrivateFunction { name, function },

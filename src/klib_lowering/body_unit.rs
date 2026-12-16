@@ -263,6 +263,8 @@ pub struct DependencyBodyUnit {
     /// Private members of value classes and file-private functions, which only this unit's bodies
     /// call, each with its own formals and their bounds: no provider records them.
     private_members: HashMap<KlibDependencyCallable, OwnFormals>,
+    /// The identity each function private to its file was linked from, by the function it declared.
+    file_private_identities: HashMap<FunId, KlibDependencyCallable>,
     /// The dispatch receiver type of each class member this unit emits, its `this`.
     member_receivers: HashMap<KlibDependencyCallable, Ty>,
     /// File-local classes materialized for bodies of their own library, keyed by that library.
@@ -323,6 +325,7 @@ impl Default for DependencyBodyUnit {
             authenticated_singleton_dispatches: HashMap::default(),
             authenticated_singleton_classifiers: HashMap::default(),
             private_members: HashMap::default(),
+            file_private_identities: HashMap::default(),
             member_receivers: HashMap::default(),
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
@@ -967,6 +970,7 @@ impl DependencyBodyUnit {
             authenticated_singleton_dispatches: &mut self.authenticated_singleton_dispatches,
             authenticated_singleton_classifiers: &mut self.authenticated_singleton_classifiers,
             private_members: &mut self.private_members,
+            file_private_identities: &mut self.file_private_identities,
             member_receivers: &mut self.member_receivers,
             local_classes: &mut self.local_classes,
             local_functions: &mut self.local_functions,
@@ -1019,6 +1023,7 @@ struct Linker<'u, 's> {
     authenticated_singleton_dispatches: &'u mut HashMap<KlibDependencyCallable, Ty>,
     authenticated_singleton_classifiers: &'u mut HashMap<KlibDependencyCallable, TypeName>,
     private_members: &'u mut HashMap<KlibDependencyCallable, OwnFormals>,
+    file_private_identities: &'u mut HashMap<FunId, KlibDependencyCallable>,
     member_receivers: &'u mut HashMap<KlibDependencyCallable, Ty>,
     local_classes: &'u mut HashMap<
         super::same_library_class::LocalIdentity,
@@ -1447,25 +1452,23 @@ impl<'s> CallLinker for Linker<'_, 's> {
     fn reflect_local_formals(
         &mut self,
         ir: &mut IrFile,
-        callee: &KlibIrSignature,
         function: FunId,
     ) -> Result<(), KlibBodyDeclineReason> {
-        let identity = match (self.unpublished_internal_function(callee), callee) {
-            (Some(identity), _) => identity,
-            (None, &KlibIrSignature::FileLocal { file, slot }) => {
-                match self.sources.bodies.linked_origin(
-                    &self.active_module,
-                    &KlibDeclarationSignature::FileLocal { file, slot },
-                ) {
-                    KlibCalleeOrigin::Exact(identity) => identity,
-                    _ => return Ok(()),
-                }
-            }
-            _ => return Ok(()),
-        };
-        let Some((arena, declaration)) = self.sources.bodies.function(&identity) else {
-            return Ok(());
-        };
+        let identity = self
+            .file_private_identities
+            .get(&function)
+            .cloned()
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "a reference names a function that was not linked as private to its file"
+                        .to_owned(),
+                )
+            })?;
+        let (arena, declaration) = self
+            .sources
+            .bodies
+            .function(&identity)
+            .ok_or(KlibBodyDeclineReason::Unjoined)?;
         if declaration.type_parameters.is_empty() || ir.signatures.contains_key(&function) {
             return Ok(());
         }

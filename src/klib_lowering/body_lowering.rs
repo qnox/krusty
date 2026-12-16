@@ -459,15 +459,10 @@ pub(super) trait CallLinker {
         unsupported("a call of a file-private declaration")
     }
 
-    /// Declare the formals of the generic function `function`, which a callable reference to the
-    /// file-private `callee` reflects. A linker that links no file-private function has none.
-    fn reflect_local_formals(
-        &mut self,
-        _ir: &mut IrFile,
-        _callee: &crate::metadata::klib_ir::KlibIrSignature,
-        _function: FunId,
-    ) -> Lowered<()> {
-        Ok(())
+    /// Declare the formals of the generic function `function`, which `link_local_function` linked
+    /// and a callable reference to it reflects.
+    fn reflect_local_formals(&mut self, _ir: &mut IrFile, _function: FunId) -> Lowered<()> {
+        unsupported("a reference to a file-private declaration")
     }
 
     /// What a call of the property accessor `callee` reaches: the dependency property it reads or
