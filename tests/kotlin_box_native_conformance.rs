@@ -1271,6 +1271,15 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
     );
 }
 
+/// A library body tests for a sealed interface private to its file and calls a member of it.
+#[test]
+fn native_official_dependency_uses_private_sealed_interface() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyUsesPrivateSealedInterface.kt"),
+        "DependencyBodyUsesPrivateSealedInterface",
+    );
+}
+
 /// A library body loops over a stepped progression: the progression is not a range literal, so
 /// the loop iterates through the iterator protocol and each call stays a reached declaration.
 #[test]
