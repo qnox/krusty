@@ -602,7 +602,18 @@ impl BodyLowering<'_, '_, '_> {
                         frame.applied_result,
                     );
                 }
-                let export = if virtual_interface_member {
+                // A member of a type the runtime also makes objects of: the receiver may be one of
+                // those, which no emitted body is entered through. The member path below answers
+                // it through the runtime's own protocol, which reaches a program class's slots as
+                // well.
+                let runtime_made_receiver = dispatch_receiver.is_some_and(|receiver| {
+                    realization.is_member_function()
+                        && self.checked_type(receiver).is_some_and(|ty| {
+                            self.file.iteration_shape_of(ty)
+                                == Some(super::super::super::intrinsics::CollectionShape::Iterator)
+                        })
+                });
+                let export = if virtual_interface_member || runtime_made_receiver {
                     None
                 } else {
                     export_of(realization)

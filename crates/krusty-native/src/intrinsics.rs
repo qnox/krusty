@@ -1349,14 +1349,7 @@ pub(super) fn iteration_runtime_member(
         .and_then(primitive_iterator_element);
     let next = match name {
         "next" if ret.is_ty_param() || primitive_next == Some(ret) => true,
-        "nextBoolean" if ret == Ty::Boolean => true,
-        "nextByte" if ret == Ty::Byte => true,
-        "nextChar" if ret == Ty::Char => true,
-        "nextShort" if ret == Ty::Short => true,
-        "nextInt" if ret == Ty::Int => true,
-        "nextLong" if ret == Ty::Long => true,
-        "nextFloat" if ret == Ty::Float => true,
-        "nextDouble" if ret == Ty::Double => true,
+        _ if primitive_next_member_element(name) == Some(ret) => true,
         _ => false,
     };
     next.then(|| {
@@ -1365,6 +1358,23 @@ pub(super) fn iteration_runtime_member(
             vec![Ty::obj("kotlin/Any")],
             Ty::obj("kotlin/Any"),
         )
+    })
+}
+
+/// The element a primitive iterator's own unboxed `nextInt`-style member answers, by the member's
+/// declared name: the one abstract member a primitive iterator's subclasses implement, since its
+/// boxed `next()` is final.
+pub(super) fn primitive_next_member_element(name: &str) -> Option<Ty> {
+    Some(match name {
+        "nextBoolean" => Ty::Boolean,
+        "nextByte" => Ty::Byte,
+        "nextChar" => Ty::Char,
+        "nextShort" => Ty::Short,
+        "nextInt" => Ty::Int,
+        "nextLong" => Ty::Long,
+        "nextFloat" => Ty::Float,
+        "nextDouble" => Ty::Double,
+        _ => return None,
     })
 }
 

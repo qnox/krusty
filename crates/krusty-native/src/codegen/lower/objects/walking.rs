@@ -228,6 +228,9 @@ impl FileLowering<'_> {
         let mut iterable = false;
         let mut iterator = false;
         let mut text = false;
+        // A primitive iterator's `next()` is final, so its subclasses answer the walk through the
+        // abstract unboxed member instead: the member's own name is what the edge records.
+        let mut primitive_next = None;
         for edge in ir
             .function_overrides
             .get(&declaration.fq_name)
@@ -249,6 +252,12 @@ impl FileLowering<'_> {
                 // is `iterator`, and the descriptor thunk dispatches to it the same way.
                 (Some(CollectionShape::Sequence), "iterator") => iterable = true,
                 (Some(CollectionShape::Iterator), "hasNext" | "next") => iterator = true,
+                (Some(CollectionShape::Iterator), name)
+                    if crate::intrinsics::primitive_next_member_element(name).is_some() =>
+                {
+                    iterator = true;
+                    primitive_next = Some(name);
+                }
                 (Some(CollectionShape::Text), "get" | "subSequence") => text = true,
                 _ => {}
             }
@@ -278,7 +287,7 @@ impl FileLowering<'_> {
         }
         if iterator {
             slots.has_next = self.walk_slot(class, "hasNext");
-            slots.next = self.walk_slot(class, "next");
+            slots.next = self.walk_slot(class, primitive_next.unwrap_or("next"));
             // Both or neither: a walk asks an iterator for `hasNext` AND `next`, and half a pair
             // would leave the other read as something this class is not.
             if slots.has_next == 0 || slots.next == 0 {
