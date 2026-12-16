@@ -781,6 +781,9 @@ pub(super) struct BodyLowering<'a> {
     /// The closure parameters its function type proves non-null, which hold that proof while
     /// the body assigns none of them.
     proven_parameters: Vec<KlibIrSymbol>,
+    /// `nested_reads` was computed for this body's statements, so a local absent from it is known
+    /// to be captured by no nested declaration.
+    frame_values_recorded: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -821,6 +824,7 @@ impl<'a> BodyLowering<'a> {
             nested_reads: HashSet::default(),
             assigned: HashSet::default(),
             proven_parameters: Vec::new(),
+            frame_values_recorded: false,
         })
     }
 

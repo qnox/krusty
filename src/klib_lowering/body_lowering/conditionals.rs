@@ -7,7 +7,7 @@
 
 use super::{mismatch, unsupported, BodyLowering, Lowered};
 use crate::ir::{complete_bottom_value, ExprId, IrConst, IrExpr, IrShortCircuitKind};
-use crate::metadata::klib_ir::tree::{KlibIrBranch, KlibIrExprId, KlibIrExprKind};
+use crate::metadata::klib_ir::tree::{KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrStatement};
 use crate::metadata::klib_ir::KlibIrConstant;
 use crate::types::Ty;
 
@@ -69,7 +69,11 @@ impl BodyLowering<'_> {
         }
         let lhs = self.operand(first.condition, Ty::Boolean)?;
         // The right operand runs only where the left held (`&&`) or failed (`||`).
-        let proofs = self.condition_proofs(first.condition, kind == IrShortCircuitKind::And);
+        let proofs = self.region_condition_proofs(
+            first.condition,
+            kind == IrShortCircuitKind::And,
+            &[KlibIrStatement::Expression(rhs)],
+        );
         let entered = self.enter_null_proofs(proofs);
         let rhs = self.operand(rhs, Ty::Boolean);
         self.leave_null_proofs(entered);
