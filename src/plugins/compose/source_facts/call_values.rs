@@ -108,8 +108,7 @@ pub(super) fn capture_kind(ir: &IrFile, caller: FunId, index: u32) -> CaptureKin
     }
 }
 
-/// The initializer of the local `index` of `function` when it is declared once and never
-/// reassigned, which kotlinc reads as an immutable value.
+/// The initializer of the local `index` of `function` when it is declared once.
 pub(super) fn local_initializer(ir: &IrFile, function: FunId, index: u32) -> Option<ExprId> {
     let mut initializers = Vec::new();
     let mut pending = ir.functions[function as usize]
@@ -123,7 +122,6 @@ pub(super) fn local_initializer(ir: &IrFile, function: FunId, index: u32) -> Opt
                 init,
                 ..
             } if declared == index => initializers.push(init),
-            IrExpr::SetValue { var, .. } if var == index => return None,
             _ => {}
         }
         crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
