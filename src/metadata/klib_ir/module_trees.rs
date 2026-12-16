@@ -13,7 +13,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::klib::KlibArchive;
 
 use super::class_index::{ClassAt, KlibIrClassIndex};
@@ -521,6 +521,34 @@ impl KlibIrModuleTrees {
         found
             .into_iter()
             .filter_map(move |(entry, signature)| self.resolve_function(entry, &signature))
+    }
+
+    /// The public functions this library serializes with `@ExportForCppRuntime(symbol)` for a
+    /// `symbol` of `symbols`, ordered by symbol and then by declaration. Only the trees of the
+    /// functions carrying that annotation are decoded.
+    pub(crate) fn runtime_exports(&self, symbols: &HashSet<String>) -> Vec<&KlibIrSignature> {
+        let mut found = self
+            .functions_annotated(|constructor| {
+                crate::klib_libraries::names_annotation(
+                    constructor,
+                    &["kotlin", "native", "internal"],
+                    &["ExportForCppRuntime", "<init>"],
+                )
+            })
+            .filter_map(|(arena, function)| {
+                let symbol = crate::klib_libraries::runtime_export_symbol(arena, function)?;
+                let signature = self
+                    .index
+                    .functions
+                    .get_key_value(&function.base.symbol.signature)?
+                    .0;
+                symbols.contains(symbol).then_some((symbol, signature))
+            })
+            .collect::<Vec<_>>();
+        // Declaration order is the order the structure lists the functions in, which a stable
+        // sort by symbol keeps.
+        found.sort_by_key(|&(symbol, _)| symbol);
+        found.into_iter().map(|(_, signature)| signature).collect()
     }
 
     // ---- properties ---------------------------------------------------------------------
