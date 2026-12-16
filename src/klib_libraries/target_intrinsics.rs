@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::libraries::{
     AdjacentDirection, AtomicOperation, CompilerIntrinsic, ExternalCallableKind,
     KlibDeclarationSignature, KlibDependencyCallable, ScalarClass, ScalarComparison,
-    ScalarInstruction, SurrogateHalf,
+    ScalarInstruction, SurrogateHalf, ZeroBitsEnd,
 };
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType};
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
@@ -1102,11 +1102,13 @@ fn adjacent_floating(
 }
 
 /// The external `countLeadingZeroBits(value: Int): Int` and `(value: Long): Int` in `kotlin` that
-/// the public `Int.countLeadingZeroBits()` and `Long.countLeadingZeroBits()` extensions call.
-fn count_leading_zero_bits(
+/// the public `Int.countLeadingZeroBits()` and `Long.countLeadingZeroBits()` extensions call, and
+/// the `countTrailingZeroBits` pair beside them.
+fn count_zero_bits(
     placement: crate::libraries::CallablePlacement,
     declaration: &KotlinFunction,
     operand: Ty,
+    end: ZeroBitsEnd,
 ) -> Option<KlibIntrinsicShape> {
     let classifier = match operand {
         Ty::Int => "kotlin/Int",
@@ -1117,7 +1119,7 @@ fn count_leading_zero_bits(
         && declaration.receiver.is_none()
         && exact_signature(declaration, classifier, "kotlin/Int"))
     .then(|| KlibIntrinsicShape {
-        operation: CompilerIntrinsic::CountLeadingZeroBits { operand },
+        operation: CompilerIntrinsic::CountZeroBits { operand, end },
         kind: ExternalCallableKind::TopLevel,
         receiver: None,
         params: vec![operand],
@@ -1187,10 +1189,16 @@ fn native(
                 )
             }
             "Kotlin_Int_countLeadingZeroBits" => {
-                return count_leading_zero_bits(placement, declaration, Ty::Int)
+                return count_zero_bits(placement, declaration, Ty::Int, ZeroBitsEnd::Leading)
+            }
+            "Kotlin_Int_countTrailingZeroBits" => {
+                return count_zero_bits(placement, declaration, Ty::Int, ZeroBitsEnd::Trailing)
             }
             "Kotlin_Long_countLeadingZeroBits" => {
-                return count_leading_zero_bits(placement, declaration, Ty::Long)
+                return count_zero_bits(placement, declaration, Ty::Long, ZeroBitsEnd::Leading)
+            }
+            "Kotlin_Long_countTrailingZeroBits" => {
+                return count_zero_bits(placement, declaration, Ty::Long, ZeroBitsEnd::Trailing)
             }
             "Kotlin_Char_isHighSurrogate" => {
                 return char_is_surrogate(placement, declaration, SurrogateHalf::High)
@@ -2342,25 +2350,46 @@ mod tests {
                 "the result must be the receiver's own type"
             );
         }
-        let counter = |entry: &str, parameter: &str, result: &str| {
-            let mut function = declaration(
-                "countLeadingZeroBits",
-                &[parameter],
-                result,
-                gc_unsafe(entry),
-            );
+        let counter = |name: &str, entry: &str, parameter: &str, result: &str| {
+            let mut function = declaration(name, &[parameter], result, gc_unsafe(entry));
             function.receiver = None;
             function
         };
-        for (entry, parameter, operand) in [
-            ("Kotlin_Int_countLeadingZeroBits", "kotlin/Int", Ty::Int),
-            ("Kotlin_Long_countLeadingZeroBits", "kotlin/Long", Ty::Long),
+        for (name, entry, parameter, operand, end) in [
+            (
+                "countLeadingZeroBits",
+                "Kotlin_Int_countLeadingZeroBits",
+                "kotlin/Int",
+                Ty::Int,
+                ZeroBitsEnd::Leading,
+            ),
+            (
+                "countLeadingZeroBits",
+                "Kotlin_Long_countLeadingZeroBits",
+                "kotlin/Long",
+                Ty::Long,
+                ZeroBitsEnd::Leading,
+            ),
+            (
+                "countTrailingZeroBits",
+                "Kotlin_Int_countTrailingZeroBits",
+                "kotlin/Int",
+                Ty::Int,
+                ZeroBitsEnd::Trailing,
+            ),
+            (
+                "countTrailingZeroBits",
+                "Kotlin_Long_countTrailingZeroBits",
+                "kotlin/Long",
+                Ty::Long,
+                ZeroBitsEnd::Trailing,
+            ),
         ] {
-            let exact = counter(entry, parameter, "kotlin/Int");
+            let exact = counter(name, entry, parameter, "kotlin/Int");
             assert_eq!(
                 authenticate(native, package("kotlin"), &exact),
                 Some(KlibIntrinsicShape {
-                    operation: CompilerIntrinsic::CountLeadingZeroBits { operand },
+                    operation: CompilerIntrinsic::CountZeroBits { operand, end },
                     kind: ExternalCallableKind::TopLevel,
                     receiver: None,
                     params: vec![operand],
@@ -2375,7 +2404,7 @@ mod tests {
                 authenticate(
                     native,
                     package("kotlin"),
-                    &counter(entry, "kotlin/Short", "kotlin/Int")
+                    &counter(name, entry, "kotlin/Short", "kotlin/Int")
                 )
                 .is_none(),
                 "the parameter must be the entry's own width"
@@ -2384,7 +2413,7 @@ mod tests {
                 authenticate(
                     native,
                     package("kotlin"),
-                    &counter(entry, parameter, "kotlin/Long")
+                    &counter(name, entry, parameter, "kotlin/Long")
                 )
                 .is_none(),
                 "the count is an `Int`"

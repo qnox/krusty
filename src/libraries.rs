@@ -141,7 +141,7 @@ pub(crate) use array_factories::{
 pub(crate) use class_name_property::{realize_class_is_instance, realize_class_name_property};
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
-    IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SurrogateHalf,
+    IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SurrogateHalf, ZeroBitsEnd,
     ZeroDivisorCheck,
 };
 pub(crate) use core_builtins::add_core_builtin_declarations;

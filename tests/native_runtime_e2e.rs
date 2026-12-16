@@ -1054,6 +1054,11 @@ fn leading_zero_bits_count_down_from_the_whole_width() {
 }
 
 #[test]
+fn trailing_zero_bits_count_up_from_the_lowest_set_bit() {
+    run_driver("count_trailing_zero_bits_known_answers");
+}
+
+#[test]
 fn an_array_too_large_for_the_allocator_is_out_of_memory() {
     run_driver_expecting_failure("array_new_overflow", "krusty: out of memory\n");
 }
