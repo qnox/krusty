@@ -22,6 +22,7 @@
 //! point compiles Kotlin/Wasm under a fix flag yet.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use krusty::compilation_target::CompilationTarget;
 use krusty::kotlin_version::{
@@ -1349,7 +1350,34 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
 /// Compile `source` for `platform` with the krusty CLI under `arguments` and run its `box()`;
 /// `None` for Native where this host links no Native program, and for Kotlin/Wasm, which the Wasm
 /// lane checks (see the module documentation).
+///
+/// A program compiled under the same arguments always gives the same outcome, and several tests
+/// check the same program under the same arguments, so it is compiled and run once per process,
+/// whichever test asks first; the others wait for that answer.
 fn krusty_outcome(
+    platform: KotlincPlatform,
+    defect: &Defect,
+    arguments: &[&str],
+) -> Option<Outcome> {
+    type Answers = std::collections::HashMap<String, Arc<OnceLock<Option<Outcome>>>>;
+    static ANSWERS: Mutex<Option<Answers>> = Mutex::new(None);
+    let key = format!(
+        "{platform:?}\0{}\0{:?}\0{}\0{arguments:?}",
+        defect.source, defect.java, defect.separate_fragments
+    );
+    let answer = ANSWERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(Answers::new)
+        .entry(key)
+        .or_default()
+        .clone();
+    answer
+        .get_or_init(|| krusty_outcome_uncached(platform, defect, arguments))
+        .clone()
+}
+
+fn krusty_outcome_uncached(
     platform: KotlincPlatform,
     defect: &Defect,
     arguments: &[&str],
