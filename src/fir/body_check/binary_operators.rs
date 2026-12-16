@@ -132,6 +132,16 @@ impl BodyFirChecker<'_> {
             .copied()
             .unwrap_or_else(|| [lhs, rhs].map(|operand| self.info.semantic_ty(operand)))
             .map(equality_operand_type);
+        // A primitive-typed call result that carries kotlinc's `EnhancedNullability` (a Java
+        // `E!` bound to `Int`, as `ArrayList<Int>.get` returns it) may still be null at run time,
+        // so equality compares it as it does `Int?`: a null check, then the unbox.
+        let [lhs_ty, rhs_ty] = [(lhs, lhs_ty), (rhs, rhs_ty)].map(|(operand, ty)| {
+            if self.info.enhanced_values.contains(&operand) {
+                ty.nullable_boxed().unwrap_or(ty)
+            } else {
+                ty
+            }
+        });
         crate::trace_compiler!(
             "fir",
             "checked equality expression={expression:?} lhs={lhs_ty:?} rhs={rhs_ty:?}"
