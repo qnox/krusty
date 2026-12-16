@@ -60,11 +60,36 @@ class Holder(base: Int) {
     val derived: Int
         get() = size * 2
 
+    @get:Deprecated("use derived", level = DeprecationLevel.WARNING)
+    val doubled: Int
+        get() = size * 2
+
     @Suppress("X", "Y", "Z")
     fun describe(): String = "holder" + size
 
     @Deprecated("old member")
     fun former(): String = "former"
+}
+
+// Getter-only members without a written getter: an abstract getter carrying a source-retained and a
+// metadata-retained application, on an interface and on an abstract class.
+interface Sized {
+    @get:Suppress("UNUSED")
+    val area: Int
+
+    @get:Deprecated("area is preferred", level = DeprecationLevel.WARNING)
+    val perimeter: Int
+}
+
+abstract class Shape {
+    @get:Deprecated("sides are fixed", level = DeprecationLevel.WARNING)
+    abstract val sides: Int
+}
+
+class Square(private val side: Int) : Shape(), Sized {
+    override val area: Int get() = side * side
+    override val perimeter: Int get() = side * 4
+    override val sides: Int get() = 4
 }
 
 // MODULE: main(lib)
@@ -99,5 +124,15 @@ fun box(): String {
     if (holder.describe() != "holder3") return "describe: ${holder.describe()}"
     @Suppress("DEPRECATION")
     if (holder.former() != "former") return "former: ${holder.former()}"
+    @Suppress("DEPRECATION")
+    if (holder.doubled != 6) return "doubled: ${holder.doubled}"
+    val square = Square(3)
+    val sized: Sized = square
+    if (sized.area != 9) return "area: ${sized.area}"
+    @Suppress("DEPRECATION")
+    if (sized.perimeter != 12) return "perimeter: ${sized.perimeter}"
+    val shape: Shape = square
+    @Suppress("DEPRECATION")
+    if (shape.sides != 4) return "sides: ${shape.sides}"
     return "OK"
 }

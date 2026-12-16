@@ -1013,7 +1013,12 @@ fn prepared_getter_only_property(
     let getter = PreparedFunction {
         signature,
         name: format!("<get-{}>", property.name),
-        origin: "DEFINED",
+        // kotlinc marks an accessor without a written body as the compiler-supplied default one.
+        origin: if written.is_some() {
+            "DEFINED"
+        } else {
+            "DEFAULT_PROPERTY_ACCESSOR"
+        },
         file_name: file_name.to_owned(),
         flags: visibility | (modality << 4),
         inline_only: false,
