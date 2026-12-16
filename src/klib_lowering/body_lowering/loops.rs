@@ -60,9 +60,9 @@ impl BodyLowering<'_> {
                 statements,
                 origin: None,
             } if post_test => statements.as_slice(),
-            KlibIrExprKind::Block { .. } => {
-                return unsupported("a loop whose body is a block the compiler introduced")
-            }
+            // A body written without braces is one statement, and a statement the compiler
+            // introduced a block for (`when (x) { ... }` with a subject, `i++`, `a += b`, `a?.b()`)
+            // is an expression like any other: expression lowering lowers or declines its form.
             _ => &single,
         };
         self.labeled_loop(serialized, post_test, statements, None)
@@ -571,7 +571,15 @@ impl BodyLowering<'_> {
                 .and_then(|body| Ok((self.operand(serialized.condition, Ty::Boolean)?, body)))
         } else {
             self.operand(serialized.condition, Ty::Boolean)
-                .and_then(|cond| Ok((cond, self.loop_body(statements, temporary)?)))
+                .and_then(|cond| {
+                    // The body runs where the condition held: a null test of a `var` no statement
+                    // of the body can store to (before the read it guards) narrows it there.
+                    let proofs = self.region_condition_proofs(serialized.condition, true, &[]);
+                    let entered = self.enter_null_proofs(proofs);
+                    let body = self.loop_body(statements, temporary);
+                    self.leave_null_proofs(entered);
+                    Ok((cond, body?))
+                })
         };
         self.loops.pop();
         let (cond, body) = lowered?;

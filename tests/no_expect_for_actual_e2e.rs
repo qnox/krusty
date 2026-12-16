@@ -2441,3 +2441,76 @@ fn an_unmarked_classifier_with_another_type_parameter_count_reports_missing_actu
         "both unmarked implementations report missing actual",
     );
 }
+
+/// Two classifiers of the same arity whose type parameters differ in declaration-site variance
+/// are incompatible, whether the actual is a class, an interface, a nested class or an alias; a
+/// pair that differs in count and variance is named for its count, which kotlinc checks first.
+#[test]
+fn a_classifier_with_other_type_parameter_variances_is_incompatible() {
+    let (reference, krusty) = both_split(
+        "TypeParameterVariances",
+        &[(
+            "TypeParameterVariancesCommon.kt",
+            "package plib\n\
+             \n\
+             expect interface Sub<in A>\n\
+             expect class Out<out T>\n\
+             expect class Mixed<in A, out B>\n\
+             expect class Aliased<out T>\n\
+             expect class Both<out T>\n\
+             expect class Owner {\n\
+                 class Nested<in U>\n\
+             }\n",
+        )],
+        &[(
+            "TypeParameterVariancesPlatform.kt",
+            "package plib\n\
+             \n\
+             actual interface Sub<out A>\n\
+             actual class Out<T>\n\
+             actual class Mixed<in A, in B>\n\
+             class Plain<T>\n\
+             actual typealias Aliased<T> = Plain<T>\n\
+             actual class Both<T, U>\n\
+             actual class Owner {\n\
+                 actual class Nested<U>\n\
+             }\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        6,
+        "each incompatible classifier is reported once",
+    );
+}
+
+/// An `actual typealias` to a dependency class is compared with the variances that class declares.
+#[test]
+fn an_alias_to_a_dependency_class_with_other_variances_is_incompatible() {
+    let (reference, krusty) = both_split(
+        "DependencyVariances",
+        &[(
+            "DependencyVariancesCommon.kt",
+            "package plib\n\
+             \n\
+             expect interface Seq<E>\n\
+             expect interface Sink<T>\n\
+             expect interface Same<T>\n",
+        )],
+        &[(
+            "DependencyVariancesPlatform.kt",
+            "package plib\n\
+             \n\
+             actual typealias Seq<E> = kotlin.collections.List<E>\n\
+             actual typealias Sink<T> = kotlin.Comparable<T>\n\
+             actual typealias Same<T> = kotlin.collections.MutableList<T>\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        4,
+        "each covariant or contravariant target is reported twice, and the invariant one is silent",
+    );
+}

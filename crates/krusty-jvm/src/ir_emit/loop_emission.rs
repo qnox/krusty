@@ -161,6 +161,7 @@ impl Emitter<'_> {
         } else {
             self.bind(end, code);
         }
+        code.mark_marker_end();
         if let Some(saved) = retained_body_scope {
             self.close_scope_locals(code, false);
             self.block_depth -= 1;

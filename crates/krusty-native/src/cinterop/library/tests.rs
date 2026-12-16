@@ -20,6 +20,9 @@ use krusty::metadata::fragment_text::render_fragment;
 const HEADERS: &[(&str, &str)] = &[
     ("basics.h", include_str!("testdata/basics.h")),
     ("defcode.h", include_str!("testdata/defcode.h")),
+    ("enumconstants.h", include_str!("testdata/enumconstants.h")),
+    ("floatmacros.h", include_str!("testdata/floatmacros.h")),
+    ("exclusions.h", include_str!("testdata/exclusions.h")),
     ("layouts.h", include_str!("testdata/layouts.h")),
     ("types.h", include_str!("testdata/types.h")),
 ];
@@ -152,5 +155,32 @@ fn layouts_anonymous_members_enum_styles_and_wrapped_macros() {
         "layouts",
         include_str!("testdata/layouts.def"),
         include_str!("testdata/layouts.expected"),
+    );
+}
+
+#[test]
+fn builtin_floating_macros_are_expression_properties() {
+    assert_matches_reference(
+        "floatmacros",
+        include_str!("testdata/floatmacros.def"),
+        include_str!("testdata/floatmacros.expected"),
+    );
+}
+
+#[test]
+fn an_enumerator_a_macro_also_names_is_the_macros_property() {
+    assert_matches_reference(
+        "enumconstants",
+        include_str!("testdata/enumconstants.def"),
+        include_str!("testdata/enumconstants.expected"),
+    );
+}
+
+#[test]
+fn exclusions_and_properties_that_share_a_class_name() {
+    assert_matches_reference(
+        "exclusions",
+        include_str!("testdata/exclusions.def"),
+        include_str!("testdata/exclusions.expected"),
     );
 }

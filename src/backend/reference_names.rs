@@ -71,6 +71,10 @@ pub fn property_function_reference_name(
     callables: &CheckedBackendCallables,
     property: &IrPropertyFunctionReference,
 ) -> Option<String> {
+    // A property a plugin emits is named by its own reference target.
+    if let crate::fir::FirPropertyReferenceTarget::Emitted { name, .. } = &property.target {
+        return Some(name.to_string());
+    }
     match property.referenced_property()? {
         // A property this file declares is checked here; one another file of the module declares
         // is the referenced declaration record copied from its header.

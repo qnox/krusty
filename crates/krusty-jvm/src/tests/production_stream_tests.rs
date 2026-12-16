@@ -1098,3 +1098,75 @@ fn jvm_production_stream_captures_anonymous_receiver_in_accessor_lambda() {
         ])
     );
 }
+
+#[test]
+fn jvm_production_stream_emits_inline_default_stubs_and_interface_companion_init_with_scoped_locals(
+) {
+    let inputs = [SourceInput::kotlin(
+        r#"class Box<T>(var value: T)
+
+inline fun <T> makeBox(default: T, crossinline apply: T.() -> Unit = {}): Box<T> {
+    return Box(default).also { it.value.apply() }
+}
+
+inline fun <reified T> makeReifiedBox(default: T, crossinline apply: T.() -> Unit = {}): Box<T> {
+    return Box(default).also { it.value.apply() }
+}
+
+class Holder {
+    inline fun <T> wrap(default: T, flag: Boolean = false): Box<T> {
+        return Box(default).also { if (flag) println(it.value) }
+    }
+}
+
+interface Config {
+    companion object {
+        val label: String
+        init {
+            label = Box("ok").also { }.value
+        }
+    }
+}
+
+fun box(): String {
+    val a = makeBox("O").value
+    val b = makeReifiedBox("K").value
+    val c = Holder().wrap(Config.label).value
+    return a + b + if (c == "ok") "" else c
+}"#,
+    )
+    .with_file_stem("InlineDefaultStubScopedLocals")];
+    let stems = ["InlineDefaultStubScopedLocals".to_string()];
+    let mut paths = Vec::new();
+    if let Some(stdlib) = krusty::jvm::kotlin_stdlib_jar() {
+        paths.push(stdlib);
+    }
+    if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
+        paths.push(jdk);
+    }
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let mut diagnostics = DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        krusty::frontend::PlatformProvider::jvm(Box::new(initialized_jvm_libraries(
+            classpath.clone(),
+        ))),
+        &Session::default(),
+        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+        &mut diagnostics,
+    );
+
+    let outputs = emit_analyzed(
+        analysis,
+        &stems,
+        &crate::JvmBackend::new(classpath),
+        &mut diagnostics,
+    );
+
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    assert!(outputs
+        .iter()
+        .any(|(path, _)| path == "InlineDefaultStubScopedLocalsKt.class"));
+    assert!(outputs.iter().any(|(path, _)| path == "Holder.class"));
+    assert!(outputs.iter().any(|(path, _)| path == "Config.class"));
+}

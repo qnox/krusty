@@ -474,6 +474,8 @@ extern const KType kt_type_kmutable_property2;
    has instances of its own; each lists its own bases. */
 extern const KType kt_type_iterator_interface;
 extern const KType kt_type_list_iterator_interface;
+extern const KType kt_type_mutable_iterator_interface;
+extern const KType kt_type_mutable_list_iterator_interface;
 extern const KType kt_type_iterable_interface;
 extern const KType kt_type_mutable_iterable_interface;
 extern const KType kt_type_collection_interface;
@@ -540,6 +542,8 @@ kt_boolean kt_collection_contains_all(KRef self, KRef elements);
    clears through to its map); a read-only list throws `UnsupportedOperationException`. */
 kt_boolean kt_mutable_collection_add(KRef self, KRef value);
 kt_boolean kt_mutable_collection_remove(KRef self, KRef value);
+kt_boolean kt_mutable_collection_remove_all(KRef self, KRef elements);
+kt_boolean kt_mutable_collection_retain_all(KRef self, KRef elements);
 void kt_mutable_collection_clear(KRef self);
 kt_boolean kt_mutable_collection_add_all(KRef self, KRef elements);
 kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements);
@@ -1014,11 +1018,13 @@ KRef kt_string_builder_with_text(KRef text);
 /* `sb.append(value)`, answering the RECEIVER so a chain of them reads as one expression. The value
    is rendered the way `"$value"` would render it, through its own `toString`. */
 KRef kt_string_builder_append(KRef self, KRef value);
+KRef kt_string_builder_append_chars(KRef self, KRef chars);
 
 /* `sb.appendLine(value)` and `sb.appendLine()`. The line separator is `\n` on every target, which
    is what Kotlin specifies rather than the platform's. When the value's `toString` throws, neither
    the value nor the newline is added. */
 KRef kt_string_builder_append_line(KRef self, KRef value);
+KRef kt_string_builder_append_line_chars(KRef self, KRef chars);
 KRef kt_string_builder_append_new_line(KRef self);
 
 /* `sb.append(value, startIndex, endIndex)`: the UTF-16 units of `value ?: "null"` in that range,
@@ -1031,6 +1037,10 @@ KRef kt_string_builder_append_range(KRef self, KRef value, KRef start_index, KRe
    receiver; an index outside `0..length` raises with the builder unchanged. */
 KRef kt_string_builder_insert(KRef self, kt_int index, KRef value);
 KRef kt_string_builder_insert_chars(KRef self, kt_int index, KRef chars);
+
+/* `sb.deleteAt(index)`: the UTF-16 unit at `index` removed, answering the receiver; an index outside
+   `0 until length` raises with the builder unchanged. */
+KRef kt_string_builder_delete_at(KRef self, kt_int index);
 
 /* `sb.setLength(n)`, by UTF-16 unit as Kotlin counts: shorter truncates, longer pads with NUL. */
 void kt_string_builder_set_length(KRef self, kt_int length);
@@ -1118,6 +1128,8 @@ KRef kt_map_entries(KRef self);
 kt_boolean kt_set_contains(KRef self, KRef value);
 kt_boolean kt_set_add(KRef self, KRef value);
 kt_boolean kt_set_remove(KRef self, KRef value);
+kt_boolean kt_set_remove_all(KRef self, KRef elements);
+kt_boolean kt_set_retain_all(KRef self, KRef elements);
 
 /* An entry's halves, read from its map: `ConcurrentModificationException` once the map has changed
    structurally since the entry was handed out. */

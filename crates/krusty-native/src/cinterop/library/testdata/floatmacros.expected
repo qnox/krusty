@@ -1,0 +1,73 @@
+default/
+default/linkdata/
+=== default/linkdata/module
+module_name: <floatmacros>
+package: floatmacros
+default/linkdata/package_floatmacros/
+=== default/linkdata/package_floatmacros/0_floatmacros.knm
+package {
+  property {
+    name: HUGE
+    return_type: kotlin/Double
+    getter_flags: 199
+    flags: 519
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("HUGE unsupported: https://youtrack.jetbrains.com/issue/KT-82031"))
+  }
+  property {
+    name: HUGE_F
+    return_type: kotlin/Float
+    getter_flags: 199
+    flags: 519
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("HUGE_F unsupported: https://youtrack.jetbrains.com/issue/KT-82031"))
+  }
+  property {
+    name: INFINITE
+    return_type: kotlin/Float
+    getter_flags: 199
+    flags: 519
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("INFINITE unsupported: https://youtrack.jetbrains.com/issue/KT-82031"))
+  }
+  property {
+    name: NOT_A_NUMBER
+    return_type: kotlin/Float
+    getter_flags: 199
+    flags: 519
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("NOT_A_NUMBER unsupported: https://youtrack.jetbrains.com/issue/KT-82031"))
+  }
+  property {
+    name: DOUBLE_NAN
+    return_type: kotlin/Double
+    getter_flags: 199
+    flags: 519
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("DOUBLE_NAN unsupported: https://youtrack.jetbrains.com/issue/KT-82031"))
+  }
+  package_fq_name: floatmacros
+}
+is_empty: 0
+fq_name: floatmacros
+=== default/manifest
+abi_version=2.4.0
+builtins_platform=NATIVE
+compiler_version=2.4.21
+depends=stdlib
+exportForwardDeclarations=
+headers=floatmacros.h
+includedForwardDeclarations=
+includedHeaders=490d2f83bedc1915d54a5f32fadc8c72ab2e40c6f8877db87d647d6955314ff7 builtins
+interop=true
+ir_provider=kotlin.native.cinterop
+ir_signature_versions=1,2
+metadata_version=2.4.0
+native_targets=linux_x64
+package=floatmacros
+unique_name=floatmacros
+default/resources/
+default/targets/
+default/targets/linux_x64/
+default/targets/linux_x64/included/
+default/targets/linux_x64/native/

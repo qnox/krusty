@@ -1259,6 +1259,57 @@ fn a_line_at_a_label_adjacent_to_the_null_target_describes_its_pop() {
     );
 }
 
+/// kotlinc's closing loop marker stands between the loop's exit label and the line number of the
+/// code after the loop, so that line follows the `pop` the fold inserts at the exit label instead
+/// of describing it.
+#[test]
+fn a_line_after_a_loop_exit_marker_follows_the_pop_at_the_exit() {
+    let mut code = Code::new(&[
+        aload(0),
+        astore(1),
+        aload(1),
+        jump(IFNULL, 7),
+        aload(1),
+        call("touch"),
+        jump(GOTO, 8),
+        op(NOP),
+        op(RETURN),
+    ]);
+    let marked = code.labels[7];
+    let null_target = code.method.new_label();
+    let at = code.position(marked);
+    code.method.nodes.splice(
+        at + 1..at + 1,
+        [
+            Node::Label(null_target),
+            Node::Line {
+                line: 3,
+                start: marked,
+            },
+        ],
+    );
+    for node in &mut code.method.nodes {
+        if let Node::Insn(Insn::Jump { op: IFNULL, target }) = node {
+            *target = null_target;
+        }
+    }
+    code.method.marker_ends.push(marked);
+    eliminate(&mut code.method, &BTreeSet::new(), false).expect("the fold applies");
+    let pop = code
+        .method
+        .nodes
+        .iter()
+        .position(|node| *node == Node::Insn(Insn::Op(POP)))
+        .expect("the pop");
+    let [Node::Label(debug), Node::Line { line: 3, start }, Node::Insn(Insn::Op(NOP))] =
+        code.method.nodes[pop + 1..pop + 4]
+    else {
+        panic!("the line follows the pop: {:?}", &code.method.nodes[pop..]);
+    };
+    assert_eq!(start, debug);
+    assert_ne!(debug, marked);
+}
+
 /// A label after the null target's that another branch reaches is no part of the `pop`: that branch
 /// arrives without the checked value, so the label and the line it starts still land after the
 /// `pop`.

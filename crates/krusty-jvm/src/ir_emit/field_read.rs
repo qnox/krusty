@@ -113,6 +113,16 @@ impl Emitter<'_> {
         }
     }
 
+    fn emit_throw_uninitialized_property(&mut self, name: &str, code: &mut CodeBuilder) {
+        code.push_string(name, self.cw);
+        let throw = self.cw.methodref(
+            "kotlin/jvm/internal/Intrinsics",
+            "throwUninitializedPropertyAccessException",
+            "(Ljava/lang/String;)V",
+        );
+        code.invokestatic(throw, 1, 0);
+    }
+
     /// The guard on a raw `lateinit` read of a `descriptor`-typed value already on the stack.
     pub(super) fn emit_lateinit_use_guard(
         &mut self,
@@ -124,15 +134,52 @@ impl Emitter<'_> {
         let initialized = code.new_label();
         code.ifnonnull(initialized);
         code.pop();
-        code.push_string(name, self.cw);
-        let throw = self.cw.methodref(
-            "kotlin/jvm/internal/Intrinsics",
-            "throwUninitializedPropertyAccessException",
-            "(Ljava/lang/String;)V",
-        );
-        code.invokestatic(throw, 1, 0);
+        self.emit_throw_uninitialized_property(name, code);
         push_uninitialized_lateinit_result(descriptor, code, self.cw);
         self.bind(initialized, code);
+    }
+
+    /// Emit a checked local `lateinit var` read (`IrExpr::LateinitCheck`), matching kotlinc's
+    /// `LateinitLowering`:
+    /// - Captured `Ref$ObjectRef` shared cells (`IrExpr::RefGet`) test the raw `element` field
+    ///   before narrowing (`if (ref.element == null) { throw...; [coerced Unit] } else { ref.element as T }`).
+    /// - Plain locals reuse [`Self::emit_lateinit_use_guard`] (`dup; ifnonnull L; pop; throw...;
+    ///   [coerced Unit]; L:`).
+    pub(super) fn emit_lateinit_local_read(
+        &mut self,
+        operand: u32,
+        name: &str,
+        discarded: bool,
+        code: &mut CodeBuilder,
+    ) {
+        if let IrExpr::RefGet { holder, elem } = *self.ir.expr(operand) {
+            let elem_jvm = super::ir_ty_to_jvm(&elem);
+            if elem_jvm.is_reference() {
+                let initialized = code.new_label();
+                let done = code.new_label();
+                self.emit_shared_cell_read(holder, elem, false, code);
+                code.ifnonnull(initialized);
+                self.emit_throw_uninitialized_property(name, code);
+                if !discarded {
+                    let desc = type_descriptor(elem_jvm);
+                    push_uninitialized_lateinit_result(&desc, code, self.cw);
+                }
+                code.goto(done);
+                self.bind(initialized, code);
+                self.emit_shared_cell_read(holder, elem, true, code);
+                if discarded {
+                    code.pop();
+                }
+                self.bind(done, code);
+                return;
+            }
+        }
+        self.emit_value(operand, code);
+        let desc = type_descriptor(self.value_ty(operand));
+        self.emit_lateinit_use_guard(name, &desc, code);
+        if discarded {
+            code.pop();
+        }
     }
 }
 

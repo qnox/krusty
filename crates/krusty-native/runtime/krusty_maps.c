@@ -161,6 +161,8 @@ static const KType *const kt_collection_interfaces[] = {
 static const KType *const kt_entry_interfaces[] = {&kt_type_mutable_map_entry,
                                                    &kt_type_map_entry};
 static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface};
+static const KType *const kt_mutable_iterator_interfaces[] = {&kt_type_mutable_iterator_interface,
+                                                              &kt_type_iterator_interface};
 
 /* The abstract classes a set and the views extend, which a program sees only as a superclass. */
 #define KT_ABSTRACT(identifier, package, simple, parent)                                           \
@@ -227,8 +229,8 @@ KT_MAP_CLASS(static, kt_type_entries_view, "kotlin.collections.", "HashMapEntryS
         .super = &kt_type_hash_map_itr,                                                            \
         .vtable = kt_any_vtable,                                                                   \
         .vtable_length = 3,                                                                        \
-        .interfaces = kt_iterator_interfaces,                                                      \
-        .interface_count = 1,                                                                      \
+        .interfaces = kt_mutable_iterator_interfaces,                                              \
+        .interface_count = 2,                                                                      \
         .walk_has_next = kt_map_iterator_has_next,                                                 \
         .walk_next = kt_map_iterator_next};
 KT_MAP_ITERATOR(kt_type_keys_iterator, "KeysItr")
@@ -1300,6 +1302,46 @@ kt_boolean kt_set_remove(KRef self, KRef value) {
     }
     kt_remove_entry_at(map, index);
     return !kt_map_raised();
+}
+
+/* `removeAll` / `retainAll` on a set, or a map's view: walk the entries by index, as the view's
+   iterator does, and drop the one at each index whose element `elements` does, or does not,
+   contain, answering whether anything went. Removal is by index, so an entry or value that is
+   equal to a later one drops the right entry, and the live entries read at each step are made
+   after the previous removal. `contains` is asked of the live argument, as Kotlin does, so a
+   receiver passed as its own argument still answers for what is left of it. A built (read-only)
+   receiver refuses even when nothing would change. */
+static kt_boolean kt_set_drop_where(KRef self, KRef elements, kt_boolean drop_contained) {
+    KMap *map = kt_map_of_receiver(self);
+    if (!kt_map_check_mutable(map)) {
+        return false;
+    }
+    const KType *type = kt_iterator_type(self);
+    kt_boolean changed = false;
+    for (kt_int index = 0; index < map->length; index++) {
+        if (kt_ints(map->presence)[index] < 0) {
+            continue;
+        }
+        KRef element = kt_yielded(type, map, index);
+        kt_boolean contained = kt_iterable_contains(elements, element);
+        if (kt_map_raised()) {
+            return false;
+        }
+        if (contained == drop_contained) {
+            kt_remove_entry_at(map, index);
+            if (kt_map_raised()) {
+                return false;
+            }
+            changed = true;
+        }
+    }
+    return changed;
+}
+kt_boolean kt_set_remove_all(KRef self, KRef elements) {
+    return kt_set_drop_where(self, elements, true);
+}
+kt_boolean kt_set_retain_all(KRef self, KRef elements) {
+    return kt_set_drop_where(self, elements, false);
 }
 
 /* `mapOf(a to b, …)`, `hashMapOf(…)`, `setOf(a, …)`, `hashSetOf(…)` of at least one item, and

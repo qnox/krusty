@@ -175,16 +175,14 @@ impl Translation<'_> {
             Frame {
                 parameters,
                 locals: HashMap::default(),
+                extra_values: HashMap::default(),
                 assigned: assigned_locals(ir, body),
                 loops: Vec::new(),
                 lambda: None,
                 inline_return: Some(return_block),
             },
         );
-        let copied = source
-            .iter()
-            .map(|statement| self.statement(*statement))
-            .collect::<Option<Vec<_>>>();
+        let copied = self.statements(source);
         self.frame = enclosing;
         self.active_inline_functions.remove(&identity);
         let Some(copied) = copied else {

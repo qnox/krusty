@@ -269,6 +269,11 @@ pub trait Backend: Sync {
         false
     }
 
+    /// Whether this target can import JavaScript declarations used by an emitted KLIB body.
+    fn imports_js_externals(&self) -> bool {
+        false
+    }
+
     /// A positive target implementation of a provider-authenticated declaration. This does not
     /// authorize common folding or replace a retained dependency export.
     fn realizes_dependency_intrinsic(&self, _operation: BackendCompilerIntrinsic) -> bool {

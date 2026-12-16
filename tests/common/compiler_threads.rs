@@ -6,6 +6,10 @@
 //! empty for every test, and each one decodes the standard library and the JDK again. The compiles
 //! therefore run on threads that outlive the tests, one per concurrent test, and the loaded
 //! classpaths stay with those threads.
+//!
+//! A thread keeps a classpath only from its second compile on. Most classpaths a test names hold
+//! a jar the test wrote for itself and are never named again; keeping those would hold every
+//! library they decoded until newer ones pushed them out.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -19,11 +23,15 @@ use krusty::jvm::classpath::Classpath;
 
 /// How many classpaths one compiler thread keeps loaded. The toolchain's own combinations (the
 /// standard library with or without kotlin-reflect, the coroutines jar, a JDK image) are a
-/// handful; the bound keeps jars a test wrote for itself from accumulating over a whole run.
+/// handful.
 const LOADED_CLASSPATHS: usize = 8;
 
+/// How many classpaths one compiler thread remembers as compiled against once, by their archives
+/// alone, so that the next compile against one keeps it.
+const SEEN_CLASSPATHS: usize = 256;
+
 /// One classpath archive as it was when it was loaded: a rewritten file is a different entry.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct LoadedArchive {
     path: PathBuf,
     len: u64,
@@ -34,6 +42,9 @@ thread_local! {
     /// This thread's loaded classpaths, most recently used first.
     static LOADED: RefCell<Vec<(Vec<LoadedArchive>, Arc<Classpath>)>> =
         const { RefCell::new(Vec::new()) };
+    /// The archives of classpaths this thread compiled against once without keeping them, most
+    /// recently used first.
+    static SEEN: RefCell<Vec<Vec<LoadedArchive>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The archives of `paths`, or `None` when an entry is not a regular file. A directory entry is a
@@ -53,8 +64,9 @@ fn loaded_archives(paths: &[PathBuf]) -> Option<Vec<LoadedArchive>> {
         .collect()
 }
 
-/// The classpath of `cp_jars` and `jdk_modules`, loaded once per thread while every entry is an
-/// unchanged archive. Call it inside [`on_compiler_thread`] to share it between tests.
+/// The classpath of `cp_jars` and `jdk_modules`, loaded once per thread from its second compile
+/// on while every entry is an unchanged archive. Call it inside [`on_compiler_thread`] to share it
+/// between tests.
 pub(crate) fn cached_classpath(cp_jars: &[PathBuf], jdk_modules: Option<&Path>) -> Arc<Classpath> {
     let mut paths = cp_jars.to_vec();
     if let Some(path) = jdk_modules {
@@ -67,11 +79,27 @@ pub(crate) fn cached_classpath(cp_jars: &[PathBuf], jdk_modules: Option<&Path>) 
         let mut loaded = loaded.borrow_mut();
         let classpath = match loaded.iter().position(|(key, _)| *key == archives) {
             Some(index) => loaded.remove(index).1,
-            None => Arc::new(Classpath::new(paths)),
+            None if seen_before(&archives) => Arc::new(Classpath::new(paths)),
+            None => return Arc::new(Classpath::new(paths)),
         };
         loaded.insert(0, (archives, classpath.clone()));
         loaded.truncate(LOADED_CLASSPATHS);
         classpath
+    })
+}
+
+/// Whether this thread compiled against `archives` before without keeping the classpath; the
+/// first time, remembers them and answers no.
+fn seen_before(archives: &[LoadedArchive]) -> bool {
+    SEEN.with(|seen| {
+        let mut seen = seen.borrow_mut();
+        if let Some(index) = seen.iter().position(|key| key.as_slice() == archives) {
+            seen.remove(index);
+            return true;
+        }
+        seen.insert(0, archives.to_vec());
+        seen.truncate(SEEN_CLASSPATHS);
+        false
     })
 }
 
@@ -128,6 +156,7 @@ fn run_on<R: Send>(threads: &rayon::ThreadPool, compile: impl FnOnce() -> R + Se
     let outcome = threads.install(|| {
         catch_unwind(AssertUnwindSafe(compile)).inspect_err(|_| {
             LOADED.with(|loaded| loaded.borrow_mut().clear());
+            SEEN.with(|seen| seen.borrow_mut().clear());
         })
     });
     match outcome {
@@ -165,21 +194,26 @@ mod tests {
         })
     }
 
-    /// Two tests are two threads; the classpath their compiles load is one. The compiler thread
-    /// is this test's own, so no other test loads or drops anything on it.
+    /// Two tests are two threads; the classpath their compiles load is one, from the second
+    /// compile on. The compiler thread is this test's own, so no other test loads or drops
+    /// anything on it.
     #[test]
     fn compiles_from_different_threads_share_one_loaded_classpath() {
         let threads = start_compiler_threads(1);
-        let first = loaded_from_a_new_thread(&threads);
+        let once = loaded_from_a_new_thread(&threads);
+        let kept = loaded_from_a_new_thread(&threads);
+        assert_ne!(kept, once);
         for _ in 0..3 {
-            assert_eq!(loaded_from_a_new_thread(&threads), first);
+            assert_eq!(loaded_from_a_new_thread(&threads), kept);
         }
     }
 
     #[test]
     fn a_panicking_compile_fails_the_calling_test_and_drops_what_its_thread_loaded() {
         let threads = start_compiler_threads(1);
+        loaded_from_a_new_thread(&threads);
         let before = loaded_from_a_new_thread(&threads);
+        assert_eq!(loaded_from_a_new_thread(&threads), before);
         let failure = std::thread::scope(|scope| {
             scope
                 .spawn(|| run_on(&threads, || panic!("the compile failed")))
@@ -208,7 +242,9 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("the directory is created");
         let jar = directory.join("library.jar");
         std::fs::copy(super::super::stdlib_jar(), &jar).expect("the archive is written");
+        let once = cached_classpath(std::slice::from_ref(&jar), None);
         let first = cached_classpath(std::slice::from_ref(&jar), None);
+        assert!(!Arc::ptr_eq(&once, &first));
         let unchanged = cached_classpath(std::slice::from_ref(&jar), None);
         assert!(Arc::ptr_eq(&first, &unchanged));
 

@@ -97,6 +97,100 @@ pub struct IrLocalClassNameProvenance {
     pub parents: Box<[EnclosingDeclaration]>,
 }
 
+/// Appends `.parent` segments and the class's own `.name` (or `.<no name provided>`)
+/// to `path`.
+pub fn push_declaration_tail(
+    path: &mut String,
+    provenance: &IrLocalClassNameProvenance,
+    parents: &[EnclosingDeclaration],
+) {
+    for parent in parents {
+        path.push('.');
+        push_declaration_name(path, parent);
+    }
+    path.push('.');
+    match provenance.ordinal {
+        Some(_) => path.push_str("<no name provided>"),
+        None => path.push_str(
+            provenance
+                .segments
+                .last()
+                .expect("a named local class carries its source name"),
+        ),
+    }
+}
+
+/// Resolves the dotted lexical-owner prefix of a local classifier, delegating same-file class
+/// owners to `class_owner` so callers share the external-owner and package prefix rules while
+/// keeping their own per-owner name representation.
+pub fn local_class_owner_prefix(
+    provenance: &IrLocalClassNameProvenance,
+    class_owner: impl FnOnce(ClassId) -> Option<String>,
+) -> Option<String> {
+    match provenance.lexical_owner {
+        Some(IrLocalClassOwner::Class(owner)) => class_owner(owner),
+        Some(IrLocalClassOwner::External(owner)) => Some(member_type_names(owner).0),
+        None => {
+            let package = provenance.source.package();
+            Some(if package == TypeName::ROOT {
+                String::new()
+            } else {
+                member_type_names(package).0
+            })
+        }
+    }
+}
+
+/// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
+/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a source lambda, or the source name.
+pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
+    match declaration {
+        EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
+            path.push_str(name)
+        }
+        EnclosingDeclaration::Getter(property) => {
+            path.push_str("<get-");
+            path.push_str(property);
+            path.push('>');
+        }
+        EnclosingDeclaration::Setter(property) => {
+            path.push_str("<set-");
+            path.push_str(property);
+            path.push('>');
+        }
+        EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
+        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
+        EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
+    }
+}
+
+/// Returns `(qualified, simple)` dotted names for a member classifier or package path (`name`),
+/// preserving `$` or `.` inside nested segments.
+pub fn member_type_names(name: TypeName) -> (String, String) {
+    let mut nested = Vec::new();
+    let mut outer = name;
+    while let Some(owner) = outer.nested_owner() {
+        nested.push(
+            outer
+                .nested_segment_within(owner)
+                .unwrap_or_else(|| outer.nested_segment_ref()),
+        );
+        outer = owner;
+    }
+    let simple = nested
+        .first()
+        .copied()
+        .unwrap_or_else(|| outer.segment_ref())
+        .to_string();
+    // Boundary conversion: the package path is spelled with `/` in the name tree.
+    let mut qualified = outer.render().replace('/', ".");
+    for segment in nested.iter().rev() {
+        qualified.push('.');
+        qualified.push_str(segment);
+    }
+    (qualified, simple)
+}
+
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
@@ -347,6 +441,14 @@ fn property_reference_target(
             name(owner, names);
             resolved_ty(property_type, names);
         }
+        crate::fir::FirPropertyReferenceTarget::Emitted {
+            reflection_owner,
+            property_type,
+            ..
+        } => {
+            resolved_ty(reflection_owner, names);
+            resolved_ty(property_type, names);
+        }
         crate::fir::FirPropertyReferenceTarget::External {
             reflection_owner,
             getter,
@@ -495,6 +597,17 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         | IrCheckedOperation::BackingFieldWrite { .. } => return,
     };
     checked_substitutions(substitutions, names);
+}
+
+fn intrinsic_suspension_point(
+    point: &mut super::IrIntrinsicSuspensionPoint,
+    names: &IdentityRemap<'_>,
+) {
+    point.result = ty(point.result, names);
+    if let Some(kept) = point.kept_call.as_deref_mut() {
+        kept.ret = ty(kept.ret, names);
+        checked_substitutions(&mut kept.substitutions, names);
+    }
 }
 
 fn checked_substitutions(substitutions: &mut [IrCheckedSubstitution], names: &IdentityRemap<'_>) {
@@ -1491,6 +1604,11 @@ impl super::IrFile {
                 classifier.applied = ty(classifier.applied, names);
             }
         }
+        for chain in self.superclass_chains.values_mut() {
+            for superclass in chain {
+                name(superclass, names);
+            }
+        }
         for overrides in self.property_overrides.values_mut() {
             overrides
                 .iter_mut()
@@ -1658,7 +1776,7 @@ impl super::IrFile {
             }
         }
         for point in self.intrinsic_suspension_points.values_mut() {
-            point.result = ty(point.result, names);
+            intrinsic_suspension_point(point, names);
         }
         for (classifier, _) in self.jvm_suspend_impl_bodies.values_mut() {
             name(classifier, names);
@@ -1782,6 +1900,7 @@ impl super::IrFile {
 
         remap_keyed(&mut self.referenced_module_classifiers, names);
         remap_keyed(&mut self.classifier_hierarchies, names);
+        remap_keyed(&mut self.superclass_chains, names);
         remap_keyed(&mut self.property_overrides, names);
         remap_keyed(&mut self.function_overrides, names);
         remap_keyed(&mut self.inherited_defaults, names);
@@ -1884,7 +2003,7 @@ fn remap_expression_facts(ir: &mut super::IrFile, expression: ExprId, names: &Id
         operation.carrier = ty(operation.carrier, names);
     }
     if let Some(point) = ir.intrinsic_suspension_points.get_mut(&expression) {
-        point.result = ty(point.result, names);
+        intrinsic_suspension_point(point, names);
     }
     if let Some(splice) = ir.inline_property_access.splices.get_mut(&expression) {
         for substitution in &mut splice.substitutions {

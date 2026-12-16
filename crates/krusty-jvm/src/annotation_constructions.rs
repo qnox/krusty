@@ -220,6 +220,22 @@ impl Scope {
                 class,
                 Some(ir.classes[class as usize].secondary_ctors[ordinal].source_order),
             ),
+            EmittedDeclaration::LocalDelegateAccessor { plan, setter } => {
+                let plan = &ir.local_delegate_plans[plan];
+                let accessor = if setter {
+                    plan.setter
+                        .as_ref()
+                        .expect("local delegate setter accessor")
+                } else {
+                    &plan.getter
+                };
+                Self {
+                    order: accessor.source_order,
+                    public: plan
+                        .inline_declaration
+                        .is_some_and(|inline| !inline.visibility.is_private()),
+                }
+            }
         }
     }
 
@@ -372,6 +388,7 @@ fn annotation_implementation(
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,
+        has_unimplemented_abstract_members: false,
         is_open: false,
         superclass: type_name("kotlin/Any"),
         super_arg_prelude: Vec::new(),
