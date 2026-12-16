@@ -10,7 +10,7 @@
 //! The model in [`super::tree`] states what a tree keeps: every declaration and expression fact
 //! except source coordinates.
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -93,6 +93,28 @@ impl KlibIrModuleTrees {
         let (tree, function) = *self.functions.get(signature)?;
         let arena = &self.trees[tree].arena;
         Some((arena, arena.function(function)))
+    }
+
+    /// The public functions this library serializes with `@ExportForCppRuntime(symbol)` for a
+    /// `symbol` of `symbols`, ordered by symbol and then by declaration.
+    pub(crate) fn runtime_exports(&self, symbols: &HashSet<String>) -> Vec<&KlibIrSignature> {
+        let mut found = self
+            .functions
+            .iter()
+            .filter_map(|(signature, &(tree, function))| {
+                let arena = &self.trees[tree].arena;
+                let symbol =
+                    crate::klib_libraries::runtime_export_symbol(arena, arena.function(function))?;
+                symbols
+                    .contains(symbol)
+                    .then_some((symbol, tree, function, signature))
+            })
+            .collect::<Vec<_>>();
+        found.sort_unstable_by_key(|&(symbol, tree, function, _)| (symbol, tree, function.index()));
+        found
+            .into_iter()
+            .map(|(_, _, _, signature)| signature)
+            .collect()
     }
 
     /// Annotation constructors of the ordinary serialized file owning this function.
