@@ -164,9 +164,11 @@ pub fn is_inline_marker(node: &Node, name: Option<&str>) -> bool {
         }) if owner == INLINE_MARKER_CLASS => {
             let expected = match called.as_str() {
                 "mark" => "(I)V",
-                "beforeInlineCall" | "beforeInlineCallWithReservedLocals" | "afterInlineCall" => {
-                    "()V"
-                }
+                "beforeInlineCall"
+                | "beforeInlineCallWithReservedLocals"
+                | "afterInlineCall"
+                | "saveStackBeforeTry"
+                | "restoreStackInTryCatch" => "()V",
                 _ => return false,
             };
             desc == expected
@@ -195,6 +197,14 @@ pub(crate) fn has_reserved_inline_locals(node: &Node) -> bool {
 
 pub fn is_after_inline_marker(node: &Node) -> bool {
     is_inline_marker(node, Some("afterInlineCall"))
+}
+
+pub fn is_save_stack_before_try_marker(node: &Node) -> bool {
+    is_inline_marker(node, Some("saveStackBeforeTry"))
+}
+
+pub fn is_restore_stack_in_try_catch_marker(node: &Node) -> bool {
+    is_inline_marker(node, Some("restoreStackInTryCatch"))
 }
 
 /// A declaration-body marker bracketing one emitted copy of a `finally`. Unlike the inline-call

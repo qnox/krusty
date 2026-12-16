@@ -506,6 +506,7 @@ fn forwarded_nested_anonymous_super_argument_reads_the_live_dispatch_receiver() 
                     parameter_types,
                     result,
                     suspend,
+                    ..
                 } => Some((
                     callee,
                     context_arguments,

@@ -274,6 +274,7 @@ mod tests {
             args: Vec::new(),
             params: Vec::new(),
             ret: Ty::Nothing,
+            owner: None,
         });
 
         let completed = complete_bottom_value(&mut ir, invocation, Ty::Nothing);
