@@ -400,6 +400,26 @@ fn an_inline_only_member_has_no_implementation_for_a_table_slot_to_name() {
 }
 
 #[test]
+fn an_inline_only_member_of_an_open_class_is_never_dispatched_through_a_slot() {
+    // Inline members are final: a call expands the body, whatever the modality of the class.
+    let mut ir = IrFile::default();
+    let queue = class(&mut ir, "Queue", "kotlin/Any", 0);
+    let emitted = add_method(
+        &mut ir,
+        queue,
+        function("size", "Queue", vec![], Ty::Int, false),
+    );
+    let inline = add_method(
+        &mut ir,
+        queue,
+        function("withState", "Queue", vec![], Ty::Int, false),
+    );
+    ir.inline_only_fns.insert(inline);
+    assert_eq!(ir.overridable_method(emitted), Some((queue, 0)));
+    assert_eq!(ir.overridable_method(inline), None);
+}
+
+#[test]
 fn an_inline_only_member_that_overrides_keeps_the_slot_it_overrides() {
     // An inline member may override (kotlinc accepts `override inline`). Its entry must not become
     // an abstract slot a call through the supertype would reach: it keeps naming the function, so
