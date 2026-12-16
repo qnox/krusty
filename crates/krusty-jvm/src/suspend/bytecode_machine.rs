@@ -130,6 +130,22 @@ pub(super) fn route(
     // kotlinc maps a `Unit` function's implicit return to the body's closing `}`.
     ensure_fallthrough_return(ir, fid, body, unit_return);
 
+    // A function only ever inlined is never called: no continuation class re-enters it, so
+    // leave continuation naming and declaration paths unset.
+    if crate::suspend_inline_functions::keeps_marked_body(ir, fid) {
+        route.machines.record_transformed(
+            fid,
+            TransformedMachine {
+                continuation_class: String::new(),
+                suspensions,
+                lambda: None,
+                fake_continuations,
+                block_continuations,
+            },
+        );
+        return Routed::Taken;
+    }
+
     // A member's continuation nests under its class, a top-level function's under the facade.
     let semantic_owner = ir.functions[fid as usize].dispatch_receiver;
     let (receiver, static_owner) = super::continuation_class::reentry_owners(ir, fid);
@@ -143,11 +159,6 @@ pub(super) fn route(
         fake_continuations: fake_continuations.clone(),
         block_continuations: block_continuations.clone(),
     };
-    // A function only ever inlined is never called: no continuation class re-enters it.
-    if crate::suspend_inline_functions::keeps_marked_body(ir, fid) {
-        route.machines.record_transformed(fid, machine(suspensions));
-        return Routed::Taken;
-    }
     if build_continuation_class(
         ir,
         &continuation_class,
