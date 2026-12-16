@@ -234,6 +234,10 @@ size_t kt_gc_global_roots(void);
 /* Every Kotlin reference is one of these. `NULL` is Kotlin's `null`. */
 typedef struct KObject KObject;
 typedef KObject *KRef;
+/* The weak-reference table: the runtime side of `getWeakReferenceImpl`, and the library's
+   exported factory it calls back. */
+KRef Konan_getWeakReferenceImpl(KRef referent);
+KRef makePermanentWeakReferenceImpl(KRef referent);
 
 /* A FUNCTION VALUE's `invoke` is no vtable slot: a call through a function type goes to a stub per
    physical operand count that the final link writes from the function every lambda, callable
