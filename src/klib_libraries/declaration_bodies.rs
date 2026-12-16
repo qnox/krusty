@@ -786,6 +786,23 @@ impl KlibDeclarationBodies {
             .collect()
     }
 
+    /// Every exact callable reference these bodies serialize, by the module serializing them,
+    /// decoding every tree.
+    #[cfg(test)]
+    pub(super) fn callable_references(&self) -> Vec<(String, KlibDeclarationSignature)> {
+        let mut references = HashSet::default();
+        for (module, &library) in &self.modules {
+            for tree in self.libraries[library].trees() {
+                for symbol in tree.arena.callable_symbols_of_every_function() {
+                    if let Some(signature) = declaration_signature(&symbol.signature) {
+                        references.insert((module.clone(), signature));
+                    }
+                }
+            }
+        }
+        references.into_iter().collect()
+    }
+
     /// The first library whose serialized IR failed to decode a declaration it was asked for.
     pub(super) fn decode_failure(&self) -> Option<String> {
         self.libraries
