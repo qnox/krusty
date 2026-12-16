@@ -77,8 +77,6 @@ coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
-coroutines/featureIntersection/safeCallOnTwoReceivers.kt
-coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
@@ -92,7 +90,6 @@ coroutines/intrinsicSemantics/intercepted.kt
 coroutines/intrinsicSemantics/releaseIntercepted.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/kt21080.kt
-coroutines/kt28844.kt
 coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/nestedTryCatch.kt
@@ -102,7 +99,6 @@ coroutines/suspendFunctionAsCoroutine/superCall.kt
 coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
-coroutines/suspensionInsideSafeCallWithElvis.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/tryCatch.kt
 coroutines/tailCallOptimizations/unit/functionReference.kt
@@ -135,8 +131,6 @@ inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
-inlineClasses/boxReturnValueOnOverride/kt31585.kt
-inlineClasses/boxReturnValueOnOverride/kt31585Generic.kt
 inlineClasses/boxReturnValueOnOverride/kt35234.kt
 inlineClasses/boxReturnValueOnOverride/kt35234Generic.kt
 inlineClasses/boxReturnValueOnOverride/kt35234a.kt
@@ -145,8 +139,6 @@ inlineClasses/dnnInValue.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
-inlineClasses/interfaceDelegation/kt38337.kt
-inlineClasses/interfaceDelegation/kt38337Generic.kt
 inlineEvaluationOrder/inlineFunctionAsParameterOfQualifiedCall.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
@@ -181,7 +173,6 @@ properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 ranges/kt47492.kt
-reflection/classLiterals/annotationClassLiteral.kt
 reflection/classes/qualifiedNameOfStandardClassesOther.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/properties/genericOverriddenProperty.kt
