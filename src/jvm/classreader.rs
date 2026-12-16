@@ -437,7 +437,7 @@ impl ClassInfo {
         self.inner_class_self()?
             .outer
             .as_deref()
-            .map(crate::types::type_name)
+            .map(|outer| intern_classfile_name(outer, &self.inner_classes))
     }
 
     /// Decode an inner class's metadata in `outer`'s type-parameter scope, so a member that
@@ -448,7 +448,7 @@ impl ClassInfo {
         };
         let meta = crate::jvm::metadata::decode_metadata_within(
             raw,
-            &self.this_class(),
+            self.this_class,
             &outer.meta.type_parameter_scope,
         )
         .map_err(ReadError::BadKotlinMetadata)?;
@@ -1238,7 +1238,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         .iter()
         .find(|entry| entry.inner == this_class && entry.access & ACC_STATIC == 0)
         .and_then(|entry| entry.outer.as_deref())
-        .map(crate::types::type_name);
+        .map(|outer| intern_classfile_name(outer, &attrs.inner_classes));
     for member in &mut raw_methods {
         let enclosing_instance_prefix = usize::from(
             member.name == "<init>"
@@ -1309,15 +1309,22 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         k: attrs.k,
         package_name: attrs.pn,
     };
-    let meta = crate::jvm::metadata::decode_metadata_within(&raw_metadata, &this_class, &[])
+    let this_class_name = intern_classfile_name(&this_class, &attrs.inner_classes);
+    let meta = crate::jvm::metadata::decode_metadata_within(&raw_metadata, this_class_name, &[])
         .map_err(ReadError::BadKotlinMetadata)?;
     let inner_metadata = meta.is_inner.then(|| std::sync::Arc::new(raw_metadata));
     Ok(ClassInfo {
         major,
         access,
-        this_class: this_class.into(),
-        super_class: super_class.map(Into::into),
-        interfaces: interfaces.into(),
+        this_class: this_class_name,
+        super_class: super_class
+            .as_deref()
+            .map(|sup| intern_classfile_name(sup, &attrs.inner_classes)),
+        interfaces: interfaces
+            .iter()
+            .map(|iface| intern_classfile_name(iface, &attrs.inner_classes))
+            .collect::<Vec<_>>()
+            .into(),
         fields,
         methods,
         meta,
@@ -1328,12 +1335,44 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         annotations: attrs.annotations,
         kotlin_targets: attrs.kotlin_targets,
         java_targets: attrs.java_targets,
+        permitted_subclasses: attrs
+            .permitted_subclasses
+            .iter()
+            .map(|sub| intern_classfile_name(sub, &attrs.inner_classes))
+            .collect::<Vec<_>>()
+            .into(),
         inner_classes: attrs.inner_classes,
-        permitted_subclasses: attrs.permitted_subclasses.into(),
         record_components: attrs.record_components,
         annotation_element_defaults,
         inner_metadata,
     })
+}
+
+fn intern_classfile_name(internal: &str, inner_classes: &[InnerClassRef]) -> TypeName {
+    fn walk(internal: &str, inner_classes: &[InnerClassRef], depth: usize) -> TypeName {
+        if depth < 32 {
+            if let Some(entry) = inner_classes.iter().find(|entry| entry.inner == internal) {
+                if let (Some(outer), Some(name)) = (entry.outer.as_deref(), entry.name.as_deref()) {
+                    if internal.len() == outer.len() + 1 + name.len()
+                        && internal.starts_with(outer)
+                        && internal.as_bytes()[outer.len()] == b'$'
+                        && internal.ends_with(name)
+                    {
+                        let owner = walk(outer, inner_classes, depth + 1);
+                        return crate::types::type_name_nested_child(owner, name);
+                    }
+                }
+            }
+        }
+        let (package, segment) = internal.rsplit_once('/').unwrap_or(("", internal));
+        let parent = if package.is_empty() {
+            TypeName::ROOT
+        } else {
+            crate::types::type_name(package)
+        };
+        crate::types::type_name_child(parent, segment)
+    }
+    walk(internal, inner_classes, 0)
 }
 
 /// Accumulated class-level attributes from [`read_class_attrs`].
@@ -2683,5 +2722,38 @@ mod tests {
             read("[Ljava/lang/String;"),
             Ty::obj_args_name(crate::types::wk::array(), &[Ty::String])
         );
+    }
+
+    #[test]
+    fn intern_classfile_name_preserves_literal_dollars_from_inner_classes() {
+        let inner_classes = vec![
+            super::InnerClassRef {
+                inner: "classreader_dollar_test/Dollar$Top$ENTRY$part".to_string(),
+                outer: Some("classreader_dollar_test/Dollar$Top".to_string()),
+                name: Some("ENTRY$part".to_string()),
+                access: 0x4018,
+            },
+            super::InnerClassRef {
+                inner: "classreader_dollar_test/Dollar$Top$ENTRY$part$Inner$part".to_string(),
+                outer: Some("classreader_dollar_test/Dollar$Top$ENTRY$part".to_string()),
+                name: Some("Inner$part".to_string()),
+                access: 0x0011,
+            },
+        ];
+        let top =
+            super::intern_classfile_name("classreader_dollar_test/Dollar$Top", &inner_classes);
+        let entry = super::intern_classfile_name(
+            "classreader_dollar_test/Dollar$Top$ENTRY$part",
+            &inner_classes,
+        );
+        let nested = super::intern_classfile_name(
+            "classreader_dollar_test/Dollar$Top$ENTRY$part$Inner$part",
+            &inner_classes,
+        );
+        assert_eq!(top.nested_owner(), None);
+        assert_eq!(entry.nested_owner(), Some(top));
+        assert_eq!(entry.nested_segment_within(top), Some("ENTRY$part"));
+        assert_eq!(nested.nested_owner(), Some(entry));
+        assert_eq!(nested.nested_segment_within(entry), Some("Inner$part"));
     }
 }

@@ -10,11 +10,12 @@ pub(super) fn metadata_classifier_name(internal: &str) -> TypeName {
     let (package, classifiers) = internal.rsplit_once('/').unwrap_or(("", internal));
     let mut classifiers = classifiers.split('.');
     let first = classifiers.next().unwrap_or_default();
-    let top = if package.is_empty() {
-        crate::types::type_name(first)
+    let pkg = if package.is_empty() {
+        TypeName::ROOT
     } else {
-        crate::types::type_name(&format!("{package}/{first}"))
+        crate::types::type_name(package)
     };
+    let top = crate::types::type_name_child(pkg, first);
     classifiers.fold(top, crate::types::type_name_nested_child)
 }
 
@@ -230,5 +231,14 @@ mod tests {
         };
         assert_eq!(decoded, deep);
         assert_eq!(arguments, &[Ty::Int, Ty::String]);
+    }
+
+    #[test]
+    fn dollar_metadata_classifier_keeps_top_level_and_nested_dollar_segments() {
+        let top = metadata_classifier_name("metadata_dollar_test/Dollar$Top");
+        let nested = metadata_classifier_name("metadata_dollar_test/Dollar$Top.Inner$Part");
+        assert_eq!(top.nested_owner(), None);
+        assert_eq!(nested.nested_owner(), Some(top));
+        assert_eq!(nested.nested_segment_within(top), Some("Inner$Part"));
     }
 }

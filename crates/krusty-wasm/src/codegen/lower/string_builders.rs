@@ -43,6 +43,8 @@ enum Appended {
     CharSequence,
     /// An `Any?`, appended as its `toString()`, or as `"null"`.
     Any,
+    /// A `CharArray`, appended as the characters it holds.
+    Chars,
     /// A `Boolean` or a number, appended as the string a template renders it as.
     Scalar,
 }
@@ -97,6 +99,9 @@ fn appended(param: Ty) -> Option<Appended> {
     }
     if param == Ty::Char {
         return Some(Appended::Char);
+    }
+    if param == Ty::array(Ty::Char) {
+        return Some(Appended::Chars);
     }
     if matches!(
         param,
@@ -252,6 +257,10 @@ impl Body<'_> {
             (Member::Append(Appended::Char), [value]) => {
                 self.value(*value, Ty::Char)?;
                 self.code.call(append_char);
+            }
+            (Member::Append(Appended::Chars), [value]) => {
+                self.char_array_to_string(krusty::libraries::CharArrayRange::Whole, &[*value])?;
+                self.code.call(append_string);
             }
             (Member::Append(Appended::Any), [value]) => {
                 // `append(value: Any?)` appends `value.toString()`, or `"null"`.
@@ -772,5 +781,20 @@ impl Body<'_> {
         let identity = library_member_identity(&fact, role)
             .ok_or("a `CharSequence` member without its identity")?;
         self.library_member_of(&fact, identity, role, name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appended_only_admits_char_array_among_array_types() {
+        assert_eq!(appended(Ty::array(Ty::Char)), Some(Appended::Chars));
+        assert_eq!(appended(Ty::array(Ty::Int)), None);
+        assert_eq!(
+            appended(Ty::obj_args_name(krusty::types::wk::array(), &[Ty::Char])),
+            None
+        );
     }
 }
