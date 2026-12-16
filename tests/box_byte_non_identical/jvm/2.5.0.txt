@@ -1172,7 +1172,6 @@ regressions/dataClassInRegularFunctionWithTypeParameters.kt
 regressions/delegatedBuiltinInterfaceMembers.kt
 regressions/dependencyMemberExtensionPropertyCarrier.kt
 regressions/emptyArrayOfConstructorDelegation.kt
-regressions/enumEntryPropertyReceiverWrites.kt
 regressions/finallyOnEveryExit.kt
 regressions/finallyValueAndKotlinThrow.kt
 regressions/floatingSign.kt
@@ -1258,7 +1257,6 @@ regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/primitiveArrayStorage.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt
-regressions/referenceArrayStoreEvaluatesValueBeforeBoundsCheck.kt
 regressions/rigid.kt
 regressions/sizedArrayAllocation.kt
 regressions/sourceKCallableNameAcrossFiles.kt
