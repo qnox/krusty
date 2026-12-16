@@ -125,6 +125,7 @@ impl ObjectMember {
             type_parameter_bounds: Some(Vec::new()),
             class_type_parameters: Vec::new(),
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: super::super::CallEdge::default(),
         }
     }
