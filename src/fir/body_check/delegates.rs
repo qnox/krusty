@@ -82,24 +82,25 @@ impl BodyFirChecker<'_> {
         let declaration = self.allocate_local_delegated_property();
         let mut initializer = self.expression(delegate)?;
         let storage_ty = if let Some(provide) = self.info.delegate_provide(delegate) {
+            let delegate_origin = self.expression_origin(delegate)?;
             let provide = self.delegate_call_target(delegate, delegate_ty, provide)?;
             let reference = self.local_property_reference(
-                origin,
+                delegate_origin,
                 declaration,
                 (name, property_ty),
                 (mutable, ordinal),
             );
-            let owner = self.synthetic_null(origin);
+            let owner = self.synthetic_null(delegate_origin);
             let result = provide.result;
             let kind = self.delegate_convention_call(
-                origin,
+                delegate_origin,
                 span,
                 &provide,
                 initializer,
                 vec![owner, reference],
             )?;
             initializer = self.body.add_expr(FirExpr {
-                origin,
+                origin: delegate_origin,
                 ty: result,
                 kind,
             });
@@ -149,10 +150,17 @@ impl BodyFirChecker<'_> {
                 accessor_sites: accessor_sites.into_boxed_slice(),
                 line: self
                     .file
-                    .stmt_lines
-                    .get(statement.0 as usize)
+                    .expr_lines
+                    .get(delegate.0 as usize)
                     .copied()
-                    .unwrap_or(0),
+                    .filter(|&line| line != 0)
+                    .unwrap_or_else(|| {
+                        self.file
+                            .stmt_lines
+                            .get(statement.0 as usize)
+                            .copied()
+                            .unwrap_or(0)
+                    }),
             });
         if let Some(scope) = self.scopes.last_mut() {
             scope.remove(name);
@@ -506,7 +514,7 @@ impl BodyFirChecker<'_> {
     fn synthetic_null(&mut self, cause: OriginId) -> FirExprId {
         let origin = self
             .origins
-            .synthetic(cause, SyntheticOriginKind::GeneratedAccessor);
+            .synthetic(cause, SyntheticOriginKind::DelegateNullThisRef);
         self.body.add_expr(FirExpr {
             origin,
             ty: ResolvedTy::new(Ty::Null).expect("Null is publishable FIR"),

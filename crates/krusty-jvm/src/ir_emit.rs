@@ -2183,12 +2183,8 @@ fn emit_class(
                 }
             }
             let ctor_param_fields = primary_ctor_parameter_fields(c, param_tys.len());
-            let debug_start = e.emit_pre_super_field_stores(c, &fq_name, &value_tys, &mut ctor);
-            primary_ctor_debug = Some((
-                ctor_desc.clone(),
-                u16::try_from(debug_start).expect("a JVM method body fits in u16"),
-            ));
-            ctor_lines.extend(e.emit_primary_super_call(c, &superclass, &mut ctor));
+            let start = e.ctor_prologue(c, &superclass, &value_tys, &mut ctor, &mut ctor_lines);
+            primary_ctor_debug = Some((ctor_desc.clone(), start));
             e.this_uninitialized = false;
             // Interface delegation runs after `super(…)` and before constructor-property stores.
             // The delegate expression sees parameters, not the properties those parameters become.

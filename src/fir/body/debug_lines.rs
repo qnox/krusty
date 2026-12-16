@@ -355,7 +355,9 @@ impl FirBody {
                     }
                     Some(Origin::Synthetic {
                         kind:
-                            SyntheticOriginKind::ContextArgument | SyntheticOriginKind::ScriptReceiver,
+                            SyntheticOriginKind::ContextArgument
+                            | SyntheticOriginKind::ScriptReceiver
+                            | SyntheticOriginKind::DelegateNullThisRef,
                         ..
                     }) => return Err(()),
                     Some(Origin::Synthetic { cause, .. }) => current = cause,
