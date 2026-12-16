@@ -73,7 +73,6 @@ inlineClasses/inlineClassMembersVisibility.kt
 inlineClasses/inlineClassTypeParametersInConstructor.kt
 inlineClasses/inlineClassWithManyKindsOfMembers.kt
 inlineClasses/inlineCollection/mutableMapEntry.kt
-inlineClasses/inlineCollectionOfInlineClass/mutableList.kt
 inlineClasses/inlineCollectionOfInlineClass/mutableMapEntry.kt
 inlineClasses/jvmName.kt
 inlineClasses/nullabilityAnnotationsOnInlineClassMembers.kt
@@ -114,7 +113,6 @@ specialBridges/abstractMutableCollectionOfPrimitive.kt
 specialBridges/abstractMutableListOfPrimitive.kt
 specialBridges/abstractMutableLists.kt
 specialBridges/kt48945.kt
-specialBridges/mutableListOfPrimitive.kt
 specialBridges/removeAtTwoSpecialBridges.kt
 specialBridges/signatures/implementsJavaMap.kt
 specialBridges/signatures/implementsJavaMapWithCustomEntries.kt
