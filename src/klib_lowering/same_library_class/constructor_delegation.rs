@@ -6,7 +6,8 @@ use super::{
     classify_super_access, constructor_access, constructor_parameters, local_initializer_header,
     local_superclass, mismatch, unsupported, ConstructorDeclaration, FunctionHeader,
     KlibBodyDeclineReason, KlibIrArena, KlibIrClass, KlibIrFunction, KlibIrMember, KlibIrSignature,
-    LocalClassSource, LocalConstructor, LocalDelegation, LocalSuperclass, Ty,
+    LocalClassSource, LocalConstructor, LocalDelegation, LocalInitializerInstance, LocalSuperclass,
+    Ty,
 };
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::IrConstructorTarget;
@@ -210,9 +211,11 @@ fn prepare_secondary<'a>(
     let header = local_initializer_header(
         function,
         true,
-        receiver,
-        scope.self_type,
-        scope.outer,
+        LocalInitializerInstance {
+            receiver,
+            receiver_ty: scope.self_type,
+            outer: scope.outer,
+        },
         arena,
         scope.types,
         scope.resolve,
