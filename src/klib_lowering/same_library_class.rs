@@ -503,6 +503,7 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) superclass: Option<LocalSuperclass<'a>>,
     pub(super) open: bool,
     pub(super) is_abstract: bool,
+    pub(super) is_sealed: bool,
     /// How Kotlin names a top-level class private to its file: in its file's package, by its
     /// declared name. Any other file-local class has no name of its own here.
     pub(super) naming: Option<crate::ir::IrLocalClassNameProvenance>,
@@ -1220,9 +1221,6 @@ fn prepare_class<'a>(
         outer,
     } = declaration;
     let naming = file_private_naming(source.bodies, &key);
-    if !class.sealed_subclasses.is_empty() {
-        return Err(unsupported("a non-public sealed class"));
-    }
     if class
         .members
         .iter()
@@ -1470,6 +1468,7 @@ fn prepare_class<'a>(
         superclass,
         open: declaration_modality(class.base.flags) != KotlinModality::Final,
         is_abstract: declaration_modality(class.base.flags).is_abstract(),
+        is_sealed: declaration_modality(class.base.flags) == KotlinModality::Sealed,
         naming,
         object,
         instance_annotations,
@@ -2517,6 +2516,7 @@ pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
     }
     class.is_open = prepared.open;
     class.is_abstract = prepared.is_abstract;
+    class.is_sealed = prepared.is_sealed;
     if let Some(outer) = &prepared.outer {
         class.is_inner_class = true;
         class.constructor_prefix_count = 1;
