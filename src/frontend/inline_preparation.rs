@@ -79,45 +79,73 @@ impl crate::fir::CheckedBodySink for DefaultArgumentSink {
 /// diagnostic sink: a declined default would otherwise leave the compilation failing with no
 /// source diagnostic.
 struct DefaultPreparationFailure {
-    declaration: crate::fir::DeclarationId,
+    declaration: Option<crate::fir::DeclarationId>,
     reason: String,
 }
 
 impl DefaultPreparationFailure {
     fn at_declaration(declaration: crate::fir::DeclarationId, reason: impl Into<String>) -> Self {
         Self {
-            declaration,
+            declaration: Some(declaration),
             reason: reason.into(),
         }
     }
 
-    /// Report at the failing declaration's source range.
+    fn at_selected(
+        headers: &crate::fir::StreamedHeaderModule,
+        selected: &crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            declaration: first_selected(headers, selected),
+            reason: reason.into(),
+        }
+    }
+
+    /// Report at the failing declaration's source range, falling back to its retained anchor when
+    /// an excluded declaration has no stub. Never panics when no declaration or anchor exists.
     fn report(self, headers: &crate::fir::StreamedHeaderModule, diags: &mut crate::diag::DiagSink) {
-        let stub = headers
-            .stub(self.declaration)
-            .expect("a signature default's declaration is in the header inventory");
+        if let Some((source, range, kind)) = self
+            .declaration
+            .and_then(|declaration| headers.declaration_location(declaration))
+        {
+            diags.record_unexplained_failure(
+                source.raw(),
+                range,
+                format!(
+                    "the default argument of this {} could not be checked: {}",
+                    kind.description(),
+                    self.reason
+                ),
+            );
+            return;
+        }
         diags.record_unexplained_failure(
-            stub.source.raw(),
-            stub.range,
-            format!(
-                "the default argument of this {} could not be checked: {}",
-                stub.kind.description(),
-                self.reason
-            ),
+            0,
+            crate::diag::Span::new(0, 0),
+            format!("a default argument could not be checked: {}", self.reason),
         );
     }
 }
 
-/// The declaration of `selected` that comes first in source order of identity, so a failure
-/// that concerns a whole source file is reported at a stable declaration.
+/// The stub-bearing declaration of `selected` that comes first in source order of identity, so a
+/// failure that concerns a whole source file is reported at a surviving declaration when one is
+/// present (and falls back to any retained declaration otherwise).
 fn first_selected(
+    headers: &crate::fir::StreamedHeaderModule,
     selected: &crate::fx_hash::HashSet<crate::fir::DeclarationId>,
-) -> crate::fir::DeclarationId {
+) -> Option<crate::fir::DeclarationId> {
     selected
         .iter()
         .copied()
+        .filter(|declaration| headers.stub(*declaration).is_some())
         .min_by_key(|declaration| declaration.raw())
-        .expect("a source with selected defaults selects a declaration")
+        .or_else(|| {
+            selected
+                .iter()
+                .copied()
+                .min_by_key(|declaration| declaration.raw())
+        })
 }
 
 struct DefaultCheckSelection {
@@ -286,7 +314,7 @@ pub(super) fn defaults(
         }
         let mut checked = Vec::with_capacity(batch.len());
         {
-            let (index, symbols) = (&*index, &*symbols);
+            let (index, symbols, headers) = (&*index, &*symbols, &*headers);
             crate::worker_pool::run_in_order(
                 crate::worker_pool::PoolSize::new(threads),
                 batch,
@@ -298,6 +326,7 @@ pub(super) fn defaults(
                             local_context: &local_contexts[raw_source],
                             raw_source,
                             selection: &selection,
+                            headers,
                         },
                         items,
                         symbols,
@@ -318,7 +347,7 @@ pub(super) fn defaults(
                 DefaultSourceState {
                     symbols,
                     index,
-                    sources: &mut headers.sources,
+                    headers,
                     store: &mut store,
                     session: &mut crate::fir::BodyCheckSession::default(),
                     diags,
@@ -334,8 +363,9 @@ pub(super) fn defaults(
             "fir",
             "Pass 1 signature-default source {raw_source} is not checkable",
         );
-        DefaultPreparationFailure::at_declaration(
-            first_selected(&selection.bodies[raw_source]),
+        DefaultPreparationFailure::at_selected(
+            headers,
+            &selection.bodies[raw_source],
             "its source file cannot be checked at this stage",
         )
         .report(headers, diags);
@@ -349,12 +379,13 @@ struct DefaultSourceInput<'a> {
     local_context: &'a crate::resolve::PassOneLocalClassContext,
     raw_source: usize,
     selection: &'a DefaultCheckSelection,
+    headers: &'a crate::fir::StreamedHeaderModule,
 }
 
 struct DefaultSourceState<'a> {
     symbols: &'a mut FrontendSymbols,
     index: &'a mut crate::fir::ResolvedModuleIndex,
-    sources: &'a mut crate::fir::SourceMap,
+    headers: &'a mut crate::fir::StreamedHeaderModule,
     store: &'a mut crate::fir::DefaultArgumentStore,
     session: &'a mut crate::fir::BodyCheckSession,
     diags: &'a mut crate::diag::DiagSink,
@@ -383,6 +414,7 @@ fn check_default_source(
         local_context,
         raw_source,
         selection,
+        headers,
     } = input;
     let source = crate::fir::SourceFileId::from_raw(raw_source as u32);
     crate::trace_compiler!(
@@ -416,8 +448,9 @@ fn check_default_source(
             return CheckedDefaultSource {
                 raw_source,
                 items,
-                checked: Err(DefaultPreparationFailure::at_declaration(
-                    first_selected(&selection.bodies[raw_source]),
+                checked: Err(DefaultPreparationFailure::at_selected(
+                    headers,
+                    &selection.bodies[raw_source],
                     "its declarations could not be bound to the source",
                 )),
                 diags,
@@ -499,7 +532,7 @@ fn publish_default_source(
     let DefaultSourceState {
         symbols,
         index,
-        sources,
+        headers,
         store,
         session,
         diags,
@@ -532,8 +565,9 @@ fn publish_default_source(
             "fir",
             "Pass 1 inconsistent builtin implementation facts for {identity:?}",
         );
-        return Err(DefaultPreparationFailure::at_declaration(
-            first_selected(selected_bodies),
+        return Err(DefaultPreparationFailure::at_selected(
+            headers,
+            selected_bodies,
             "the builtin implementation facts of an external member it uses are inconsistent",
         ));
     }
@@ -551,14 +585,20 @@ fn publish_default_source(
             "fir",
             "Pass 1 signature-default local publication failed: {declarations:?}",
         );
-        return Err(DefaultPreparationFailure::at_declaration(
-            declarations
-                .first()
-                .copied()
-                .unwrap_or_else(|| first_selected(selected_bodies)),
-            "its local declarations could not be published",
-        ));
+        return Err(if let Some(declaration) = declarations.first().copied() {
+            DefaultPreparationFailure::at_declaration(
+                declaration,
+                "its local declarations could not be published",
+            )
+        } else {
+            DefaultPreparationFailure::at_selected(
+                headers,
+                selected_bodies,
+                "its local declarations could not be published",
+            )
+        });
     }
+    let sources = &mut headers.sources;
     for item in items {
         let mut sink = DefaultArgumentSink::default();
         if let Err(error) = crate::fir::check_and_dispatch_signature_defaults_in_session(
@@ -1104,4 +1144,66 @@ fn finish(
         module: crate::fir::FrontendModule::new(index, inline_bodies, default_arguments, sources),
         diagnostic_recovery: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontend::{LangFeatures, SourceInput};
+
+    #[test]
+    fn default_preparation_failure_locates_excluded_expect_provider() {
+        let common = "// LANGUAGE: +MultiPlatformProjects\n\
+                      expect fun greet(name: String = \"world\"): String\n";
+        let platform = "// LANGUAGE: +MultiPlatformProjects\n\
+                        actual fun greet(name: String): String = name\n";
+        let sources = [
+            SourceInput::kotlin(common).with_file_stem("Common"),
+            SourceInput::kotlin(platform).with_file_stem("Platform"),
+        ];
+        let mut build_diags = crate::diag::DiagSink::new();
+        let mut headers = crate::fir::stream_file_stub_inventory(
+            &sources,
+            &LangFeatures::new(),
+            &mut build_diags,
+            |_, _, _| {},
+        );
+        assert_eq!(build_diags.diags.len(), 0, "{:?}", build_diags.diags);
+
+        let expect_provider = headers.source_declarations(crate::fir::SourceFileId::from_raw(0))[0];
+        let actual_target = headers.source_declarations(crate::fir::SourceFileId::from_raw(1))[0];
+        let bindings = crate::resolve::actualization_type_bindings(
+            &headers,
+            &crate::libraries::EmptySymbolSource,
+        );
+        let matched = crate::fir::matched_expect_declarations(&headers, &bindings);
+        assert!(matched.contains(&expect_provider));
+        headers.exclude_declaration_subtrees(&matched);
+        assert!(
+            headers.stub(expect_provider).is_none(),
+            "excluded expect provider must have no stub",
+        );
+        assert!(headers.stub(actual_target).is_some());
+
+        let mut selected = crate::fx_hash::HashSet::default();
+        selected.insert(expect_provider);
+        selected.insert(actual_target);
+        assert_eq!(first_selected(&headers, &selected), Some(actual_target));
+
+        let mut diags = crate::diag::DiagSink::new();
+        DefaultPreparationFailure::at_declaration(
+            expect_provider,
+            "its checked FIR could not be built",
+        )
+        .report(&headers, &mut diags);
+        assert!(diags.report_unexplained_failures());
+        assert_eq!(diags.diags.len(), 1);
+        assert_eq!(
+            diags.render_all(
+                &[("Common.kt", common), ("Platform.kt", platform)],
+                crate::diag::DiagnosticNames::Hidden,
+            ),
+            "Common.kt:2:8: error: internal error: the default argument of this function could not be checked: its checked FIR could not be built\nexpect fun greet(name: String = \"world\"): String\n       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+        );
+    }
 }

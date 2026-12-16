@@ -351,6 +351,9 @@ pub(crate) fn bind_alias_constructor_result(
     argument: Option<Ty>,
     expected: Option<Ty>,
 ) -> Option<(Ty, Option<Box<[Ty]>>)> {
+    /// The call site the typealias constructor binding's variables belong to. No source call owns
+    /// them, and alias expansion binding never publishes a solution; its compilation sentinel is
+    /// distinct from `COMPARISON_SITE` (`u64::MAX`).
     const ALIAS_CONSTRUCTOR_SITE: crate::types::CallSiteIdentity = crate::types::CallSiteIdentity {
         compilation: u64::MAX - 1,
         file: u32::MAX,

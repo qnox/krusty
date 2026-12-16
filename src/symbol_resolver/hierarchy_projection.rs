@@ -537,13 +537,34 @@ mod tests {
         }
     }
 
-    fn admits(actual: Ty, expected: Ty) -> bool {
+    fn is_function_subtype(actual: Ty, expected: Ty) -> bool {
         is_subtype(
             &TyCtx::new(),
             &SourceOracle(&FunctionClassifiers),
             actual,
             expected,
         )
+    }
+
+    fn admits(actual: Ty, expected: Ty) -> bool {
+        is_assignable(
+            &TyCtx::new(),
+            &SourceOracle(&FunctionClassifiers),
+            actual,
+            expected,
+        )
+    }
+
+    #[track_caller]
+    fn assert_admits(actual: Ty, expected: Ty) {
+        assert!(is_function_subtype(actual, expected));
+        assert!(admits(actual, expected));
+    }
+
+    #[track_caller]
+    fn assert_rejects(actual: Ty, expected: Ty) {
+        assert!(!is_function_subtype(actual, expected));
+        assert!(!admits(actual, expected));
     }
 
     #[test]
@@ -569,116 +590,99 @@ mod tests {
     #[test]
     fn function_value_is_assignable_to_its_function_classifier() {
         let value = Ty::fun(Vec::new(), Ty::String);
-        assert!(admits(
+        assert_admits(value, Ty::obj_args("kotlin/Function0", &[Ty::String]));
+        assert_admits(
             value,
-            Ty::obj_args("kotlin/Function0", &[Ty::String])
-        ));
-        assert!(admits(
-            value,
-            Ty::obj_args("kotlin/Function0", &[Ty::obj("kotlin/Any")])
-        ));
-        assert!(admits(
+            Ty::obj_args("kotlin/Function0", &[Ty::obj("kotlin/Any")]),
+        );
+        assert_admits(
             value,
             Ty::obj_args(
                 "kotlin/Function0",
-                &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))]
-            )
-        ));
-        assert!(!admits(value, Ty::obj_args("kotlin/Function0", &[Ty::Int])));
-        assert!(!admits(
+                &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))],
+            ),
+        );
+        assert_rejects(value, Ty::obj_args("kotlin/Function0", &[Ty::Int]));
+        assert_rejects(
             Ty::fun_suspend(Vec::new(), Ty::String),
-            Ty::obj_args("kotlin/Function0", &[Ty::String])
-        ));
-        assert!(admits(
+            Ty::obj_args("kotlin/Function0", &[Ty::String]),
+        );
+        assert_admits(
             Ty::fun_suspend(Vec::new(), Ty::String),
-            Ty::obj_args("kotlin/coroutines/SuspendFunction0", &[Ty::String])
-        ));
-        assert!(admits(
-            value,
-            Ty::obj_args("kotlin/Function", &[Ty::String])
-        ));
+            Ty::obj_args("kotlin/coroutines/SuspendFunction0", &[Ty::String]),
+        );
+        assert_admits(value, Ty::obj_args("kotlin/Function", &[Ty::String]));
     }
 
     #[test]
     fn nominal_function_values_reach_their_declared_function_type() {
-        assert!(admits(
+        assert_admits(
             Ty::obj_args("kotlin/Function1", &[Ty::String, Ty::Int]),
             Ty::fun(vec![Ty::String], Ty::Int),
-        ));
-        assert!(admits(
+        );
+        assert_admits(
             Ty::obj_args("kotlin/reflect/KFunction1", &[Ty::Int, Ty::String]),
             Ty::fun(vec![Ty::Int], Ty::String),
-        ));
-        assert!(admits(
+        );
+        assert_admits(
             Ty::obj_args("kotlin/reflect/KFunction0", &[Ty::String]),
             Ty::fun(Vec::new(), Ty::String),
-        ));
-        assert!(admits(
+        );
+        assert_admits(
             Ty::obj("sample/IndirectCallable"),
             Ty::fun(vec![Ty::Int], Ty::Int),
-        ));
+        );
     }
 
     #[test]
     fn nominal_function_subtyping_retains_declared_parameter_and_result_variance() {
         let any = Ty::obj("kotlin/Any");
-        assert!(admits(
+        assert_admits(
             Ty::obj_args("kotlin/reflect/KFunction1", &[any, Ty::Int]),
             Ty::fun(vec![Ty::String], Ty::Int),
-        ));
-        assert!(!admits(
+        );
+        assert_rejects(
             Ty::obj_args("kotlin/reflect/KFunction1", &[Ty::String, Ty::Int]),
             Ty::fun(vec![any], Ty::Int),
-        ));
-        assert!(admits(
+        );
+        assert_admits(
             Ty::obj_args("kotlin/reflect/KFunction1", &[Ty::Int, Ty::String]),
             Ty::fun(vec![Ty::Int], any),
-        ));
-        assert!(!admits(
+        );
+        assert_rejects(
             Ty::obj_args("kotlin/reflect/KFunction1", &[Ty::Int, any]),
             Ty::fun(vec![Ty::Int], Ty::String),
-        ));
+        );
     }
 
     #[test]
     fn nominal_function_subtyping_preserves_arity_nullability_and_suspend_kind() {
         let reference = Ty::obj_args("kotlin/reflect/KFunction1", &[Ty::Int, Ty::String]);
         let function = Ty::fun(vec![Ty::Int], Ty::String);
-        assert!(!admits(reference, Ty::fun(Vec::new(), Ty::String)));
-        assert!(!admits(Ty::nullable(reference), function));
-        assert!(admits(Ty::nullable(reference), Ty::nullable(function)));
-        assert!(!admits(
+        assert_rejects(reference, Ty::fun(Vec::new(), Ty::String));
+        assert_rejects(Ty::nullable(reference), function);
+        assert_admits(Ty::nullable(reference), Ty::nullable(function));
+        assert!(!is_function_subtype(
             reference,
-            Ty::fun_suspend(vec![Ty::Int], Ty::String)
+            Ty::fun_suspend(vec![Ty::Int], Ty::String),
         ));
-        assert!(is_assignable(
-            &TyCtx::new(),
-            &SourceOracle(&FunctionClassifiers),
+        assert!(admits(
             reference,
             Ty::fun_suspend(vec![Ty::Int], Ty::String),
         ));
         let suspended = Ty::obj_args("kotlin/reflect/KSuspendFunction1", &[Ty::Int, Ty::String]);
-        assert!(!admits(suspended, function));
-        assert!(!is_assignable(
-            &TyCtx::new(),
-            &SourceOracle(&FunctionClassifiers),
-            suspended,
-            function,
-        ));
-        assert!(admits(
-            suspended,
-            Ty::fun_suspend(vec![Ty::Int], Ty::String),
-        ));
+        assert_rejects(suspended, function);
+        assert_admits(suspended, Ty::fun_suspend(vec![Ty::Int], Ty::String));
     }
 
     #[test]
     fn nominal_function_subtyping_requires_declared_function_inheritance() {
         let function = Ty::fun(vec![Ty::Int], Ty::Int);
-        assert!(!admits(Ty::obj("sample/Sam"), function));
-        assert!(!admits(
+        assert_rejects(Ty::obj("sample/Sam"), function);
+        assert_rejects(
             Ty::obj_args("sample/Function1", &[Ty::Int, Ty::Int]),
             function,
-        ));
+        );
     }
 
     #[test]

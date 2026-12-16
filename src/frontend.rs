@@ -1971,14 +1971,14 @@ where
         // Each failed declaration is named when no source error explains the failure, so a
         // refusal that recorded no finding is still located.
         for declaration in &streamed_index.failures {
-            if let Some(stub) = pass1_headers.stub(*declaration) {
+            if let Some((source, range, kind)) = pass1_headers.declaration_location(*declaration) {
                 diags.record_unexplained_failure(
-                    stub.source.raw(),
-                    stub.range,
+                    source.raw(),
+                    range,
                     format!(
                         "the signature of this {} could not be determined and no finding \
                          explains it",
-                        stub.kind.description()
+                        kind.description()
                     ),
                 );
             }
