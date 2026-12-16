@@ -9,6 +9,7 @@ use super::{base, local_symbol, validated, DependencyBodyUnit};
 use crate::ir::{Callee, FunId, IrConst, IrExpr, IrFile};
 use crate::metadata::klib_ir::tree::{
     KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrFileEntry, KlibIrFunction, KlibIrStatement,
+    KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{KlibIrSymbol, KlibIrSymbolKind};
 
@@ -257,6 +258,54 @@ fn a_lambda_argument_is_expanded_where_the_inline_body_invokes_it() {
                         body, target, captured,
                     ))]
                 });
+                let call = body.call("run", vec![block], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "run"])
+        .expect("the inline call and its lambda expand");
+    let ir = unit.ir();
+    validated(ir);
+    let run = function_named(ir, "run");
+    let caller = function_named(ir, "caller");
+    assert_eq!(callers(ir, run), Vec::<FunId>::new());
+    assert_no_function_value(ir, caller);
+    // Both bodies end in a sole tail return, so no frame is left behind.
+    assert_eq!(loop_labels(ir, caller), Vec::<String>::new());
+    assert_eq!(
+        unit.callable_functions()
+            .map(|(_, function)| function)
+            .collect::<Vec<_>>(),
+        vec![caller],
+        "neither the inline function nor the lambda is exported"
+    );
+}
+
+#[test]
+fn a_lambda_argument_coerced_to_another_function_type_is_expanded_where_the_inline_body_invokes_it()
+{
+    let demo = demo_inlining(
+        &[
+            ("run", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run"],
+        |name, body| match name {
+            "run" => {
+                let invocation = invoke(body, 0);
+                Some(vec![body.ret(invocation)])
+            }
+            _ => {
+                let block = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let block =
+                    body.type_operator(KlibIrTypeOperator::ImplicitCast, block, T::Function0Int);
                 let call = body.call("run", vec![block], T::Int);
                 Some(vec![body.ret(call)])
             }
@@ -643,6 +692,8 @@ fn a_crossinline_lambda_passed_to_a_callee_that_spins_on_it_is_expanded() {
                         KlibIrStatement::Expression(lambda_return(body, target, invocation)),
                     ]
                 });
+                let action =
+                    body.type_operator(KlibIrTypeOperator::ImplicitCast, action, T::Function0Int);
                 let call = body.call("spin", vec![handler, action], T::Boolean);
                 Some(vec![body.ret(call)])
             }
