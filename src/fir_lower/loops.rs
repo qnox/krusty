@@ -137,6 +137,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                ..
             } => self.iterator_loop(IteratorLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),

@@ -2004,6 +2004,11 @@ pub struct IteratorProtocolTarget {
     pub iterator: Box<ResolvedOperatorCall>,
     pub has_next: Box<ResolvedOperatorCall>,
     pub next: Box<ResolvedOperatorCall>,
+    /// The `next()` of the iterable's own class, selected when the loop iterates a class that
+    /// implements `Iterator` through the identity `Iterator<T>.iterator()`. kotlinc's
+    /// `ForLoopsLowering.specializeIteratorIfPossible` then stores the iterable itself as the
+    /// iterator and calls this member instead of `next`, which is selected on `Iterator<T>`.
+    pub receiver_next: Option<Box<ResolvedOperatorCall>>,
     pub iter_ty: Ty,
     pub elem_ty: Ty,
     /// Where the `iterator()` and `next()` results carry `EnhancedNullability` for this iterable.

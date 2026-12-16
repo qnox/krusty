@@ -246,3 +246,110 @@ fn unsigned_down_to_forms_a_checked_uint_range_loop() {
     assert_eq!(*operation, crate::fir::FirRangeOperation::DownTo);
     assert!(unsigned_compare.is_some());
 }
+
+/// The `next` target a plain loop over `iterable` selects on the iterable's own class, or `None`
+/// when the checked loop keeps the protocol as selected.
+fn receiver_next_of(declarations: &str, iterable: &str) -> Option<()> {
+    let (body, _) = checked_function_body_with_platform(
+        &format!(
+            "{declarations}\nfun run(iterable: {iterable}) {{ for (value in iterable) {{ value }} }}\n"
+        ),
+        "run",
+        jvm_stdlib_semantics(),
+    );
+    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Loop {
+        header: FirLoopHeader::Iterator { receiver_next, .. },
+        ..
+    } = &body.statement(statements[0]).unwrap().kind
+    else {
+        panic!("loop over an iterator must keep its iterator protocol")
+    };
+    receiver_next.as_ref().map(|_| ())
+}
+
+#[test]
+fn iterator_class_loop_selects_its_own_next() {
+    let walk = "class Walk : Iterator<Int> {\n\
+                    override fun hasNext() = false\n\
+                    override fun next() = 1\n\
+                }";
+    assert_eq!(receiver_next_of(walk, "Walk"), Some(()));
+}
+
+#[test]
+fn iterator_interface_loop_selects_its_own_next() {
+    assert_eq!(
+        receiver_next_of("interface Cursor : Iterator<Int>", "Cursor"),
+        Some(())
+    );
+}
+
+#[test]
+fn iterator_class_loop_ignores_next_overloads_with_arguments() {
+    let over = "class Over : Iterator<Int> {\n\
+                    override fun hasNext() = false\n\
+                    override fun next() = 1\n\
+                    fun next(count: Int) = count\n\
+                }";
+    assert_eq!(receiver_next_of(over, "Over"), Some(()));
+}
+
+#[test]
+fn iterator_loop_keeps_its_protocol_when_the_iterable_is_not_a_strict_iterator_subtype() {
+    assert_eq!(receiver_next_of("", "Iterator<Int>"), None);
+    assert_eq!(receiver_next_of("", "List<Int>"), None);
+    assert_eq!(
+        receiver_next_of("abstract class Base : Iterator<String>", "Base"),
+        Some(())
+    );
+}
+
+#[test]
+fn iterator_type_parameter_loop_keeps_its_protocol() {
+    let (body, _) = checked_function_body_with_platform(
+        "fun <T : Iterator<Int>> run(iterable: T) { for (value in iterable) { value } }\n",
+        "run",
+        jvm_stdlib_semantics(),
+    );
+    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Loop {
+        header: FirLoopHeader::Iterator { receiver_next, .. },
+        ..
+    } = &body.statement(statements[0]).unwrap().kind
+    else {
+        panic!("loop over an iterator must keep its iterator protocol")
+    };
+    assert!(receiver_next.is_none());
+}
+
+#[test]
+fn explicit_iterator_call_loop_keeps_its_protocol() {
+    let (body, _) = checked_function_body_with_platform(
+        "class Walk : Iterator<Int> {\n\
+             override fun hasNext() = false\n\
+             override fun next() = 1\n\
+         }\n\
+         fun run(walk: Walk) { for (value in walk.iterator()) { value } }\n",
+        "run",
+        jvm_stdlib_semantics(),
+    );
+    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Loop {
+        header: FirLoopHeader::Iterator { receiver_next, .. },
+        ..
+    } = &body.statement(statements[0]).unwrap().kind
+    else {
+        panic!("loop over an iterator must keep its iterator protocol")
+    };
+    assert!(receiver_next.is_none());
+}
