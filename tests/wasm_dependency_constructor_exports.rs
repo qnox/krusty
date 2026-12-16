@@ -77,6 +77,14 @@ fn wasm_official_dependency_secondary_constructors_delegate_to_the_primary() {
     );
 }
 
+#[test]
+fn wasm_official_dependency_secondary_constructor_reads_its_companion() {
+    run_against_official_producer(
+        include_str!("fixtures/klib_secondary_constructor_object/Program.kt"),
+        "DependencySecondaryConstructorCompanion",
+    );
+}
+
 /// Secondary constructors that reach the primary one through another secondary constructor lower
 /// from the official producer's bodies, each running its own body after the one it delegates to.
 #[test]
