@@ -117,7 +117,9 @@ pub(crate) fn external_boxed_result(
     target: ExternalCallableId,
     declared: Ty,
 ) -> Result<Option<Ty>, SkipReason> {
-    let callable = callables.callable(target).ok_or(SkipReason::Bridges)?;
+    let callable = callables
+        .callable_declaration(target)
+        .ok_or(SkipReason::Bridges)?;
     if callable.kind != krusty::libraries::ExternalCallableKind::Member || !scalar_result(declared)
     {
         return Ok(None);

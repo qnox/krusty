@@ -730,7 +730,7 @@ pub(super) struct BoundField<'a> {
     pub name: &'a str,
     pub descriptor: &'a str,
     pub ty: Ty,
-    pub box_value_class: Option<krusty::ir::DelegateBoundValueClass>,
+    pub box_value_class: Option<krusty::ir::lambda_classes::DelegateBoundValueClass>,
 }
 
 pub(super) fn emit_reference_delegate(

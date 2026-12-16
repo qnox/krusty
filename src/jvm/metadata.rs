@@ -49,6 +49,7 @@ use type_aliases::decode_type_aliases;
 use type_decoding::{decode_metadata_type, MetadataTypeSource};
 #[cfg(test)]
 use type_facts::ParsedTypeFacts;
+pub(in crate::jvm) use type_facts::COMPOSABLE_ANNOTATION;
 use type_facts::{parse_type_facts, parse_type_nullable};
 
 pub use enclosing_type_parameters::{RawMetadata, ScopedTypeParameter};

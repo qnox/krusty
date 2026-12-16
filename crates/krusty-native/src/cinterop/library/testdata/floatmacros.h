@@ -1,0 +1,5 @@
+#define HUGE (__builtin_huge_val ())
+#define HUGE_F (__builtin_huge_valf ())
+#define INFINITE (__builtin_inff ())
+#define NOT_A_NUMBER (__builtin_nanf (""))
+#define DOUBLE_NAN (__builtin_nan (""))

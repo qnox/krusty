@@ -11,7 +11,7 @@ mod applied_member;
 mod member_keys;
 mod most_specific;
 
-use super::{ir_signature, KlibCalleeOrigin, KlibDeclarationBodies};
+use super::{ir_signature, signature_links, KlibCalleeOrigin, KlibDeclarationBodies};
 use crate::fx_hash::HashSet;
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
@@ -576,9 +576,10 @@ impl KlibDeclarationBodies {
         })
     }
 
-    /// The Wasm whole-program policy arbitrates copies of the same exact class signature by
-    /// program input order. A member identifies the owner's path, so different class signatures
-    /// at that path still conflict. Producer-graph queries retain their unique-owner rule.
+    /// A whole-program link arbitrates copies of the same exact class signature as its policy
+    /// arbitrates every duplicate signature: by the winning library of its order. A member
+    /// identifies the owner's path, so different class signatures at that path still conflict.
+    /// Producer-graph queries retain their unique-owner rule.
     fn class_in_owner_scope<'a, I>(
         &'a self,
         body_module: &str,
@@ -594,7 +595,7 @@ impl KlibDeclarationBodies {
         let whole_program = matches!(scope, ClassScope::SerializedReference)
             && self.link.uses_whole_program_owners();
         let reachable = (!whole_program).then(|| self.body_provider_modules(body_module));
-        let mut selected: Option<(&KlibIrArena, &KlibIrClass)> = None;
+        let mut found: Vec<(&str, &KlibIrArena, &KlibIrClass)> = Vec::new();
         for (module, trees) in self.input_order.iter().zip(&self.libraries) {
             if reachable
                 .as_ref()
@@ -609,15 +610,38 @@ impl KlibDeclarationBodies {
             if matching.next().is_some() {
                 return Err(());
             }
-            if let Some((_, first)) = selected {
-                if !whole_program || first.base.symbol.signature != class.base.symbol.signature {
-                    return Err(());
-                }
-            } else {
-                selected = Some((arena, class));
-            }
+            found.push((module.as_str(), arena, class));
         }
-        Ok(selected)
+        let Some(&(_, _, first)) = found.first() else {
+            return Ok(None);
+        };
+        if found.len() == 1 {
+            let (_, arena, class) = found[0];
+            return Ok(Some((arena, class)));
+        }
+        if !whole_program
+            || found
+                .iter()
+                .any(|(_, _, class)| class.base.symbol.signature != first.base.symbol.signature)
+        {
+            return Err(());
+        }
+        let (order, winner) = self.signature_link_order().ok_or(())?;
+        let position = order
+            .iter()
+            .enumerate()
+            .map(|(index, module)| (module.as_str(), index))
+            .collect();
+        let winning = signature_links::winning_module(
+            &position,
+            winner,
+            found.iter().map(|&(module, _, _)| module),
+        )
+        .ok_or(())?;
+        Ok(found
+            .into_iter()
+            .find(|&(module, _, _)| module == winning)
+            .map(|(_, arena, class)| (arena, class)))
     }
 }
 

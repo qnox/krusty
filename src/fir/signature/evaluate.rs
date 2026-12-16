@@ -2135,6 +2135,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             .expect("a cast narrowing must retain its declaration scope");
                         semantics.narrow_successful_cast(scope, value, target)
                     }
+                    SigExpr::StableNarrowed { value, narrowed } => {
+                        let read =
+                            evaluate_expression(semantics, value, graph, demand, memo, computing)?;
+                        let stable = value_selection_origin(graph, value)
+                            .is_some_and(|origin| semantics.value_read_is_stable(origin));
+                        if stable {
+                            evaluate_expression(semantics, narrowed, graph, demand, memo, computing)
+                        } else {
+                            Ok(read)
+                        }
+                    }
                     SigExpr::ExpectedValue {
                         value,
                         expected,
@@ -2499,6 +2510,13 @@ fn not_null_operator_result<S: SignatureSemantics>(
     }
     Ok(ResolvedTy::new(result)
         .expect("the bound of a published nullable intersection is publishable"))
+}
+
+fn value_selection_origin(graph: &SignatureGraph, expression: SigExprId) -> Option<OriginId> {
+    match graph.expr(expression)? {
+        SigExpr::Value(selection) => graph.value_selection(selection).map(|s| s.origin),
+        _ => None,
+    }
 }
 
 fn call_selection_origin(graph: &SignatureGraph, expression: SigExprId) -> Option<OriginId> {

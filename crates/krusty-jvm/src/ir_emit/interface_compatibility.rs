@@ -195,15 +195,18 @@ pub(super) fn emit_inherited_default_surface(
         // The guard set of an inherited member follows its semantic parameter nullability — the
         // same selection its `@NotNull` parameter annotations use. The continuation is the
         // compiler's own argument and is never checked.
+        let parameter_annotations: Vec<Option<&'static str>> = semantic_params
+            .iter()
+            .zip(&param_tys)
+            .map(|(declared, physical)| declared_annotation(*declared, *physical))
+            .collect();
         let guards: Vec<Option<String>> = if opts.param_assertions {
-            semantic_params
+            parameter_annotations
                 .iter()
-                .zip(&param_tys)
                 .zip(&identities)
                 .enumerate()
-                .map(|(index, ((parameter, physical), identity))| {
-                    (declared_annotation(*parameter, *physical)
-                        == Some("Lorg/jetbrains/annotations/NotNull;")
+                .map(|(index, (annotation, identity))| {
+                    (*annotation == Some("Lorg/jetbrains/annotations/NotNull;")
                         && !matches!(
                             identity,
                             krusty::fir::ResolvedParameterIdentity::SuspendCompletion
@@ -218,6 +221,10 @@ pub(super) fn emit_inherited_default_surface(
         } else {
             Vec::new()
         };
+        let nullability = super::declared_nullability::DeclaredNullability {
+            result: declared_annotation(semantic_ret, physical_ret),
+            parameters: parameter_annotations,
+        };
         let holder_signature = super::default_impls::holder_method_signature(
             &formatter,
             ir,
@@ -231,12 +238,11 @@ pub(super) fn emit_inherited_default_surface(
                 interface: c.fq_name,
                 member_name: &name,
                 param_tys: &param_tys,
-                semantic_params: &semantic_params,
+                nullability,
                 local_variable_names: &local_variable_names,
                 reflected: &reflected,
                 guards: &guards,
                 ret: physical_ret,
-                semantic_ret,
                 erased,
                 signature: holder_signature.as_deref(),
                 // kotlinc gives an inherited member's holder forwarder no line: it has no source in
@@ -305,20 +311,8 @@ pub(super) fn emit_own_member_forward(
         declared_method_signature(signature_formatter, ir, env.override_results, fid).as_deref(),
         &member_desc,
     );
-    // Annotation selection reads the SEMANTIC member types when recorded — `f.ret` is
-    // already erased, and an erased `T` return must not read as `@NotNull Object`.
-    let (mut semantic_params, semantic_ret) = match ir.member_semantic_sigs.get(&fid) {
-        Some((params, ret)) => (params.clone(), *ret),
-        None => (jd_declared_param_tys(ir, fid), f.ret),
-    };
+    let nullability = super::override_result_emission::declared_nullability(ir, env, fid);
     let physical_params = jvm_function_params(ir, fid);
-    // A suspend member's trailing `$completion` is a physical parameter the declaration's semantic
-    // types do not list; kotlinc annotates it `@NotNull` like any other continuation parameter.
-    if ir.suspend_declared_sigs.contains_key(&fid)
-        && semantic_params.len() + 1 == physical_params.len()
-    {
-        semantic_params.push(Ty::obj("kotlin/coroutines/Continuation"));
-    }
     let placed = |names| crate::parameter_names::placed(ir, fid, Some(c.fq_name), names);
     let assertion_names = placed(crate::parameter_names::function_assertions(
         ir,
@@ -364,12 +358,11 @@ pub(super) fn emit_own_member_forward(
             interface: c.fq_name,
             member_name: &f.name,
             param_tys: &physical_params,
-            semantic_params: &semantic_params,
+            nullability,
             local_variable_names: &parameter_names,
             reflected: &reflected,
             guards: &guards,
             ret,
-            semantic_ret,
             erased: InheritedMemberTarget {
                 params: &physical_params,
                 ret,
@@ -413,13 +406,12 @@ struct HolderForward<'a> {
     interface: krusty::types::TypeName,
     member_name: &'a str,
     param_tys: &'a [Ty],
-    semantic_params: &'a [Ty],
+    nullability: super::declared_nullability::DeclaredNullability,
     local_variable_names: &'a [Option<String>],
     /// The forward's `MethodParameters`, its `$this` included; empty without `-java-parameters`.
     reflected: &'a [crate::method_parameters::MethodParameter],
     guards: &'a [Option<String>],
     ret: Ty,
-    semantic_ret: Ty,
     /// The member a holder target holds, as it declares itself; an access bridge already takes
     /// this forward's own shape.
     erased: InheritedMemberTarget<'a>,
@@ -453,12 +445,11 @@ fn emit_holder_forward(cw: &mut ClassWriter, forward: HolderForward<'_>) {
         interface,
         member_name,
         param_tys,
-        semantic_params,
+        nullability,
         local_variable_names,
         reflected,
         guards,
         ret,
-        semantic_ret,
         erased,
         signature,
         lines,
@@ -505,14 +496,9 @@ fn emit_holder_forward(cw: &mut ClassWriter, forward: HolderForward<'_>) {
     if deprecated {
         cw.seed_utf8("Ljava/lang/Deprecated;");
     }
-    let ret_ann = declared_annotation(semantic_ret, ret);
+    let ret_ann = nullability.result;
     let mut parameter_annotations = vec![Some("Lorg/jetbrains/annotations/NotNull;")];
-    parameter_annotations.extend(
-        semantic_params
-            .iter()
-            .zip(param_tys)
-            .map(|(declared, physical)| declared_annotation(*declared, *physical)),
-    );
+    parameter_annotations.extend(nullability.parameters);
     let mut user_parameter_annotations = vec![krusty::ir::DeclarationAnnotations::default()];
     user_parameter_annotations.extend(annotations.parameters.iter().cloned());
     cw.reserve_method_pool_with_annotations(
@@ -612,25 +598,6 @@ fn emit_holder_forward(cw: &mut ClassWriter, forward: HolderForward<'_>) {
     }
 }
 
-/// A declared member's parameter types with the side-table declared nullability applied, so the
-/// compatibility surface annotates `x: T?` parameters `@Nullable` exactly as the abstract
-/// declaration path does.
-fn jd_declared_param_tys(ir: &IrFile, fid: u32) -> Vec<Ty> {
-    let f = &ir.functions[fid as usize];
-    let declared = ir.declared_parameters(fid);
-    f.params
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            if declared.is_nullable(i) {
-                Ty::nullable(*t)
-            } else {
-                *t
-            }
-        })
-        .collect()
-}
-
 /// Where an `enable`-mode holder forward sends its call.
 enum JdHolderTarget<'a> {
     /// The interface's own `access$<name>$jd` bridge (the member is a default method here),
@@ -644,4 +611,87 @@ enum JdHolderTarget<'a> {
         holder: krusty::types::TypeName,
         descriptor: &'a str,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ir_emit::invariant_tests::emit_for_test;
+    use crate::ir_emit::EmitRun;
+    use krusty::ir::{
+        FnParamInfo, IrClass, IrExpr, IrFile, IrFunction, IrGenericSig, IrTypeParameter,
+    };
+    use krusty::jvm::classreader::{parse_class, JavaNullability};
+    use krusty::types::{type_name, Ty, TypeVariance};
+
+    #[test]
+    fn own_member_default_impls_forwarder_uses_declared_method_type_parameter_nullability() {
+        let mut ir = IrFile::default();
+        let formal = IrTypeParameter {
+            name: "G".into(),
+            semantic_name: "G".into(),
+            erased_upper_bound: krusty::ir::erased_upper_bound(&[]),
+            bounds: Vec::new(),
+            variance: TypeVariance::Invariant,
+            reified: false,
+            captured_from_enclosing: false,
+        };
+        let type_param = formal.ty();
+        let param_g = ir.add_expr(IrExpr::GetValue(0));
+        let body = ir.add_expr(IrExpr::Return(Some(param_g)));
+        let method = ir.add_fun(IrFunction {
+            name: "echo".into(),
+            params: vec![Ty::obj("java/lang/Object"), Ty::String],
+            ret: Ty::obj("java/lang/Object"),
+            body: Some(body),
+            is_static: false,
+            dispatch_receiver: Some(type_name("demo/I")),
+            param_checks: vec![None, None],
+        });
+        ir.signatures.insert(
+            method,
+            IrGenericSig {
+                type_params: vec![formal],
+                params: vec![type_param, Ty::String],
+                ret: Some(type_param),
+                supers: Vec::new(),
+            },
+        );
+        ir.facts_mut(method).params =
+            Some(FnParamInfo::source_names(vec!["g".into(), "label".into()]));
+
+        let mut iface = IrClass::synthetic(type_name("demo/I"));
+        iface.is_source_declared = true;
+        iface.is_interface = true;
+        iface.declaration_name = Some(krusty::types::ClassifierDeclarationName::TopLevel {
+            package: type_name("demo"),
+            name: "I".into(),
+        });
+        iface.methods.push(method);
+        ir.add_class(iface);
+        krusty::metadata::class_declarations::record_all(&mut ir);
+
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "InterfaceForwardKt", &run)
+            .unwrap_or_else(|| panic!("emitted classes: {:?}", run.emit_error()));
+        let bytes = &classes
+            .iter()
+            .find(|(name, _)| name == "demo/I$DefaultImpls")
+            .expect("I$DefaultImpls class")
+            .1;
+        let info = parse_class(bytes).expect("readable I$DefaultImpls class");
+        let forward = info
+            .methods
+            .iter()
+            .find(|m| m.name == "echo")
+            .expect("echo forwarder");
+        assert_eq!(forward.return_nullability, None);
+        assert_eq!(
+            forward.parameter_nullability,
+            vec![
+                Some(JavaNullability::NotNull),
+                None,
+                Some(JavaNullability::NotNull),
+            ]
+        );
+    }
 }

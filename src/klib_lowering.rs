@@ -34,6 +34,7 @@ mod indices_bounds;
 mod inline_templates;
 mod intercepted_continuation;
 pub(crate) mod ir_builtins;
+pub(crate) mod js_externals;
 mod klib_types;
 pub(crate) mod local_values;
 mod lowering_checkpoint;

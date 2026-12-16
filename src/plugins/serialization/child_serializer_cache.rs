@@ -286,7 +286,7 @@ pub(super) fn add_child_serializer_cache(
         // and it is the serialized class's annotation-inclusive declaration line — the line its
         // `@Serializable` sits on.
         let owner_decl_line = ir.classes[class_id as usize].decl_start_line;
-        for plan in &cached_plans {
+        for (element, plan) in elements.iter().zip(&cached_plans) {
             let Some(plan) = plan.clone() else {
                 elems.push(ir.add_expr(IrExpr::Const(IrConst::Null)));
                 continue;
@@ -342,6 +342,19 @@ pub(super) fn add_child_serializer_cache(
                 inline_body: None,
             });
             ir.note_synthesized_lambda(supplier);
+            let element_arg = if element.ty.mentions_ty_param() {
+                class_ty("kotlin/Any")
+            } else {
+                element.ty
+            };
+            super::cached_serializer::record_lazy_factory_lambda(
+                ir,
+                class_id,
+                factory,
+                supplier,
+                Some("$childSerializers"),
+                Ty::obj_args(super::KSERIALIZER_FQ, &[element_arg]),
+            );
             let mode = ir.add_expr(IrExpr::ExternalStaticField {
                 owner: type_name("kotlin/LazyThreadSafetyMode"),
                 name: "PUBLICATION".to_string(),

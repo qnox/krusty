@@ -873,8 +873,10 @@ jobs:
           chmod +x e2e-bin krusty
           export KRUSTY_BIN="$PWD/krusty"
           # Reserve memory for the shared suite process as well as each worker's children.
-          # The suite reached 3 GiB while compiling against a cold Kotlin 2.5.0 archive.
-          run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048 3072)"
+          # The e2e binary alone is 4.5 to 5.7 GiB resident (13,000 tests, in-process compiles), so
+          # a 7.6 GiB runner has room for one worker and a 15.6 GiB runner for four. At a 3 GiB
+          # reservation the 7.6 GiB runner took two and was OOM-killed (exit 137).
+          run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048 5632)"
       - name: prune recorded kotlinc bytes
         id: recorded-prune
         if: >-

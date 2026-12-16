@@ -57,6 +57,7 @@ pub struct KlibCalleeFacts<'a> {
     /// This and the other frozen graph facts are filled once, before lowering derives per-body
     /// copies of the table with extra declarations, so the copies share them.
     member_edges: Rc<HashMap<KlibDependencyCallable, CallEdge>>,
+    js_externals: Rc<HashMap<KlibDependencyCallable, super::js_externals::JsExternalDeclaration>>,
     sam_declarations: Rc<HashMap<crate::ir::KlibSamKey, crate::ir::CheckedKlibSamDeclaration>>,
     /// The getter that bounds a counted loop over the indices of a collection or text, by the
     /// `indices` getter the closure reached. Resolved once, with the closure.
@@ -95,6 +96,21 @@ pub(super) enum KlibCalleeFact<'facts, 'callable> {
 pub(crate) type CallEdge = crate::ir::CheckedMemberCallEdge;
 
 impl<'a> KlibCalleeFacts<'a> {
+    pub(crate) fn with_js_externals(
+        mut self,
+        declarations: HashMap<KlibDependencyCallable, super::js_externals::JsExternalDeclaration>,
+    ) -> Self {
+        self.js_externals = Rc::new(declarations);
+        self
+    }
+
+    pub(crate) fn js_external(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Option<&super::js_externals::JsExternalDeclaration> {
+        self.js_externals.get(identity)
+    }
+
     /// Copy checker-produced semantic facts for the selected KLIB dependency graph.
     pub(crate) fn with_checked_dependency_facts(
         mut self,
