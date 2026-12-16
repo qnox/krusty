@@ -1323,6 +1323,71 @@ fun collectAndRead(value: Int): Int {
     assert!(ir.functions[read as usize].body.is_some());
 }
 
+/// A library body that calls a runtime entry of the standard library emits the function the
+/// runtime calls back through while it runs that entry, bound to the runtime as an export, though
+/// no Kotlin body calls it.
+#[test]
+fn official_klib_body_calling_a_runtime_entry_emits_the_export_the_runtime_calls_back() {
+    let source = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+package fixture
+
+fun report(thrown: Throwable) {
+    kotlin.native.processUnhandledException(thrown)
+}
+"#;
+    let Some((directory, libraries)) = produce_library("runtime-entry-callbacks", source) else {
+        return;
+    };
+    let realization = |package: &str, name: &str| {
+        let symbols = libraries.symbols(
+            crate::symbol_source::SymbolNamespace::Package(crate::types::type_name(package)),
+            name,
+        );
+        let [function] = symbols.callables.functions() else {
+            panic!("one {package}.{name}")
+        };
+        let id = function.callable.external_identity.unwrap();
+        (id, libraries.external_callable(id).unwrap())
+    };
+    let (_, report_selected) = realization("fixture", "report");
+    let (entry_id, entry_selected) = realization("kotlin/native", "processUnhandledException");
+    let (_, hook_selected) = realization("kotlin/native/internal", "runUnhandledExceptionHook");
+    let report = report_selected.klib_body_callable().unwrap();
+    let hook = hook_selected.klib_body_callable().unwrap();
+    let callees = super::super::KlibCalleeFacts::new([report, hook]);
+    // The entry itself is emitted outside this unit, as the compilation does for a runtime entry.
+    let mut externals = ProducedExternals::default();
+    externals.insert(
+        entry_selected.dependency_callable.clone().unwrap(),
+        super::super::EmittedDependencyCallable::new(entry_id, None, None),
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let lowered = unit
+        .lower_function_with_declarations(
+            report,
+            libraries.declaration_bodies(),
+            &callees,
+            libraries.intrinsic_facts(),
+            &externals,
+            &libraries,
+        )
+        .map(|_| ())
+        .map_err(|decline| decline.reason().clone());
+    let _ = std::fs::remove_dir_all(directory);
+    // The hook runner's own body calls members whose facts this fixture does not freeze, so its
+    // lowering declines. That the decline is the hook runner's, reported through the call of the
+    // entry before the entry is linked, is what pins that the runner is linked at all: without
+    // the runtime callbacks the entry's call lowers to its emitted external and succeeds.
+    let Err(super::super::KlibBodyDeclineReason::CalleeDeclined(decline)) = lowered else {
+        panic!("the library body links the hook runner the runtime calls back: {lowered:?}");
+    };
+    assert_eq!(
+        decline.to_string(),
+        "the KLIB body of `kotlin.native.internal.runUnhandledExceptionHook` (it uses a call of a member function)"
+    );
+}
+
 fn lower_fixture(
     unit: &mut DependencyBodyUnit,
     libraries: &crate::klib_libraries::KlibLibraries,

@@ -32,6 +32,7 @@ mod plugin_round_trip;
 mod primitive_calls;
 mod range_membership_producers;
 mod returnable_blocks;
+mod runtime_callbacks;
 mod safe_calls;
 mod sam_conversions;
 mod sam_dispatch;

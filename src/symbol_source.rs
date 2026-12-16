@@ -483,6 +483,16 @@ pub trait SymbolSource {
         None
     }
 
+    /// The exact declarations the target runtime calls back into while it runs the runtime entry
+    /// `entry` is bound to: functions the library exports to the C runtime, which no Kotlin body
+    /// calls. A call of the entry reaches them, so they are executable roots wherever it is.
+    fn runtime_callbacks(
+        &self,
+        _entry: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        Vec::new()
+    }
+
     /// Whether this exact serialized declaration belongs to the compilation-selected platform
     /// stdlib. Dependency-body support may realize stdlib wrappers, but never re-emit an ordinary
     /// dependency module's source implementation merely because its body reaches an intrinsic.
@@ -741,6 +751,16 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.external_callable_by_dependency(identity))
+    }
+
+    fn runtime_callbacks(
+        &self,
+        entry: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.children
+            .iter()
+            .flat_map(|child| child.runtime_callbacks(entry))
+            .collect()
     }
 
     fn is_platform_stdlib_dependency(

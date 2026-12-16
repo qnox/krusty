@@ -95,6 +95,24 @@ impl KlibIrModuleTrees {
         Some((arena, arena.function(function)))
     }
 
+    /// The public function this library serializes with `@ExportForCppRuntime(symbol)`, when it
+    /// serializes exactly one.
+    pub(crate) fn runtime_export(&self, symbol: &str) -> Option<&KlibIrSignature> {
+        let mut found = None;
+        for (signature, &(tree, function)) in &self.functions {
+            let arena = &self.trees[tree].arena;
+            if crate::klib_libraries::runtime_export_symbol(arena, arena.function(function))
+                == Some(symbol)
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(signature);
+            }
+        }
+        found
+    }
+
     /// Annotation constructors of the ordinary serialized file owning this function.
     pub(crate) fn function_file_annotations(
         &self,

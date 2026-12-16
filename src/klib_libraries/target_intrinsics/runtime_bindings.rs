@@ -61,3 +61,32 @@ pub(crate) fn runtime_export_symbol<'a>(
         &["ExportForCppRuntime", "<init>"],
     )
 }
+
+/// One edge of the Kotlin/Native C runtime's contract with the standard library: while the runtime
+/// runs `entry`, a `@GCUnsafeCall` symbol, it calls back into the library function exported to it
+/// as `export`, a `@ExportForCppRuntime` symbol. Nothing in Kotlin calls that function, and the
+/// entry cannot run without it, so it is a root wherever the entry is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeCallback {
+    pub entry: &'static str,
+    pub export: &'static str,
+}
+
+/// Every such edge of krusty's Native C runtime. The runtime owns this list: the Native backend's
+/// tests read the runtime's sources and require exactly these entries to call exactly these
+/// exports, each of which the runtime defines weakly so that a program that never reaches the
+/// library's export links the default. Kotlin/Native keeps every `@ExportForCppRuntime` function
+/// for the same reason; a program here keeps only those its entries reach.
+pub const RUNTIME_CALLBACKS: &[RuntimeCallback] = &[RuntimeCallback {
+    entry: "Kotlin_processUnhandledException",
+    export: "Kotlin_runUnhandledExceptionHook",
+}];
+
+/// The `@ExportForCppRuntime` symbols the C runtime calls back through while it runs the entry
+/// `entry`, from [`RUNTIME_CALLBACKS`].
+pub(crate) fn runtime_entry_callbacks(entry: &str) -> impl Iterator<Item = &'static str> + '_ {
+    RUNTIME_CALLBACKS
+        .iter()
+        .filter(move |callback| callback.entry == entry)
+        .map(|callback| callback.export)
+}
