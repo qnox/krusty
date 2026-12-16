@@ -893,6 +893,148 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(carried.clif().map(|_| self.builder.block_params(merge)[0]))
     }
 
+    /// A call of a member of a dependency CLASS the runtime also makes objects of
+    /// (`IntIterator`, which an `IntArray`'s iterator stands behind). The program's own subclasses
+    /// are instances of the class's descriptor and answer through its table; an object the runtime
+    /// made is not, and answers through the runtime entry point the exact declaration binds. Which
+    /// one this is, is asked of the descriptor address, as every type test is.
+    ///
+    /// `None` when the runtime has no entry point for the declaration, so the class dispatch is
+    /// the only realization.
+    pub(super) fn class_or_runtime_member(
+        &mut self,
+        class: ClassId,
+        declaring: ClassId,
+        fid: krusty::ir::FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Option<Result<Option<Value>, Unsupported>> {
+        let ir = self.file.ir;
+        let internal = ir.classes[class as usize].fq_name;
+        let function = &ir.functions[fid as usize];
+        let ty = self.checked_type(receiver)?;
+        let owner = super::super::super::intrinsics::DeclarationOwner::classifier(internal);
+        let signature = super::super::super::intrinsics::FunctionSignature::new(
+            owner,
+            &function.name,
+            &function.params,
+            function.ret,
+        );
+        let (symbol, carried, answer) = self.runtime_member_entry(internal, ty, signature)?;
+        if carried.len() != args.len() + 1 {
+            return None;
+        }
+        Some(self.class_or_runtime_call(
+            (class, declaring),
+            fid,
+            receiver,
+            args,
+            (symbol, &carried, answer),
+        ))
+    }
+
+    fn class_or_runtime_call(
+        &mut self,
+        (class, declaring): (ClassId, ClassId),
+        fid: krusty::ir::FunId,
+        receiver: u32,
+        args: &[u32],
+        runtime: (&'static str, &[Ty], Ty),
+    ) -> Result<Option<Value>, Unsupported> {
+        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
+        let ret = self.file.ir.functions[fid as usize].ret;
+        let Some(object) = self.receiver(receiver)? else {
+            return Ok(None);
+        };
+        self.null_check(object)?;
+        let arguments = self.arguments(args, &params)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        let operands: Vec<(Value, Option<Ty>)> = arguments
+            .iter()
+            .zip(&params)
+            .map(|(value, ty)| (*value, Some(*ty)))
+            .collect();
+        let descriptor = self.file.classes[class as usize].descriptor;
+        let (symbol, runtime_params, answer) = runtime;
+        let entry = RuntimeEntry {
+            symbol,
+            carried: runtime_params,
+            answer,
+        };
+        self.class_or_runtime_split(descriptor, object, &operands, ret, entry, |body, object| {
+            if body.file.model.is_direct(fid) {
+                let Some(id) = body.file.functions[fid as usize] else {
+                    return Err(declined!(
+                        "a direct call of the abstract method `{}`",
+                        body.file.ir.functions[fid as usize].name
+                    ));
+                };
+                let mut all = vec![object];
+                all.extend_from_slice(&arguments);
+                let func_ref = body.func_ref(id);
+                let call = body.emit_call(func_ref, &all)?;
+                return Ok(body.builder.inst_results(call).first().copied());
+            }
+            let key = super::super::super::classes::function_key(body.file.ir, declaring, fid);
+            let Some(slot) = body.file.dispatch_of(class, &key) else {
+                return Err(declined!(
+                    "a method with no dispatch slot (`{}`)",
+                    body.file.ir.functions[fid as usize].name
+                ));
+            };
+            body.dispatch_through(object, slot, &params, ret, &arguments)
+        })
+    }
+
+    /// One call on an object that is either an instance of the class `descriptor` stands for or
+    /// an object the runtime made behind that type. The descriptor address says which; the first
+    /// answers through `class_path`, the second through the runtime entry point.
+    pub(super) fn class_or_runtime_split(
+        &mut self,
+        descriptor: DataId,
+        object: Value,
+        operands: &[(Value, Option<Ty>)],
+        ret: Ty,
+        runtime: RuntimeEntry<'_>,
+        class_path: impl FnOnce(&mut Self, Value) -> Result<Option<Value>, Unsupported>,
+    ) -> Result<Option<Value>, Unsupported> {
+        let type_address = self.data_address(descriptor);
+        let made_by_class = self
+            .runtime_call(
+                "kt_is_instance",
+                &[any(), any()],
+                Ty::Boolean,
+                &[object, type_address],
+            )?
+            .expect("`kt_is_instance` returns a Boolean");
+        let merge = self.builder.create_block();
+        let carried = self.carrier(ret);
+        if let Some(clif) = carried.clif() {
+            self.builder.append_block_param(merge, clif);
+        }
+        let by_class = self.builder.create_block();
+        let by_runtime = self.builder.create_block();
+        self.builder
+            .ins()
+            .brif(made_by_class, by_class, &[], by_runtime, &[]);
+
+        self.continue_in(by_class);
+        self.builder.seal_block(by_class);
+        let produced = class_path(self, object)?;
+        self.jump_to_merge(merge, carried, produced);
+
+        self.continue_in(by_runtime);
+        self.builder.seal_block(by_runtime);
+        let produced = self.runtime_entry_call(runtime, object, operands, ret)?;
+        self.jump_to_merge(merge, carried, produced);
+
+        self.builder.switch_to_block(merge);
+        self.builder.seal_block(merge);
+        Ok(carried.clif().map(|_| self.builder.block_params(merge)[0]))
+    }
+
     pub(super) fn dispatch_by_implementor_with(
         &mut self,
         implementors: &[ImplementorArm],

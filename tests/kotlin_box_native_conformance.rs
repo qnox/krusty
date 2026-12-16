@@ -445,6 +445,12 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
+    let source = include_str!("box_regressions/classMemberOverridesInterfaceMember.kt");
+    expect_native_klib_box(source, "nativeClassMemberOverridesInterfaceMember");
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
