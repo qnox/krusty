@@ -192,7 +192,20 @@ impl BodyLowering<'_> {
         if ty == Ty::Unit {
             return self.branch(result, true);
         }
+        self.branch_value_of(result, ty)
+    }
+
+    /// The value of the branch `result` as a value of `ty`. A read of a stable value that a
+    /// condition proved non-null is serialized as the bare nullable read, with no cast, so it
+    /// narrows under that proof as it does anywhere else a non-null type is expected.
+    fn branch_value_of(&mut self, result: KlibIrExprId, ty: Ty) -> Lowered<ExprId> {
         let lowered = self.branch(result, false)?;
+        let actual = self.lowered_type(lowered);
+        if actual.is_nullable() && !ty.is_nullable() {
+            if let Some(proven) = self.null_proven_read(result, lowered, actual, ty)? {
+                return Ok(proven);
+            }
+        }
         self.branch_value(lowered, ty)
     }
 
@@ -257,8 +270,7 @@ impl BodyLowering<'_> {
     /// its own, is followed by the `Unit` value.
     fn if_result(&mut self, result: KlibIrExprId, ty: Ty) -> Lowered<ExprId> {
         if ty != Ty::Unit {
-            let lowered = self.branch(result, false)?;
-            return self.branch_value(lowered, ty);
+            return self.branch_value_of(result, ty);
         }
         let lowered = self.branch(result, true)?;
         let converted = match self.lowered_type(lowered) {
