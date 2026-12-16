@@ -1,5 +1,7 @@
 //! The exact constructor graph of a same-library class.
 
+use super::super::constructor_calls::constructor_arguments;
+use super::super::klib_types::{semantic_type_in, KlibTypeParameters};
 use super::{
     classify_super_access, constructor_access, constructor_parameters, local_initializer_header,
     local_superclass, mismatch, unsupported, ConstructorDeclaration, FunctionHeader,
@@ -8,8 +10,6 @@ use super::{
 };
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::IrConstructorTarget;
-use crate::klib_lowering::constructor_calls::constructor_arguments;
-use crate::klib_lowering::klib_types::{semantic_type_in, KlibTypeParameters};
 use crate::metadata::klib_ir::tree::{
     KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
 };
@@ -298,7 +298,7 @@ fn prepare_superclass_delegating<'a>(
     )?;
     let arguments = superclass
         .as_ref()
-        .map(|superclass| superclass.arguments.iter().copied().map(Some).collect())
+        .map(|superclass| superclass.arguments.clone())
         .unwrap_or_default();
     let SecondaryBase {
         function,
