@@ -187,26 +187,55 @@ impl krusty::compiler::CheckedModuleTransform for Untouched {
     }
 }
 
+fn session(files: Files) -> Session {
+    let settings = krusty::language_settings::LanguageSettings::from_environment();
+    let session = Session::from(settings.features);
+    match files {
+        Files::Pooled(threads) => {
+            session.with_worker_threads(NonZeroUsize::new(threads).expect("a pool has a thread"))
+        }
+        Files::InOrder => session,
+    }
+}
+
+/// Every artifact `backend` emits for an analyzed module whose files are taken as `files` says.
+fn emit<B: krusty::compiler::Backend>(
+    analysis: impl Into<krusty::frontend::StreamingSourceSetAnalysis>,
+    stems: &[String],
+    backend: &B,
+    files: Files,
+    diags: &mut DiagSink,
+) -> Vec<(String, Vec<u8>)> {
+    let mut artifacts = Vec::new();
+    let mut untouched = Untouched;
+    krusty::compiler::emit_analyzed_transforming(
+        analysis,
+        stems,
+        backend,
+        match files {
+            Files::Pooled(_) => None,
+            Files::InOrder => Some(&mut untouched),
+        },
+        diags,
+        &mut |_, artifact| artifacts.push(artifact),
+    );
+    artifacts
+}
+
 fn compile(sources: &[(&str, &str)], files: Files) -> Compiled {
     let stems = common::source_set_compile::source_stems(sources);
     let inputs: Vec<SourceInput<'_>> =
         common::source_set_compile::source_inputs(sources, &stems, 0, None);
     let jdk = common::jdk_modules();
-    let settings = krusty::language_settings::LanguageSettings::from_environment();
-    let session = Session::from(settings.features.clone());
-    let session = match files {
-        Files::Pooled(threads) => {
-            session.with_worker_threads(NonZeroUsize::new(threads).expect("a pool has a thread"))
-        }
-        Files::InOrder => session,
-    };
+    let api_version = krusty::language_settings::LanguageSettings::from_environment().api_version;
+    let session = session(files);
     let mut diags = DiagSink::new();
     let classes = common::on_compiler_thread(|| {
         let cp = common::cached_classpath(&[common::stdlib_jar()], Some(jdk.as_path()));
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
                 .expect("JVM provider initialization")
-                .with_api_version(settings.api_version),
+                .with_api_version(api_version),
         );
         let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
             &inputs,
@@ -215,26 +244,89 @@ fn compile(sources: &[(&str, &str)], files: Files) -> Compiled {
             |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
             &mut diags,
         );
-        let backend = krusty_jvm::JvmBackend::new(cp);
-        let mut classes = Vec::new();
-        let mut untouched = Untouched;
-        krusty::compiler::emit_analyzed_transforming(
+        emit(
             analysis,
             &stems,
-            &backend,
-            match files {
-                Files::Pooled(_) => None,
-                Files::InOrder => Some(&mut untouched),
-            },
+            &krusty_jvm::JvmBackend::new(cp),
+            files,
             &mut diags,
-            &mut |_, artifact| classes.push(artifact),
-        );
-        classes
+        )
     });
     Compiled {
         classes,
         diagnostics: diags.render_all(sources, krusty::diag::DiagnosticNames::Hidden),
     }
+}
+
+/// Compile `sources` as one whole program: for a backend that keeps every lowered file and emits
+/// the module once all of them are in.
+fn compile_whole_program<B: krusty::compiler::Backend + Sync>(
+    sources: &[(&str, &str)],
+    platform: Box<dyn krusty::libraries::SemanticPlatform>,
+    backend: &B,
+    files: Files,
+) -> Compiled {
+    let stems = common::source_set_compile::source_stems(sources);
+    let inputs: Vec<SourceInput<'_>> =
+        common::source_set_compile::source_inputs(sources, &stems, 0, None);
+    let session = session(files);
+    let mut diags = DiagSink::new();
+    let classes = common::on_compiler_thread(|| {
+        let analysis = krusty::frontend::analyze_source_set_streaming(
+            &inputs,
+            krusty::frontend::PlatformProvider::new(backend.compilation_target(), platform),
+            &session,
+            &mut diags,
+        );
+        emit(analysis, &stems, backend, files, &mut diags)
+    });
+    Compiled {
+        classes,
+        diagnostics: diags.render_all(sources, krusty::diag::DiagnosticNames::Hidden),
+    }
+}
+
+fn compile_wasm(
+    sources: &[(&str, &str)],
+    target: krusty_wasm::WasmTarget,
+    files: Files,
+) -> Compiled {
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(match target {
+        krusty_wasm::WasmTarget::Js => CompilationTarget::WasmJs,
+        krusty_wasm::WasmTarget::Wasi => CompilationTarget::WasmWasi,
+    })
+    .expect("the exact target's stdlib");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .expect("open the target stdlib");
+    let backend = krusty_wasm::WasmBackend::new(target).with_entry(krusty::backend::Entry::Box);
+    compile_whole_program(sources, Box::new(libraries), &backend, files)
+}
+
+/// `None` when this host has no Native target or no selected Native stdlib.
+fn compile_native(sources: &[(&str, &str)], files: Files) -> Option<Compiled> {
+    let target = krusty_native::NativeTarget::host()?;
+    let inputs = common::native_backend::native_library_inputs(&[])?;
+    let (libraries, _) = krusty_native::NativeKlibInputs::open(
+        &inputs,
+        target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
+    )
+    .expect("open the Native stdlib")
+    .into_parts();
+    let backend = krusty_native::CraneliftBackend::new(target)
+        .with_entry(krusty_native::Entry::Box)
+        .verified();
+    Some(compile_whole_program(
+        sources,
+        Box::new(libraries),
+        &backend,
+        files,
+    ))
 }
 
 /// `compiled` holds the same classes as `expected`, byte for byte and in the same order.
@@ -388,6 +480,84 @@ fn failing_defaults_and_inline_bodies_report_the_same_diagnostics_on_any_number_
             assert!(pooled.classes.is_empty(), "{threads} threads");
         }
     }
+}
+
+/// A whole program compiled on `threads` threads, a few times each because which thread takes
+/// which file differs from run to run, is what it is when no pool starts.
+fn assert_whole_program_is_the_same_on_any_number_of_threads(
+    what: &str,
+    compile: impl Fn(Files) -> Compiled,
+) -> Compiled {
+    let in_order = compile(Files::InOrder);
+    for threads in [1, 2, 3, 8] {
+        for _ in 0..3 {
+            let pooled = compile(Files::Pooled(threads));
+            let how = format!("for {what} on {threads} threads");
+            assert_eq!(pooled.diagnostics, in_order.diagnostics, "{how}");
+            assert_same_classes(&pooled, &in_order, &how);
+        }
+    }
+    in_order
+}
+
+/// Wasm keeps every lowered file and emits the program once. The files are checked and lowered
+/// on the pool and kept in source order, so the program is the same bytes.
+// PLATFORM-SPECIFIC: the Wasm backend's whole-program emission.
+#[test]
+fn a_wasm_program_is_the_same_on_any_number_of_threads() {
+    for target in krusty_wasm::WasmTarget::ALL {
+        let program =
+            assert_whole_program_is_the_same_on_any_number_of_threads(target.name(), |files| {
+                compile_wasm(DEFAULTS_MODULE, target, files)
+            });
+        assert_eq!(program.diagnostics, "", "{}", target.name());
+        assert!(
+            program
+                .classes
+                .iter()
+                .any(|(name, _)| name.ends_with(".wasm")),
+            "{}",
+            target.name()
+        );
+    }
+}
+
+/// A failing module emits no Wasm program and reports each file's errors in source order.
+// PLATFORM-SPECIFIC: the Wasm backend's whole-program emission.
+#[test]
+fn a_failing_wasm_program_reports_the_same_diagnostics_on_any_number_of_threads() {
+    for target in krusty_wasm::WasmTarget::ALL {
+        let failed =
+            assert_whole_program_is_the_same_on_any_number_of_threads(target.name(), |files| {
+                compile_wasm(FAILING_MODULE, target, files)
+            });
+        assert_eq!(
+            failed.diagnostics,
+            failing_module_diagnostics(),
+            "{}",
+            target.name()
+        );
+        assert!(failed.classes.is_empty(), "{}", target.name());
+    }
+}
+
+/// Native keeps every lowered file the same way and emits one object per file.
+// PLATFORM-SPECIFIC: the Native backend's whole-program emission.
+#[test]
+fn a_native_program_is_the_same_on_any_number_of_threads() {
+    let Some(in_order) = compile_native(DEFAULTS_MODULE, Files::InOrder) else {
+        return;
+    };
+    assert_eq!(in_order.diagnostics, "");
+    assert!(!in_order.classes.is_empty());
+    assert_whole_program_is_the_same_on_any_number_of_threads("Native", |files| {
+        compile_native(DEFAULTS_MODULE, files).expect("the Native stdlib opened once already")
+    });
+    let failed = assert_whole_program_is_the_same_on_any_number_of_threads("Native", |files| {
+        compile_native(FAILING_MODULE, files).expect("the Native stdlib opened once already")
+    });
+    assert_eq!(failed.diagnostics, failing_module_diagnostics());
+    assert!(failed.classes.is_empty());
 }
 
 /// `-Xbackend-threads` is kotlinc's count of threads for independent work. A value kotlinc

@@ -11,8 +11,8 @@ pub struct PlatformAccessor {
     pub descriptor: String,
 }
 
-/// Platform construction plan for a Kotlin range value expression. `elem` is the semantic element
-/// type operands coerce to; `through` constructs `a..b`; `until` realizes `a..<b` when supported.
+/// Platform construction plan for a Kotlin range value expression. `elem` is the range's element
+/// type (`through` coerces operands to it; `until` carries the exact helper parameter types).
 #[derive(Clone, Debug)]
 pub struct RangeConstruction {
     pub elem: Ty,

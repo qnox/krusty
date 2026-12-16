@@ -10,7 +10,6 @@ assert/jvmNestedClass.kt
 boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf_before.kt
 boxingOptimization/safeCallToPrimitiveEquality3.kt
-builtinFunctions/removeAt.kt
 callableReference/kt39612.kt
 capturedVarsOptimization/capturedValInLambdaInitializedOutside.kt
 capturedVarsOptimization/returnValueOfArrayConstructor.kt
@@ -25,8 +24,6 @@ deadCodeElimination/unusedPrimitiveAndObjectEquals.kt
 enum/enumEntriesIntrinsicForJava.kt
 fieldsForCapturedValues/innerAndOuterThis.kt
 fieldsForCapturedValues/multipleExtensionReceivers.kt
-forLoop/forInCharSequenceWithIndex/forInStringWithIndexWithExplicitlyTypedIndexVariable.kt
-forLoop/forInIterableWithIndex/forInListWithIndexWithExplicitlyTypedIndexVariable.kt
 forLoop/forInRangeSpecializedToUntil.kt
 forLoop/forInRangeWithUpperBoundMinus1/booleanArray.kt
 forLoop/forInRangeWithUpperBoundMinus1/byteArray.kt
@@ -47,7 +44,6 @@ forLoop/forInRangeWithUpperBoundMinus1/mutableSet.kt
 forLoop/forInRangeWithUpperBoundMinus1/set.kt
 forLoop/forInRangeWithUpperBoundMinus1/shortArray.kt
 forLoop/forInRangeWithUpperBoundMinus1/string.kt
-forLoop/forInSequenceWithIndex/forInSequenceWithIndexWithExplicitlyTypedIndexVariable.kt
 forLoop/unsigned/forInConstBoundUnsignedRange.kt
 forLoop/unsigned/forInUnsignedArrayWithIndex.kt
 ieee754/smartCastsForDouble.kt
@@ -66,8 +62,6 @@ innerClasses/kt27936.kt
 interfaces/noPrivateMemberInJavaInterface.kt
 intrinsics/javaObjectType.kt
 intrinsics/javaPrimitiveType.kt
-intrinsicsCompare/intSmartCast.kt
-intrinsicsCompare/longSmartCast.kt
 intrinsicsTrim/trimIndentPositive.kt
 intrinsicsTrim/trimMarginPositive.kt
 invokedynamic/streamApi.kt
@@ -80,8 +74,6 @@ localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
 mapGetOrDefault.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
-optimizedDelegatedProperties/definedInSources.kt
-optimizedDelegatedProperties/withNonNullMetadataParameter.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt

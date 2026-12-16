@@ -46,7 +46,7 @@ pub(super) struct SignatureAdapters {
 }
 
 /// The neutral answer of a collection special bridge.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum BridgeRejection {
     /// A `Boolean` or an `Int`.
     Value(i32),

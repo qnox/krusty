@@ -7,6 +7,7 @@ mod active_source;
 mod annotation_constructor_defaults;
 mod body;
 mod body_check;
+pub(crate) use body_check::is_string_plus_extension_callable;
 mod body_work;
 mod builtin_implementation;
 mod capture;

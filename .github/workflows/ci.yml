@@ -724,7 +724,12 @@ jobs:
   # the pool that built it. Coverage runs it instrumented every night (.github/workflows/coverage.yml).
   e2e:
     needs: [build-tool-bins]
-    runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['e2e'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    # GitHub's 4-CPU runner has 15.6 GiB, which holds the e2e process (4.5 to 5.7 GiB resident) and
+    # four test threads: 12 to 21 minutes. The self-hosted 4-CPU, 7.6 GiB runners hold one thread
+    # (scripts/memory-workers.sh), which takes 40 to 75 minutes on the self-hosted runners,
+    # and the queue cancelled three merge-queue runs there at about 60 minutes. The route answer is
+    # not read for this job until the process fits the self-hosted pool with two threads.
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -1075,6 +1080,15 @@ jobs:
         uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
         with:
           gradle: 'false'
+      - name: restore plugin host runtime (${{ matrix.version }})
+        id: plugin-host-runtime
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/krusty/plugin-host
+          key: plugin-host-conformance-${{ matrix.version }}-${{ hashFiles('crates/krusty-plugin-host/src/pins/*.tsv', 'crates/krusty-plugin-host/adapter/*', 'crates/krusty-plugin-host/ksp-adapter/**') }}
+          restore-keys: |
+            plugin-host-conformance-${{ matrix.version }}-
+            plugin-host-plugin-host-
       - name: provision plugin jars (${{ matrix.version }})
         run: |
           export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
@@ -1236,6 +1250,8 @@ jobs:
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
         run: |
           set -euo pipefail
+          export KRUSTY_CACHE_DIR="$HOME/.cache/krusty"
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
           chmod +x conformance-bin krusty
           just conformance-run "$PWD/conformance-bin" "${{ matrix.version }}" jvm-byte-equality.txt > pct.txt
           bash scripts/conformance-badge.sh fields conformance pct.txt "${{ matrix.version }}"
@@ -1258,6 +1274,8 @@ jobs:
           KRUSTY_CLASS_DUMP_WRITE: "1"
           KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-native-recordings.txt
         run: |
+          export KRUSTY_CACHE_DIR="$HOME/.cache/krusty"
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
           chmod +x conformance-bin
           just native-conformance-run "$PWD/conformance-bin" "${{ matrix.version }}" native-pct.txt
           bash scripts/conformance-badge.sh fields native-conformance native-pct.txt "${{ matrix.version }}"
@@ -1273,7 +1291,10 @@ jobs:
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
           KRUSTY_CLASS_DUMP_WRITE: "1"
           KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-native-recordings.txt
-        run: just native-conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
+        run: |
+          export KRUSTY_CACHE_DIR="$HOME/.cache/krusty"
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
+          just native-conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
       - name: upload Native conformance
         if: always() && matrix.target == 'native'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1364,6 +1385,8 @@ jobs:
           KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-klib-references.txt
         run: |
           set -euo pipefail
+          export KRUSTY_CACHE_DIR="$HOME/.cache/krusty"
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
           chmod +x conformance-bin
           just wasm-conformance-run "${{ matrix.target }}" "$PWD/conformance-bin" "${{ matrix.version }}"
       # Focused Wasm checks exercise both targets; run that complete inventory once per version.
@@ -1377,7 +1400,10 @@ jobs:
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
           KRUSTY_CLASS_DUMP_WRITE: "1"
           KRUSTY_CLASS_DUMP_TOUCH_FILE: ${{ runner.temp }}/touched-klib-references.txt
-        run: just wasm-conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
+        run: |
+          export KRUSTY_CACHE_DIR="$HOME/.cache/krusty"
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
+          just wasm-conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
       - name: prune KLIB box reference bytes
         id: klib-recordings-prune
         if: >-
@@ -1623,6 +1649,12 @@ jobs:
           key: ${{ steps.wasm-klibs.outputs.cache-primary-key }}
       - *save-maven-deps
       - *save-maven-deps-entry
+      - name: save plugin host runtime (${{ matrix.version }})
+        if: github.ref == 'refs/heads/master' && matrix.target == 'jvm' && steps.plugin-host-runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/krusty/plugin-host
+          key: ${{ steps.plugin-host-runtime.outputs.cache-primary-key }}
       - name: save box corpus (${{ matrix.version }})
         if: github.ref == 'refs/heads/master' && steps.box-corpus.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1825,17 +1857,19 @@ jobs:
       fail-fast: false
       matrix:
         # Every release in the kotlin-versions manifest runs the full suite on the newest validated
-        # Gradle. The row below adds the older maintained Gradle, which runs the boundary suite: the
-        # builds whose Gradle API surface differs by Gradle release (task wiring, the configuration
-        # and build caches, kotlin-dsl's embedded compiler, kapt, KSP, multiplatform and the verify
+        # Gradle. The boundary rows below cover older Gradle 8 releases (8.14.8 as the maintained
+        # Gradle 8 minor and 8.2.1 as the minimum supported Gradle 8 release), exercising the builds
+        # whose Gradle API surface differs by Gradle release (task wiring, the configuration and
+        # build caches, kotlin-dsl's embedded compiler, kapt, KSP, multiplatform and the verify
         # report). Every other test exercises the plugin and KGP, which the full lanes cover.
         kotlin: ${{ fromJson(needs.build-tool-bins.outputs.matrix) }}
         gradle: [9.9.2]
         suite: [full]
         include:
           # Gradle maintains only the latest minor of the current major and of the previous one:
-          # 9.9 and 8.14. Each lane runs that line's latest patch.
+          # 9.9 and 8.14 (latest patch), plus 8.2.1 (minimum supported Gradle 8 release).
           - { kotlin: 2.4.21, gradle: 8.14.8, suite: boundary }
+          - { kotlin: 2.4.21, gradle: 8.2.1, suite: boundary }
     runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['gradle'][format('{0}|{1}|{2}', matrix.kotlin, matrix.gradle, matrix.suite)] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
     permissions:
       contents: read
