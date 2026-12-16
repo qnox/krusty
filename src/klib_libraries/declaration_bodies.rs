@@ -1706,6 +1706,29 @@ impl KlibDeclarationBodies {
             .collect()
     }
 
+    /// The public functions the libraries serialize with `@ExportForCppRuntime(symbol)` for a
+    /// `symbol` the target's C runtime references, in a stable order: modules as the program lists
+    /// them, each module's by symbol.
+    pub(crate) fn runtime_exports(&self, symbols: &HashSet<String>) -> Vec<KlibDependencyCallable> {
+        if symbols.is_empty() {
+            return Vec::new();
+        }
+        self.input_order
+            .iter()
+            .filter_map(|module| Some((module, &self.libraries[*self.modules.get(module)?])))
+            .flat_map(|(module, library)| {
+                library
+                    .runtime_exports(symbols)
+                    .into_iter()
+                    .filter_map(declaration_signature)
+                    .map(|declaration| KlibDependencyCallable {
+                        module: module.clone(),
+                        declaration,
+                    })
+            })
+            .collect()
+    }
+
     /// The public classes the file-local classes of these bodies directly name as supertypes, each
     /// once and in a stable order. Over the prepared-inline copies, these are the dependency
     /// classes an object literal or local class extends wherever a call expands its template.
