@@ -1015,7 +1015,6 @@ operatorConventions/operatorSetLambda.kt
 operatorConventions/overloadedSet.kt
 operatorConventions/suspendOperators.kt
 optimizations/kt20844.kt
-package/initializationOrder.kt
 platformTypes/primitives/dec.kt
 platformTypes/primitives/equals.kt
 platformTypes/primitives/hashCode.kt
@@ -1079,7 +1078,6 @@ ranges/unsigned/nullableLoopParameter/rangeExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeLiteral.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/kClassCompanion.kt
-reflection/noReflectAtRuntime/methodsFromAny/delegatedProperty.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 reflection/types/innerGenericArguments.kt
@@ -1330,7 +1328,6 @@ typeMapping/nullableNothing.kt
 typealias/localTypeAliases.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
-unit/kt3634.kt
 unit/kt4265.kt
 unit/kt56723.kt
 unit/sillyThings.kt
