@@ -427,6 +427,18 @@ fn native_library_body_runs_a_restricted_suspension_lambda() {
 }
 
 #[test]
+fn native_dependency_interface_call_reaches_a_unit_parameter_implementor() {
+    let source = include_str!("box_regressions/multimodule/dependencyInterfaceUnitImplementor.kt");
+    super::box_reference_classes::checked_box(source, "dependencyInterfaceUnitImplementor")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyInterfaceUnitImplementor"),
+        Outcome::Pass,
+        "an implementor with a Unit parameter must be reached through a dependency interface"
+    );
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
