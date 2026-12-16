@@ -148,34 +148,19 @@ impl CompiledEntries {
             .iter()
             .map(|entries| !entries.is_empty())
             .collect::<Vec<_>>();
-        let mut entries: Vec<Option<CompiledEntry>> = declarations.iter().map(|_| None).collect();
-        // A candidate only one declaration can be is that declaration's; the others give it up.
-        while let Some(index) =
-            (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
-        {
-            let entry = candidates[index].remove(0);
-            for (other, others) in candidates.iter_mut().enumerate() {
-                if other != index {
-                    others.retain(|candidate| candidate.signature != entry.signature);
-                }
-            }
-            settled[index] = true;
-            taken.insert(entry.signature.clone());
-            entries[index] = Some(entry);
-        }
+        let entries = settle_candidates(&mut settled, &mut candidates, |entry| &entry.signature);
+        taken.extend(
+            entries
+                .iter()
+                .flatten()
+                .map(|entry| entry.signature.clone()),
+        );
         for (index, declaration) in declarations.iter().enumerate() {
             if settled[index] {
                 continue;
             }
             if had_candidate[index] {
-                let detail = match candidates[index].len() {
-                    0 => "every matching compiled entry also matches another metadata declaration"
-                        .to_owned(),
-                    count => format!(
-                        "{count} functions the library's IR declares could each be its compiled entry"
-                    ),
-                };
-                return Err(PairingError::new(index, detail));
+                return Err(unsettled_error(index, candidates[index].len(), "functions"));
             }
             let declaration = declaration.borrow();
             if !declaration.is_expect
@@ -256,32 +241,55 @@ impl CompiledEntries {
                 }
             })
             .collect();
-        let mut entries: Vec<Option<CompiledConstructorEntry>> =
-            constructors.iter().map(|_| None).collect();
-        // A candidate only one constructor can be is that constructor's; the others give it up.
-        while let Some(index) =
-            (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
-        {
-            let entry = candidates[index].remove(0);
-            for (other, others) in candidates.iter_mut().enumerate() {
-                if other != index {
-                    others.retain(|candidate| candidate.signature != entry.signature);
-                }
-            }
-            settled[index] = true;
-            entries[index] = Some(entry);
-        }
-        match (0..settled.len()).find(|&index| !settled[index] && candidates[index].len() > 1) {
+        let had_candidate = candidates
+            .iter()
+            .map(|entries| !entries.is_empty())
+            .collect::<Vec<_>>();
+        let entries = settle_candidates(&mut settled, &mut candidates, |entry| &entry.signature);
+        match (0..settled.len()).find(|&index| !settled[index] && had_candidate[index]) {
             None => Ok(entries),
-            Some(index) => Err(PairingError::new(
+            Some(index) => Err(unsettled_error(
                 index,
-                format!(
-                    "{} constructors the library's IR declares could each be its compiled entry",
-                    candidates[index].len()
-                ),
+                candidates[index].len(),
+                "constructors",
             )),
         }
     }
+}
+
+/// Settles each declaration whose candidates only it can take: a candidate that only one
+/// declaration can be is that declaration's entry, and the others give it up. Returns each
+/// declaration's settled entry; a declaration left in `settled == false` is ambiguous or lost its
+/// candidates to another.
+fn settle_candidates<E>(
+    settled: &mut [bool],
+    candidates: &mut [Vec<E>],
+    signature: impl Fn(&E) -> &KlibPublicIdSignature,
+) -> Vec<Option<E>> {
+    let mut entries: Vec<Option<E>> = candidates.iter().map(|_| None).collect();
+    while let Some(index) =
+        (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
+    {
+        let entry = candidates[index].remove(0);
+        for (other, others) in candidates.iter_mut().enumerate() {
+            if other != index {
+                others.retain(|candidate| signature(candidate) != signature(&entry));
+            }
+        }
+        settled[index] = true;
+        entries[index] = Some(entry);
+    }
+    entries
+}
+
+fn unsettled_error(index: usize, remaining: usize, kind: &str) -> PairingError {
+    let detail = match remaining {
+        0 => "every matching compiled entry also matches another metadata declaration".to_owned(),
+        count => {
+            format!("{count} {kind} the library's IR declares could each be its compiled entry")
+        }
+    };
+    PairingError::new(index, detail)
 }
 
 impl Library {
