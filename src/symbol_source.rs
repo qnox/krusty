@@ -488,6 +488,13 @@ pub trait SymbolSource {
         None
     }
 
+    /// The serialized functions the target's C runtime calls: those a library exports with
+    /// `@ExportForCppRuntime` under a symbol the runtime references. Nothing in Kotlin calls them,
+    /// so they are roots of the program, as Kotlin/Native keeps every such export.
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
+        Vec::new()
+    }
+
     /// Whether this exact serialized declaration belongs to the compilation-selected platform
     /// stdlib. Dependency-body support may realize stdlib wrappers, but never re-emit an ordinary
     /// dependency module's source implementation merely because its body reaches an intrinsic.
@@ -746,6 +753,13 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.external_callable_by_dependency(identity))
+    }
+
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.children
+            .iter()
+            .flat_map(|child| child.runtime_export_roots())
+            .collect()
     }
 
     fn is_platform_stdlib_dependency(
