@@ -123,7 +123,12 @@ fn reference_declarations(
         );
         if let Some(declaration) = libraries.external_callable_by_dependency(&identity) {
             declarations.push(declaration);
-        } else {
+        } else if !matches!(
+            identity.declaration,
+            crate::libraries::KlibDeclarationSignature::FileLocal { .. }
+        ) {
+            // A file-local member of a class private to its library is lowered with its class
+            // rather than declared to a provider; every other callee is a folded builtin.
             assert!(DependencyBodyUnit::default()
                 .folds_common_builtin(&identity, &KlibCalleeFacts::default()));
         }
