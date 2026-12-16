@@ -16,21 +16,29 @@ fn try_catch_in_expressions_matches_kotlinc() {
 
 #[test]
 fn inline_callee_with_try_stack_spill_matches_kotlinc_across_files() {
-    let lib = "\
-fun zap(s: String) = s
-inline fun tryZap(string: String, fn: (String) -> String) =
-    fn(try { zap(string) } catch (e: Exception) { \"\" })
-";
-    let main = "\
-fun box(): String = tryZap(\"OK\") { it }
-";
-    let differences =
-        common::classes_against_kotlinc_module(&[("Lib.kt", lib), ("Main.kt", main)]).differences();
+    let source = include_str!("box_regressions/inlineTryCatchStackSpillAcrossFiles.kt");
+    let (kotlin, java) = krusty::conformance::split_files(source).expect("split");
+    assert!(java.is_empty());
+    let owned_sources: Vec<(String, &str)> = kotlin
+        .iter()
+        .map(|(name, text)| {
+            let file_name = if name.ends_with(".kt") {
+                name.clone()
+            } else {
+                format!("{name}.kt")
+            };
+            (file_name, text.as_str())
+        })
+        .collect();
+    let sources: Vec<(&str, &str)> = owned_sources
+        .iter()
+        .map(|(name, text)| (name.as_str(), *text))
+        .collect();
+    let differences = common::classes_against_kotlinc_module(&sources).differences();
     assert!(
         differences.is_empty(),
         "expected JVM bytecode identity for cross-file inline try/catch:\n{}",
         differences.join("\n")
     );
-    let combined = format!("{lib}\n{main}");
-    common::expect_box_ok_with_stdlib(&combined, "MainKt");
+    common::expect_box_ok_files_with_stdlib(&sources, "MainKt");
 }
