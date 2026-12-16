@@ -11,7 +11,8 @@ use crate::metadata::klib_ir::tree::KlibIrVariable;
 impl<'a> BodyLowering<'a> {
     /// The statements of this body declare the variables a nested declaration may capture.
     pub(super) fn capturing_nested_reads_of(&mut self, statements: &'a [KlibIrStatement]) {
-        self.nested_reads = self.arena.nested_lexical_value_symbols(statements);
+        (self.nested_reads, _) = self.arena.lexical_frame_value_uses(statements);
+        self.frame_values_recorded = true;
         self.assigned = self.arena.assigned_value_symbols(statements);
         // A parameter its closure's function type states non-null stays so until assigned.
         for symbol in std::mem::take(&mut self.proven_parameters) {
