@@ -4344,21 +4344,13 @@ pub(crate) fn finalized_streamed_signature_index(
     // Every spelling fact below was selected by explicit compact resolution or by the solver.
     // Assemble the stable sidecars only after those operations and all header publication finish;
     // this phase performs no resolver call and no source-spelling lookup.
-    let mut deferred_spelling_roles = unowned_spelling_roles;
-    for (declaration, roles) in
-        deferred_local_headers::unselected_spelling_roles(headers, &semantics.selected_types)
-    {
-        deferred_spelling_roles
-            .entry(declaration)
-            .or_default()
-            .extend(roles);
-    }
-    for &declaration in &deferred_local_headers {
-        // An aggregate header can defer even after every explicit graph role was selected, such
-        // as when its inferred result is unavailable. An empty role set preserves those selected
-        // spelling facts until the aggregate signature exists.
-        deferred_spelling_roles.entry(declaration).or_default();
-    }
+    let deferred_spelling_roles = deferred_local_headers::collect_deferred_spelling_roles(
+        headers,
+        &index,
+        &semantics.selected_types,
+        unowned_spelling_roles,
+        &mut deferred_local_headers,
+    );
     let (
         declared_spellings,
         deferred_declared_spellings,
