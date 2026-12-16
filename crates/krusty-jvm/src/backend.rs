@@ -359,6 +359,8 @@ fn run_backend_passes_after_plugins(
     )?;
     facts.override_results.collection_signatures =
         crate::collection_override_signatures::select(ir, classpath);
+    facts.override_results.collection_boxed_parameters =
+        crate::collection_boxed_parameters::select(ir, classpath, facts.jvm_default);
     // An abstract class's materialized builtin members precede bridge derivation: their final
     // bridges are ones a subclass inherits rather than declares.
     let abstract_overrides = crate::abstract_builtin_overrides::select(ir, classpath, classifiers)?;
