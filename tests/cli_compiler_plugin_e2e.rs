@@ -1,13 +1,15 @@
 //! The kotlinc-compatible CLI honours compiler-plugin switches instead of dropping them.
 //!
-//! kotlinc loads the jars named by `-Xplugin=<jar>,<jar>` and configures them with
-//! `-P plugin:<id>:<key>=<value>`. krusty cannot execute a JVM FIR/IR plugin, so it resolves each
-//! requested jar against its extension registry (`docs/PLUGIN_API.md`): kotlinx.serialization runs as
-//! krusty's native pass (with an `info:` line saying so), and so do all-open
-//! (`allopen_plugin_e2e`), no-arg (`noarg_plugin_e2e`) and sam-with-receiver
-//! (`sam_with_receiver_plugin_e2e`). Compose runs as a partial native pass that a build is still
-//! refused (`compose_plugin_e2e`); every other plugin fails the compile. Before, the CLI printed
-//! "ignoring unsupported option" and went on to emit a no-arg class with no no-arg constructor.
+//! krusty loads the jars named by `-Xplugin=<jar>,<jar>` and configures them with
+//! `-P plugin:<id>:<key>=<value>`. Built-in plugins resolve against the extension registry
+//! (`docs/PLUGIN_API.md`): kotlinx.serialization runs as krusty's native pass (with an `info:` line
+//! saying so), and so do all-open (`allopen_plugin_e2e`), no-arg (`noarg_plugin_e2e`) and
+//! sam-with-receiver (`sam_with_receiver_plugin_e2e`). Unknown K2 `CompilerPluginRegistrar` jars run
+//! through the out-of-process module-IR plugin host (`plugin_host_compiler_e2e`), whereas legacy
+//! K1-only `ComponentRegistrar` plugins, unreadable jars, and standalone unknown `-P` plugin ids are
+//! refused before compilation. Compose runs as a partial native pass that a build is still refused
+//! (`compose_plugin_e2e`). Before, the CLI printed "ignoring unsupported option" and went on to
+//! emit a no-arg class with no no-arg constructor.
 //!
 //! The reverse holds too: with no plugin requested krusty synthesizes nothing, exactly like kotlinc.
 //!
@@ -26,15 +28,16 @@ const SERIALIZABLE_PROBE: &str = "package probe\n\
      @Serializable data class P(val x: Int, val tags: List<String> = listOf(\"a\"))\n\
      fun main() = println(P(1))\n";
 
-/// A compiler plugin no registry entry answers to, built by the test: a jar whose service file
-/// declares a registrar class, under a name that resembles nothing krusty knows.
+/// A legacy K1-only compiler plugin no registry entry answers to, built by the test: a jar whose
+/// `ComponentRegistrar` service file declares a registrar class that K2 plugin hosting does not
+/// execute.
 fn widget_plugin_jar(dir: &Path) -> PathBuf {
     use std::io::Write;
     let jar = dir.join("widget-compiler-plugin.jar");
     let mut archive = zip::ZipWriter::new(std::fs::File::create(&jar).expect("create the jar"));
     archive
         .start_file(
-            "META-INF/services/org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar",
+            "META-INF/services/org.jetbrains.kotlin.compiler.plugin.ComponentRegistrar",
             zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Stored),
         )

@@ -174,7 +174,22 @@ impl Host {
         entries: &[String],
         options: &[String],
     ) -> Result<Vec<LoadedPlugin>, HostError> {
-        let request = Request::Load { entries, options };
+        self.load_registrars(entries, &[], options)
+    }
+
+    /// Loads `entries` and `options`, registering only `registrars` when non-empty (refusing any
+    /// requested registrar that the plugin classpath does not declare).
+    pub fn load_registrars(
+        &mut self,
+        entries: &[String],
+        registrars: &[String],
+        options: &[String],
+    ) -> Result<Vec<LoadedPlugin>, HostError> {
+        let request = Request::Load {
+            entries,
+            registrars,
+            options,
+        };
         match self.exchange(&request)? {
             Reply::Loaded(plugins) => Ok(plugins),
             Reply::Failed(message) => Err(HostError::Plugin { message }),
@@ -296,16 +311,26 @@ mod tests {
 
     /// The release a fixture host greets with: an opaque token, since the handshake only compares it.
     const RELEASE: &str = "1.2.34";
-    /// The host's greeting for protocol 8 and [`RELEASE`], as `printf` octal escapes.
-    const HELLO: &str = r"\000\000\000\017\000\000\000\000\010\000\000\000\0061.2.34";
     const GRACE: Duration = Duration::from_millis(300);
+
+    /// The host's greeting for [`PROTOCOL`] and [`RELEASE`], formatted as `printf` octal escapes.
+    fn hello() -> String {
+        let mut payload = vec![0u8];
+        payload.extend_from_slice(&PROTOCOL.to_be_bytes());
+        payload.extend_from_slice(&(RELEASE.len() as u32).to_be_bytes());
+        payload.extend_from_slice(RELEASE.as_bytes());
+        let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+        frame.extend_from_slice(&payload);
+        frame.into_iter().map(|b| format!("\\{b:03o}")).collect()
+    }
 
     /// A host that writes its pid to `pid_file`, greets, then runs `then` in the same process.
     fn fixture(then: &str, pid_file: &Path) -> Host {
         let mut command = Command::new("sh");
         command.arg("-c").arg(format!(
-            "echo $$ > '{}'; printf '{HELLO}'; {then}",
-            pid_file.display()
+            "echo $$ > '{}'; printf '{}'; {then}",
+            pid_file.display(),
+            hello()
         ));
         Host::spawn(command, RELEASE, GRACE).unwrap()
     }
@@ -315,8 +340,9 @@ mod tests {
         let pids = pid_file("other-version");
         let mut command = Command::new("sh");
         command.arg("-c").arg(format!(
-            "echo $$ > '{}'; printf '{HELLO}'; exec sleep 600",
-            pids.display()
+            "echo $$ > '{}'; printf '{}'; exec sleep 600",
+            pids.display(),
+            hello()
         ));
         let error = Host::spawn(command, "1.2.33", GRACE).err();
         assert_eq!(

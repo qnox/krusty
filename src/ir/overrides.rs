@@ -134,8 +134,8 @@ pub struct IrFunctionOverride {
     pub overridden_is_interface: bool,
     pub name: String,
     /// The overridden declaration's own parameters and result, before the implementing class's
-    /// type arguments are applied, as the frontend recorded them. A backend erases this shape for
-    /// the supertype side of a bridge; it never reopens the declaration's provider for it.
+    /// type arguments are applied, as the frontend recorded them or an exact compiled KLIB entry
+    /// serializes them. A backend erases this shape for the supertype side of a bridge.
     pub declared_parameters: Vec<Ty>,
     pub declared_result: Ty,
     pub applied_parameters: Vec<Ty>,
@@ -252,6 +252,18 @@ impl IrFile {
             .values()
             .flatten()
             .any(|edge| edge.implementation_function == Some(function))
+    }
+
+    /// Whether `edge` names `function` as its implementation: exactly, as a delegation forwarder
+    /// does, or by the callable identity a source override keeps.
+    pub(crate) fn edge_implements(&self, edge: &IrFunctionOverride, function: FunId) -> bool {
+        edge.implementation_function == Some(function)
+            || match edge.implementation {
+                crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                    self.checked_callable_functions.get(&callable) == Some(&function)
+                }
+                crate::fir::ResolvedFunctionOverrideTarget::External(_) => false,
+            }
     }
 
     /// The source member functions of `owner` that override one of `Any`'s

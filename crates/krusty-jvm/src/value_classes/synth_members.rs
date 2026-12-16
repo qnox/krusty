@@ -462,6 +462,9 @@ pub(super) fn synth_value_members(
         stmts.push(ir.add_expr(IrExpr::Return(Some(arg))));
         let body = ir.add_expr(IrExpr::Block { stmts, value: None });
         let cfid = add_static(ir, "constructor-impl", vec![u_ir], u_ir, body);
+        // The moved `init` block's own locals, and the markers of what it inlines, are the
+        // method's debug locals, as in any source body.
+        ir.facts_mut(cfid).debug_locals = result == 1;
         ir.functions[cfid as usize].param_checks = vec![ir.classes[class_id as usize]
             .ctor_args
             .first()

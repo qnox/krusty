@@ -21,7 +21,29 @@ impl BodyLowering<'_> {
         outcome: bool,
     ) -> Vec<NullProvenRead> {
         let mut proofs = Vec::new();
-        self.collect_condition_proofs(condition, outcome, &mut proofs);
+        self.collect_condition_proofs(condition, outcome, false, &mut proofs);
+        proofs
+    }
+
+    /// [`Self::condition_proofs`], with the proofs of mutable locals too, for code that evaluates
+    /// after `condition` and writes none of them. A write ends a mutable local's narrowing, so a
+    /// proof of one holds only where nothing the proof covers can store to it: `region` is that
+    /// code, and a block drops the proof at its first store ([`Self::end_written_proofs`]).
+    pub(super) fn region_condition_proofs(
+        &self,
+        condition: KlibIrExprId,
+        outcome: bool,
+        region: &[KlibIrStatement],
+    ) -> Vec<NullProvenRead> {
+        let mut proofs = Vec::new();
+        self.collect_condition_proofs(condition, outcome, true, &mut proofs);
+        let evaluated = [KlibIrStatement::Expression(condition)];
+        proofs.retain(|proof| {
+            let NullProvenRead::Value(symbol) = proof else {
+                return true;
+            };
+            !self.writes_value(&evaluated, symbol) && !self.writes_value(region, symbol)
+        });
         proofs
     }
 
@@ -29,6 +51,7 @@ impl BodyLowering<'_> {
         &self,
         condition: KlibIrExprId,
         outcome: bool,
+        mutable: bool,
         proofs: &mut Vec<NullProvenRead>,
     ) {
         match &self.arena.expr(condition).kind {
@@ -53,10 +76,13 @@ impl BodyLowering<'_> {
                 let operands = super::calls::arguments(access);
                 match (operation, operands.as_slice()) {
                     (BuiltinOperator::Not, [Some(operand)]) => {
-                        self.collect_condition_proofs(*operand, !outcome, proofs);
+                        self.collect_condition_proofs(*operand, !outcome, mutable, proofs);
                     }
-                    // `x == null` is false exactly when `x` is not null.
-                    (BuiltinOperator::Equals, [Some(left), Some(right)]) if !outcome => {
+                    // `x == null` and `x === null` are false exactly when `x` is not null.
+                    (
+                        BuiltinOperator::Equals | BuiltinOperator::Identical,
+                        [Some(left), Some(right)],
+                    ) if !outcome => {
                         let tested = if self.is_null_constant(*right) {
                             *left
                         } else if self.is_null_constant(*left) {
@@ -64,7 +90,7 @@ impl BodyLowering<'_> {
                         } else {
                             return;
                         };
-                        proofs.extend(self.stable_value_proof(tested));
+                        proofs.extend(self.tested_value_proof(tested, mutable));
                     }
                     _ => {}
                 }
@@ -75,12 +101,12 @@ impl BodyLowering<'_> {
                 origin: Some(origin),
             } => match (origin.as_str(), branches.as_slice(), outcome) {
                 ("ANDAND", [first, _], true) => {
-                    self.collect_condition_proofs(first.condition, true, proofs);
-                    self.collect_condition_proofs(first.result, true, proofs);
+                    self.collect_condition_proofs(first.condition, true, mutable, proofs);
+                    self.collect_condition_proofs(first.result, true, mutable, proofs);
                 }
                 ("OROR", [first, second], false) => {
-                    self.collect_condition_proofs(first.condition, false, proofs);
-                    self.collect_condition_proofs(second.result, false, proofs);
+                    self.collect_condition_proofs(first.condition, false, mutable, proofs);
+                    self.collect_condition_proofs(second.result, false, mutable, proofs);
                 }
                 _ => {}
             },
@@ -96,20 +122,89 @@ impl BodyLowering<'_> {
     }
 
     /// The proof a test of `read` gives, when `read` is a read of a stable value: a parameter or
-    /// an immutable local, whose narrowing no assignment can end.
-    fn stable_value_proof(&self, read: KlibIrExprId) -> Option<NullProvenRead> {
+    /// an immutable local, whose narrowing no assignment can end. With `mutable`, a `var` no
+    /// nested declaration captures qualifies as well.
+    fn tested_value_proof(&self, read: KlibIrExprId, mutable: bool) -> Option<NullProvenRead> {
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
         };
         if self.cell_element(symbol).is_some() {
             return None;
         }
+        let local = self.locals.get(symbol);
         let stable = self.header.value(symbol).is_some()
-            || self
-                .locals
-                .get(symbol)
+            || local
                 .is_some_and(|local| local.stability() == crate::ir::IrBindingStability::Stable);
-        stable.then(|| NullProvenRead::Value(symbol.clone()))
+        let unwritten_var = mutable
+            && self.frame_values_recorded
+            && local.is_some_and(|local| local.mutable && local.ty.is_nullable() && !local.shared)
+            && !self.nested_reads.contains(symbol);
+        (stable || unwritten_var).then(|| NullProvenRead::Value(symbol.clone()))
+    }
+
+    /// Whether lowering `statements` can store to the value `symbol`.
+    fn writes_value(
+        &self,
+        statements: &[KlibIrStatement],
+        symbol: &crate::metadata::klib_ir::KlibIrSymbol,
+    ) -> bool {
+        self.arena
+            .lexical_frame_value_uses(statements)
+            .1
+            .contains(symbol)
+    }
+
+    /// Take out of scope, before `statement` is lowered, the proofs of the values it can store to,
+    /// and answer them, with the ones [`Self::end_written_proofs`] takes out after it, for the
+    /// block to restore at its end. A direct assignment evaluates its right-hand side before the
+    /// store, so only a write there ends a proof for it; a compound statement is eligible only when
+    /// none of its evaluated paths writes the value, including re-entry through a nested loop.
+    pub(super) fn suspend_written_proofs(
+        &mut self,
+        statement: &KlibIrStatement,
+    ) -> Vec<NullProvenRead> {
+        let rhs = match statement {
+            KlibIrStatement::Expression(expression) => match &self.arena.expr(*expression).kind {
+                KlibIrExprKind::SetValue { value, .. } => {
+                    Some([KlibIrStatement::Expression(*value)])
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        match rhs {
+            Some(rhs) => self.take_written_proofs(&rhs),
+            None => self.take_written_proofs(std::slice::from_ref(statement)),
+        }
+    }
+
+    /// The proofs the store of `statement` itself ends, after it has been lowered.
+    pub(super) fn end_written_proofs(
+        &mut self,
+        statement: &KlibIrStatement,
+    ) -> Vec<NullProvenRead> {
+        self.take_written_proofs(std::slice::from_ref(statement))
+    }
+
+    fn take_written_proofs(&mut self, statements: &[KlibIrStatement]) -> Vec<NullProvenRead> {
+        let written: Vec<NullProvenRead> = self
+            .null_proven
+            .iter()
+            .filter(|proof| {
+                matches!(proof, NullProvenRead::Value(symbol)
+                    if self.writes_value(statements, symbol))
+            })
+            .cloned()
+            .collect();
+        for proof in &written {
+            self.null_proven.remove(proof);
+        }
+        written
+    }
+
+    /// Put back the proofs a block took out for its stores, as the block ends.
+    pub(super) fn restore_proofs(&mut self, proofs: Vec<NullProvenRead>) {
+        self.null_proven.extend(proofs);
     }
 
     /// Put `proofs` in scope, and answer the ones this call added, for [`Self::leave_null_proofs`]

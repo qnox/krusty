@@ -205,6 +205,8 @@ mod tests {
         // `worker_pool` is the process's one pool of threads. A krusty process that serves
         // requests runs them on it, so that requests and the batches inside each compilation
         // share the same fixed threads.
+        // `plugin_ir_apply` owns module-IR plugin session emission driven out-of-process by
+        // `krusty-cli` through `krusty-plugin-host`.
         assert_allowed_external_crate_modules_in_tree(
             "crates/krusty-cli/src",
             &[
@@ -217,6 +219,7 @@ mod tests {
                 "language_settings",
                 "language_version",
                 "native",
+                "plugin_ir_apply",
                 "plugins",
                 "source",
                 "worker_pool",
@@ -857,6 +860,10 @@ mod tests {
         // analyze a source set against the provisioned stdlib KLIB.
         // `language_version` is the compilation's API level. A property's `@SinceKotlin` gate is
         // that fact, the same comparison the JVM provider uses, and it names no target.
+        // `plugins` is in budget for one question: whether a compiled function type's appended
+        // operands are the frame a bundled plugin adds to a type it marks (Compose's
+        // `@Composable`). That is a fact about the library's compiled shape, published as a
+        // declaration, not a plugin's state.
         let provider = [
             "contracts",
             "fir",
@@ -864,6 +871,7 @@ mod tests {
             "language_version",
             "libraries",
             "metadata",
+            "plugins",
             "symbol_source",
             "types",
         ];
@@ -1319,6 +1327,7 @@ mod tests {
             "types",
         ];
         assert_allowed_crate_modules("src/plugin_ir_apply.rs", &allowed);
+        assert_allowed_crate_modules_in_tree("src/plugin_ir_apply", &allowed);
     }
 
     #[test]

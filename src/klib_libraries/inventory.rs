@@ -70,6 +70,9 @@ pub(super) struct ArchivePackageInput {
     pub(super) module: Option<String>,
     pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
     pub(super) native_interop_library: bool,
+    /// The serialized IR functions of the fragment's library, which pair a function with its
+    /// compiled entry.
+    pub(super) compiled: super::compiled_entries::CompiledEntries,
 }
 
 impl<T> CompanionExtension<T> {
@@ -178,6 +181,7 @@ impl PackageInventory {
                         module,
                         intrinsic_platform: None,
                         native_interop_library: false,
+                        compiled: Default::default(),
                     },
                 )
                 .collect(),
@@ -640,19 +644,7 @@ impl PackageInventory {
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
         let class = self.classifiers.get(&classifier)?;
-        Some(crate::libraries::KlibBodyClassContract {
-            module: class.module.clone()?,
-            signature: class.signature.clone(),
-            classifier,
-            parameters: class.type_parameters.klib_body_parameters(),
-            kind: class.shape.kind,
-            modality: class.modality,
-            is_value: class.is_value,
-            is_inner: class.shape.outer_instance.is_some(),
-            is_expect: class.expect,
-            is_external: class.is_external,
-            primary_constructor: class.primary_constructor.clone(),
-        })
+        Some(class.body_contract(classifier, class.module.clone()?))
     }
 
     /// The actual declaration container, joined by exact callable identity, not a classifier
