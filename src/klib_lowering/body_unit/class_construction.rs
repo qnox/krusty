@@ -798,7 +798,53 @@ impl<'u, 's> Linker<'u, 's> {
                 "a value class box without its checked self type".to_owned(),
             ))?;
         self.functions.insert(selected.identity().clone(), entry);
+        self.publish_primary_defaults(ir, selected, entry, member)?;
         Ok(entry)
+    }
+
+    /// The primary constructor's parameter defaults, published on its construction `entry` for the
+    /// shared default-argument lowering: a call that omits an argument calls the entry as a
+    /// function with defaults. Only the defaults lower, in the entry's frame; its body is the box
+    /// construction. A constructor that declares no default publishes nothing.
+    fn publish_primary_defaults(
+        &mut self,
+        ir: &mut IrFile,
+        selected: KlibBodyCallable<'s>,
+        entry: FunId,
+        member: super::MemberClass<'s>,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let (arena, function) = self
+            .sources
+            .bodies
+            .function(selected.identity())
+            .ok_or(KlibBodyDeclineReason::Unjoined)?;
+        if !function
+            .regular_parameters
+            .iter()
+            .any(|parameter| parameter.default_value.is_some())
+        {
+            return Ok(());
+        }
+        let class = super::super::class_headers::authenticate(selected, self.sources.bodies)?;
+        let header = super::super::function_lowering::constructor_template_header(&class)?;
+        ir.facts_mut(entry).params = Some(crate::ir::FnParamInfo::identities(
+            header.identities().to_vec(),
+        ));
+        self.pending.push_back(PendingBody {
+            identity: selected.identity().clone(),
+            arena,
+            symbol: &function.base.symbol,
+            statements: &[],
+            header,
+            function: entry,
+            initialization: None,
+            value_member: Some(member),
+            local_body: None,
+            static_initialization: None,
+            constructor_instance: None,
+            abstract_slot: true,
+        });
+        Ok(())
     }
 
     fn materialize_value_delegation(
