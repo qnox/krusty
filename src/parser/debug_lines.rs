@@ -53,6 +53,14 @@ pub(super) fn attach(file: &mut File, src: &str) {
             }
         }
     }
+    for stmt in &mut file.stmt_arena {
+        if let crate::ast::Stmt::Destructure { entries, .. } = stmt {
+            for entry in entries {
+                entry.entry_line = span_line_at(entry.entry_span, entry.entry_span.lo);
+                entry.property_line = span_line_at(entry.property_span, entry.property_span.lo);
+            }
+        }
+    }
     file.stmt_lines = file
         .stmt_spans
         .iter()
