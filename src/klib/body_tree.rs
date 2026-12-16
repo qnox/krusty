@@ -1186,6 +1186,17 @@ impl Translation<'_> {
         )
     }
 
+    /// Whether `ty` is a reified type parameter of the declaration being written.
+    fn is_reified_parameter(&self, ty: Ty) -> bool {
+        let TyKind::TyParam(name, _) = ty.non_null().kind() else {
+            return false;
+        };
+        self.scope
+            .type_parameters
+            .iter()
+            .any(|parameter| parameter.reified && parameter.semantic_name == name.as_str())
+    }
+
     fn type_operator(&mut self, op: IrTypeOp, argument: ExprId, operand: Ty) -> Option<BodyExprId> {
         if !self.supported(operand) {
             return None;
@@ -1197,6 +1208,9 @@ impl Translation<'_> {
             IrTypeOp::NotInstanceOf => (TypeOperator::NotInstanceOf, Ty::Boolean),
             // A checked `as`, which throws on a value of another type.
             IrTypeOp::CastNonNull => (TypeOperator::Cast, operand),
+            // An explicit `as T` to a reified parameter is a real cast, which the expansion checks
+            // against the call's type argument. Smart casts to one write no operation at all.
+            IrTypeOp::Cast if self.is_reified_parameter(operand) => (TypeOperator::Cast, operand),
             // A plain cast lets `null` pass: Kotlin's cast to the nullable target, or the smart
             // cast checking proved of a value that is not null.
             IrTypeOp::Cast if operand.is_nullable() => (TypeOperator::Cast, operand),

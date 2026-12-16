@@ -269,7 +269,7 @@ fn compiled_inline_fixture() -> crate::klib_libraries::KlibLibraries {
     .expect("open the Kotlin/Wasm fixture")
 }
 
-fn select_compiled_inline_fixture(
+fn compiled_inline_fixture_selection(
     libraries: &crate::klib_libraries::KlibLibraries,
     name: &str,
 ) -> crate::libraries::ExternalCallableRealization {
@@ -293,7 +293,7 @@ fn a_prepared_compiled_inline_copy_preserves_source_modes_and_generated_slots() 
     use crate::types::InlineExpansionMode;
 
     let libraries = compiled_inline_fixture();
-    let selected = select_compiled_inline_fixture(&libraries, "labeled");
+    let selected = compiled_inline_fixture_selection(&libraries, "labeled");
     let callable = selected.klib_body_callable().expect("a KLIB function");
     let (arena, copy) = libraries
         .inline_declaration_bodies()
@@ -346,7 +346,7 @@ fn the_nullable_compiled_default_callback_keeps_its_source_inline_mode() {
     use crate::types::InlineExpansionMode;
 
     let libraries = compiled_inline_fixture();
-    let selected = select_compiled_inline_fixture(&libraries, "defaulted");
+    let selected = compiled_inline_fixture_selection(&libraries, "defaulted");
     let callable = selected.klib_body_callable().expect("a KLIB function");
     let [source] = callable.params() else {
         panic!("the source declares a callback");
@@ -391,7 +391,7 @@ fn an_appended_value_cannot_move_into_a_prepared_copys_extension_slot() {
     use super::super::function_lowering::prepared_inline_header;
 
     let libraries = compiled_inline_fixture();
-    let selected = select_compiled_inline_fixture(&libraries, "empty");
+    let selected = compiled_inline_fixture_selection(&libraries, "empty");
     let callable = selected.klib_body_callable().expect("a KLIB function");
     assert!(callable.params().is_empty());
     let (arena, copy) = libraries
