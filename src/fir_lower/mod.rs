@@ -314,9 +314,7 @@ pub(crate) fn lower_body_with_context(
         lowering.inline_parameter_values =
             source_calls::InlineParameterValues::of_inline_function(&body);
     }
-    if !root_is_default {
-        lowering.enclosure = lowering.expansion_enclosure;
-    }
+    lowering.enclosure = lowering.expansion_enclosure;
     lowering.prepare_local_delegate_plans()?;
     lowering.prepare_local_functions()?;
     lowering.realize_local_functions()?;
