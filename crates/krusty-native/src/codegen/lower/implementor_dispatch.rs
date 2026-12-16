@@ -935,14 +935,22 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(crossing) = self.convert(value, source, boundary.declared)? else {
                     return Ok(None);
                 };
-                let Some(converted) =
-                    self.convert(crossing, Some(boundary.declared), boundary.implementation)?
+                // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
+                let Some(converted) = self.convert(
+                    crossing,
+                    Some(boundary.declared),
+                    parameter_slot(boundary.implementation),
+                )?
                 else {
                     return Ok(None);
                 };
                 operands.push(converted);
             }
-            let params: Vec<Ty> = arm.params.iter().map(|p| p.implementation).collect();
+            let params: Vec<Ty> = arm
+                .params
+                .iter()
+                .map(|p| parameter_slot(p.implementation))
+                .collect();
             let produced = self.dispatch(object, arm.slot, &params, arm.ret, &operands)?;
             let produced = match produced {
                 Some(value) if arm.ret == answer => Some(value),
