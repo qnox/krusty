@@ -86,12 +86,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // A final class has no consumer-side override. Keep its existing direct realization.
             return None;
         }
-        if self.file.collection_shape(owner).is_some() {
-            // The runtime makes objects of this type too, and they carry no class table of this
-            // layout: the member is answered through the runtime's own protocol, which also
-            // reaches a program class's slots.
-            return None;
-        }
         let Some(record) = self.file.laid_out.get(owner) else {
             // Runtime/Kotlin library classes also carry exact KLIB identities, but no Native
             // source-object layout. They retain their existing runtime or direct realization.
