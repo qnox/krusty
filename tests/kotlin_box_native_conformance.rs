@@ -2501,7 +2501,17 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
 /// class literal of it, named `Nothing`.
 #[test]
 fn native_a_class_literal_of_nothing_names_the_nothing_class() {
-    let source = include_str!("box_regressions/nativeNothingClassLiteral.kt");
+    // Kotlin/Native names `Nothing::class` like any other class literal; the JVM answers with
+    // `java.lang.Void`, so the program is not portable and stays out of `box_regressions`.
+    let source = r#"
+fun box(): String {
+    val nothing = Nothing::class
+    if (nothing.simpleName != "Nothing") return "simpleName: ${nothing.simpleName}"
+    if (nothing != Nothing::class) return "not equal to itself"
+    if (nothing == String::class) return "equal to String::class"
+    return "OK"
+}
+"#;
     let target = host().expect("Native KLIB/runtime is required for this test");
     let lane = NativeLane {
         target: Some(target),
