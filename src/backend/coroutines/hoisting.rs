@@ -1125,6 +1125,7 @@ fn hoist_expr(
             args,
             params,
             ret,
+            owner,
         } => {
             let mut operands: Vec<Option<ExprId>> = vec![Some(func)];
             operands.extend(args.iter().map(|&arg| Some(arg)));
@@ -1145,6 +1146,7 @@ fn hoist_expr(
                 args,
                 params,
                 ret,
+                owner,
             };
             e
         }

@@ -906,6 +906,7 @@ impl BodyLowering<'_> {
                 parameter_types,
                 result,
                 suspend,
+                owner,
             } => {
                 let callee = self.expression(*callee)?;
                 let mut values = context_arguments
@@ -923,6 +924,7 @@ impl BodyLowering<'_> {
                         .map(|parameter| parameter.get())
                         .collect(),
                     ret: expression.ty.get(),
+                    owner: *owner,
                 });
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());

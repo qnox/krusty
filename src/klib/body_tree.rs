@@ -966,6 +966,7 @@ impl Translation<'_> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(*func, args, params, *ret),
             IrExpr::RefNew {
                 elem,
