@@ -3,7 +3,7 @@
 //! stability from the argument's own type.
 
 use super::*;
-use crate::ir::IrTypeOp;
+use crate::ir::{IrBindingStability, IrTypeOp};
 
 /// The expression behind each of `site`'s tracked arguments, or `None` for one the call omits: a
 /// library receiver, the declared arguments, then a member's dispatch receiver.
@@ -152,6 +152,9 @@ fn forwarded_stability(
 fn stability_type(ir: &IrFile, caller: FunId, argument: ExprId) -> Option<Ty> {
     let mut function = caller;
     let mut value = argument;
+    // Whether the read `value` is already known to read an immutable binding: a lambda's capture
+    // of one was published stable where the lambda was lowered.
+    let mut immutable = false;
     loop {
         while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -164,19 +167,24 @@ fn stability_type(ir: &IrFile, caller: FunId, argument: ExprId) -> Option<Ty> {
         let IrExpr::GetValue(index) = ir.exprs[value as usize] else {
             return ir.logical_type(value);
         };
+        // Only a binding source wrote as immutable is as stable as its initializer.
+        if !immutable && ir.binding_read_stability.get(&value) != Some(&IrBindingStability::Stable)
+        {
+            return ir.logical_type(value);
+        }
         if let Some((owner, captures)) = lambda_owner(ir, function) {
             if let Some(&captured) = captures.get(index as usize) {
                 function = owner;
                 value = captured;
+                immutable = true;
                 continue;
             }
         }
-        let declared = &ir.functions[function as usize];
-        let frame = declared.params.len() + usize::from(declared.dispatch_receiver.is_some());
-        match super::call_values::local_initializer(ir, function, index)
-            .filter(|_| index as usize >= frame)
-        {
-            Some(initializer) => value = initializer,
+        match super::call_values::local_initializer(ir, function, index) {
+            Some(initializer) => {
+                value = initializer;
+                immutable = false;
+            }
             None => return ir.logical_type(value),
         }
     }
@@ -198,7 +206,17 @@ fn lambda_owner(ir: &IrFile, implementation: FunId) -> Option<(FunId, &[ExprId])
                         return Some((owner as FunId, captures.as_slice()));
                     }
                 }
-                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+                // The lambda's inlined copy is not its owner's own body: a lambda met there
+                // belongs to the lambda's implementation, scanned through its own function.
+                let inlined = match &ir.exprs[expression as usize] {
+                    IrExpr::Lambda { inline_body, .. } => *inline_body,
+                    _ => None,
+                };
+                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+                    if Some(child) != inlined {
+                        pending.push(child);
+                    }
+                });
             }
             None
         })

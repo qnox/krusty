@@ -40,8 +40,11 @@ import lib.setContent
 class Activity : Host() {
     override fun onCreate(state: String?) {
         val renderer: Renderer<String> = StringRenderer("r")
+        // A `var` keeps its declared type's stability, even when it is never reassigned.
+        var mutable: Renderer<String> = StringRenderer("m")
         setContent {
             Show(renderer, "OK")
+            Show(mutable, "var")
         }
     }
 }
