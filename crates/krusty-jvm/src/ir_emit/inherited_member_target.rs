@@ -33,38 +33,45 @@ impl InheritedMemberTarget<'_> {
         let mut slot = first_slot;
         for (index, (parameter, target)) in params.iter().zip(self.params).enumerate() {
             load(*parameter, slot, code);
-            let source_class =
-                if let Some(carried) = self.value_class_params.get(index).copied().flatten() {
-                    emit_value_class_box_adapter(
-                        cw,
-                        code,
-                        carried.owner,
-                        *parameter,
-                        carried.null_preserving,
-                    );
-                    None
-                } else if parameter.is_jvm_scalar() && target.is_reference() {
-                    box_prim_free(cw, code, *parameter);
-                    // kotlinc coerces the box to the erased slot it fills: `Number` for `U : Number`.
-                    Some(
-                        parameter
-                            .jvm_boxed_ref()
-                            .map(krusty::jvm::names::instanceof_internal_name),
-                    )
-                } else if parameter.is_reference() && target.is_reference() {
-                    Some(Some(krusty::jvm::names::instanceof_internal_name(
-                        *parameter,
-                    )))
-                } else {
-                    None
-                };
-            if let Some(source_class) = source_class {
+            if let Some(carried) = self.value_class_params.get(index).copied().flatten() {
+                emit_value_class_box_adapter(
+                    cw,
+                    code,
+                    carried.owner,
+                    *parameter,
+                    carried.null_preserving,
+                );
+            } else if parameter.is_jvm_scalar() && target.is_reference() {
+                box_prim_free(cw, code, *parameter);
+                // kotlinc coerces the box to the erased slot it fills: `Number` for `U : Number`.
+                let source_class = parameter
+                    .jvm_boxed_ref()
+                    .map(krusty::jvm::names::instanceof_internal_name);
                 let slot_class = krusty::jvm::names::instanceof_internal_name(*target);
                 if slot_class != "java/lang/Object"
                     && source_class.as_deref() != Some(slot_class.as_str())
                 {
                     let slot_class = cw.class_ref(&slot_class);
                     code.checkcast(slot_class);
+                }
+            } else if parameter.is_reference() && target.is_reference() {
+                let source_class = krusty::jvm::names::instanceof_internal_name(*parameter);
+                let slot_class = krusty::jvm::names::instanceof_internal_name(*target);
+                if slot_class != "java/lang/Object" && source_class != slot_class {
+                    let slot_class = cw.class_ref(&slot_class);
+                    code.checkcast(slot_class);
+                }
+            } else if parameter.is_reference() && target.is_jvm_scalar() {
+                if target
+                    .jvm_boxed_ref()
+                    .is_some_and(|boxed| boxed == parameter.non_null())
+                {
+                    unbox_prim_from(cw, code, *parameter, *target);
+                } else if let Some(owner) = parameter
+                    .obj_internal()
+                    .or_else(|| parameter.non_null().boxed_ref().and_then(Ty::obj_internal))
+                {
+                    emit_value_class_unbox_adapter(cw, code, owner, *target, false);
                 }
             }
             slot += slot_words(*parameter);

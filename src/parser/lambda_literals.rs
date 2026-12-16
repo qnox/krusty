@@ -145,6 +145,7 @@ impl Parser<'_> {
                         // Full form (`{ (val a, val b) -> … }`): each component carries its own
                         // `val`/`var` and binds by property name. Keyword-less short form is positional
                         // unless the short-form flag is on.
+                        let kw_span = self.tok().span;
                         let is_var = self.at(TokenKind::KwVar);
                         let had_kw = is_var || self.at(TokenKind::KwVal);
                         if had_kw {
@@ -161,14 +162,26 @@ impl Parser<'_> {
                             && !self.escaped_ident();
                         let n = self.ident_or_error("variable name");
                         let name_span = self.declaration_name_span;
+                        let entry_span = if had_kw { kw_span } else { name_span };
+                        let mut property_span = name_span;
                         let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
                         // By-name entry (`(a = prop) ->`) or short-form (`(a, b) ->` binds by own name).
                         let implicit = self.syntax.short_form_destructuring || had_kw;
-                        let source =
-                            self.destructure_property(&n, implicit, true, had_kw, &mut entry_type);
+                        let source = self.destructure_property(
+                            &n,
+                            implicit,
+                            true,
+                            had_kw,
+                            &mut entry_type,
+                            &mut property_span,
+                        );
                         entries.push(DestructureEntry {
                             name: n,
                             name_span,
+                            entry_span,
+                            property_span,
+                            entry_line: 0,
+                            property_line: 0,
                             mutable: is_var,
                             ignored,
                         });
@@ -200,8 +213,10 @@ impl Parser<'_> {
                     loop {
                         // Full-form bracket (`{ [val a, val b] -> … }`) — component keyword optional,
                         // positional either way.
+                        let kw_span = self.tok().span;
                         let is_var = self.at(TokenKind::KwVar);
-                        if is_var || self.at(TokenKind::KwVal) {
+                        let had_kw = is_var || self.at(TokenKind::KwVal);
+                        if had_kw {
                             self.bump();
                         }
                         let ignored = self.at(TokenKind::Ident)
@@ -209,10 +224,15 @@ impl Parser<'_> {
                             && !self.escaped_ident();
                         let n = self.ident_or_error("variable name");
                         let name_span = self.declaration_name_span;
+                        let entry_span = if had_kw { kw_span } else { name_span };
                         let entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
                         entries.push(DestructureEntry {
                             name: n,
                             name_span,
+                            entry_span,
+                            property_span: name_span,
+                            entry_line: 0,
+                            property_line: 0,
                             mutable: is_var,
                             ignored,
                         });

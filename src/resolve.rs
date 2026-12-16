@@ -536,8 +536,8 @@ use capture_storage::{
 };
 use class_literal_receiver::class_literal_type;
 use collection_literals::{default_factory, standard_factory};
+use constant_evaluation::source_literal_constant;
 pub(crate) use constant_evaluation::{checked_constant_expression, CheckedConstantExpression};
-use constant_evaluation::{reference_name_reads, source_literal_constant};
 pub(crate) use context_capture::{selected_context_values, SelectedContextSources};
 use context_sensitive_resolution::expected_nested_classifier;
 use delegated_properties::{
@@ -14796,6 +14796,7 @@ mod tests {
 
     mod annotation_identity;
     mod explicit_backing_fields;
+    mod function_receiver_variance;
     mod range_membership;
     mod unknown_named_argument;
 
@@ -24183,12 +24184,12 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_sam_conversions.keys().collect::<Vec<_>>(),
         resolved_constructors.keys().collect::<Vec<_>>(),
     );
-    let naming = crate::frontend::ResolvedNamingFacts {
-        converted: HashSet::from_iter(selected_function_value_conversions.keys().copied()),
+    let generated_class_names = fragment.settle_generated_class_names(
+        file,
+        &selected_function_value_conversions,
         contract_descriptions,
-        name_reads: reference_name_reads(file, fragment, &expr_lowers),
-    };
-    let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
+        &expr_lowers,
+    );
     let mut info = TypeInfo {
         expr_types: captured_call_results::approximate_expression_types(file, expr_types),
         callable_reference_types: captured_call_results::approximate_reference_types(
@@ -35092,6 +35093,9 @@ impl<'a> Checker<'a> {
         let Expr::Lambda { .. } = self.file.expr(expression) else {
             return false;
         };
+        if self.file.anon_fun_receivers.contains_key(&expression.0) {
+            return false;
+        }
         if self.provisional_postponed_lambdas.contains(&expression) {
             return true;
         }
@@ -43967,46 +43971,6 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// Check `expression` against `expected`, giving a lambda its contextual function shape.
-    pub(super) fn check_expected_operand(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        expected: Ty,
-        has_receiver: bool,
-        label: Option<&str>,
-    ) -> Ty {
-        let expected = self.declared_function_semantic_type(expected);
-        if matches!(self.file.expr(expression), Expr::Lambda { .. }) {
-            if let TyKind::Fun(signature) = expected.non_null().kind() {
-                let checked = if Self::type_is_lexically_fixed(scope, signature.ret) {
-                    self.check_lambda_with_fixed_function_type_and_params_labeled(
-                        scope,
-                        expression,
-                        signature,
-                        &signature.params,
-                        has_receiver,
-                        label,
-                    )
-                } else {
-                    self.check_lambda_with_function_type_labeled(
-                        scope,
-                        expression,
-                        signature,
-                        has_receiver,
-                        label,
-                    )
-                };
-                crate::trace_compiler!(
-                    "lambda_apply",
-                    "contextual lambda expression={expression:?} expected={expected:?} checked={checked:?}"
-                );
-                return checked;
-            }
-        }
-        self.expr_expected(scope, expression, expected)
-    }
-
     fn check_lambda_with_implicit_receivers_labeled(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -44032,6 +43996,20 @@ impl<'a> Checker<'a> {
     /// formal cannot have its body judged yet: keep that probe's diagnostics outside the shared
     /// sink until a closed recheck supersedes them or the surrounding statement commits them.
     fn check_lambda_with_implicit_receivers_and_return_labeled(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        shape: LambdaShape<'_>,
+        label: Option<&str>,
+        mode: LambdaCheckMode,
+    ) -> Ty {
+        if let Some(receiver_ref) = self.file.anon_fun_receivers.get(&e.0).cloned() {
+            return self.check_anonymous_extension_function(scope, e, &receiver_ref, label);
+        }
+        self.check_lambda_shape_with_postponed_diagnostics(scope, e, shape, label, mode)
+    }
+
+    pub(super) fn check_lambda_shape_with_postponed_diagnostics(
         &mut self,
         scope: &CheckerScope<'_>,
         e: ExprId,
