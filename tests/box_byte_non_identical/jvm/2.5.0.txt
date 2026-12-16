@@ -1150,6 +1150,7 @@ regressions/interfacePrivateCompanionBlockFirstUseMainFirst.kt
 regressions/interfacePrivateCompanionBlockProperties.kt
 regressions/intersectionArgumentFixedByInvariantSibling.kt
 regressions/invisibleJavaFieldYieldsToExtensionProperty.kt
+regressions/iteratorSubclassOwnMembers.kt
 regressions/klibIndicesBounds.kt
 regressions/knownPrimaryConstructorRoles.kt
 regressions/kt10143.kt
