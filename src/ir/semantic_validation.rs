@@ -152,9 +152,10 @@ fn validate_callee(callee: &Callee) -> Result<(), UndeterminedIrType> {
             }
             Ok(())
         }
-        Callee::Local(_)
-        | Callee::LocalWithDefaults { .. }
-        | Callee::ClassStatic { .. }
+        Callee::Local { type_arguments, .. } | Callee::LocalWithDefaults { type_arguments, .. } => {
+            reject_all("local call type argument", type_arguments.iter().copied())
+        }
+        Callee::ClassStatic { .. }
         | Callee::ClassStaticWithDefaults { .. }
         | Callee::ClassStaticDefault { .. }
         | Callee::LocalDefault(_)
@@ -403,7 +404,6 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::SetField { .. }
         | IrExpr::GetStatic(_)
         | IrExpr::SetStatic { .. }
-        | IrExpr::MethodCall { .. }
         | IrExpr::EnumEntry { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::ExternalStaticField { .. }
@@ -427,6 +427,9 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::LateinitCheck { .. }
         | IrExpr::ExternalStaticInstance { .. }
         | IrExpr::Throw { .. } => Ok(()),
+        IrExpr::MethodCall { type_arguments, .. } => {
+            reject_all("method call type argument", type_arguments.iter().copied())
+        }
     }
 }
 

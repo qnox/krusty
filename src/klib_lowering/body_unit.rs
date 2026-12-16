@@ -1733,7 +1733,13 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let Some(linked) = self.private_class_member(ir, &identity)? else {
             return Ok(None);
         };
-        let (Callee::Local(getter), Some(owner)) = (linked.callee, linked.receiver) else {
+        let (
+            Callee::Local {
+                function: getter, ..
+            },
+            Some(owner),
+        ) = (linked.callee, linked.receiver)
+        else {
             return Ok(None);
         };
         let Some(name) = callee.property().declaration().segments().last() else {
@@ -2033,7 +2039,7 @@ impl<'s> Linker<'_, 's> {
         let parameter_defaults = parameter_defaults(declaration);
         let declaration = &ir.functions[function as usize];
         Ok(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: None,
             params: declaration.params.clone(),
             ret: declaration.ret,
@@ -2355,7 +2361,7 @@ impl<'s> Linker<'_, 's> {
             ));
         };
         Ok(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: Some(receiver),
             params: params.to_vec(),
             ret: declared.ret,

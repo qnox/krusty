@@ -313,7 +313,7 @@ impl BodyLowering<'_, '_, '_> {
             // the owner is a JVM placement fact, and there is no flat facade here for it to be
             // placed differently from. A local function declared inside a member is the shape that
             // arrives this way.
-            Callee::Local(function) | Callee::ClassStatic { function, .. } => {
+            Callee::Local { function, .. } | Callee::ClassStatic { function, .. } => {
                 let mut arguments = match dispatch_receiver {
                     None => Vec::new(),
                     Some(receiver) => {

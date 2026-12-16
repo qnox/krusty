@@ -242,6 +242,7 @@ fn inline_member_default_call_emits_only_default_accessor_not_plain_member_bridg
         class: class_id,
         index: 0,
         args: vec![None],
+        type_arguments: Box::default(),
     });
     ir.set_source_line(call_foo, 4);
     let bar_ret = ir.add_expr(IrExpr::Return(Some(call_foo)));

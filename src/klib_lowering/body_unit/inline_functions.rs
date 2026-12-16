@@ -384,7 +384,7 @@ fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDec
         return Ok(None);
     };
     match **callee {
-        Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => {
+        Callee::Local { function, .. } | Callee::LocalWithDefaults { function, .. } => {
             Ok(ir.inline_only_fns.contains(&function).then_some(function))
         }
         _ => Ok(None),

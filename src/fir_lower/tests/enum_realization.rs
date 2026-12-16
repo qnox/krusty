@@ -300,7 +300,7 @@ fn calls_initializer(ir: &IrFile, statement: ExprId, initializer: FunId) -> bool
     matches!(
         ir.expr(statement),
         IrExpr::Call { callee, args, .. }
-            if matches!(**callee, Callee::Local(function) if function == initializer)
+            if matches!(**callee, Callee::Local { function, .. } if function == initializer)
                 && args.is_empty()
     )
 }
@@ -521,7 +521,8 @@ fn the_enum_entries_intrinsic_calls_the_entries_getter() {
     let getter = function(&ir, "Shade$entries");
     assert!(matches!(
         ir.expr(intrinsic),
-        IrExpr::Call { callee, .. } if **callee == Callee::Local(getter)
+        IrExpr::Call { callee, .. }
+            if matches!(&**callee, Callee::Local { function, .. } if *function == getter)
     ));
     let [build, answer] = statements(&ir, body(&ir, getter))[..] else {
         panic!("the getter builds the enum, then answers the list");

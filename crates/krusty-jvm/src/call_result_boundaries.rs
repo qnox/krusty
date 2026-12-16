@@ -390,7 +390,7 @@ mod tests {
             param_checks: Vec::new(),
         });
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(function)),
+            callee: Box::new(Callee::local(function)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -536,7 +536,7 @@ mod tests {
             let IrExpr::Call { callee, .. } = ir.expr(call) else {
                 panic!("the producer is a call");
             };
-            let Callee::Local(function) = **callee else {
+            let Callee::Local { function, .. } = **callee else {
                 panic!("the producer calls a local declaration");
             };
             ir.set_same_module_inlining(krusty::ir::SameModuleInlining::CompiledBodies);

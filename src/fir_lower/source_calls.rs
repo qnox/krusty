@@ -41,6 +41,7 @@ struct NormalizedCheckedArguments {
     slots: Vec<Option<ExprId>>,
     inline_lambdas: Vec<Option<ExprId>>,
     defaults: Vec<u32>,
+    boundary_coercions: Vec<ExprId>,
 }
 
 #[derive(Clone, Copy)]
@@ -201,7 +202,7 @@ impl BodyLowering<'_> {
         }
         match self.ir.expr(expression) {
             IrExpr::Call { callee, .. }
-                if let Callee::Local(function) | Callee::ClassStatic { function, .. } =
+                if let Callee::Local { function, .. } | Callee::ClassStatic { function, .. } =
                     &**callee =>
             {
                 if self.ir.suspend_funs.contains(function) {
@@ -573,7 +574,7 @@ impl BodyLowering<'_> {
                 .external_singleton_dispatches
                 .insert(call, singleton);
         }
-        argument_boundaries::record(self.ir, call, &boundary_parameters, &boundary_defaults);
+        argument_boundaries::record(self.ir, call, &boundary_parameters, &boundary_defaults, &[]);
         if let Some(role) = semantic_role {
             self.ir.semantic_call_roles.insert(call, role);
         }
@@ -1056,7 +1057,7 @@ impl BodyLowering<'_> {
             dispatch_receiver: receiver,
             args,
         });
-        argument_boundaries::record(self.ir, call, &parameter_types, &defaults);
+        argument_boundaries::record(self.ir, call, &parameter_types, &defaults, &[]);
         Some(self.wrap_call_statements(statements, call))
     }
 
@@ -1743,6 +1744,7 @@ impl BodyLowering<'_> {
         specialized: Ty,
         direct: bool,
         statements: &mut Vec<ExprId>,
+        boundary_coercions: Option<&mut Vec<ExprId>>,
     ) -> ExprId {
         let receiver = if direct {
             // Passed in place, a scalar receiver the declaration takes as a reference
@@ -1767,11 +1769,15 @@ impl BodyLowering<'_> {
             self.spill_call_operand(receiver, specialized, statements)
         };
         if !specialized.is_reference() && declared.is_reference() {
-            self.ir.add_expr(IrExpr::type_op(
+            let coercion = self.ir.add_expr(IrExpr::type_op(
                 IrTypeOp::ImplicitCoercion,
                 receiver,
                 declared,
-            ))
+            ));
+            if let Some(boundary_coercions) = boundary_coercions {
+                boundary_coercions.push(coercion);
+            }
+            coercion
         } else {
             receiver
         }
@@ -1867,6 +1873,7 @@ impl BodyLowering<'_> {
             }
             None => None,
         };
+        let mut boundary_coercions = Vec::new();
         let extension_receiver = match extension_receiver {
             Some(receiver) => {
                 let ty = declared_extension_receiver?.get();
@@ -1877,6 +1884,7 @@ impl BodyLowering<'_> {
                     specialized,
                     direct,
                     &mut statements,
+                    Some(&mut boundary_coercions),
                 ))
             }
             None => None,
@@ -1898,6 +1906,7 @@ impl BodyLowering<'_> {
             true,
         )?;
         statements.extend(normalized.statements);
+        boundary_coercions.extend(normalized.boundary_coercions);
         let mut slots = normalized.slots;
         let mut inline_lambdas = normalized.inline_lambdas;
 
@@ -2056,11 +2065,13 @@ impl BodyLowering<'_> {
                 } else {
                     receiver
                 };
+                let type_arguments = self.local_call_type_arguments(function, substitutions);
                 self.ir.add_expr(IrExpr::MethodCall {
                     class,
                     index: method,
                     receiver,
                     args: slots,
+                    type_arguments,
                 })
             }
             Some(receiver) if !has_defaults => {
@@ -2107,10 +2118,12 @@ impl BodyLowering<'_> {
             Some(_) => return None,
             None if has_defaults => {
                 if let Some(function) = physical_function {
+                    let type_arguments = self.local_call_type_arguments(function, substitutions);
                     self.ir.add_expr(IrExpr::Call {
                         callee: Box::new(Callee::LocalWithDefaults {
                             function,
                             defaults: default_argument_positions.clone().into_boxed_slice(),
+                            type_arguments,
                         }),
                         dispatch_receiver: None,
                         args: slots.into_iter().flatten().collect(),
@@ -2136,10 +2149,13 @@ impl BodyLowering<'_> {
                 }
             }
             None if !has_defaults && physical_function.is_some() => {
+                let function = physical_function.expect("same-file callable realization");
+                let type_arguments = self.local_call_type_arguments(function, substitutions);
                 self.ir.add_expr(IrExpr::Call {
-                    callee: Box::new(Callee::Local(
-                        physical_function.expect("same-file callable realization"),
-                    )),
+                    callee: Box::new(Callee::Local {
+                        function,
+                        type_arguments,
+                    }),
                     dispatch_receiver: None,
                     args: slots.into_iter().collect::<Option<Vec<_>>>()?,
                 })
@@ -2166,6 +2182,7 @@ impl BodyLowering<'_> {
             call,
             &selected_declaration_parameter_types,
             &default_argument_positions,
+            &boundary_coercions,
         );
         // Preserve the declaration's unspecialized result on the concrete call node. Value-class
         // realization needs this checked distinction: a member declared to return `X` yields X's raw
@@ -2198,6 +2215,47 @@ impl BodyLowering<'_> {
         Some(Ok(self.wrap_call_statements(statements, call)))
     }
 
+    /// Checked type arguments passed to a same-file generic `function`, in the order of its
+    /// declared type parameters. Returns empty unless every own parameter of `function` has a
+    /// single checked substitution.
+    fn local_call_type_arguments(
+        &self,
+        function: crate::ir::FunId,
+        substitutions: &[crate::fir::FirTypeSubstitution],
+    ) -> Box<[Ty]> {
+        let Some(signature) = self.ir.signatures.get(&function) else {
+            return Box::default();
+        };
+        if signature.type_params.is_empty() {
+            return Box::default();
+        }
+        let mut arguments = vec![None; signature.type_params.len()];
+        for substitution in substitutions {
+            let crate::fir::FirTypeParameterRef::Module(parameter) = substitution.parameter else {
+                continue;
+            };
+            let Some(semantic) = self.index.type_parameter_semantic_name(parameter) else {
+                continue;
+            };
+            let Some(index) = signature
+                .type_params
+                .iter()
+                .position(|formal| formal.semantic_name == semantic)
+            else {
+                continue;
+            };
+            if arguments[index].is_some() || !substitution.additional_bounds.is_empty() {
+                return Box::default();
+            }
+            arguments[index] = Some(substitution.value.get());
+        }
+        arguments
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .map(Vec::into_boxed_slice)
+            .unwrap_or_default()
+    }
+
     /// Consume the checker's parameter mapping once for all ordinary source calls. This is the
     /// only lowering operation that groups repeated vararg fragments, preserves source evaluation
     /// order, and distinguishes an omitted default from an expression. Call kinds may choose how a
@@ -2215,6 +2273,7 @@ impl BodyLowering<'_> {
         let mut statements = Vec::new();
         let mut inline_lambdas = vec![None; parameter_types.len()];
         let mut defaults = Vec::new();
+        let mut boundary_coercions = Vec::new();
         let implicit_context_values = arguments
             .iter()
             .filter_map(|argument| match argument {
@@ -2271,11 +2330,13 @@ impl BodyLowering<'_> {
                             } => {
                                 let declared = *declared_parameters.get(parameter)?;
                                 if !parameter_ty.is_reference() && declared.is_reference() {
-                                    self.ir.add_expr(IrExpr::type_op(
+                                    let coercion = self.ir.add_expr(IrExpr::type_op(
                                         IrTypeOp::ImplicitCoercion,
                                         value,
                                         declared,
-                                    ))
+                                    ));
+                                    boundary_coercions.push(coercion);
+                                    coercion
                                 } else {
                                     value
                                 }
@@ -2352,6 +2413,7 @@ impl BodyLowering<'_> {
             slots,
             inline_lambdas,
             defaults,
+            boundary_coercions,
         })
     }
 

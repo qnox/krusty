@@ -786,7 +786,7 @@ fn official_klib_initializes_a_private_class_and_calls_its_members() {
         .iter()
         .filter_map(|expression| match expression {
             IrExpr::Call { callee, .. } => match callee.as_ref() {
-                crate::ir::Callee::Local(function) => {
+                crate::ir::Callee::Local { function, .. } => {
                     Some(ir.functions[*function as usize].name.clone())
                 }
                 _ => None,

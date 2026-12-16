@@ -1689,7 +1689,7 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver: None,
                 args,
-            } if let Callee::Local(function) | Callee::ClassStatic { function, .. } =
+            } if let Callee::Local { function, .. } | Callee::ClassStatic { function, .. } =
                 &**call_callee =>
             {
                 let params = self.ir.functions[*function as usize].params.clone();
@@ -2242,7 +2242,7 @@ impl<'a> Body<'a> {
                 class,
                 index,
                 receiver,
-                args,
+                args, ..
             } => self.method_call(class, index, receiver, &args)?,
             // `Unit` has no carrier: its one value is the absence of one.
             IrExpr::SingletonValue { .. } if self.carrier_of(id)?.is_none() => {}
@@ -2510,7 +2510,7 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver: Some(receiver),
                 args,
-            } if let Callee::Local(function) = &**call_callee => {
+            } if let Callee::Local { function, .. } = &**call_callee => {
                 self.local_member_call(*function, receiver, &args)?
             }
             IrExpr::Call {
@@ -2764,7 +2764,7 @@ impl<'a> Body<'a> {
 
 fn callee_kind(callee: &Callee) -> String {
     match callee {
-        Callee::Local(_) => "a local function with a receiver".to_string(),
+        Callee::Local { .. } => "a local function with a receiver".to_string(),
         Callee::External { .. } => "a library function".to_string(),
         Callee::Intrinsic { operation, .. } => format!("the intrinsic {operation:?}"),
         Callee::CrossFile { .. } | Callee::Module { .. } => {

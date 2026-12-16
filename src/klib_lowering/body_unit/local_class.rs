@@ -136,6 +136,7 @@ impl<'s> Linker<'_, 's> {
             index: 0,
             receiver,
             args,
+            type_arguments: Box::default(),
         });
         ir.set_logical_type(initialize, Ty::Unit);
         ir.classes[class_id as usize].init_body = Some(initialize);

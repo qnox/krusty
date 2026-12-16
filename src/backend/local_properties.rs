@@ -19,7 +19,7 @@ fn accessor_callee(ir: &IrFile, accessor: crate::ir::FunId) -> Callee {
             owner: ir.classes[class as usize].fq_name_id(),
             function: accessor,
         },
-        None => Callee::Local(accessor),
+        None => Callee::local(accessor),
     }
 }
 

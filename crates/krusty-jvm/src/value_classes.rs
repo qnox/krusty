@@ -2122,6 +2122,7 @@ pub(crate) fn lower_value_classes(
                 index,
                 receiver,
                 args,
+                ..
             } if is_vc[*class as usize]
                 && let Some(fid) = any_member_calls::realized_static(ir, *class, *index) =>
             {
@@ -2130,12 +2131,12 @@ pub(crate) fn lower_value_classes(
                     fq[*class as usize],
                     fid,
                     args.clone(),
-                    Some(match source_function_params.get(fid as usize) {
-                        Some(declared) => declared.clone().into_boxed_slice(),
-                        None => declared_params[fid as usize][1..]
-                            .to_vec()
-                            .into_boxed_slice(),
-                    }),
+                    Some(
+                        source_function_params
+                            .get(fid as usize)
+                            .map_or_else(|| &declared_params[fid as usize][1..], Vec::as_slice)
+                            .into(),
+                    ),
                 ))
             }
             // `x.getV()` getter: identity on an unboxed value, `unbox-impl()` on a boxed one.
@@ -2755,6 +2756,7 @@ pub(crate) fn lower_value_classes(
                 index,
                 receiver,
                 args,
+                ..
             } = &ir.exprs[id as usize]
             {
                 if is_vc[*class as usize] || !is_value_class_internal(fq[*class as usize], &under) {
@@ -2775,16 +2777,13 @@ pub(crate) fn lower_value_classes(
                 // unlike a free function where `Z` erases). So an UNBOXED `Z` arg at such a param must box.
                 if let Some(&fid) = ir.classes[*class as usize].methods.get(*index as usize) {
                     let params = ir.functions[fid as usize].params.clone();
-                    for (k, a) in args.clone().into_iter().enumerate() {
-                        let Some(a) = a else { continue };
-                        if let Some(fq_name) =
-                            params.get(k).and_then(|p| p.non_null().obj_internal())
+                    for (a, fq_name) in args.iter().enumerate().filter_map(|(k, a)| {
+                        Some(((*a)?, params.get(k)?.non_null().obj_internal()?))
+                    }) {
+                        if under.contains_key(&fq_name)
+                            && matches!(repr_ctx.repr(a), Repr::Unboxed(ref x) if x == &fq_name)
                         {
-                            if under.contains_key(&fq_name)
-                                && matches!(repr_ctx.repr(a), Repr::Unboxed(ref x) if x == &fq_name)
-                            {
-                                ops.push((a, repr_ctx.box_op(a, fq_name)));
-                            }
+                            ops.push((a, repr_ctx.box_op(a, fq_name)));
                         }
                     }
                 }

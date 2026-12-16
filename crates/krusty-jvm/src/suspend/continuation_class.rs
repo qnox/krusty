@@ -143,7 +143,7 @@ pub(super) fn build_continuation_class(
             args: reentry_args,
         }),
         (None, None) => ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(outer_fid)),
+            callee: Box::new(Callee::local(outer_fid)),
             dispatch_receiver: None,
             args: reentry_args,
         }),
@@ -194,6 +194,7 @@ pub(super) fn build_continuation_class(
                     index: midx as u32,
                     receiver: recv,
                     args: reentry_args.into_iter().map(Some).collect(),
+                    type_arguments: Box::default(),
                 })
             } else {
                 // A suspend DEFAULT method lives on an interface: the re-entry call must be an

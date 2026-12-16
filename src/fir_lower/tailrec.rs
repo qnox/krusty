@@ -985,6 +985,7 @@ fn is_self_call(ir: &IrFile, call: ExprId, frame: &Frame) -> bool {
         } if let Callee::LocalWithDefaults {
             function: target,
             defaults,
+            ..
         }
         | Callee::ClassStaticWithDefaults {
             function: target,
@@ -1010,7 +1011,9 @@ fn is_self_call(ir: &IrFile, call: ExprId, frame: &Frame) -> bool {
             callee: call_callee,
             dispatch_receiver: None,
             args,
-        } if let Callee::Local(target)
+        } if let Callee::Local {
+            function: target, ..
+        }
         | Callee::ClassStatic {
             function: target, ..
         } = &**call_callee =>
@@ -1025,6 +1028,7 @@ fn is_self_call(ir: &IrFile, call: ExprId, frame: &Frame) -> bool {
             index,
             receiver,
             args,
+            ..
         } => {
             if !frame.member {
                 return false;

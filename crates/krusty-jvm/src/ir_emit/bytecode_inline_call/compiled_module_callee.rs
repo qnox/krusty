@@ -147,7 +147,9 @@ fn names_compiled_callee(ir: &IrFile, call: u32, function: u32) -> bool {
             callee: call_callee,
             dispatch_receiver: None,
             ..
-        } if let Callee::Local(callee)
+        } if let Callee::Local {
+            function: callee, ..
+        }
         | Callee::ClassStatic {
             function: callee, ..
         } = &**call_callee =>

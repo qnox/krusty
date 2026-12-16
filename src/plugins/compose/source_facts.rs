@@ -1658,7 +1658,9 @@ fn argument_stability(
         }
         IrExpr::Call { callee, .. } => match &**callee {
             Callee::External { params, .. } => (params.to_vec(), true),
-            Callee::Local(function) => (ir.functions[*function as usize].params.clone(), false),
+            Callee::Local { function, .. } => {
+                (ir.functions[*function as usize].params.clone(), false)
+            }
             _ => return Ok(none),
         },
         _ => return Ok(none),
@@ -2806,7 +2808,7 @@ fn composable_calls(
         .filter_map(|(index, expression)| {
             let origin = match expression {
                 IrExpr::Call { callee, .. } => match &**callee {
-                    Callee::Local(function)
+                    Callee::Local { function, .. }
                     | Callee::LocalDefault(function)
                     | Callee::LocalWithDefaults { function, .. }
                     | Callee::ClassStatic { function, .. }

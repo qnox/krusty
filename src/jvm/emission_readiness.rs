@@ -60,7 +60,7 @@ pub fn first_residual(ir: &IrFile) -> Option<String> {
                 Some("a class-static call with unlowered defaults")
             }
             Callee::External { .. } => Some("an unrealized external call"),
-            Callee::Local(_)
+            Callee::Local { .. }
             | Callee::LocalDefault(_)
             | Callee::ClassStatic { .. }
             | Callee::ClassStaticDefault { .. }

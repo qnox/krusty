@@ -236,6 +236,7 @@ impl InheritedDefaultStatics {
                 index,
                 receiver,
                 args,
+                ..
             } => {
                 let function = *ir
                     .classes

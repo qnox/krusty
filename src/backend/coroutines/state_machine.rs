@@ -298,6 +298,7 @@ pub(super) fn realize(
         index: 0,
         receiver: construct,
         args: Vec::new(),
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(invoke, any);
     let returned = ir.add_expr(IrExpr::Return(Some(invoke)));
@@ -591,6 +592,7 @@ fn build_resume_with(ir: &mut IrFile, contract: ResumeContract) -> Result<u32, R
         index: 0,
         receiver: self_value,
         args: Vec::new(),
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(run_call, any);
     let save_return = ir.add_expr(IrExpr::SetValue {

@@ -21,7 +21,8 @@ fn callers(ir: &IrFile, callee: FunId) -> Vec<FunId> {
         let mut pending = vec![body];
         while let Some(expression) = pending.pop() {
             if let IrExpr::Call { callee: called, .. } = ir.expr(expression) {
-                if **called == Callee::Local(callee) {
+                if matches!(&**called, Callee::Local { function: target, .. } if *target == callee)
+                {
                     found.push(function as FunId);
                     break;
                 }
@@ -473,7 +474,7 @@ fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_is_expanded()
         matches!(
             expression,
             IrExpr::Call { callee, .. }
-                if matches!(**callee, Callee::Local(f) | Callee::LocalWithDefaults { function: f, .. } if f == g)
+                if matches!(**callee, Callee::Local { function: f, .. } | Callee::LocalWithDefaults { function: f, .. } if f == g)
         )
     });
     assert!(!calls_g, "no call of the inline function remains");

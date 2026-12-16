@@ -78,6 +78,7 @@ fn build(ir: &mut IrFile, function: FunId, receiver: Ty) -> Option<FunId> {
         index: u32::try_from(index).expect("too many methods"),
         receiver: this,
         args: arguments,
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(call, result);
     let last = match result {

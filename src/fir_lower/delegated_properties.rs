@@ -1092,6 +1092,7 @@ pub(super) fn delegated_call_with_dispatch(
                     index: method,
                     receiver: dispatch,
                     args: arguments.into_iter().map(Some).collect(),
+                    type_arguments: Box::default(),
                 });
                 let mut selected_parameters = call
                     .parameters
@@ -1130,6 +1131,7 @@ pub(super) fn delegated_call_with_dispatch(
                             index: method,
                             receiver,
                             args: arguments.into_iter().map(Some).collect(),
+                            type_arguments: Box::default(),
                         });
                         record_delegated_member_access(
                             ir,
@@ -1236,7 +1238,7 @@ pub(super) fn delegated_call_with_dispatch(
             let function = ir.checked_callable_functions.get(target).copied();
             let declared_parameters = parameters.clone().into_boxed_slice();
             let callee = match function {
-                Some(function) => Callee::Local(function),
+                Some(function) => Callee::local(function),
                 None => Callee::Module {
                     target: *target,
                     name: index

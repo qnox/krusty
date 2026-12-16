@@ -535,7 +535,10 @@ pub(super) fn realize_default_calls(
                 callee: ref call_callee,
                 dispatch_receiver,
                 args,
-            } if let Callee::LocalWithDefaults { function, defaults } = &**call_callee => {
+            } if let Callee::LocalWithDefaults {
+                function, defaults, ..
+            } = &**call_callee =>
+            {
                 let (args, plan) = realize_local_default_arguments(ir, *function, defaults, args)?;
                 Some((
                     IrExpr::Call {

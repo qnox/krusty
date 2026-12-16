@@ -392,6 +392,7 @@ impl BodyLowering<'_> {
                     Callee::LocalWithDefaults {
                         function: realization.function,
                         defaults: default_arguments.clone(),
+                        type_arguments: Box::default(),
                     },
                     |owner| Callee::ClassStaticWithDefaults {
                         owner,
@@ -405,7 +406,7 @@ impl BodyLowering<'_> {
             (
                 realization
                     .owner
-                    .map_or(Callee::Local(realization.function), |owner| {
+                    .map_or(Callee::local(realization.function), |owner| {
                         Callee::ClassStatic {
                             owner,
                             function: realization.function,

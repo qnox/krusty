@@ -113,7 +113,7 @@ fn render(ir: &IrFile, expression: ExprId) -> String {
                 .map(|receiver| format!("{}.", render(ir, receiver)))
                 .unwrap_or_default();
             let callee = match &**callee {
-                Callee::Local(function) => format!("fun{function}"),
+                Callee::Local { function, .. } => format!("fun{function}"),
                 Callee::ClassStatic { owner, function } => {
                     format!("{}.fun{function}", owner.render())
                 }
@@ -133,6 +133,7 @@ fn render(ir: &IrFile, expression: ExprId) -> String {
             index,
             receiver,
             args,
+            ..
         } => format!(
             "{}.method{class}:{index}({})",
             render(ir, *receiver),
@@ -306,6 +307,7 @@ fn a_default_reads_an_earlier_parameter_and_its_own_locals_move_past_the_masks()
         callee: Box::new(Callee::LocalWithDefaults {
             function,
             defaults: Box::new([1]),
+            type_arguments: Box::default(),
         }),
         dispatch_receiver: None,
         args: vec![supplied],
@@ -356,6 +358,7 @@ fn an_entry_receives_a_shared_cell_parameter_as_the_declaration_does() {
         callee: Box::new(Callee::LocalWithDefaults {
             function,
             defaults: Box::new([1]),
+            type_arguments: Box::default(),
         }),
         dispatch_receiver: None,
         args: vec![supplied],
@@ -456,6 +459,7 @@ fn the_entry_of_a_suspend_function_is_a_suspend_function() {
         callee: Box::new(Callee::LocalWithDefaults {
             function,
             defaults: Box::new([0]),
+            type_arguments: Box::default(),
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -504,6 +508,7 @@ fn a_member_entry_takes_the_receiver_and_dispatches_through_the_method() {
         index: 0,
         receiver,
         args: vec![None],
+        type_arguments: Box::default(),
     });
     let caller = declare(
         &mut ir,
@@ -561,6 +566,7 @@ fn a_direct_member_call_leaving_a_default_calls_the_members_entry_with_its_recei
         callee: Box::new(Callee::LocalWithDefaults {
             function,
             defaults: Box::new([0]),
+            type_arguments: Box::default(),
         }),
         dispatch_receiver: Some(receiver),
         args: Vec::new(),
@@ -738,6 +744,7 @@ fn a_value_class_member_entry_calls_the_member_directly() {
         index: 0,
         receiver,
         args: vec![None],
+        type_arguments: Box::default(),
     });
     let caller = declare(
         &mut ir,

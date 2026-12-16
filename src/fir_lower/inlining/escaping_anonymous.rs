@@ -1253,7 +1253,7 @@ fn retarget_copied_property_calls(
             IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let crate::ir::Callee::Local(function) = &**call_callee
+            } if let crate::ir::Callee::Local { function, .. } = &**call_callee
                 && ir.specialized_functions.contains_key(function) =>
             {
                 Some(*function)
@@ -1391,6 +1391,7 @@ fn retarget_property_operation(
             index,
             receiver,
             args,
+            type_arguments: Box::default(),
         };
         return Ok(());
     }

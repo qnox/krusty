@@ -175,6 +175,7 @@ impl<'u, 's> Linker<'u, 's> {
             index: method,
             receiver,
             args,
+            type_arguments: Box::default(),
         });
         ir.set_logical_type(initialize, Ty::Unit);
         let secondary = if plan.primary {
@@ -402,6 +403,7 @@ impl<'u, 's> Linker<'u, 's> {
             index: method,
             receiver,
             args,
+            type_arguments: Box::default(),
         });
         ir.set_logical_type(run, Ty::Unit);
         // The target is the primary constructor, or the materialized secondary one at its place.

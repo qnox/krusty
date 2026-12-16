@@ -88,7 +88,11 @@ fn body_code(
                 else {
                     return None;
                 };
-                let Callee::Local(initializer) = &**callee else {
+                let Callee::Local {
+                    function: initializer,
+                    ..
+                } = &**callee
+                else {
                     return None;
                 };
                 if !args.is_empty() || !ir.dependency_file_initializers.contains(initializer) {

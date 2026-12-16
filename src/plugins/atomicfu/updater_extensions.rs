@@ -70,7 +70,7 @@ pub(super) fn lower(
             .position(|&handler| handler == updater.handler)
             .expect("an atomic's handler is one an extension is specialized for");
         let replacement = replacements[extension_call.extension][handler];
-        **callee = Callee::Local(replacement);
+        **callee = Callee::local(replacement);
         args.insert(1, selector);
         // A call the backend inlines from a compiled body now inlines the specialization's.
         if ir.compiled_inline_call(extension_call.expression).is_some() {
@@ -313,7 +313,7 @@ fn declare_update_functions(ir: &mut IrFile, updates: Vec<UpdateOfCopy>) {
             }
         };
         ir.exprs[update.expression as usize] = IrExpr::Call {
-            callee: Box::new(Callee::Local(function)),
+            callee: Box::new(Callee::local(function)),
             dispatch_receiver: None,
             args: update.arguments,
         };

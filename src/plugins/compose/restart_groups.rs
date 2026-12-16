@@ -1193,7 +1193,7 @@ fn pass_composer(
         unreachable!("a composable call is a call");
     };
     // The callee fills its own defaults now, so the call passes every parameter.
-    **callee = Callee::Local(function);
+    **callee = Callee::local(function);
     *args = physical;
 }
 
@@ -1973,10 +1973,11 @@ fn recompose_lambda(
                 index,
                 receiver,
                 args: args.into_iter().map(Some).collect(),
+                type_arguments: Box::default(),
             })
         }
         None => ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(function)),
+            callee: Box::new(Callee::local(function)),
             dispatch_receiver: None,
             args,
         }),
