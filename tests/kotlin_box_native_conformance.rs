@@ -1213,6 +1213,19 @@ fn native_official_dependency_abstract_member_called_before_construction_dispatc
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
+/// A library body reads properties whose getter an interface implements by default (delegated,
+/// overridden, direct interface parameter, and qualified `super`).
+#[test]
+fn native_official_dependency_interface_default_accessor_dispatches() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyInterfaceDefaultAccessor.kt"),
+        "DependencyInterfaceDefaultAccessor",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
 /// A library lambda's parameter is a class private to the library's file: the lambda's header
 /// names the class as the body that creates it does.
 #[test]
