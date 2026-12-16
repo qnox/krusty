@@ -32,6 +32,8 @@ fun scanFind(limit: Int): Int = find({ reads += 1; reads * 10 }, limit)
 
 // MODULE: main(lib)
 // FILE: main.kt
+package fixture
+
 import lib.reads
 import lib.scanAdvance
 import lib.scanFind
