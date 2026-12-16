@@ -867,6 +867,27 @@ impl Checker<'_> {
                 &mut bindings,
             );
         }
+        if signature
+            .formals
+            .iter()
+            .any(|formal| !bindings.contains_key(formal.as_str()))
+        {
+            let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+                &source,
+                signature,
+                selected
+                    .member
+                    .params
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(parameter, actual)| (parameter, actual, true)),
+                None,
+            );
+            for (formal, actual) in inferred {
+                bindings.entry(formal).or_insert(actual);
+            }
+        }
         let lower_inputs = self.selected_argument_lower_inputs(call, signature, parameter_indices);
         let mut intersection_bindings = self.intersection_bindings_from_lower_inputs(&lower_inputs);
         ret = self.commit_selected_call_intersections(
@@ -1386,6 +1407,47 @@ mod tests {
         assert_eq!(
             complete.materialized_arguments().collect::<Vec<_>>(),
             [(0, Ty::String), (1, Ty::Int)]
+        );
+    }
+
+    #[test]
+    fn resolved_member_generic_call_infers_formal_through_bounded_parameter() {
+        let source = "\
+interface Id<T>
+class Holder<V> : Id<V>
+class Boxed {
+    fun <T, E : Id<T>> unwrap(e: E): T? = null
+}
+fun test(h: Holder<String>): String? = Boxed().unwrap(h)
+";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Member { name, .. } if name == "unwrap")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("unwrap call");
+        assert_eq!(
+            info.selected_generic_calls
+                .get(&call)
+                .and_then(|selected| selected.committed_arguments()),
+            Some(
+                [
+                    Some(Ty::String),
+                    Some(Ty::obj_args("Holder", &[Ty::String]))
+                ]
+                .as_slice()
+            )
         );
     }
 }

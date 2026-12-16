@@ -2127,7 +2127,7 @@ pub struct ResolvedLocalFunctionCall {
     pub provided_arg_count: usize,
     pub context_args: Vec<ResolvedContextArgument>,
     pub receiver: Option<ExprId>,
-    pub type_arguments: Box<[Option<Ty>]>,
+    pub type_arguments: Box<[Ty]>,
 }
 
 #[derive(Clone, Debug)]
@@ -2754,7 +2754,7 @@ pub enum ExprLowering {
     LocalFunction {
         stmt_id: StmtId,
         bound_receiver: bool,
-        type_arguments: Box<[Option<Ty>]>,
+        type_arguments: Box<[Ty]>,
     },
     /// A local function reference whose expected shape applies defaults or packs a vararg.
     AdaptedLocalFunctionRef {
@@ -2766,7 +2766,7 @@ pub enum ExprLowering {
         /// Declared types of the leading context parameters the reference site binds
         /// (`CallableReferencesToContextual`); empty when it binds none.
         bound_context_types: Vec<Ty>,
-        type_arguments: Box<[Option<Ty>]>,
+        type_arguments: Box<[Ty]>,
     },
     /// A fun-interface constructor reference (`::Action`) after ordinary SAM discovery and generic
     /// specialization. Checked FIR consumes this complete semantic method shape directly.
@@ -9621,7 +9621,7 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(callable) = local_function {
                     let mut sig = callable.signature;
-                    let type_arguments = self.specialize_direct_local_call(
+                    let mut type_arguments = self.specialize_direct_local_call(
                         scope,
                         call,
                         args,
@@ -9630,38 +9630,13 @@ impl<'a> Checker<'a> {
                         &mut sig,
                     );
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
-                        let arg_tys =
-                            candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
-                        self.expect_call_args_at(
+                        return self.record_lexical_member_call(
                             scope,
-                            &sig.params,
-                            sig.vararg_index,
-                            args,
-                            &arg_tys,
-                        );
-                        if let Some(dispatch_receiver) = callee_receivers
-                            .iter()
-                            .copied()
-                            .find(|candidate| candidate.ty == receiver)
-                        {
-                            self.mark_implicit_receiver_selection(call, dispatch_receiver);
-                        }
-                        let ret = sig.ret;
-                        self.resolved_calls.insert(
                             call,
-                            ResolvedCall::Member(
-                                crate::symbol_resolver::ResolvedMember::from_member(
-                                    receiver,
-                                    crate::module_symbols::member_from_signature(
-                                        &fname, &sig, owner, false,
-                                    ),
-                                    ret,
-                                    sig.projected_return_hazard,
-                                    Origin::Module { facade: owner },
-                                ),
-                            ),
+                            (args, candidate_arg_tys),
+                            (receiver, owner, &fname, &callee_receivers),
+                            (&sig, &type_arguments),
                         );
-                        return ret;
                     }
                     let LexicalCallableOrigin::Local(stmt_id) = callable.origin else {
                         unreachable!("lexical callable origin handled above")
@@ -9676,8 +9651,13 @@ impl<'a> Checker<'a> {
                         _ => 0,
                     };
                     if ctx_count > 0 && ctx_count <= sig.params.len() {
-                        let ctx_types = &sig.params[..ctx_count];
-                        if let Some(sources) = self.select_context_arguments(scope, ctx_types) {
+                        if let Some(sources) = self.resolve_local_call_context_arguments(
+                            scope,
+                            call,
+                            ctx_count,
+                            &mut sig,
+                            &mut type_arguments,
+                        ) {
                             let value_count = sig.params.len() - ctx_count;
                             let missing_required = arg_names.is_none()
                                 && args.len() < value_count
@@ -10563,6 +10543,9 @@ impl<'a> Checker<'a> {
                 let ordinary_this_member_lambda_shape = ordinary_this_member_lambda_shape
                     .filter(|_| this_member_shaping.is_none())
                     .map(|(_, shape)| shape);
+                let ordinary_this_member_postponed = ordinary_this_member_lambda_shape
+                    .as_ref()
+                    .and_then(|shape| shape.postponed.as_ref());
                 // The receiver whose invoke-operator property answered the sweep plans that invoke,
                 // so its parameter types shape the lambdas; an ambiguity there left none.
                 let implicit_property_invoke_plan = implicit_property_invoke_receiver
@@ -10625,10 +10608,12 @@ impl<'a> Checker<'a> {
                 // earlier lambda solves reaches the lambdas after it whichever callable declared
                 // it. An extension's own inline flag decides its splicing; a top-level shape keeps
                 // the top-level family's.
-                let (selected_lambda_shape, selected_inline) = match this_member_ext_lambda_plan {
-                    Some(shape) => (Some(shape), shape.inline),
-                    None => (toplevel_lambda_shape.as_ref(), toplevel_inline),
-                };
+                let (selected_lambda_shape, selected_inline) = this_member_ext_lambda_plan
+                    .map(|shape| (Some(shape), shape.inline))
+                    .or_else(|| {
+                        ordinary_this_member_postponed.map(|shape| (Some(shape), shape.inline))
+                    })
+                    .unwrap_or((toplevel_lambda_shape.as_ref(), toplevel_inline));
                 lambda_call_shapes::seed_fixed_input_bindings(
                     selected_lambda_shape,
                     &mut known_generic_bindings,
@@ -10799,7 +10784,9 @@ impl<'a> Checker<'a> {
                             };
                         }
                     }
-                    if matches!(self.file.expr(a), Expr::Lambda { .. }) {
+                    if ordinary_this_member_postponed.is_none()
+                        && matches!(self.file.expr(a), Expr::Lambda { .. })
+                    {
                         if let Some((pt, receiver, signature, inlined)) =
                             ordinary_this_member_lambda_shape
                                 .as_ref()
@@ -10935,9 +10922,11 @@ impl<'a> Checker<'a> {
                     // fallback when overload selection did not produce a SAM expectation.
                     // An implicit receiver's extension, once selected, is the call's callable; a
                     // same-named top-level SAM candidate is not.
-                    if let Some(TopLevelSamSelection::Picked(_, _, sam_signatures)) = top_level_sam
-                        .as_ref()
-                        .filter(|_| this_member_ext_lambda_plan.is_none())
+                    if let Some(TopLevelSamSelection::Picked(_, _, sam_signatures)) =
+                        top_level_sam.as_ref().filter(|_| {
+                            this_member_ext_lambda_plan.is_none()
+                                && ordinary_this_member_postponed.is_none()
+                        })
                     {
                         if let Some(Some(signature)) = sam_signatures.get(i) {
                             if let Some(checked) = self.check_sam_argument_with_signature_labeled(
@@ -11042,7 +11031,9 @@ impl<'a> Checker<'a> {
                     // marks this param a RECEIVER function type, so bind `this` to the receiver from
                     // `@Metadata` (a `Recv.() -> R` param has no value params).
                     if let Some(recv) = recv_i {
-                        if matches!(self.file.expr(a), Expr::Lambda { .. }) {
+                        if ordinary_this_member_postponed.is_none()
+                            && matches!(self.file.expr(a), Expr::Lambda { .. })
+                        {
                             return self.check_lambda_with_receiver_labeled(
                                 scope,
                                 a,
@@ -38705,10 +38696,15 @@ impl<'a> Checker<'a> {
         nullable: bool,
     ) -> Ty {
         let t = {
-            let operand_ty = self.type_operator_operand(scope, operand, nullable);
             let tt = self.with_unchecked_outermost_bounds(&ty, |checker| {
                 checker.runtime_type_ref_ty(scope, &ty)
             });
+            let operand_ty = self.type_cast_operand(
+                scope,
+                operand,
+                (!tt.contains_error()).then_some(tt),
+                nullable,
+            );
             if self.reject_bare_array_type_ref(&ty) {
                 return self.set(e, Ty::Error);
             }

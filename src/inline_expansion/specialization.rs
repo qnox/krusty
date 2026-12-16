@@ -175,9 +175,7 @@ fn specialize_typed_expression(
         }
         IrExpr::PluginPlaceholder { types, .. } => specialize_tys(types, bindings),
         IrExpr::Lambda { sam: Some(sam), .. } => specialize_sam_target(sam, bindings),
-        IrExpr::MethodCall { type_arguments, .. } => {
-            specialize_optional_tys(type_arguments, bindings)
-        }
+        IrExpr::MethodCall { type_arguments, .. } => specialize_tys(type_arguments, bindings),
         IrExpr::Const(_)
         | IrExpr::ClassConst { .. }
         | IrExpr::SingletonValue { .. }
@@ -321,12 +319,6 @@ fn specialize_optional_ty(ty: &mut Option<Ty>, bindings: &HashMap<String, Ty>) {
     }
 }
 
-fn specialize_optional_tys(types: &mut [Option<Ty>], bindings: &HashMap<String, Ty>) {
-    for value in types.iter_mut().flatten() {
-        specialize_ty(value, bindings);
-    }
-}
-
 fn specialize_tys(types: &mut [Ty], bindings: &HashMap<String, Ty>) {
     for ty in types {
         specialize_ty(ty, bindings);
@@ -463,7 +455,7 @@ fn specialize_callee(
             specialize_ty(ret, bindings);
         }
         Callee::Local { type_arguments, .. } | Callee::LocalWithDefaults { type_arguments, .. } => {
-            specialize_optional_tys(type_arguments, bindings);
+            specialize_tys(type_arguments, bindings);
         }
         Callee::ClassStatic { .. }
         | Callee::ClassStaticWithDefaults { .. }
@@ -795,7 +787,7 @@ mod tests {
         let local_call = ir.add_expr(IrExpr::Call {
             callee: Box::new(crate::ir::Callee::Local {
                 function: 0,
-                type_arguments: Box::new([Some(formal)]),
+                type_arguments: Box::new([formal]),
             }),
             dispatch_receiver: None,
             args: Vec::new(),
@@ -804,7 +796,7 @@ mod tests {
             callee: Box::new(crate::ir::Callee::LocalWithDefaults {
                 function: 1,
                 defaults: Box::new([0]),
-                type_arguments: Box::new([Some(formal)]),
+                type_arguments: Box::new([formal]),
             }),
             dispatch_receiver: None,
             args: Vec::new(),
@@ -814,7 +806,7 @@ mod tests {
             index: 0,
             receiver: recv,
             args: Vec::new(),
-            type_arguments: Box::new([Some(formal)]),
+            type_arguments: Box::new([formal]),
         });
         let mut bindings = HashMap::default();
         bindings.insert("wrap::T".to_owned(), Ty::String);
@@ -829,7 +821,7 @@ mod tests {
         };
         assert!(matches!(
             &**callee,
-            crate::ir::Callee::Local { type_arguments, .. } if type_arguments.as_ref() == [Some(Ty::String)]
+            crate::ir::Callee::Local { type_arguments, .. } if type_arguments.as_ref() == [Ty::String]
         ));
         let IrExpr::Call { callee, .. } = ir.expr(local_defaults_call) else {
             panic!("local defaults call stays Call");
@@ -837,11 +829,11 @@ mod tests {
         assert!(matches!(
             &**callee,
             crate::ir::Callee::LocalWithDefaults { type_arguments, .. }
-                if type_arguments.as_ref() == [Some(Ty::String)]
+                if type_arguments.as_ref() == [Ty::String]
         ));
         let IrExpr::MethodCall { type_arguments, .. } = ir.expr(method_call) else {
             panic!("method call stays MethodCall");
         };
-        assert_eq!(type_arguments.as_ref(), [Some(Ty::String)]);
+        assert_eq!(type_arguments.as_ref(), [Ty::String]);
     }
 }

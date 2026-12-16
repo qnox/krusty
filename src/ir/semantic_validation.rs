@@ -161,10 +161,7 @@ fn validate_callee(callee: &Callee) -> Result<(), UndeterminedIrType> {
             Ok(())
         }
         Callee::Local { type_arguments, .. } | Callee::LocalWithDefaults { type_arguments, .. } => {
-            reject_all(
-                "local call type argument",
-                type_arguments.iter().flatten().copied(),
-            )
+            reject_all("local call type argument", type_arguments.iter().copied())
         }
         Callee::ClassStatic { .. }
         | Callee::ClassStaticWithDefaults { .. }
@@ -438,10 +435,9 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::LateinitCheck { .. }
         | IrExpr::ExternalStaticInstance { .. }
         | IrExpr::Throw { .. } => Ok(()),
-        IrExpr::MethodCall { type_arguments, .. } => reject_all(
-            "method call type argument",
-            type_arguments.iter().flatten().copied(),
-        ),
+        IrExpr::MethodCall { type_arguments, .. } => {
+            reject_all("method call type argument", type_arguments.iter().copied())
+        }
     }
 }
 
@@ -1339,7 +1335,7 @@ mod tests {
         let call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::Local {
                 function,
-                type_arguments: Box::new([Some(Ty::String)]),
+                type_arguments: Box::new([Ty::String]),
             }),
             dispatch_receiver: None,
             args: Vec::new(),
@@ -1348,7 +1344,7 @@ mod tests {
             callee: Box::new(Callee::LocalWithDefaults {
                 function,
                 defaults: Box::new([0]),
-                type_arguments: Box::new([Some(Ty::Int)]),
+                type_arguments: Box::new([Ty::Int]),
             }),
             dispatch_receiver: None,
             args: Vec::new(),
@@ -1358,7 +1354,7 @@ mod tests {
             index: 0,
             receiver,
             args: Vec::new(),
-            type_arguments: Box::new([Some(Ty::Boolean)]),
+            type_arguments: Box::new([Ty::Boolean]),
         });
         assert_eq!(ir.validate_semantic_contracts(), Ok(()));
 
@@ -1390,7 +1386,7 @@ mod tests {
                     index: 0,
                     receiver,
                     args: Vec::new(),
-                    type_arguments: Box::new([Some(Ty::Boolean), Some(Ty::String)]),
+                    type_arguments: Box::new([Ty::Boolean, Ty::String]),
                 },
             ),
         ] {

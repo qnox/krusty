@@ -39,7 +39,7 @@ pub(super) struct LocalExtensionReferenceCandidate {
     pub(super) adaptation: Option<(Vec<AdaptedRefArgument>, bool)>,
     /// Specialized declaration parameters in the target-slot order used by `adaptation`.
     adaptation_parameters: Vec<Ty>,
-    pub(super) type_arguments: Box<[Option<Ty>]>,
+    pub(super) type_arguments: Box<[Ty]>,
 }
 
 enum LocalExtensionReferenceSelection {
@@ -376,12 +376,7 @@ impl Checker<'_> {
                                 specialized.params,
                                 specialized.ret,
                                 Some(specialized.call_sig),
-                                specialized
-                                    .type_arguments
-                                    .into_iter()
-                                    .map(Some)
-                                    .collect::<Vec<_>>()
-                                    .into_boxed_slice(),
+                                specialized.type_arguments.into_boxed_slice(),
                             )
                         }
                         // Without an expected shape there is no adaptation to plan.

@@ -170,7 +170,7 @@ mod tests {
                 index: 0,
                 type_arguments,
                 ..
-            } if *class == class_id && type_arguments.as_ref() == [Some(formal)]
+            } if *class == class_id && type_arguments.as_ref() == [formal]
         ));
     }
 }

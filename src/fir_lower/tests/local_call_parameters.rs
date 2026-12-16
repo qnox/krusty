@@ -116,23 +116,23 @@ fn generic_local_function_calls_record_type_arguments_and_validate() {
         matches!(
             expr,
             IrExpr::Call { callee, .. }
-                if matches!(&**callee, Callee::Local { type_arguments, .. } if type_arguments.as_ref() == [Some(Ty::Int)])
+                if matches!(&**callee, Callee::Local { type_arguments, .. } if type_arguments.as_ref() == [Ty::Int])
         )
     });
     assert!(
         has_direct_int,
-        "direct generic local call must record [Some(Int)]"
+        "direct generic local call must record [Int]"
     );
     let has_defaulted_string = ir.exprs.iter().any(|expr| {
         matches!(
             expr,
             IrExpr::Call { callee, .. }
-                if matches!(&**callee, Callee::LocalWithDefaults { type_arguments, .. } if type_arguments.as_ref() == [Some(Ty::String)])
+                if matches!(&**callee, Callee::LocalWithDefaults { type_arguments, .. } if type_arguments.as_ref() == [Ty::String])
         )
     });
     assert!(
         has_defaulted_string,
-        "defaulted generic local call must record [Some(String)]"
+        "defaulted generic local call must record [String]"
     );
     let has_forwarded_s = ir.exprs.iter().any(|expr| {
         matches!(
@@ -143,7 +143,7 @@ fn generic_local_function_calls_record_type_arguments_and_validate() {
                     Callee::LocalWithDefaults { type_arguments, .. }
                         if matches!(
                             type_arguments.as_ref(),
-                            [Some(ty)] if matches!(
+                            [ty] if matches!(
                                 ty.kind(),
                                 crate::types::TyKind::TyParam(name, _) if name.as_str() == forward_s
                             )
@@ -153,7 +153,7 @@ fn generic_local_function_calls_record_type_arguments_and_validate() {
     });
     assert!(
         has_forwarded_s,
-        "forwardOuter call to localId must record [Some(S)]"
+        "forwardOuter call to localId must record [S]"
     );
     let has_outer_t = ir.exprs.iter().any(|expr| {
         matches!(
@@ -164,7 +164,7 @@ fn generic_local_function_calls_record_type_arguments_and_validate() {
                     Callee::Local { type_arguments, .. }
                         if matches!(
                             type_arguments.as_ref(),
-                            [Some(ty)] if matches!(
+                            [ty] if matches!(
                                 ty.kind(),
                                 crate::types::TyKind::TyParam(name, _) if name.as_str() == outer_t
                             )
@@ -172,14 +172,11 @@ fn generic_local_function_calls_record_type_arguments_and_validate() {
                 )
         )
     });
-    assert!(
-        has_outer_t,
-        "outer call to forwardOuter must record [Some(T)]"
-    );
+    assert!(has_outer_t, "outer call to forwardOuter must record [T]");
 }
 
 #[test]
-fn checked_local_call_type_arguments_retains_unbound_slots_and_rejects_duplicates() {
+fn checked_local_call_type_arguments_rejects_missing_and_duplicate_slots() {
     use crate::fir::{
         DeclarationId, FirTypeSubstitution, ResolvedModuleIndex, ResolvedTy,
         ResolvedTypeParameterFlags,
@@ -226,10 +223,17 @@ fn checked_local_call_type_arguments_retains_unbound_slots_and_rejects_duplicate
         },
     );
 
-    let unbound =
+    let missing =
         crate::fir_lower::source_calls::checked_local_call_type_arguments(&ir, &index, fun_id, &[])
-            .unwrap();
-    assert_eq!(unbound.as_ref(), [None]);
+            .unwrap_err();
+    assert_eq!(
+        missing,
+        crate::fir_lower::FirLoweringFailure::MissingLocalTypeArguments {
+            function: fun_id,
+            expected: 1,
+            actual: 0,
+        }
+    );
 
     let int_sub = FirTypeSubstitution {
         parameter: crate::fir::FirTypeParameterRef::Module(param),

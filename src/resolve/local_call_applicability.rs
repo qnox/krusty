@@ -101,19 +101,18 @@ pub(super) fn score(
     })
 }
 
-/// Bound type arguments for a local function call in declaration-formal order. Unbound formals
-/// keep their slot as `None` so later formals stay aligned.
+/// Bound type arguments for a local function call in declaration-formal order.
 pub(super) fn bound_local_type_arguments(
     signature: &Signature,
     bindings: &crate::symbol_resolver::GSigBinds,
-) -> Box<[Option<Ty>]> {
+) -> Box<[Ty]> {
     let Some(generic) = signature.generic_sig.as_ref() else {
         return Box::default();
     };
     generic
         .formals
         .iter()
-        .map(|formal| bindings.get(formal.as_str()).copied())
+        .filter_map(|formal| bindings.get(formal.as_str()).copied())
         .collect::<Vec<_>>()
         .into_boxed_slice()
 }
@@ -129,7 +128,7 @@ impl Checker<'_> {
         candidate_arg_tys: &Option<Vec<Ty>>,
         fname: &str,
         sig: &mut Signature,
-    ) -> Box<[Option<Ty>]> {
+    ) -> Box<[Ty]> {
         let Some(generic) = sig.generic_sig.clone() else {
             return Box::default();
         };
@@ -190,12 +189,227 @@ impl Checker<'_> {
                 bindings.entry(formal).or_insert(actual);
             }
         }
-        sig.params = generic
+        apply_local_call_bindings(sig, &generic, &bindings)
+    }
+
+    /// Commit generic substitutions and resolved member metadata for a lexical member local call.
+    pub(super) fn record_lexical_member_call(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        (args, candidate_arg_tys): (&[ExprId], Option<Vec<Ty>>),
+        (receiver, owner, name, callee_receivers): (Ty, TypeName, &str, &[ImplicitReceiver]),
+        (sig, type_arguments): (&Signature, &[Ty]),
+    ) -> Ty {
+        let arg_tys = candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
+        self.expect_call_args_at(scope, &sig.params, sig.vararg_index, args, &arg_tys);
+        if let Some(dispatch_receiver) = callee_receivers
+            .iter()
+            .find(|candidate| candidate.ty == receiver)
+            .copied()
+        {
+            self.mark_implicit_receiver_selection(call, dispatch_receiver);
+        }
+        let call_sig = sig.call_sig();
+        let inferred_arguments = sig
+            .generic_sig
+            .as_ref()
+            .filter(|generic| type_arguments.len() == generic.formals.len())
+            .map(|_| type_arguments.iter().copied().map(Some).collect());
+        let explicit_type_args = self.resolved_explicit_type_args(scope, call);
+        let ret = self.commit_module_member_generic_call(
+            call,
+            super::intersection_inference::ModuleMemberGenericCall {
+                signature: sig.generic_sig.as_ref(),
+                inferred_arguments,
+                explicit_type_args: &explicit_type_args,
+                logical_arg_tys: &arg_tys,
+                call_sig: &call_sig,
+            },
+            sig.ret,
+        );
+        self.resolved_calls.insert(
+            call,
+            ResolvedCall::Member(crate::symbol_resolver::ResolvedMember::from_member(
+                receiver,
+                crate::module_symbols::member_from_signature(name, sig, owner, false),
+                ret,
+                sig.projected_return_hazard,
+                Origin::Module { facade: owner },
+            )),
+        );
+        ret
+    }
+
+    /// Resolve a local call's leading context parameters and bind any open generic formals
+    /// after value-argument specialization (`context(c: C) fun <C : Slot<X>> read(): X`).
+    pub(super) fn resolve_local_call_context_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        ctx_count: usize,
+        sig: &mut Signature,
+        type_arguments: &mut Box<[Ty]>,
+    ) -> Option<Vec<ResolvedContextArgument>> {
+        let matched = self
+            .select_context_arguments_with_types(scope, &sig.params[..ctx_count])
+            .ok()?;
+        let (sources, context_actual_types): (Vec<_>, Vec<_>) = matched.into_iter().unzip();
+        *type_arguments = self.specialize_local_call_context_arguments(
+            scope,
+            call,
+            &context_actual_types,
+            sig,
+            std::mem::take(type_arguments),
+        );
+        Some(sources)
+    }
+
+    /// Bind any generic formals left open after value-argument specialization using the selected
+    /// implicit context arguments.
+    fn specialize_local_call_context_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        context_actual_types: &[Ty],
+        sig: &mut Signature,
+        current_type_arguments: Box<[Ty]>,
+    ) -> Box<[Ty]> {
+        let Some(generic) = sig.generic_sig.clone() else {
+            return current_type_arguments;
+        };
+        if current_type_arguments.len() == generic.formals.len() {
+            return current_type_arguments;
+        }
+        let explicit = self.resolved_explicit_type_args(scope, call);
+        let mut bindings = crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
+        let mut existing = crate::symbol_resolver::GSigBinds::default();
+        for (declared, actual) in generic
             .params
             .iter()
-            .map(|parameter| crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings))
-            .collect();
-        sig.ret = crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, &bindings);
-        bound_local_type_arguments(sig, &bindings)
+            .copied()
+            .zip(sig.params.iter().copied())
+            .chain(std::iter::once((generic.ret, sig.ret)))
+        {
+            crate::symbol_resolver::unify_ty(declared, actual, &mut existing);
+        }
+        for (formal, actual) in existing {
+            if !matches!(
+                actual.non_null().kind(),
+                crate::types::TyKind::TyParam(name, _) if name == formal
+            ) {
+                bindings.entry(formal).or_insert(actual);
+            }
+        }
+        let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &self.fed_source(),
+            &generic,
+            context_actual_types
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(parameter, actual)| (parameter, actual, true)),
+            None,
+        );
+        for (formal, actual) in inferred {
+            bindings.entry(formal).or_insert(actual);
+        }
+        apply_local_call_bindings(sig, &generic, &bindings)
+    }
+}
+
+fn apply_local_call_bindings(
+    sig: &mut Signature,
+    generic: &crate::libraries::GenericSig,
+    bindings: &crate::symbol_resolver::GSigBinds,
+) -> Box<[Ty]> {
+    sig.params = generic
+        .params
+        .iter()
+        .map(|parameter| crate::symbol_resolver::ty_subst_keep_unbound(*parameter, bindings))
+        .collect();
+    sig.ret = crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, bindings);
+    bound_local_type_arguments(sig, bindings)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::{Expr, ExprId};
+    use crate::diag::DiagSink;
+    use crate::types::Ty;
+
+    #[test]
+    fn lexical_member_generic_call_records_selected_type_arguments() {
+        let source = "\
+enum class Mode {
+    FAST {
+        fun <T> wrap(x: T): T = x
+        override fun run(): String = wrap(\"ok\")
+    };
+    abstract fun run(): String
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "wrap")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("wrap call");
+        assert_eq!(
+            info.selected_generic_calls
+                .get(&call)
+                .map(|selected| selected.arguments()),
+            Some([Some(Ty::String)].as_slice())
+        );
+    }
+
+    #[test]
+    fn local_context_parameter_call_binds_open_formal() {
+        let source = "\
+// LANGUAGE: +ContextParameters
+class Slot<V>(val value: V)
+fun Slot<String>.run(): String {
+    context(s: Slot<T>)
+    fun <T> pick(): Slot<T> = s
+    return pick().value
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "pick")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("pick call");
+        assert_eq!(
+            match info.resolved_calls.get(&call) {
+                Some(super::ResolvedCall::LocalFunction(local)) => {
+                    Some(local.type_arguments.as_ref())
+                }
+                _ => None,
+            },
+            Some([Ty::String].as_slice())
+        );
     }
 }

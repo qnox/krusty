@@ -2245,7 +2245,7 @@ mod tests {
             callee: Box::new(Callee::LocalWithDefaults {
                 function: top_callee,
                 defaults: Box::new([]),
-                type_arguments: Box::new([Some(Ty::String)]),
+                type_arguments: Box::new([Ty::String]),
             }),
             dispatch_receiver: None,
             args: vec![arg],
@@ -2286,7 +2286,7 @@ mod tests {
             ir.expr(call),
             IrExpr::Call { callee, .. }
                 if matches!(&**callee, Callee::Local { function, type_arguments }
-                    if *function == top_callee && type_arguments.as_ref() == [Some(Ty::String)])
+                    if *function == top_callee && type_arguments.as_ref() == [Ty::String])
         ));
 
         let runtime = dummy_runtime();
@@ -2343,7 +2343,7 @@ mod tests {
             ir.expr(stmts[0]),
             IrExpr::Call { callee, .. }
                 if matches!(&**callee, Callee::Local { function, type_arguments }
-                    if *function == top_callee && type_arguments.as_ref() == [Some(formal_ty)])
+                    if *function == top_callee && type_arguments.as_ref() == [formal_ty])
         ));
 
         let member_lambda = recompose_lambda(
@@ -2412,7 +2412,7 @@ mod tests {
                 index: 0,
                 type_arguments,
                 ..
-            } if type_arguments.as_ref() == [Some(formal_ty)]
+            } if type_arguments.as_ref() == [formal_ty]
         ));
         assert_eq!(ir.validate_semantic_contracts(), Ok(()));
     }

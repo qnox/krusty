@@ -2226,12 +2226,13 @@ impl BodyLowering<'_> {
     }
 
     /// Checked type arguments passed to a same-file generic `function`, in the order of its
-    /// declared type parameters.
+    /// declared type parameters. Fails unless every own parameter of `function` has a single
+    /// checked substitution.
     fn local_call_type_arguments(
         &self,
         function: crate::ir::FunId,
         substitutions: &[crate::fir::FirTypeSubstitution],
-    ) -> Result<Box<[Option<Ty>]>, super::FirLoweringFailure> {
+    ) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
         checked_local_call_type_arguments(self.ir, self.index, function, substitutions)
     }
 
@@ -2432,7 +2433,7 @@ pub(super) fn checked_local_call_type_arguments(
     index: &crate::fir::ResolvedModuleIndex,
     function: crate::ir::FunId,
     substitutions: &[crate::fir::FirTypeSubstitution],
-) -> Result<Box<[Option<Ty>]>, super::FirLoweringFailure> {
+) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
     checked_call_type_arguments(
         ir,
         index,
@@ -2455,7 +2456,7 @@ pub(super) fn checked_ir_call_type_arguments(
     index: &crate::fir::ResolvedModuleIndex,
     function: crate::ir::FunId,
     substitutions: &[crate::ir::IrCheckedSubstitution],
-) -> Result<Box<[Option<Ty>]>, super::FirLoweringFailure> {
+) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
     checked_call_type_arguments(
         ir,
         index,
@@ -2475,7 +2476,7 @@ fn checked_call_type_arguments<B>(
     index: &crate::fir::ResolvedModuleIndex,
     function: crate::ir::FunId,
     substitutions: impl IntoIterator<Item = (crate::fir::FirTypeParameterRef, Ty, B)>,
-) -> Result<Box<[Option<Ty>]>, super::FirLoweringFailure>
+) -> Result<Box<[Ty]>, super::FirLoweringFailure>
 where
     B: IntoIterator<Item = Ty>,
 {
@@ -2516,7 +2517,16 @@ where
         };
         arguments[slot] = Some(value);
     }
-    Ok(arguments.into_boxed_slice())
+    let actual = arguments.iter().flatten().count();
+    arguments
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .map(Vec::into_boxed_slice)
+        .ok_or(super::FirLoweringFailure::MissingLocalTypeArguments {
+            function,
+            expected: declared.len(),
+            actual,
+        })
 }
 
 /// A lambda literal, or a callable reference whose adapter is that literal, stays in the argument

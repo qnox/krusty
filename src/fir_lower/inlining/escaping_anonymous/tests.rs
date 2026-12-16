@@ -601,6 +601,6 @@ fn retarget_property_operation_forwards_checked_substitutions_to_method_call() {
             index: 0,
             type_arguments,
             ..
-        } if *class == copy_id && type_arguments.as_ref() == [Some(Ty::Int)]
+        } if *class == copy_id && type_arguments.as_ref() == [Ty::Int]
     ));
 }

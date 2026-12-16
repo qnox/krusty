@@ -460,8 +460,7 @@ impl BodyFirChecker<'_> {
                     )?),
                     arguments: Box::new([]),
                     parameter_types: self.published_parameter_types(span, &local.sig.params)?,
-                    type_arguments: self
-                        .published_optional_parameter_types(span, &local.type_arguments)?,
+                    type_arguments: self.published_parameter_types(span, &local.type_arguments)?,
                 });
             }
             ResolvedCall::TopLevel(_)

@@ -1526,7 +1526,7 @@ fn generic_default_entries_forward_declared_type_arguments() {
         ir.expr(*stmts.last().unwrap()),
         IrExpr::Call { callee, .. }
             if matches!(&**callee, Callee::Local { function, type_arguments }
-                if *function == top && type_arguments.as_ref() == [Some(formal_ty)])
+                if *function == top && type_arguments.as_ref() == [formal_ty])
     ));
 
     let member_entry = ir.default_entries[&member];
@@ -1536,7 +1536,7 @@ fn generic_default_entries_forward_declared_type_arguments() {
     };
     assert!(matches!(
         ir.expr(*stmts.last().unwrap()),
-        IrExpr::MethodCall { type_arguments, .. } if type_arguments.as_ref() == [Some(formal_ty)]
+        IrExpr::MethodCall { type_arguments, .. } if type_arguments.as_ref() == [formal_ty]
     ));
 }
 

@@ -1846,11 +1846,7 @@ impl Translation<'_> {
     /// The type arguments a call of this file's `function` passes, in the order of its own type
     /// parameters. `None` unless the call records one supported non-reified type for every own
     /// formal parameter of `function`.
-    fn local_type_arguments(
-        &self,
-        function: crate::ir::FunId,
-        recorded: &[Option<Ty>],
-    ) -> Option<Vec<Ty>> {
+    fn local_type_arguments(&self, function: crate::ir::FunId, recorded: &[Ty]) -> Option<Vec<Ty>> {
         let formals = self
             .scope
             .ir
@@ -1861,14 +1857,13 @@ impl Translation<'_> {
         if formals.is_empty() {
             return recorded.is_empty().then(Vec::new);
         }
-        if recorded.len() != formals.len() || formals.iter().any(|formal| formal.reified) {
+        if recorded.len() != formals.len()
+            || formals.iter().any(|formal| formal.reified)
+            || recorded.iter().any(|ty| !self.supported(*ty))
+        {
             return None;
         }
-        let concrete = recorded.iter().copied().collect::<Option<Vec<_>>>()?;
-        concrete
-            .iter()
-            .all(|ty| self.supported(*ty))
-            .then_some(concrete)
+        Some(recorded.to_vec())
     }
 
     /// The type arguments a call of the library function `callable` passes, in the order of the

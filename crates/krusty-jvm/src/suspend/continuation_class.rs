@@ -470,7 +470,7 @@ mod tests {
                 expr,
                 IrExpr::Call { callee, .. }
                     if matches!(&**callee, Callee::Local { function, type_arguments }
-                        if *function == target && type_arguments.as_ref() == [Some(expected)])
+                        if *function == target && type_arguments.as_ref() == [expected])
             )
         })
     }
@@ -479,7 +479,7 @@ mod tests {
         ir.exprs.iter().any(|expr| {
             matches!(
                 expr,
-                IrExpr::MethodCall { type_arguments, .. } if type_arguments.as_ref() == [Some(expected)]
+                IrExpr::MethodCall { type_arguments, .. } if type_arguments.as_ref() == [expected]
             )
         })
     }

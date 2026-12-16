@@ -305,12 +305,7 @@ impl Checker<'_> {
                     expression,
                     *statement,
                     false,
-                    type_arguments
-                        .iter()
-                        .copied()
-                        .map(Some)
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
+                    type_arguments.clone().into_boxed_slice(),
                 );
             } else {
                 self.expr_lowers.insert(
@@ -322,12 +317,7 @@ impl Checker<'_> {
                         signature: realized,
                         suspend_conversion: *suspend_conversion,
                         bound_context_types: params[..*bound_contexts].to_vec(),
-                        type_arguments: type_arguments
-                            .iter()
-                            .copied()
-                            .map(Some)
-                            .collect::<Vec<_>>()
-                            .into_boxed_slice(),
+                        type_arguments: type_arguments.clone().into_boxed_slice(),
                     },
                 );
             }
@@ -360,7 +350,7 @@ impl Checker<'_> {
         e: ExprId,
         stmt_id: StmtId,
         bound_receiver: bool,
-        type_arguments: Box<[Option<Ty>]>,
+        type_arguments: Box<[Ty]>,
     ) {
         self.expr_lowers.insert(
             e,

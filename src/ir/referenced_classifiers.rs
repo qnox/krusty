@@ -174,13 +174,11 @@ pub fn referenced_classifier_names(ir: &IrFile) -> Vec<TypeName> {
             {
                 type_arguments
                     .iter()
-                    .flatten()
                     .for_each(|ty| collect_classifier_names(*ty, &mut out));
             }
             IrExpr::MethodCall { type_arguments, .. } => {
                 type_arguments
                     .iter()
-                    .flatten()
                     .for_each(|ty| collect_classifier_names(*ty, &mut out));
             }
             IrExpr::Call {
