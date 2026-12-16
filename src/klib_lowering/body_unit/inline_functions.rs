@@ -802,6 +802,27 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
                 pending.extend(args.iter().copied());
                 continue;
             }
+            // A parameter passed on to another inline function's inlined parameter stays in
+            // place: that call expands it, and declines when the callee needs it as a value.
+            IrExpr::Call {
+                dispatch_receiver,
+                args,
+                ..
+            } if matches!(inline_callee(ir, expression), Ok(Some(_))) => {
+                let Ok(Some(callee)) = inline_callee(ir, expression) else {
+                    unreachable!("the callee was just proved inline")
+                };
+                let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
+                pending.extend(dispatch_receiver.iter().copied());
+                for (position, argument) in args.iter().enumerate() {
+                    let passed_on = modes.get(position) == Some(&InlineExpansionMode::Splice)
+                        && expected(*argument);
+                    if !passed_on {
+                        pending.push(*argument);
+                    }
+                }
+                continue;
+            }
             IrExpr::Lambda { captures, .. } => {
                 pending.extend(captures.iter().copied().filter(|c| !expected(*c)));
                 continue;

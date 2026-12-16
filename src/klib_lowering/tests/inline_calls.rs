@@ -372,6 +372,56 @@ fn a_lambda_passed_on_to_another_inline_function_is_expanded_there() {
     );
 }
 
+/// `caller` passes a lambda to `outer(crossinline h)`, whose body hands `h` on to the inline
+/// `run2(a, b)` and captures it in the lambda it passes as `b`. atomicfu's generated
+/// `moveForward` does so: its `handler` goes to `loop` and into the action lambda.
+#[test]
+fn a_crossinline_lambda_passed_on_and_captured_is_expanded_where_it_is_invoked() {
+    let mut demo = demo_inlining(
+        &[
+            ("run2", &[T::Function0Int, T::Function0Int], T::Int),
+            ("outer", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run2", "outer"],
+        |name, body| match name {
+            "run2" => {
+                let second = invoke(body, 1);
+                Some(vec![body.ret(second)])
+            }
+            "outer" => {
+                let handler = body.param(0);
+                let action = lambda(body, |body, target| {
+                    let invocation = invoke(body, 0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, invocation,
+                    ))]
+                });
+                let call = body.call("run2", vec![handler, action], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            _ => {
+                let block = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let call = body.call("outer", vec![block], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    demo.facts.get_mut("outer").expect("outer").inline_modifiers =
+        Box::new([crate::types::InlineParameterModifier::Crossinline]);
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "outer", "run2"])
+        .expect("the crossinline lambda expands where each inline body invokes it");
+    let ir = unit.ir();
+    validated(ir);
+    assert_no_function_value(ir, function_named(ir, "caller"));
+}
+
 #[test]
 fn a_lambda_parameter_the_inline_body_keeps_as_a_value_declines() {
     let demo = demo_inlining(
