@@ -38,6 +38,10 @@ pub(super) struct IteratorLoopContract<'a> {
     pub(super) iterator: &'a FirIteratorCall,
     pub(super) has_next: &'a FirIteratorCall,
     pub(super) next: &'a FirIteratorCall,
+    /// The iterable's own `next()`, when the iterable is the iterator itself: the loop then makes
+    /// no `iterator()` call, stores the iterable as the iterator, and reads each element through
+    /// this member (kotlinc's `specializeIteratorIfPossible`).
+    pub(super) receiver_next: Option<&'a FirIteratorCall>,
     pub(super) body: FirExprId,
 }
 
@@ -137,7 +141,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
-                ..
+                receiver_next,
             } => self.iterator_loop(IteratorLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
@@ -147,6 +151,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                receiver_next: receiver_next.as_deref(),
                 body,
             }),
             FirLoopHeader::WithIndex(with_index) => self.with_index_loop(target, with_index, body),
@@ -536,6 +541,7 @@ impl BodyLowering<'_> {
             iterator,
             has_next,
             next,
+            receiver_next,
             body,
         } = contract;
         // The checked iterable is the receiver of exactly one selected `iterator()` call. Keep that
@@ -552,7 +558,23 @@ impl BodyLowering<'_> {
             (iterable_value, iterable_ty) =
                 self.with_index_receiver(iterable_value, iterable_ty, iterator);
         }
-        let iterator_value = self.iterator_call(iterator, iterable_value, iterable_ty)?;
+        // An iterable that is itself the iterator is stored as it is, typed as its own class, and
+        // read through that class's `next()`; `hasNext()` stays the one selected on `Iterator`.
+        let (iterator_value, iterator_ty, next) = match receiver_next {
+            Some(receiver_next) => (
+                iterable_value,
+                self.body
+                    .expr(iterable)
+                    .ok_or(FirLoweringFailure::MissingExpression(iterable))?
+                    .ty,
+                receiver_next,
+            ),
+            None => (
+                self.iterator_call(iterator, iterable_value, iterable_ty)?,
+                iterator_ty,
+                next,
+            ),
+        };
         let iterator_slot = self.allocate_temporary();
         let iterator_declaration = self.ir.add_expr(IrExpr::Variable {
             index: iterator_slot,
