@@ -117,7 +117,7 @@ impl KotlinType {
                 type_annotations, ..
             } => type_annotations,
             Self::InProjection(inner) | Self::OutProjection(inner) => inner.type_use_annotations(),
-            Self::Star => &[],
+            Self::Dynamic | Self::Star => &[],
         }
     }
 
