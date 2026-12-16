@@ -344,6 +344,8 @@ pub(crate) fn lower_body_with_context(
                     value,
                     target,
                 ));
+                lowering.ir.copy_position(value, converted);
+                lowering.ir.copy_inline_copy_mark(value, converted);
                 lowering.ir.set_logical_type(converted, target);
                 converted
             } else {
