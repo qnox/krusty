@@ -38,12 +38,12 @@ pub(super) fn realize(
     };
     let runtime = ir
         .coroutine_runtime
-        .ok_or(ReentryDecline::UnsupportedCallShape)?;
+        .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
     let (source_parameters, function_result) = ir
         .suspend_declared_sigs
         .get(&function)
         .cloned()
-        .ok_or(ReentryDecline::UnsupportedCallShape)?;
+        .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
     let pre_values = super::value_namespace::function_value_types(ir, function, body);
     let mut type_parameters = machine_type_parameters(ir, function);
     adopt_value_type_parameters(
@@ -83,7 +83,7 @@ pub(super) fn realize(
             })
         });
     if has_unowned_type_parameter {
-        return Err(ReentryDecline::UnsupportedCallShape);
+        return Err(ReentryDecline::unsupported_call_shape());
     }
     let source_receiver = ir.functions[function as usize]
         .dispatch_receiver
@@ -103,7 +103,7 @@ pub(super) fn realize(
         // Every shared capture parameter must have the matching semantic element type in the
         // source value namespace. Its frame field is then emitted as the existing target-owned
         // shared-cell carrier.
-        return Err(ReentryDecline::UnsupportedCallShape);
+        return Err(ReentryDecline::unsupported_call_shape());
     }
     let receiver = source_receiver;
     let receiver_slots = u32::from(receiver.is_some());
@@ -161,7 +161,7 @@ pub(super) fn realize(
     let completion_field = *frame
         .slots
         .get(&completion_slot)
-        .ok_or(ReentryDecline::UnsupportedCallShape)?;
+        .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
     let storage = ContinuationFields {
         class,
         machine_ty,
@@ -173,7 +173,7 @@ pub(super) fn realize(
     let next_value = max_value_index(ir).saturating_add(1);
     let labels = split_at_suspensions(ir, body, suspend_functions, &storage, next_value)?;
     if labels == 0 {
-        return Err(ReentryDecline::UnsupportedCallShape);
+        return Err(ReentryDecline::unsupported_call_shape());
     }
     realize_frame_values(ir, &frame, class, machine_ty);
 
@@ -238,7 +238,7 @@ pub(super) fn realize(
         let field_index = *frame
             .slots
             .get(&frame_slot)
-            .ok_or(ReentryDecline::UnsupportedCallShape)?;
+            .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
         let ty = if slot == completion_slot {
             ir.functions[function as usize].params[slot as usize - receiver_slots as usize]
         } else if receiver.is_some() && slot == 0 {
@@ -246,6 +246,9 @@ pub(super) fn realize(
         } else {
             source_parameters[(slot - receiver_slots) as usize]
         };
+        // A `Unit` parameter is a value the machine keeps like any other: its frame field is the
+        // `kotlin/Unit` object, so the constructor takes that object too.
+        let ty = crate::types::stored_value_ty(ty);
         ctor_args.push(IrCtorArg {
             name: None,
             context_kind: crate::types::ContextParameterKind::None,

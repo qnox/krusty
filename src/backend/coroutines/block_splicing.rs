@@ -258,6 +258,7 @@ pub(super) fn value_block(ir: &mut IrFile, e: ExprId) -> Option<(Vec<ExprId>, Ex
         operation @ IrExpr::TypeOp { arg, .. } => {
             let (statements, value) = value_block(ir, arg)?;
             let value = ir.add_expr(operation.with_arg(value));
+            ir.copy_types(e, value);
             Some((statements, value))
         }
         _ => None,
