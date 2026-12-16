@@ -449,6 +449,17 @@ impl SymbolSource for KlibLibraries {
             .dependency_callable(linked, || self.realize_dependency_callable(linked))
     }
 
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.bodies
+            .overridden_callables(identity)
+            .into_iter()
+            .map(|overridden| self.bodies.linked(overridden))
+            .collect()
+    }
+
     fn is_platform_stdlib_dependency(
         &self,
         identity: &crate::libraries::KlibDependencyCallable,

@@ -763,6 +763,9 @@ impl BodyLowering<'_, '_, '_> {
                                         .owner_is_interface
                                         .then(|| realization.member_slot_identity())
                                         .flatten()
+                                        .or_else(|| {
+                                            realization.overridden_interface_slots.first().cloned()
+                                        })
                                         .map(|identity| (identity, params.as_slice())),
                                 ) {
                                     return realized;
@@ -1081,6 +1084,44 @@ impl BodyLowering<'_, '_, '_> {
                                         *ret,
                                     );
                                 }
+                            }
+                            // A final class member that implements an interface member answers for
+                            // every receiver of the class through that interface member's stub: an
+                            // object a class of this file, of another unit or of another module
+                            // made reaches it through its table, and one the runtime made through
+                            // the runtime arm.
+                            if let Some(identity) = realization.overridden_interface_slots.first() {
+                                let stub = Some((identity.clone(), params.as_slice()));
+                                let runtime_typed = self
+                                    .checked_type(receiver)
+                                    .map(Ty::non_null)
+                                    .and_then(|ty| ty.obj_internal());
+                                if let Some(realized) = runtime_typed.and_then(|internal| {
+                                    self.dependency_interface_member(
+                                        internal,
+                                        *target,
+                                        signature,
+                                        super::implementor_dispatch::InterfaceMemberCall {
+                                            receiver,
+                                            args,
+                                            ret: *ret,
+                                            physical: &realization.physical_params,
+                                        },
+                                        stub,
+                                    )
+                                }) {
+                                    return realized;
+                                }
+                                return self.dependency_interface_stub(
+                                    identity.clone(),
+                                    super::implementor_dispatch::DependencyInterfaceMember::Function(
+                                        signature,
+                                    ),
+                                    receiver,
+                                    args,
+                                    params,
+                                    *ret,
+                                );
                             }
                             return Err(declined!(
                                 "the member `{}.{name}`",

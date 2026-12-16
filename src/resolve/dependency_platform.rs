@@ -372,6 +372,13 @@ impl SymbolSource for DependencyPlatform {
         self.platform.external_callable_by_dependency(identity)
     }
 
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.platform.klib_overridden_callables(identity)
+    }
+
     fn is_platform_stdlib_dependency(
         &self,
         identity: &crate::libraries::KlibDependencyCallable,
