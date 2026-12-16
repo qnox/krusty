@@ -224,6 +224,14 @@ impl<'a> FileLowering<'a> {
             .dispatch(self.ir, self.model.numbers(), class, key)
     }
 
+    /// Whether this unit lays `internal` out itself. A class an earlier support unit laid out is
+    /// in the file only to receive members, so its constructors and instance are that unit's.
+    pub(super) fn lays_out_class(&self, internal: TypeName) -> bool {
+        self.ir.class_id_by_name(internal).is_some_and(|class| {
+            self.ir.classes[class as usize].ownership != krusty::ir::ClassOwnership::EarlierUnit
+        })
+    }
+
     pub(super) fn class_of(&self, internal: TypeName, what: &str) -> Result<ClassId, Unsupported> {
         self.ir.class_id_by_name(internal).ok_or_else(|| {
             declined!(
@@ -2927,7 +2935,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return self.runtime_call(symbol, &[], any(), &[]);
         }
         // Another module's object is read through the entry its module exports.
-        if self.file.ir.class_id_by_name(classifier).is_none() {
+        if !self.file.lays_out_class(classifier) {
             let instance = krusty::backend::instance_links::InstanceEntry::Object(classifier);
             if let Some(symbol) = self.file.dependency_instances.get(&instance) {
                 let id = self.file.import(symbol, &[], Ty::obj_name(classifier))?;
