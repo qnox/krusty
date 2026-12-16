@@ -6,7 +6,6 @@
 # adds it; a case the base already scored fails instead of being re-listed.
 annotations/annotationWithDefaultArgInDifferentModule.kt
 annotations/instances/AnnotationInstantiationWithArray.kt
-annotations/instances/annotationInstancesEmptyDefault.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/inInlineFunction.kt
@@ -14,7 +13,6 @@ annotations/instances/instanceEquality.kt
 annotations/instances/multimoduleTypeParams.kt
 annotations/instances/nested.kt
 annotations/instances/repeatableInstantiation.kt
-annotations/instances/typeAliasesAndGenericsInterop.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/recursiveAnnotationWithVarargAndDefaultValue.kt
 annotations/recursiveAnnotationWithVarargAndWithoutDefaultValue.kt
