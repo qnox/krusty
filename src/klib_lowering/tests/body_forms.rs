@@ -854,6 +854,41 @@ fn an_equality_the_checker_would_classify_otherwise_declines() {
 }
 
 #[test]
+fn an_ieee_equality_of_a_floating_point_and_a_nullable_one_compares_present_values_only() {
+    let lowered = |negated: bool| {
+        let demo = binary(&[T::Double, T::NullableDouble], move |body, a, b| {
+            let equal = body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"));
+            if negated {
+                body.builtin(not(), vec![equal], Some("EXCLEQ"))
+            } else {
+                equal
+            }
+        });
+        let mut unit = DependencyBodyUnit::default();
+        let f = demo.lower(&mut unit, "f", &["f"]).expect("lowers");
+        validated(unit.ir());
+        lowered_body(&unit, f)
+    };
+    // Both operands are evaluated once; two `null`s are equal, one `null` is not, and two values
+    // compare by IEEE 754.
+    let equal = "when[Eq(v2: Double, Null) -> Eq(v3: Double?, Null), else -> \
+                 when[Eq(v3: Double?, Null) -> Boolean(false), else -> \
+                 Eq.Ieee754(v2: Double, CastNonNull<Double>(v3: Double?): Double): Boolean]: \
+                 Boolean]: Boolean";
+    let block = |value: &str| {
+        format!(
+            "scope {{scope {{return@Some(0) {{temp v2: Double = v0!: Double; \
+             temp v3: Double? = v1!: Double? => {value}}}: Boolean: Nothing}}: Nothing}}"
+        )
+    };
+    assert_eq!(lowered(false), block(equal));
+    assert_eq!(
+        lowered(true),
+        block(&format!("negation Eq({equal}, Boolean(false))"))
+    );
+}
+
+#[test]
 fn a_not_in_of_a_membership_call_negates_the_call() {
     const SHAPES: [Shape; 2] = [("has", &[T::Int], T::Boolean), ("f", &[T::Int], T::Boolean)];
     let lowered = |outer_origin: Option<&'static str>, inner_origin: Option<&'static str>| {
