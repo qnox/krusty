@@ -80,6 +80,7 @@ impl BodyLowering<'_> {
         let builtin_call = (folded.is_none() && concatenation.is_none())
             .then(|| super::builtin_calls::builtin_call(self.body, expression))
             .flatten();
+        let mut immediate_splice = false;
         let lowered = match &expression.kind {
             _ if concatenation.is_some() => {
                 let parts = concatenation.expect("guarded by the arm");
@@ -906,6 +907,7 @@ impl BodyLowering<'_> {
                 parameter_types,
                 result,
                 suspend,
+                owner,
             } => {
                 let callee = self.expression(*callee)?;
                 let mut values = context_arguments
@@ -923,11 +925,13 @@ impl BodyLowering<'_> {
                         .map(|parameter| parameter.get())
                         .collect(),
                     ret: expression.ty.get(),
+                    owner: *owner,
                 });
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());
                 } else {
-                    super::inlining::splice_immediate_lambda(self, invoke, origin)?;
+                    immediate_splice =
+                        super::inlining::splice_immediate_lambda(self, invoke, origin)?;
                 }
                 invoke
             }
@@ -1445,12 +1449,28 @@ impl BodyLowering<'_> {
                 self.ir.builtin_calls.insert(lowered, call);
             }
         }
-        self.stamp_expression(debug, lowered, first_generated);
+        if immediate_splice {
+            self.ir.clear_position(lowered);
+            if debug.end != 0 {
+                self.ir.set_end_line(lowered, debug.end);
+            }
+            self.settle_inline_expansion_positions(first_generated);
+        } else {
+            self.stamp_expression(debug, lowered, first_generated);
+        }
         if let Some(line) = factory_line {
             self.ir.set_factory_line(lowered, line);
         }
         self.record_expression_origins(first_generated, lowered, origin);
-        if ends_inlined_call {
+        if immediate_splice {
+            self.ir.fir_origins.insert(
+                lowered,
+                crate::ir::IrNodeOrigin::Synthetic {
+                    cause: origin,
+                    kind: crate::fir::SyntheticOriginKind::DirectInvokeBlock,
+                },
+            );
+        } else if ends_inlined_call {
             self.ir.fir_origins.insert(
                 lowered,
                 crate::ir::IrNodeOrigin::Synthetic {
@@ -1690,16 +1710,37 @@ impl BodyLowering<'_> {
         let first_conversion = self.ir.exprs.len();
         let (converted, generated_class) =
             self.converted_operand(expression, source_type, conversion)?;
-        // fir2ir builds an implicit conversion at the offsets of the value it converts.
-        self.ir
-            .settle_positions_of(first_conversion..self.ir.exprs.len(), expression);
         if let Some(class) = generated_class {
             // The checker named the class a function-value conversion compiles to on its value.
+            // fir2ir builds the adapter at the converted expression's source position before
+            // direct-invoke optimization clears the inner block's offsets.
             if let Some(line) = self.ir.source_line(expression) {
+                self.ir
+                    .settle_positions_of(first_conversion..self.ir.exprs.len(), expression);
                 self.ir.set_source_line(converted, line);
                 self.ir.set_source_line(class, line);
+            } else {
+                let debug = self.body.expression_debug_lines(value);
+                let line = (debug.source != 0).then_some(debug.source);
+                self.ir.settle_positions(
+                    first_conversion..self.ir.exprs.len(),
+                    crate::ir::IrNodePosition {
+                        start_line: (debug.start != 0).then_some(debug.start),
+                        source_line: line,
+                        end_line: (debug.end != 0).then_some(debug.end),
+                        ..crate::ir::IrNodePosition::default()
+                    },
+                );
+                if let Some(line) = line {
+                    self.ir.set_source_line(converted, line);
+                    self.ir.set_source_line(class, line);
+                }
             }
             self.record_generated_class_provenance(value, class as usize);
+        } else {
+            // fir2ir builds an implicit conversion at the offsets of the value it converts.
+            self.ir
+                .settle_positions_of(first_conversion..self.ir.exprs.len(), expression);
         }
         Ok(converted)
     }
@@ -2527,11 +2568,14 @@ impl BodyLowering<'_> {
         origin: crate::fir::OriginId,
     ) -> Result<ExprId, FirLoweringFailure> {
         let owner = crate::fir::DeclarationId::from_raw(self.body.owner().raw());
-        let constructor_owner = self
-            .index
-            .declaration_anchor(owner)
-            .filter(|anchor| anchor.kind == crate::fir::DeclarationKind::Constructor)
-            .and_then(|anchor| anchor.owner);
+        let constructor_owner = (!self.in_interface_delegation_initializer)
+            .then(|| {
+                self.index
+                    .declaration_anchor(owner)
+                    .filter(|anchor| anchor.kind == crate::fir::DeclarationKind::Constructor)
+                    .and_then(|anchor| anchor.owner)
+            })
+            .flatten();
         let direct_constructor_outer = constructor_owner
             .filter(|classifier| path.first() == Some(classifier))
             .and_then(|classifier| self.ir.checked_classifier_classes.get(&classifier).copied())

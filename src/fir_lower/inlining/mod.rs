@@ -1518,13 +1518,7 @@ impl BodyLowering<'_> {
         invocation: ExprId,
         binding: LambdaParameterBinding<'_>,
     ) -> Option<()> {
-        let IrExpr::InvokeFunction {
-            func,
-            args,
-            params: _,
-            ret: _,
-        } = self.ir.expr(invocation).clone()
-        else {
+        let IrExpr::InvokeFunction { func, args, .. } = self.ir.expr(invocation).clone() else {
             return None;
         };
         if !lambda_splice_contract::invocation_is_spliceable(self.ir, invocation, func) {
@@ -1720,7 +1714,13 @@ impl BodyLowering<'_> {
             );
             declarations.push(declaration);
         }
-        if matches!(binding, LambdaParameterBinding::Declared { .. }) {
+        if matches!(
+            binding,
+            LambdaParameterBinding::Declared {
+                callee: Some(_),
+                ..
+            }
+        ) {
             self.ir
                 .invocation_operand_bindings
                 .extend(declarations[operand_declarations..].iter().copied());
@@ -1831,9 +1831,13 @@ impl BodyLowering<'_> {
             value: Some(body),
         };
         // The closing `nop` is the lambda literal's last line (its `}`), which is otherwise a
-        // line that already holds the call and the nop cleanup would delete.
-        if let Some(end) = self.ir.end_line(func) {
-            self.ir.set_end_line(invocation, end);
+        // line that already holds the call and the nop cleanup would delete. Direct-invoke
+        // expansions open no lambda frame and emit no closing-brace `nop`, so they keep the
+        // invocation's own closing line.
+        if !in_place {
+            if let Some(end) = self.ir.end_line(func) {
+                self.ir.set_end_line(invocation, end);
+            }
         }
         // The spliced body's own calls are the suspension points now, not the invocation.
         self.ir.suspend_calls.remove(&invocation);

@@ -142,6 +142,41 @@ fn select(
     Ok(None)
 }
 
+fn function_is_value_class_mangled(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    target: ResolvedFunctionOverrideTarget,
+) -> bool {
+    match target {
+        ResolvedFunctionOverrideTarget::Module(callable) => {
+            ir.checked_callable_functions.get(&callable).map_or_else(
+                || {
+                    ir.referenced_module_callables
+                        .get(&callable)
+                        .is_some_and(|declaration| {
+                            crate::value_classes::member_signature_is_mangled(
+                                ir,
+                                declaration.parameters.iter(),
+                                &declaration.result,
+                            )
+                        })
+                },
+                |function| ir.value_class_mangle_suffixes.contains_key(function),
+            )
+        }
+        ResolvedFunctionOverrideTarget::External(external) => {
+            callables.callable(external).is_some_and(|fact| {
+                fact.visibility != krusty::types::Visibility::Internal
+                    && crate::value_classes::member_signature_is_mangled(
+                        ir,
+                        fact.source_receiver.iter().chain(&fact.params),
+                        &fact.ret,
+                    )
+            })
+        }
+    }
+}
+
 /// Select dependency call-site realizations after JVM transforms have finalized call owners.
 pub(super) fn realize(
     ir: &mut IrFile,
@@ -164,9 +199,12 @@ pub(super) fn realize(
                 ..
             } if let Callee::Virtual { owner, target, .. } = &**call_callee => {
                 let candidates = match target {
-                    Some(IrVirtualTarget::Function(target)) => {
+                    Some(IrVirtualTarget::Function(target))
+                        if !function_is_value_class_mangled(ir, callables, *target) =>
+                    {
                         function_candidates(ir, callables, *target)
                     }
+                    Some(IrVirtualTarget::Function(_)) => Vec::new(),
                     Some(IrVirtualTarget::PropertyGetter(target)) => {
                         property_getter_candidates(ir, callables, *target)
                     }
@@ -183,6 +221,9 @@ pub(super) fn realize(
                 let Some(function) = declaration.methods.get(*index as usize) else {
                     continue;
                 };
+                if ir.value_class_mangle_suffixes.contains_key(function) {
+                    continue;
+                }
                 let Some(target) = source_callables.get(function) else {
                     continue;
                 };
