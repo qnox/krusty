@@ -498,15 +498,6 @@ fn adopt_value_type_parameters(
     );
 }
 
-/// Whether `bound` names an interface declaration inside `ir`.
-fn is_interface_bound(ir: &IrFile, bound: Ty) -> bool {
-    bound
-        .non_null()
-        .obj_internal()
-        .and_then(|classifier| ir.class_id_by_name(classifier))
-        .is_some_and(|class| ir.classes[class as usize].is_interface)
-}
-
 /// A lambda implementation names the type parameters of the callable around it in its frame values
 /// (`var listener: Listener<E>?` in a lambda of a generic inline function) without declaring them.
 /// The machine is a generic class of its own, so each such parameter becomes one of its parameters,
@@ -535,36 +526,17 @@ fn adopt_captured_type_parameters(
             continue;
         }
         declared.push(name.to_string());
-        if let Some(mut authoritative) = ir.declared_type_parameter(name).cloned() {
-            authoritative.captured_from_enclosing = false;
-            for &(bound, _) in &authoritative.bounds {
-                crate::types::undeclared_type_parameters(bound, &declared, &mut captured);
-            }
-            type_parameters.push(authoritative);
-            continue;
+        let mut authoritative = ir
+            .declared_type_parameter(name)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("a captured type parameter `{name}` is published by no declaration")
+            });
+        authoritative.captured_from_enclosing = false;
+        for &(bound, _) in &authoritative.bounds {
+            crate::types::undeclared_type_parameters(bound, &declared, &mut captured);
         }
-        let Some(bound) = parameter.ty_param_bound() else {
-            continue;
-        };
-        let bounds = match bound.kind() {
-            crate::types::TyKind::Intersection(members) => members
-                .iter()
-                .map(|&member| (member, is_interface_bound(ir, member)))
-                .collect(),
-            _ => vec![(bound, is_interface_bound(ir, bound))],
-        };
-        for &(member, _) in &bounds {
-            crate::types::undeclared_type_parameters(member, &declared, &mut captured);
-        }
-        type_parameters.push(IrTypeParameter {
-            name: crate::types::type_parameter_source_name(name).to_string(),
-            semantic_name: name.to_string(),
-            erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
-            bounds,
-            variance: crate::types::TypeVariance::Invariant,
-            reified: false,
-            captured_from_enclosing: false,
-        });
+        type_parameters.push(authoritative);
     }
 }
 

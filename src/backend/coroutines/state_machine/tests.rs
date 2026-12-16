@@ -138,29 +138,54 @@ fn adopt_captured_type_parameters_preserves_authoritative_multi_bounds_and_trans
     );
 }
 
-#[test]
-fn adopt_captured_type_parameters_splits_intersection_fallback_and_keeps_later_bound() {
-    let mut ir = IrFile::default();
-    let iface = ir.add_class({
-        let mut class = IrClass::synthetic(type_name("ext/Tag"));
-        class.is_interface = true;
-        class
-    });
-    let _ = iface;
-    let base = ir.add_class(IrClass::synthetic(type_name("ext/Owner")));
-    let _ = base;
+fn declared(name: &str, semantic: &str, bounds: Vec<(Ty, bool)>) -> IrTypeParameter {
+    IrTypeParameter {
+        name: name.to_string(),
+        semantic_name: semantic.to_string(),
+        erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
+        bounds,
+        variance: crate::types::TypeVariance::Invariant,
+        reified: false,
+        captured_from_enclosing: false,
+    }
+}
 
+fn publish(ir: &mut IrFile, type_params: Vec<IrTypeParameter>) {
+    ir.signatures.insert(
+        99,
+        IrGenericSig {
+            type_params,
+            params: Vec::new(),
+            ret: None,
+            supers: Vec::new(),
+        },
+    );
+}
+
+#[test]
+fn adopt_captured_type_parameters_copies_declared_bounds_and_keeps_later_bound() {
     let tag_ty = Ty::obj_name(type_name("ext/Tag"));
     let owner_ty = Ty::obj_name(type_name("ext/Owner"));
     let nested_v = Ty::ty_param("ext:V", Ty::obj_name(type_name("kotlin/Comparable")));
     let box_v = Ty::obj_args_name(type_name("ext/Box"), &[nested_v]);
-    let intersection = Ty::intersection(&[tag_ty, owner_ty, box_v]);
+    let comparable = Ty::obj_name(type_name("kotlin/Comparable"));
+
+    let mut ir = IrFile::default();
+    publish(
+        &mut ir,
+        vec![
+            declared(
+                "W",
+                "ext:W",
+                vec![(tag_ty, true), (owner_ty, false), (box_v, false)],
+            ),
+            declared("V", "ext:V", vec![(comparable, false)]),
+        ],
+    );
 
     let shallow_w = Ty::ty_param("ext:W", Ty::nullable(Ty::obj_name(wk::any())));
-    let bounded_w = Ty::ty_param("ext:W", intersection);
-
     let mut adopted = Vec::new();
-    adopt_captured_type_parameters(&ir, &mut adopted, [shallow_w, bounded_w].into_iter());
+    adopt_captured_type_parameters(&ir, &mut adopted, std::iter::once(shallow_w));
 
     assert_eq!(adopted.len(), 2);
     assert_eq!(adopted[0].semantic_name, "ext:W");
@@ -171,10 +196,7 @@ fn adopt_captured_type_parameters_splits_intersection_fallback_and_keeps_later_b
     assert_eq!(adopted[0].erased_upper_bound, Some(owner_ty));
 
     assert_eq!(adopted[1].semantic_name, "ext:V");
-    assert_eq!(
-        adopted[1].bounds,
-        vec![(Ty::obj_name(type_name("kotlin/Comparable")), false)]
-    );
+    assert_eq!(adopted[1].bounds, vec![(comparable, false)]);
 }
 
 #[test]
@@ -190,7 +212,21 @@ fn adopted_captured_type_parameters_deduplicate_by_identity_and_keep_source_name
     );
     let definitely_non_null = Ty::from(crate::types::TyKind::DefinitelyNotNull(shallow_param));
 
-    let ir = IrFile::default();
+    let mut ir = IrFile::default();
+    publish(
+        &mut ir,
+        vec![
+            declared(
+                "E",
+                captured_key,
+                vec![(
+                    Ty::obj_args_name(type_name("sample/Pair"), &[shallow_param, bound_param]),
+                    false,
+                )],
+            ),
+            declared("B", bound_key, vec![(any, false)]),
+        ],
+    );
     let mut type_parameters = Vec::new();
     adopt_captured_type_parameters(
         &ir,
