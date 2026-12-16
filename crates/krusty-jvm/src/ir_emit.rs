@@ -687,16 +687,22 @@ fn attach_synth_nullability(
     // The USER annotations written on the primary-constructor parameters, per source parameter
     // (the same slots `ctor_params` above describes).
     if constructor_accessors::primary_parameters_keep_annotations(ir, c) {
-        let user: Vec<krusty::ir::DeclarationAnnotations> = source_parameters
-            .iter()
-            .map(|parameter| {
-                parameter
-                    .annotations
-                    .cloned()
-                    .unwrap_or_else(|| krusty::ir::DeclarationAnnotations::new(Vec::new()))
-            })
-            .collect();
-        cw.set_method_param_annotations("<init>", &ctor_desc, &user);
+        // An inner class's synthetic `this$0` is excluded from `RuntimeVisibleParameterAnnotations`
+        // (`visitAnnotableParameterCount`), whereas a local class's captured-variable prefix
+        // parameters occupy leading annotation slots before the source parameters.
+        let leading_captures =
+            (c.constructor_prefix_count as usize).saturating_sub(usize::from(c.is_inner_class));
+        let user: Vec<krusty::ir::DeclarationAnnotations> =
+            std::iter::repeat_with(|| krusty::ir::DeclarationAnnotations::new(Vec::new()))
+                .take(leading_captures)
+                .chain(source_parameters.iter().map(|parameter| {
+                    parameter
+                        .annotations
+                        .cloned()
+                        .unwrap_or_else(|| krusty::ir::DeclarationAnnotations::new(Vec::new()))
+                }))
+                .collect();
+        cw.set_annotable_method_param_annotations("<init>", &ctor_desc, &user);
     }
     // Data-class synthesized methods: `copy` returns the class (`@NotNull`), `toString` returns
     // `String` (`@NotNull`), `equals`' `other` param is `@Nullable`, and a reference-typed `componentN`

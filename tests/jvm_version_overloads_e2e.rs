@@ -60,13 +60,35 @@ fn assert_source_set_classes_with_dependency(
 ) {
     let release = krusty::kotlin_version::KotlinVersion::V2_5_0;
     let name = release.to_string();
+    let table = krusty::features::FeatureTable::for_version(release)
+        .expect("Kotlin 2.5.0 has a feature table");
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let reference = work.join("kotlinc");
     let mut args = Vec::new();
+    let mut features = Vec::new();
     for &(file, source) in sources {
         let path = work.join(file);
         std::fs::write(&path, source).expect("write the fixture");
         args.push(path.to_string_lossy().into_owned());
+        for token in source
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("// LANGUAGE:"))
+            .flat_map(str::split_whitespace)
+        {
+            let token = token.trim_end_matches(',');
+            args.extend(table.language_arguments(token));
+            if let Some(name) = token.strip_prefix('+') {
+                features.push(krusty::features::FeatureSetting {
+                    feature: name.to_string(),
+                    enabled: true,
+                });
+            } else if let Some(name) = token.strip_prefix('-') {
+                features.push(krusty::features::FeatureSetting {
+                    feature: name.to_string(),
+                    enabled: false,
+                });
+            }
+        }
     }
     let stdlib = common::kotlinc_server::kotlinc_lib_for_release(&name)
         .unwrap_or_else(|| panic!("kotlinc {name}"))
@@ -105,7 +127,7 @@ fn assert_source_set_classes_with_dependency(
         release,
         krusty::language_version::LanguageVersion::default_for(release),
         None,
-        &[],
+        &features,
     )
     .expect("release settings");
     let ours = common::source_set_compile::compile(
@@ -826,5 +848,34 @@ class Outer {
         "SecondaryVersionParameterAnnotations",
         source,
         &["Outer$Inner"],
+    );
+}
+
+#[test]
+fn companion_block_and_companion_extension_version_overloads_match_kotlinc() {
+    let source = r#"// LANGUAGE: +CompanionBlocks +CompanionExtensions
+@file:OptIn(ExperimentalVersionOverloading::class)
+
+class Owner(
+    val prefix: String,
+    @IntroducedAt("1") val suffix: String = "Suffix",
+) {
+    companion {
+        fun companionBlockFun(
+            number: Int,
+            @IntroducedAt("1") extraSuffix: String = "Block",
+        ): String = "CompanionBlock" + number + extraSuffix
+    }
+}
+
+companion fun Owner.companionExtensionFun(
+    number: Int,
+    @IntroducedAt("1") extraSuffix: String = "Extension",
+): String = "CompanionExtension" + number + extraSuffix
+"#;
+    assert_classes_identical_on_2_5(
+        "CompanionVersionOverloads",
+        source,
+        &["Owner", "CompanionVersionOverloadsKt"],
     );
 }

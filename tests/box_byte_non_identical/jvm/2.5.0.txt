@@ -1353,7 +1353,6 @@ vararg/doNotCopyImmediatelyCreatedArrays.kt
 vararg/evaluationOrder.kt
 vararg/varargInTailrec.kt
 versionOverloads/callableRefDefault.kt
-versionOverloads/companions.kt
 versionOverloads/contracts.kt
 versionOverloads/crossinlineNoinlineDefaults.kt
 versionOverloads/genericReturnCombinations.kt
