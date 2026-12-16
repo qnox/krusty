@@ -123,7 +123,6 @@ mod tests {
                 klib_body_class_contract: None,
                 klib_body_accessor: None,
                 klib_body_vararg_index: None,
-                synthetic_parameters: Default::default(),
                 klib_body_parameter_defaults: None,
                 declares_parameter_defaults: false,
                 default_parameters: Default::default(),
