@@ -40,7 +40,7 @@ use crate::plugins::{
 };
 
 /// The runtime's `@Composable` annotation.
-const COMPOSABLE: &str = "androidx/compose/runtime/Composable";
+const COMPOSABLE: &str = crate::libraries::COMPOSABLE_ANNOTATION;
 
 /// The Compose plugin, configured for one compilation.
 pub struct ComposePlugin {
