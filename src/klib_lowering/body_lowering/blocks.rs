@@ -261,25 +261,38 @@ impl BodyLowering<'_> {
             Some(_) => &statements[..statements.len() - 1],
             None => statements,
         };
-        // What an `if` that leaves the block proves holds for the rest of it.
+        // What an `if` that leaves the block proves holds for the rest of it. A proof of a local
+        // the block stores to is out of scope where that store can happen, and stays out.
         let mut guarded = Vec::new();
-        for statement in leading {
-            stmts.push(self.statement(statement)?);
-            let proofs = self.exit_guard_proofs(statement);
-            guarded.extend(self.enter_null_proofs(proofs));
-        }
-        let value = trailing.map(|trailing| -> Lowered<ExprId> {
-            let lowered = self.discarded(trailing)?;
-            let actual = self.lowered_type(lowered);
-            match serialized {
-                Some(expected) if actual.is_nullable() && !expected.is_nullable() => Ok(self
-                    .null_proven_read(trailing, lowered, actual, expected)?
-                    .unwrap_or(lowered)),
-                _ => Ok(lowered),
+        let mut suspended = Vec::new();
+        let lowered = (|| {
+            for statement in leading {
+                suspended.extend(self.suspend_written_proofs(statement));
+                stmts.push(self.statement(statement)?);
+                suspended.extend(self.end_written_proofs(statement));
+                let proofs = self.exit_guard_proofs(statement);
+                guarded.extend(self.enter_null_proofs(proofs));
             }
-        });
+            trailing
+                .map(|trailing| -> Lowered<ExprId> {
+                    let statement = KlibIrStatement::Expression(trailing);
+                    suspended.extend(self.suspend_written_proofs(&statement));
+                    let lowered = self.discarded(trailing)?;
+                    let actual = self.lowered_type(lowered);
+                    match serialized {
+                        Some(expected) if actual.is_nullable() && !expected.is_nullable() => {
+                            Ok(self
+                                .null_proven_read(trailing, lowered, actual, expected)?
+                                .unwrap_or(lowered))
+                        }
+                        _ => Ok(lowered),
+                    }
+                })
+                .transpose()
+        })();
         self.leave_null_proofs(guarded);
-        let value = value.transpose()?;
+        self.restore_proofs(suspended);
+        let value = lowered?;
         let ty = match value {
             Some(value) => self.lowered_type(value),
             None if statements
