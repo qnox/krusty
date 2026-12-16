@@ -187,14 +187,16 @@ pub(super) fn realize(ir: &mut IrFile) -> Result<(), String> {
             continue;
         };
         if parameter_info.identities.len() != function.params.len() {
-            continue;
+            return Err(
+                "function parameter identities disagree with physical parameter count".into(),
+            );
         }
         for (param_index, identity) in parameter_info.identities.iter().enumerate() {
             let krusty::ir::IrParameterRole::CapturedReceiver { ordinal } = identity.role else {
                 continue;
             };
             let Some(receiver) = parameter_info.captured_receivers.get(ordinal as usize) else {
-                continue;
+                return Err("captured receiver identity has no recorded receiver metadata".into());
             };
             if let Some(physical) =
                 selected_receiver_type(ir, receiver, function.params[param_index])?

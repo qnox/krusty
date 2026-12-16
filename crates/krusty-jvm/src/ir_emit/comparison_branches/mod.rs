@@ -278,9 +278,8 @@ impl Emitter<'_> {
             .is_some_and(|classifier| classifier.is_enum())
             || self
                 .ir
-                .classes
-                .iter()
-                .any(|class| class.is_enum_entry && class.fq_name == classifier)
+                .class_id_by_name(classifier)
+                .is_some_and(|id| self.ir.classes[id as usize].is_enum_entry)
     }
 
     /// `==`/`!=` between two class literals (`a::class == b::class`, `x::class == String::class`):

@@ -481,3 +481,55 @@ fn local_callable_enclosing_capture_realizes_to_entry_subclass_and_rejects_misma
         vec![Ty::String, Ty::Int]
     );
 }
+
+#[test]
+fn local_callable_rejects_identity_arity_or_missing_capture_metadata_before_mutating() {
+    use krusty::ir::{FnParamInfo, IrFunction, IrParameterIdentity};
+
+    let mut arity_ir = fixture();
+    let arity_fid = arity_ir.add_fun(IrFunction {
+        name: "arityMismatch".into(),
+        params: vec![Ty::obj("Choice"), Ty::Int],
+        ret: Ty::obj("Choice"),
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: vec![None, None],
+    });
+    arity_ir.facts_mut(arity_fid).params = Some(FnParamInfo::identities(vec![
+        IrParameterIdentity::captured_receiver(0),
+    ]));
+    assert_eq!(
+        realize(&mut arity_ir),
+        Err("function parameter identities disagree with physical parameter count".into())
+    );
+    assert_eq!(arity_ir.classes[2].ctor_args[0].ty, Ty::obj("Choice"));
+    assert_eq!(
+        arity_ir.functions[arity_fid as usize].params,
+        vec![Ty::obj("Choice"), Ty::Int]
+    );
+
+    let mut missing_ir = fixture();
+    let missing_fid = missing_ir.add_fun(IrFunction {
+        name: "missingCapture".into(),
+        params: vec![Ty::obj("Choice"), Ty::Int],
+        ret: Ty::obj("Choice"),
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: vec![None, None],
+    });
+    missing_ir.facts_mut(missing_fid).params = Some(FnParamInfo::identities(vec![
+        IrParameterIdentity::captured_receiver(0),
+        IrParameterIdentity::source("x"),
+    ]));
+    assert_eq!(
+        realize(&mut missing_ir),
+        Err("captured receiver identity has no recorded receiver metadata".into())
+    );
+    assert_eq!(missing_ir.classes[2].ctor_args[0].ty, Ty::obj("Choice"));
+    assert_eq!(
+        missing_ir.functions[missing_fid as usize].params,
+        vec![Ty::obj("Choice"), Ty::Int]
+    );
+}

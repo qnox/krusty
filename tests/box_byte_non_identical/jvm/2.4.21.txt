@@ -599,7 +599,6 @@ elvis/genericElvisWithNullLHS.kt
 elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
 enum/enumEntriesNameClashes.kt
-enum/kt18731_2.kt
 enum/kt20651_inlineLambda.kt
 enum/kt20651b.kt
 enum/kt44744.kt
