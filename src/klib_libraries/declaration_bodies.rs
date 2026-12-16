@@ -922,6 +922,9 @@ impl KlibDeclarationBodies {
             if self.owner(&module, signature).is_some() && owner.replace(module.clone()).is_some() {
                 return KlibCalleeOrigin::Ambiguous;
             }
+            if let Some(dependencies) = self.dependencies.get(&module) {
+                pending.extend(dependencies.iter().cloned());
+            }
         }
         match owner {
             Some(module) => KlibCalleeOrigin::Exact(KlibDependencyCallable {
