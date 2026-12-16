@@ -111,12 +111,23 @@ fn same_selected_alias(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum QualifiedRoot {
     Committed,
+    /// The root of a bare call target: an ambiguous classifier level contributes no constructor and
+    /// lookup continues to lower levels (for example, default imports beneath ambiguous star
+    /// imports, or package/import levels beneath ambiguous inherited nested classifiers).
+    CallTarget,
     /// The root of a qualified expression's receiver chain. It commits like [`Self::Committed`],
     /// but a root written through a JDK class a Kotlin classifier maps onto (`import
     /// java.util.Map`) names that Java classifier, whose statics `Map.of(...)` selects; only a
     /// type position (or a constructor call) reads the mapped Kotlin declaration.
     ReceiverRoot,
     CompletePath,
+}
+
+impl QualifiedRoot {
+    /// Whether an ambiguous classifier rung yields to lower rungs instead of stopping lookup.
+    pub(super) fn skips_ambiguous_rung(self) -> bool {
+        matches!(self, Self::CallTarget | Self::ReceiverRoot)
+    }
 }
 
 type ClassifierBinding = (
@@ -205,6 +216,7 @@ impl Checker<'_> {
         // The miss of the nearest rung that bound the root: a lower rung may still supply a
         // complete path, but its own misses never replace this one.
         let nearest_miss: std::cell::RefCell<Option<ClassifierBinding>> = Default::default();
+        let mut saw_ambiguous: Option<ClassifierBinding> = None;
         let offer = |root: TypeName, alias: Option<SelectedTypeAlias>| {
             let binding = self.commit_classifier_suffix(
                 &source,
@@ -258,12 +270,17 @@ impl Checker<'_> {
                 }
             }
             InheritedNestedClassifier::Ambiguous => {
-                return nearest_miss.take().unwrap_or((
+                let binding = (
                     InheritedNestedClassifier::Ambiguous,
                     Some(ClassifierMiss::Unresolved(root_name.clone())),
                     None,
                     None,
-                ));
+                );
+                if mode.skips_ambiguous_rung() {
+                    saw_ambiguous.get_or_insert(binding);
+                } else {
+                    return nearest_miss.take().unwrap_or(binding);
+                }
             }
             InheritedNestedClassifier::NotFound => {}
         }
@@ -288,12 +305,22 @@ impl Checker<'_> {
             // conflicting import binds no root: the reference names its unbound root (kotlinc
             // 2.4.20 reports `Same()` as an unresolved reference).
             [_, _, ..] if mode != QualifiedRoot::CompletePath => {
-                return (
+                let binding = (
                     InheritedNestedClassifier::NotFound,
                     Some(ClassifierMiss::Unresolved(root_name.clone())),
                     None,
                     None,
                 );
+                if mode.skips_ambiguous_rung() {
+                    saw_ambiguous.get_or_insert((
+                        InheritedNestedClassifier::Ambiguous,
+                        Some(ClassifierMiss::Unresolved(root_name.clone())),
+                        None,
+                        None,
+                    ));
+                } else {
+                    return binding;
+                }
             }
             // A type reference selects among the complete explicit paths: one completion binds,
             // several are an ambiguity between those candidates.
@@ -368,16 +395,17 @@ impl Checker<'_> {
                 }
             }
         } else {
-            let selection = imported_classifier_selection(
+            let mut tie_broken = false;
+            let selection = match imported_classifier_selection(
                 root_name,
                 &self.imports,
                 &self.import_levels,
                 &source,
-            );
-            // The root of an expression receiver that several imports supply is still a qualifier
-            // when exactly one of them has a companion object, which makes it a value as well.
-            let mut tie_broken = false;
-            let selection = match selection {
+                mode,
+            ) {
+                // The root of an expression receiver that several imports supply is still a
+                // qualifier when exactly one of them has a companion object, which makes it a
+                // value as well.
                 CandidateSelectionWithTies::Ambiguous(candidates)
                     if mode == QualifiedRoot::ReceiverRoot =>
                 {
@@ -407,7 +435,7 @@ impl Checker<'_> {
                     let alias = if tie_broken {
                         Ok(None)
                     } else {
-                        self.selected_imported_type_alias(root_name, internal)
+                        self.selected_imported_type_alias(root_name, internal, mode)
                     };
                     let Ok(alias) = alias else {
                         return Self::invalid_alias_selection(root_name);
@@ -417,12 +445,17 @@ impl Checker<'_> {
                     }
                 }
                 CandidateSelectionWithTies::Ambiguous(candidates) => {
-                    return nearest_miss.take().unwrap_or((
+                    let binding = (
                         InheritedNestedClassifier::Ambiguous,
                         Some(ClassifierMiss::Ambiguous(unaliased_candidates(candidates))),
                         None,
                         None,
-                    ));
+                    );
+                    if mode.skips_ambiguous_rung() {
+                        saw_ambiguous.get_or_insert(binding);
+                    } else {
+                        return nearest_miss.take().unwrap_or(binding);
+                    }
                 }
                 CandidateSelectionWithTies::None => {}
             }
@@ -443,6 +476,9 @@ impl Checker<'_> {
                 mode,
             );
         }
+        if let Some(ambiguous) = saw_ambiguous {
+            return ambiguous;
+        }
         (
             InheritedNestedClassifier::NotFound,
             Some(ClassifierMiss::Unresolved(root_name.clone())),
@@ -456,7 +492,7 @@ impl Checker<'_> {
     fn binding_identity(&self, internal: TypeName, mode: QualifiedRoot) -> TypeName {
         match mode {
             QualifiedRoot::ReceiverRoot => internal,
-            QualifiedRoot::Committed | QualifiedRoot::CompletePath => {
+            QualifiedRoot::Committed | QualifiedRoot::CallTarget | QualifiedRoot::CompletePath => {
                 self.libraries.canonical_source_type_name(internal)
             }
         }
@@ -779,6 +815,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         classifier: TypeName,
+        mode: QualifiedRoot,
     ) -> SelectedAliasProvenance {
         let source = self.fed_source();
         for level in &self.import_levels {
@@ -796,13 +833,33 @@ impl Checker<'_> {
                         .map(|target| {
                             (
                                 record.classifier_declaration.clone(),
-                                self.libraries.canonical_source_type_name(target),
+                                self.binding_identity(target, mode),
                             )
                         })
                 })
                 .collect::<Vec<_>>();
             if candidates.is_empty() {
                 continue;
+            }
+            if mode.skips_ambiguous_rung() {
+                let mut distinct: Vec<(TypeName, Option<TypeName>)> = Vec::new();
+                for (declaration, target) in &candidates {
+                    let alias_identity =
+                        declaration
+                            .as_ref()
+                            .and_then(|declaration| match declaration {
+                                crate::libraries::ClassifierDeclaration::TypeAlias(alias) => {
+                                    Some(alias.identity)
+                                }
+                                crate::libraries::ClassifierDeclaration::Ordinary(_) => None,
+                            });
+                    if !distinct.contains(&(*target, alias_identity)) {
+                        distinct.push((*target, alias_identity));
+                    }
+                }
+                if distinct.len() > 1 {
+                    continue;
+                }
             }
             if candidates
                 .iter()

@@ -9996,17 +9996,18 @@ impl<'a> Checker<'a> {
                             InheritedNestedClassifier::Found(internal) => {
                                 (Some(internal), false, receiver)
                             }
-                            InheritedNestedClassifier::Ambiguous => (None, true, receiver),
-                            InheritedNestedClassifier::NotFound => {
-                                // Call syntax selects from callable/classifier candidates rather
-                                // than first committing the spelling as an ordinary value root. A
-                                // non-callable `val Registry` therefore contributes no candidate
-                                // and does not hide the independently scoped `class Registry`.
-                                // `select_classifier_binding` is the common scope/import/provider
-                                // query; using `qualifier` here would incorrectly reintroduce
-                                // value-root precedence from qualified-expression resolution.
-                                let (selection, _, alias, _) =
-                                    self.select_classifier_binding(scope, &fname);
+                            InheritedNestedClassifier::Ambiguous
+                            | InheritedNestedClassifier::NotFound => {
+                                let inherited_ambiguous =
+                                    nested == InheritedNestedClassifier::Ambiguous;
+                                // Call syntax uses `QualifiedRoot::CallTarget` so non-callable
+                                // values do not shadow classes and ambiguous levels yield to
+                                // lower-rung constructors.
+                                let (selection, _, alias, _) = self.select_classifier_binding_with(
+                                    scope,
+                                    &fname,
+                                    classifier_binding::QualifiedRoot::CallTarget,
+                                );
                                 match selection {
                                     InheritedNestedClassifier::Found(internal) => {
                                         selected_constructor_alias = alias;
@@ -10017,7 +10018,9 @@ impl<'a> Checker<'a> {
                                         (Some(internal), false, receiver)
                                     }
                                     InheritedNestedClassifier::Ambiguous => (None, true, None),
-                                    InheritedNestedClassifier::NotFound => (None, false, None),
+                                    InheritedNestedClassifier::NotFound => {
+                                        (None, inherited_ambiguous, None)
+                                    }
                                 }
                             }
                         }
@@ -10042,7 +10045,7 @@ impl<'a> Checker<'a> {
                         alias.expansion,
                         expected,
                     ))
-                } else if unshadowed_name && bare_classifier.is_none() {
+                } else if unshadowed_name && bare_classifier.is_none() && !ambiguous_classifier {
                     self.scoped_source_alias_call_ty(scope, call, &fname, expected)
                 } else {
                     None
@@ -11720,13 +11723,6 @@ impl<'a> Checker<'a> {
                 // that is one of the ENCLOSING class's own nested types resolves to the NESTED class
                 // (Kotlin nested-type scoping), preferred over a same-named top-level — consistent with
                 // `resolve_type`, so the construction's type matches the field/return-position type.
-                if ambiguous_classifier {
-                    self.diags.error(
-                        self.span(call),
-                        format!("overload resolution ambiguity for inherited classifier '{fname}'"),
-                    );
-                    return Ty::Error;
-                }
                 // Mapping a classifier's arguments is candidate discovery, not a resolution result.
                 // Keep its diagnostic pending while the remaining callable-tower levels participate;
                 // report it only if no constructor, same-named function, or companion `invoke` wins.
