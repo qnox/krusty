@@ -7,6 +7,7 @@
 //! ordinary receiver-less top-level selector, so the compact path and Pass 2 agree on which
 //! declaration a reference names.
 
+use super::postponed_argument_mapping::CallExpectationMatch;
 use super::*;
 use crate::types::TyKind;
 
@@ -48,79 +49,76 @@ impl ProductionSignatureSemantics<'_> {
         type_arguments: &[crate::fir::ResolvedTy],
         trailing_lambda: bool,
         refresh_typed_postponed: bool,
-    ) -> Result<Box<[Option<crate::fir::ResolvedTy>]>, crate::fir::DiagnosticId> {
+    ) -> CallExpectationMatch {
         let ClassifierCallee(scope, classifier, spelling) = callee;
-        let resolved_type_arguments = type_arguments
-            .iter()
-            .map(|argument| argument.get())
-            .collect::<Vec<_>>();
-        let (parameters, call_sig) = self.with_resolver(scope, |resolver| {
-            let (receiver, candidates) =
+        let resolved_type_arguments: Vec<_> = type_arguments.iter().map(|a| a.get()).collect();
+        let argument_names = Self::probe_argument_names(arguments);
+        self.with_resolver(scope, |resolver| {
+            let (receiver, raw_candidates) =
                 resolver.classifier_call_candidates(classifier, spelling)?;
-            let (kinds, _) = Self::probe_call_arguments(&candidates, arguments, trailing_lambda)?;
-            crate::trace_compiler!(
-                "signature",
-                "classifier call expectation candidates classifier={classifier:?} spelling={spelling} kinds={kinds:?} candidates={:?}",
-                candidates
-                    .iter()
-                    .map(|candidate| (
-                        candidate.callable.owner,
-                        candidate.callable.descriptor.as_str(),
-                        candidate.semantic_params(),
-                        candidate.call_sig.required,
-                    ))
-                    .collect::<Vec<_>>(),
+            let candidates = Self::structurally_applicable_call_candidates(
+                raw_candidates,
+                &argument_names,
+                arguments.len(),
+                trailing_lambda,
             );
-            let callables = crate::libraries::Callables::from_parts(
-                crate::libraries::FunctionSet {
-                    overloads: candidates.clone(),
-                },
-                crate::libraries::PropertySet::default(),
-            );
-            let selected = match resolver.select_receiver_function_with_params_tracking(
-                receiver,
-                spelling,
-                crate::symbol_resolver::FamilyArguments::Shared(&kinds),
-                &resolved_type_arguments,
-                &callables,
-                None,
-            ) {
-                crate::symbol_resolver::CandidateSelection::Selected((selected, _, _)) => {
-                    selected
-                }
-                crate::symbol_resolver::CandidateSelection::None
-                | crate::symbol_resolver::CandidateSelection::Ambiguous => {
-                    Self::uniquely_mapped_candidate(&candidates, arguments, trailing_lambda)?
-                }
-            };
-            let beside_reference = arguments.iter().any(|argument| {
-                matches!(argument, crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
-            });
-            let parameters = crate::symbol_resolver::contextual_call_parameters::contextual_call_parameters(
-                &selected,
-                &kinds,
-                &resolved_type_arguments,
-                beside_reference,
-            )
-            .unwrap_or_else(|| selected.applied_params().to_vec());
-            let parameters = parameters
-                .get(selected.context_count.min(parameters.len())..)
-                .unwrap_or_default()
-                .iter()
-                .copied();
-            Some((
-                Self::functional_parameter_shapes(resolver, &selected, parameters),
-                selected.call_sig,
-            ))
-        })?;
-        Self::postponed_call_expectations(
-            arguments,
-            &parameters,
-            &call_sig,
-            trailing_lambda,
-            refresh_typed_postponed,
-        )
-        .ok_or_else(Self::failure)
+            if candidates.is_empty() {
+                return None;
+            }
+            let shaped = Self::probe_call_arguments(&candidates, arguments, trailing_lambda)
+                .and_then(|(kinds, _)| {
+                    let callables = crate::libraries::Callables::from_parts(
+                        crate::libraries::FunctionSet {
+                            overloads: candidates.clone(),
+                        },
+                        crate::libraries::PropertySet::default(),
+                    );
+                    let selected = match resolver.select_receiver_function_with_params_tracking(
+                        receiver,
+                        spelling,
+                        crate::symbol_resolver::FamilyArguments::Shared(&kinds),
+                        &resolved_type_arguments,
+                        &callables,
+                        None,
+                    ) {
+                        crate::symbol_resolver::CandidateSelection::Selected((selected, _, _)) => {
+                            selected
+                        }
+                        crate::symbol_resolver::CandidateSelection::None
+                        | crate::symbol_resolver::CandidateSelection::Ambiguous => {
+                            Self::uniquely_mapped_candidate(&candidates, arguments, trailing_lambda)?
+                        }
+                    };
+                    let beside_reference = arguments.iter().any(|arg| {
+                        matches!(arg, crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
+                    });
+                    let parameters = crate::symbol_resolver::contextual_call_parameters::contextual_call_parameters(
+                        &selected,
+                        &kinds,
+                        &resolved_type_arguments,
+                        beside_reference,
+                    )
+                    .unwrap_or_else(|| selected.applied_params().to_vec());
+                    let parameters = parameters
+                        .get(selected.context_count.min(parameters.len())..)
+                        .unwrap_or_default()
+                        .iter()
+                        .copied();
+                    let shapes = Self::functional_parameter_shapes(resolver, &selected, parameters);
+                    Self::postponed_call_expectations(
+                        arguments,
+                        &shapes,
+                        &selected.call_sig,
+                        trailing_lambda,
+                        refresh_typed_postponed,
+                    )
+                });
+            Some(CallExpectationMatch::Matched(shaped.map_or_else(
+                || crate::fir::SigCallArgumentProbe::unshaped(arguments, Self::failure),
+                Ok,
+            )))
+        })
+        .unwrap_or(CallExpectationMatch::Absent)
     }
 
     pub(super) fn select_classifier_call(
