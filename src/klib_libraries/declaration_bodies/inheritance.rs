@@ -11,7 +11,7 @@ mod applied_member;
 mod member_keys;
 mod most_specific;
 
-use super::{ir_signature, KlibCalleeOrigin, KlibDeclarationBodies};
+use super::{ir_signature, signature_links, KlibCalleeOrigin, KlibDeclarationBodies};
 use crate::fx_hash::HashSet;
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
@@ -607,9 +607,10 @@ impl KlibDeclarationBodies {
         })
     }
 
-    /// The Wasm whole-program policy arbitrates copies of the same exact class signature by
-    /// program input order. A member identifies the owner's path, so different class signatures
-    /// at that path still conflict. Producer-graph queries retain their unique-owner rule.
+    /// A whole-program link arbitrates copies of the same exact class signature as its policy
+    /// arbitrates every duplicate signature: by the winning library of its order. A member
+    /// identifies the owner's path, so different class signatures at that path still conflict.
+    /// Producer-graph queries retain their unique-owner rule.
     fn class_in_owner_scope<'a, I>(
         &'a self,
         body_module: &str,
@@ -625,7 +626,7 @@ impl KlibDeclarationBodies {
         let whole_program = matches!(scope, ClassScope::SerializedReference)
             && self.link.uses_whole_program_owners();
         let reachable = (!whole_program).then(|| self.body_provider_modules(body_module));
-        let mut selected: Option<ClassSite<'_>> = None;
+        let mut found: Vec<(&str, ClassSite<'_>)> = Vec::new();
         for (module, trees) in self.input_order.iter().zip(&self.libraries) {
             if reachable
                 .as_ref()
@@ -640,21 +641,44 @@ impl KlibDeclarationBodies {
             if matching.next().is_some() {
                 return Err(());
             }
-            if let Some(first) = selected {
-                if !whole_program
-                    || first.class.base.symbol.signature != class.base.symbol.signature
-                {
-                    return Err(());
-                }
-            } else {
-                selected = Some(ClassSite {
+            found.push((
+                module.as_str(),
+                ClassSite {
                     trees,
                     arena,
                     class,
-                });
-            }
+                },
+            ));
         }
-        Ok(selected)
+        let Some(&(_, first)) = found.first() else {
+            return Ok(None);
+        };
+        if found.len() == 1 {
+            return Ok(Some(first));
+        }
+        if !whole_program
+            || found.iter().any(|(_, site)| {
+                site.class.base.symbol.signature != first.class.base.symbol.signature
+            })
+        {
+            return Err(());
+        }
+        let (order, winner) = self.signature_link_order().ok_or(())?;
+        let position = order
+            .iter()
+            .enumerate()
+            .map(|(index, module)| (module.as_str(), index))
+            .collect();
+        let winning = signature_links::winning_module(
+            &position,
+            winner,
+            found.iter().map(|&(module, _)| module),
+        )
+        .ok_or(())?;
+        Ok(found
+            .into_iter()
+            .find(|&(module, _)| module == winning)
+            .map(|(_, site)| site))
     }
 }
 
