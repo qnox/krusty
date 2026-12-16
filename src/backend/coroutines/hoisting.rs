@@ -27,7 +27,7 @@ use super::statement_normalization::{
 };
 use super::suspension_points::{
     expr_calls_suspend, is_suspension_point, recorded_suspension_result, suspend_call_fid,
-    value_class_suspension_result, when_cond_suspends, when_has_non_direct_suspending_branch,
+    value_class_suspension_result, when_cond_suspends, when_initializer_needs_statement,
 };
 use super::value_namespace::{is_rematerialized_null, max_value_index, spliced_body_value_types};
 use super::value_try::{bind_value_try_to_fresh_local, desugar_value_try, suspending_value_try};
@@ -647,20 +647,29 @@ fn hoist_stmt(
             let (i, index, ty, named) = (*i, *index, *ty, *named);
             let i = normalize_value_when(ir, i).expect("guard selected a value conditional");
             // `val a = if (susp()) x else y` — hoist the CONDITION suspension to a preceding temp, then
-            // re-bind `a` to the When with the hoisted condition. A branch VALUE that suspends stays for
-            // the flattener's `stmt_cond_suspension` (`val a = when { … -> susp() }`), which this arm still
-            // routes to (`hoist_when_cond_suspensions` returns `None`) when the condition doesn't suspend.
+            // re-bind `a` to the conditional with the hoisted condition. The JVM can split a
+            // direct suspending branch in the initializer; label re-entry needs a statement.
             let i =
                 hoist_when_cond_suspensions(ir, i, Some(ty), suspend_set, typing, value_types, out)
                     .unwrap_or(i);
-            if when_has_non_direct_suspending_branch(ir, i, suspend_set)
+            let keeps_direct = typing.representation.keeps_direct_suspending_initializer();
+            if when_initializer_needs_statement(ir, i, suspend_set, keeps_direct)
                 || expr_contains_owned_loop_jump(ir, i)
             {
                 let (declaration, conditional, value) =
                     bind_value_when_to_fresh_local(ir, typing.representation, i, &ty, suspend_set)
-                        .expect("non-direct suspending branch must bind as a value conditional");
+                        .expect(
+                            "suspending or loop-exiting branch must bind as a value conditional",
+                        );
                 out.push(declaration);
-                out.push(conditional);
+                if keeps_direct {
+                    out.push(conditional);
+                } else {
+                    if let IrExpr::Variable { index, .. } = ir.exprs[declaration as usize] {
+                        value_types.insert(index, ty);
+                    }
+                    hoist_stmt(ir, conditional, suspend_set, typing, value_types, out);
+                }
                 out.push(ir.add_expr(IrExpr::Variable {
                     index,
                     ty,
