@@ -323,6 +323,10 @@ impl SymbolSource for DependencyPlatform {
         Some(&self.body_graph)
     }
 
+    fn bind_klib_body_references(&self, identity: &crate::libraries::KlibDependencyCallable) {
+        self.platform.bind_klib_body_references(identity);
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,

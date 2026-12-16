@@ -17,6 +17,7 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::{
     KlibIrDeclarationTree, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind,
 };
+use crate::symbol_source::SymbolSource as _;
 
 fn member(owner: &str, function: &KotlinFunction, expect: bool) -> KlibDependencyCallable {
     identity(
@@ -348,10 +349,13 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
         None,
     );
     assert_eq!(
-        libraries.reference_bindings().bound_count(),
-        0,
-        "opening binds no reference"
+        libraries
+            .reference_bindings()
+            .get("consumer", &constructor.declaration),
+        KlibReferenceOrigin::Missing,
+        "a reference is bound when the checked body graph reaches the body that names it"
     );
+    libraries.bind_klib_body_references(&caller);
     for declaration in [&constructor, &getter] {
         assert!(libraries.bodies.function(declaration).is_some());
         assert_eq!(
@@ -368,11 +372,6 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
             .expect("binding retains a real provider declaration, not only an archive index entry");
         assert_eq!(realization.dependency_callable.as_ref(), Some(declaration));
     }
-    assert_eq!(
-        libraries.reference_bindings().bound_count(),
-        2,
-        "each named reference is bound once, when first asked for"
-    );
     assert!(
         libraries
             .bodies

@@ -1,6 +1,5 @@
 //! Exact serialized member references normalized before dependency template lowering.
 
-use super::declaration_bodies::ir_signature;
 use super::{KlibCalleeOrigin, KlibLibraries};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
@@ -33,77 +32,57 @@ pub enum KlibReferenceOrigin {
 
 /// Identity bindings shared by compilations over the same archive generation.
 ///
-/// A reference is bound the first time it is asked for, against the libraries as they opened, and
-/// the binding is kept for every compilation sharing the generation. Opening binds nothing: it
-/// records which references the prepared-inline copies name, because only those and the ones a
-/// call expands from an ordinary body are bound at all. An ordinary body's reference is named by
-/// a tree that is decoded by the time the body is lowered, so asking binds without decoding one.
+/// A reference is bound while the compilation checks the body that names it, when the checked
+/// body graph reaches that body: hierarchy selection and signature projection are finished
+/// before lowering starts, and lowering only looks a binding up. Opening binds nothing, so no
+/// tree is decoded for a reference nothing reaches. A binding is made against the libraries as
+/// they opened and kept for every compilation that shares the generation.
 #[derive(Default)]
 pub struct KlibReferenceBindings {
-    inline: HashSet<(String, KlibDeclarationSignature)>,
-    expanded: Option<ExpandedBindings>,
-}
-
-/// The bindings made so far, against the libraries as they opened.
-struct ExpandedBindings {
-    libraries: std::sync::Arc<KlibLibraries>,
+    libraries: Option<std::sync::Arc<KlibLibraries>>,
     bound: Mutex<HashMap<(String, KlibDeclarationSignature), KlibReferenceOrigin>>,
 }
 
 impl KlibReferenceBindings {
-    /// Record the references of the prepared-inline copies of `libraries`. `opened` is
-    /// `libraries` as it opened, which is the state every binding is made against.
-    pub(super) fn freeze(libraries: &KlibLibraries, opened: std::sync::Arc<KlibLibraries>) -> Self {
+    /// Bindings made against `opened`, the libraries as they opened.
+    pub(super) fn over(opened: std::sync::Arc<KlibLibraries>) -> Self {
         Self {
-            inline: libraries
-                .inline_bodies
-                .callable_references()
-                .into_iter()
-                .collect(),
-            expanded: Some(ExpandedBindings {
-                libraries: opened,
-                bound: Mutex::default(),
-            }),
+            libraries: Some(opened),
+            bound: Mutex::default(),
         }
     }
 
-    /// The binding of `reference`, made on first use. The same reference is always answered with
-    /// the same binding, and a reference no body names is missing.
-    pub fn get(&self, module: &str, reference: &KlibDeclarationSignature) -> KlibReferenceOrigin {
-        let key = (module.to_owned(), reference.clone());
-        let Some(expanded) = &self.expanded else {
-            return KlibReferenceOrigin::Missing;
+    /// Bind the `references` that the bodies of `module` name, unless they are bound already.
+    pub fn bind(
+        &self,
+        module: &str,
+        references: impl IntoIterator<Item = KlibDeclarationSignature>,
+    ) {
+        let Some(libraries) = &self.libraries else {
+            return;
         };
-        let mut bound = expanded
+        let mut bound = self
             .bound
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(origin) = bound.get(&key) {
-            return origin.clone();
+        for reference in references {
+            let key = (module.to_owned(), reference);
+            if !bound.contains_key(&key) {
+                let origin = normalize_reference(libraries, module, &key.1);
+                bound.insert(key, origin);
+            }
         }
-        if !self.inline.contains(&key)
-            && !expanded
-                .libraries
-                .bodies
-                .expansion_names(module, &ir_signature(reference))
-        {
-            return KlibReferenceOrigin::Missing;
-        }
-        let origin = normalize_reference(&expanded.libraries, module, reference);
-        bound.insert(key, origin.clone());
-        origin
     }
 
-    /// How many references have been bound.
-    #[cfg(test)]
-    pub(crate) fn bound_count(&self) -> usize {
-        self.expanded.as_ref().map_or(0, |expanded| {
-            expanded
-                .bound
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len()
-        })
+    /// Lookup only: hierarchy selection and signature projection finished when the body that
+    /// names `reference` was bound. A reference no reached body names is missing.
+    pub fn get(&self, module: &str, reference: &KlibDeclarationSignature) -> KlibReferenceOrigin {
+        self.bound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(module.to_owned(), reference.clone()))
+            .cloned()
+            .unwrap_or(KlibReferenceOrigin::Missing)
     }
 }
 
