@@ -318,13 +318,12 @@ impl KlibDeclarationBodies {
         };
         let group = KlibIrSignature::Public(accessor.property().clone());
         let slots = trees
-            .trees()
-            .iter()
-            .filter_map(|tree| match &tree.declaration {
-                KlibIrMember::Property(property)
-                    if property.base.symbol.kind == KlibIrSymbolKind::Property
-                        && property.base.symbol.signature == group =>
-                {
+            .property_trees(|property| {
+                property.symbol.kind == KlibIrSymbolKind::Property
+                    && property.symbol.signature == group
+            })
+            .filter_map(|(_, tree)| match &tree.declaration {
+                KlibIrMember::Property(property) => {
                     let (slot, parameters) = match role {
                         crate::libraries::KlibAccessorRole::Getter => (property.getter, 0),
                         crate::libraries::KlibAccessorRole::Setter => (property.setter, 1),
@@ -771,13 +770,30 @@ impl KlibDeclarationBodies {
         reachable
     }
 
-    /// Exact callable references these bodies serialize, by the module serializing them. No
+    /// The exact callable references of the tree that declares `identity`: every call,
+    /// construction and callable reference of the function and of what is nested in it. No
     /// inherited alias enters the declaration index or the narrower intrinsic-support call graph.
+    pub(crate) fn tree_references(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Vec<KlibDeclarationSignature> {
+        let Some((arena, _)) = self.function(identity) else {
+            return Vec::new();
+        };
+        arena
+            .callable_symbols_of_every_function()
+            .filter_map(|symbol| declaration_signature(&symbol.signature))
+            .collect()
+    }
+
+    /// Every exact callable reference these bodies serialize, by the module serializing them,
+    /// decoding every tree.
+    #[cfg(test)]
     pub(super) fn callable_references(&self) -> Vec<(String, KlibDeclarationSignature)> {
         let mut references = HashSet::default();
         for (module, &library) in &self.modules {
-            for (arena, function) in self.libraries[library].all_functions() {
-                for symbol in arena.callable_symbols(function) {
+            for tree in self.libraries[library].trees() {
+                for symbol in tree.arena.callable_symbols_of_every_function() {
                     if let Some(signature) = declaration_signature(&symbol.signature) {
                         references.insert((module.clone(), signature));
                     }
@@ -787,40 +803,16 @@ impl KlibDeclarationBodies {
         references.into_iter().collect()
     }
 
-    /// The callable references of the declarations a call may expand from, by the module
-    /// serializing them, bound ahead of lowering as a prepared-inline body's are:
-    /// - a constructor that runs statements after delegating to another constructor of its class,
-    ///   which a call on a class the target lays out expands from;
-    /// - an inline function with the closures and local functions nested in it, which a call
-    ///   expands from when its library prepared no copy of it (every producer before Kotlin
-    ///   2.4.20). A serialized tree holds the functions nested in its declaration, so the
-    ///   references of a tree declaring an inline function are bound whole.
-    pub(super) fn expanded_declaration_references(
-        &self,
-    ) -> Vec<(String, KlibDeclarationSignature)> {
-        let mut references = HashSet::default();
-        for (module, &library) in &self.modules {
-            for (arena, functions) in self.libraries[library].functions_by_tree() {
-                let declares_inline = functions.iter().any(|function| {
-                    !function.constructor
-                        && function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
-                });
-                for function in functions {
-                    let runs_statements = function.constructor
-                        && matches!(&function.body,
-                            Some(KlibIrBody::Block(statements)) if statements.len() > 1);
-                    if !runs_statements && !declares_inline {
-                        continue;
-                    }
-                    for symbol in arena.callable_symbols(function) {
-                        if let Some(signature) = declaration_signature(&symbol.signature) {
-                            references.insert((module.clone(), signature));
-                        }
-                    }
-                }
-            }
-        }
-        references.into_iter().collect()
+    /// The first library whose serialized IR failed to decode a declaration it was asked for.
+    pub(super) fn decode_failure(&self) -> Option<String> {
+        self.libraries
+            .iter()
+            .zip(&self.input_order)
+            .find_map(|(trees, module)| {
+                trees.decode_failure().map(|error| {
+                    format!("the serialized IR of the library {module} does not decode: {error}")
+                })
+            })
     }
 
     /// The declaration a call in an ordinary body links to: the serialized origin, or for a
@@ -1039,15 +1031,15 @@ impl KlibDeclarationBodies {
         self.libraries[library].local_class(signature)
     }
 
-    /// The exact file-local declaration owners of the types named in `module`'s bodies.
-    pub(crate) fn module_local_classes(
+    /// The file-local declaration owner of a type named in `module`'s bodies whose serialized
+    /// signature `wanted` accepts.
+    pub(crate) fn module_local_class_where(
         &self,
         module: &str,
-    ) -> impl Iterator<Item = (&KlibIrArena, &KlibIrClass)> {
-        self.modules
-            .get(module)
-            .into_iter()
-            .flat_map(|&library| self.libraries[library].local_classes())
+        wanted: impl Fn(&KlibIrSignature) -> bool,
+    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        let library = *self.modules.get(module)?;
+        self.libraries[library].local_class_where(wanted)
     }
 
     /// The top-level class private to its file that `module` itself serializes under the
@@ -1089,7 +1081,7 @@ impl KlibDeclarationBodies {
         &self,
         module: &str,
         signature: &KlibIrSignature,
-    ) -> Option<&crate::metadata::klib_ir::KlibFileLocalOrigin> {
+    ) -> Option<crate::metadata::klib_ir::KlibFileLocalOrigin> {
         let library = *self.modules.get(module)?;
         self.libraries[library].file_local_origin(signature)
     }
@@ -1139,15 +1131,13 @@ impl KlibDeclarationBodies {
         };
         let property_signature = KlibIrSignature::Public(accessor.property().clone());
         let mut found = None;
-        for tree in self.libraries[library].trees() {
+        for (_, tree) in self.libraries[library].property_trees(|property| {
+            property.symbol.kind == KlibIrSymbolKind::Property
+                && property.symbol.signature == property_signature
+        }) {
             let KlibIrMember::Property(property) = &tree.declaration else {
                 continue;
             };
-            if property.base.symbol.kind != KlibIrSymbolKind::Property
-                || property.base.symbol.signature != property_signature
-            {
-                continue;
-            }
             let slot = |accessor: Option<crate::metadata::klib_ir::tree::KlibIrFunctionId>,
                         parameters: usize| {
                 accessor.is_some_and(|id| {
@@ -1180,25 +1170,33 @@ impl KlibDeclarationBodies {
         let Some(&library) = self.modules.get(module) else {
             return false;
         };
-        self.libraries[library].trees().iter().all(|tree| {
-            let KlibIrMember::Property(property) = &tree.declaration else {
-                return true;
-            };
-            let Some(backing) = &property.backing_field else {
-                return true;
-            };
-            match backing.base.symbol.signature {
-                KlibIrSignature::FileLocal { file: declared, .. } if declared != file => true,
-                KlibIrSignature::FileLocal { .. } => {
-                    backing.initializer.is_none_or(|initializer| {
+        let trees = &self.libraries[library];
+        // What can run code is a fact of a property's structure, except for an initializer: only
+        // the trees of the initialized properties of this file are read to see it is a constant.
+        let in_file = |signature: &KlibIrSignature| matches!(signature, KlibIrSignature::FileLocal { file: declared, .. } if *declared == file);
+        trees.property_facts().all(|(_, property)| {
+            property.backing.as_ref().is_none_or(|(backing, _)| {
+                matches!(backing.signature, KlibIrSignature::FileLocal { .. })
+            })
+        }) && trees
+            .property_trees(|property| {
+                property
+                    .backing
+                    .as_ref()
+                    .is_some_and(|(backing, initialized)| {
+                        *initialized && in_file(&backing.signature)
+                    })
+            })
+            .all(|(_, tree)| {
+                let KlibIrMember::Property(property) = &tree.declaration else {
+                    return true;
+                };
+                property.backing_field.as_ref().is_none_or(|field| {
+                    field.initializer.is_none_or(|initializer| {
                         matches!(tree.arena.expr(initializer).kind, KlibIrExprKind::Const(_))
                     })
-                }
-                KlibIrSignature::Public(_)
-                | KlibIrSignature::Accessor(_)
-                | KlibIrSignature::TypeParameter { .. } => false,
-            }
-        })
+                })
+            })
     }
 
     /// The serialized file of `identity` when it is a top-level function or a top-level property
@@ -1227,7 +1225,12 @@ impl KlibDeclarationBodies {
             return Vec::new();
         };
         self.libraries[library]
-            .trees_with_files()
+            .property_trees(|property| {
+                property
+                    .backing
+                    .as_ref()
+                    .is_some_and(|(_, initialized)| *initialized)
+            })
             .filter(|&(declared, _)| declared == file)
             .filter_map(|(_, tree)| {
                 let KlibIrMember::Property(property) = &tree.declaration else {
@@ -1260,7 +1263,12 @@ impl KlibDeclarationBodies {
             return LocatedStaticField::Missing;
         };
         let mut found = LocatedStaticField::Missing;
-        for tree in self.libraries[library].trees() {
+        for (_, tree) in self.libraries[library].property_trees(|property| {
+            property
+                .backing
+                .as_ref()
+                .is_some_and(|(backing, _)| backing == field)
+        }) {
             let KlibIrMember::Property(property) = &tree.declaration else {
                 continue;
             };
@@ -1374,7 +1382,7 @@ impl KlibDeclarationBodies {
             }
             KlibIrSignature::TypeParameter { .. } => return None,
         };
-        library.file_private_function_signature(&identity).cloned()
+        library.file_private_function_signature(&identity)
     }
 
     /// The class in `module` that declares the file-local function `signature` directly.
