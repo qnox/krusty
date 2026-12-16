@@ -395,6 +395,22 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_library_private_class_delegation_leaves_superclass_defaults() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyDelegatesToSuperclassDefaults.kt");
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyDelegatesToSuperclassDefaults",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyDelegatesToSuperclassDefaults"),
+        Outcome::Pass,
+        "a private class's delegation must take the superclass constructor's defaults"
+    );
+}
+
+#[test]
 fn native_library_body_runs_a_restricted_suspension_lambda() {
     let source =
         include_str!("box_regressions/multimodule/DependencyBodyRunsRestrictedSuspensionLambda.kt");
@@ -407,6 +423,36 @@ fn native_library_body_runs_a_restricted_suspension_lambda() {
         run_native_abi_case(source, "DependencyBodyRunsRestrictedSuspensionLambda"),
         Outcome::Pass,
         "a library body must run a lambda whose receiver restricts suspension"
+    );
+}
+
+#[test]
+fn native_dependency_interface_call_reaches_a_unit_parameter_implementor() {
+    let source = include_str!("box_regressions/multimodule/dependencyInterfaceUnitImplementor.kt");
+    super::box_reference_classes::checked_box(source, "dependencyInterfaceUnitImplementor")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyInterfaceUnitImplementor"),
+        Outcome::Pass,
+        "an implementor with a Unit parameter must be reached through a dependency interface"
+    );
+}
+
+#[test]
+fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
+    let source = include_str!("box_regressions/mathFloorCeil.kt");
+    expect_native_klib_box(source, "nativeMathFloorCeil");
+}
+
+#[test]
+fn native_dependency_annotation_class_instance_check_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
+    super::box_reference_classes::checked_box(source, "dependencyAnnotationInstanceCheck")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyAnnotationInstanceCheck"),
+        Outcome::Pass,
+        "a library body must test a value against its annotation class"
     );
 }
 
@@ -650,6 +696,12 @@ fn native_an_observable_delegate_reports_each_write_after_it_happened() {
 fn native_library_suspend_coroutine_runs() {
     let source = include_str!("box_regressions/librarySuspendCoroutine.kt");
     expect_native_klib_box(source, "nativeLibrarySuspendCoroutine");
+}
+
+#[test]
+fn native_a_suspend_lambda_with_a_unit_parameter_runs() {
+    let source = include_str!("box_regressions/suspendLambdaUnitParameter.kt");
+    expect_native_klib_box(source, "nativeSuspendLambdaUnitParameter");
 }
 
 #[test]
@@ -1255,6 +1307,25 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
     );
 }
 
+/// A library body tests for a sealed interface private to its file and calls a member of it.
+#[test]
+fn native_official_dependency_uses_private_sealed_interface() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyUsesPrivateSealedInterface.kt"),
+        "DependencyBodyUsesPrivateSealedInterface",
+    );
+}
+
+/// A library body loops over a stepped progression: the progression is not a range literal, so
+/// the loop iterates through the iterator protocol and each call stays a reached declaration.
+#[test]
+fn native_official_dependency_loops_over_stepped_range() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyLoopsOverSteppedRange.kt"),
+        "DependencyBodyLoopsOverSteppedRange",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
@@ -1419,6 +1490,113 @@ fn native_virtual_getter_reads_a_captured_inline_parameter_from_an_official_klib
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/objectCapturesInlineParameter.kt"),
         "objectCapturesInlineParameter",
+    );
+}
+
+/// Compile `box()` returning `"OK"` against the Native stdlib, as a program whose runtime
+/// references the `@ExportForCppRuntime` symbols `runtime_exports`, and run it.
+fn run_native_ok_program_over_runtime_exports(
+    target: NativeTarget,
+    runtime_exports: &[&str],
+) -> (Outcome, Vec<Vec<u8>>) {
+    let source = "fun box(): String = \"OK\"\n";
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(
+        krusty::compilation_target::CompilationTarget::Native,
+    )
+    .expect("the Native stdlib KLIB");
+    let (libraries, native_imports) = krusty_native::NativeKlibInputs::open(
+        &[krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+            stdlib,
+            krusty::klib_libraries::KlibStdlibSemantics::Native,
+        )],
+        target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
+    )
+    .map(krusty_native::NativeKlibInputs::into_parts)
+    .expect("the Native stdlib");
+    let libraries = libraries.with_runtime_exports(
+        runtime_exports
+            .iter()
+            .map(|name| name.to_string())
+            .collect(),
+    );
+    let mut diags = krusty::diag::DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &[krusty::source::SourceInput::kotlin(source).with_file_stem("runtimeExports")],
+        krusty::frontend::PlatformProvider::new(
+            krusty::compilation_target::CompilationTarget::Native,
+            Box::new(libraries),
+        ),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "runtimeExports",
+        ),
+        &mut diags,
+    );
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .with_entry_module("runtimeExports".to_owned())
+        .verified();
+    let artifacts = krusty::compiler::emit_analyzed(
+        analysis,
+        &["runtimeExports".to_owned()],
+        &backend,
+        &mut diags,
+    );
+    assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
+    let objects = artifacts
+        .iter()
+        .filter(|(name, _)| name.ends_with(".o"))
+        .map(|(_, object)| object.clone())
+        .collect();
+    let work = super::common::scratch_dir().expect("scratch directory");
+    let outcome = NativeLane {
+        target: Some(target),
+    }
+    .run_artifacts(
+        &work,
+        "runtimeExports",
+        "exports",
+        source,
+        box_lane::CompiledProgram {
+            artifacts,
+            native_imports,
+        },
+    );
+    std::fs::remove_dir_all(work).expect("remove the scratch directory");
+    (outcome, objects)
+}
+
+/// Whether one of the program's objects defines `symbol` as a global.
+fn objects_define(objects: &[Vec<u8>], symbol: &str) -> bool {
+    use object::{Object, ObjectSymbol};
+    objects.iter().any(|bytes| {
+        object::File::parse(bytes.as_slice())
+            .expect("a relocatable object")
+            .symbols()
+            .any(|candidate| {
+                candidate.is_global() && !candidate.is_undefined() && candidate.name() == Ok(symbol)
+            })
+    })
+}
+
+// PLATFORM-SPECIFIC: the C runtime calls library functions back through `@ExportForCppRuntime`
+// symbols, which exists only on Native.
+#[test]
+fn native_program_defines_the_library_exports_its_runtime_references() {
+    let target = host().expect("the Native KLIB and runtime are required for this test");
+    let hook = "Kotlin_runUnhandledExceptionHook";
+    let (outcome, objects) = run_native_ok_program_over_runtime_exports(target, &[hook]);
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(
+        objects_define(&objects, hook),
+        "the library's hook runner is emitted under the symbol the runtime references"
+    );
+    let (outcome, objects) = run_native_ok_program_over_runtime_exports(target, &[]);
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(
+        !objects_define(&objects, hook),
+        "a program whose runtime references no export carries none"
     );
 }
 
