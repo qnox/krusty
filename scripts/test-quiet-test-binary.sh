@@ -129,11 +129,15 @@ probe:   0.5 a::one"
 [ -z "$(test_binary_resident_mib "$fixture/never-run")" ] \
     || fail "an executable nothing runs reported resident memory"
 if [ -d /proc/self ]; then
-    cp "$(command -v sleep)" "$fixture/resident-probe"
-    "$fixture/resident-probe" 30 &
+    # The copy keeps the file name `sleep` in a directory of its own: a multi-call coreutils (uutils,
+    # busybox) picks the command it runs from the name it was started under, which can be argv[0]
+    # or the path it was executed from.
+    mkdir "$fixture/resident-probe"
+    cp "$(command -v sleep)" "$fixture/resident-probe/sleep"
+    "$fixture/resident-probe/sleep" 30 &
     probe_pid=$!
     sleep 1
-    resident=$(test_binary_resident_mib "$fixture/resident-probe")
+    resident=$(test_binary_resident_mib "$fixture/resident-probe/sleep")
     kill "$probe_pid" 2>/dev/null || true
     [[ $resident =~ ^[0-9]+$ ]] \
         || fail "a running executable reported no resident memory"
