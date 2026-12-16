@@ -1409,6 +1409,8 @@ kt_double Kotlin_math_atan(kt_double x);
 kt_double Kotlin_math_atan2(kt_double y, kt_double x);
 kt_double Kotlin_native_FloatingPointParser_parseDoubleImpl(KRef text, kt_int exponent);
 kt_float Kotlin_native_FloatingPointParser_parseFloatImpl(KRef text, kt_int exponent);
+kt_float Kotlin_native_int_bits_to_float(kt_int bits);
+kt_double Kotlin_native_long_bits_to_double(kt_long bits);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);

@@ -293,3 +293,16 @@ kt_float Kotlin_native_FloatingPointParser_parseFloatImpl(KRef text, kt_int expo
 	memcpy(&result, &bits, sizeof result);
 	return result;
 }
+
+/* The hexadecimal parser builds the bit pattern of its answer and reinterprets it. */
+kt_float Kotlin_native_int_bits_to_float(kt_int bits) {
+	float result;
+	memcpy(&result, &bits, sizeof result);
+	return result;
+}
+
+kt_double Kotlin_native_long_bits_to_double(kt_long bits) {
+	double result;
+	memcpy(&result, &bits, sizeof result);
+	return result;
+}

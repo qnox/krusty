@@ -1261,15 +1261,16 @@ impl KlibDeclarationBodies {
         })
     }
 
-    /// Whether `identity` is a top-level function its library declares `internal` in its IR.
-    /// Only bodies of that library can call one, so a declaration of it that the library's
-    /// metadata does not publish, one a compiler plugin generated into the IR, has no provider.
+    /// Whether `identity` is a function without a dispatch receiver its library declares
+    /// `internal` in its IR: a top-level function, or a static function a class carries, such as a
+    /// synthetic accessor of one of its private members. Only bodies of that library can call one,
+    /// so a declaration of it that the library's metadata does not publish, one a compiler plugin
+    /// or the compiler itself generated into the IR, has no provider.
     pub(crate) fn is_internal_top_level_function(&self, identity: &KlibDependencyCallable) -> bool {
         matches!(
             identity.declaration,
             KlibDeclarationSignature::Public(_) | KlibDeclarationSignature::Accessor(_)
-        ) && self.top_level_file(identity).is_some()
-            && self.function(identity).is_some_and(|(_, function)| {
+        ) && self.function(identity).is_some_and(|(_, function)| {
                 function.dispatch_receiver.is_none()
                     && crate::metadata::semantic::declaration_visibility(function.base.flags)
                         == crate::types::Visibility::Internal
