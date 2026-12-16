@@ -1271,10 +1271,10 @@ impl KlibDeclarationBodies {
             identity.declaration,
             KlibDeclarationSignature::Public(_) | KlibDeclarationSignature::Accessor(_)
         ) && self.function(identity).is_some_and(|(_, function)| {
-                function.dispatch_receiver.is_none()
-                    && crate::metadata::semantic::declaration_visibility(function.base.flags)
-                        == crate::types::Visibility::Internal
-            })
+            function.dispatch_receiver.is_none()
+                && crate::metadata::semantic::declaration_visibility(function.base.flags)
+                    == crate::types::Visibility::Internal
+        })
     }
 
     /// The file-local signature of the function `module` declares for the identity that the
