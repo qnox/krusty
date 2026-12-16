@@ -356,3 +356,237 @@ fn compact_mutable_local_keeps_its_declared_value_beside_assignment_flow() {
     };
     assert_ne!(current, declared);
 }
+
+#[test]
+fn receiver_and_top_level_overloads_match_lambda_literal_value_arity() {
+    let text = "class Ctx(val tag: String)\n\
+        class Call(val path: String)\n\
+        class Builder {\n\
+            fun onCallRespond(block: suspend Ctx.(Call) -> Unit) {}\n\
+            fun onCallRespond(block: suspend Ctx.(Call, Any) -> Unit) {}\n\
+        }\n\
+        fun Builder.oneArg() = onCallRespond { call -> call.path }\n\
+        fun Builder.twoArgs() = onCallRespond { call, subject -> subject.toString() }\n\
+        fun topRun(block: Ctx.() -> Int): Int = block(Ctx(\"0\"))\n\
+        fun topRun(block: Ctx.(Int) -> Int): Int = block(Ctx(\"1\"), 1)\n\
+        fun topRun(block: Ctx.(Int, String) -> Int): Int = block(Ctx(\"2\"), 2, \"x\")\n\
+        val v0 = topRun { -> tag.length }\n\
+        val v1 = topRun { a -> a + tag.length }\n\
+        val v2 = topRun { a, b -> a + b.length + tag.length }\n\
+        val fnVal: (Ctx, Int) -> Int = { c, a -> a + c.tag.length }\n\
+        val vFn = topRun(fnVal)\n\
+        fun takeFn(f: (Ctx) -> Int): Int = f(Ctx(\"ok\"))\n\
+        val anonRecv = takeFn(fun Ctx.(): Int = tag.length)\n\
+        open class BaseNum(val n: Int)\n\
+        class SubNum(n: Int) : BaseNum(n)\n\
+        fun takeNum(f: () -> BaseNum): BaseNum = f()\n\
+        val anonCov = takeNum(fun(): SubNum = SubNum(1))\n\
+        val lambdaCov = takeNum { SubNum(2) }\n\
+        fun takeNested(f: () -> (() -> BaseNum)): BaseNum = f()()\n\
+        val lambdaNested = takeNested { { SubNum(3) } }\n";
+    let inputs = [SourceInput::kotlin(text).with_file_stem("LambdaReceiverArity")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &crate::features::Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let streamed = analysis.streamed.as_ref().expect("Pass 1 state");
+    assert!(
+        !streamed.diagnostic_recovery,
+        "lambda literal value-parameter arity overloads must finalize without recovery"
+    );
+    for (name, expected) in [
+        ("oneArg", crate::types::Ty::Unit),
+        ("twoArgs", crate::types::Ty::Unit),
+        ("v0", crate::types::Ty::Int),
+        ("v1", crate::types::Ty::Int),
+        ("v2", crate::types::Ty::Int),
+        ("vFn", crate::types::Ty::Int),
+        ("anonRecv", crate::types::Ty::Int),
+        ("anonCov", crate::types::Ty::obj("BaseNum")),
+        ("lambdaCov", crate::types::Ty::obj("BaseNum")),
+        ("lambdaNested", crate::types::Ty::obj("BaseNum")),
+    ] {
+        let ret = analysis
+            .finalized_signature(name)
+            .map(|sig| sig.result.get())
+            .unwrap_or_else(|| panic!("finalized signature for {name}"));
+        assert_eq!(ret, expected, "{name}");
+    }
+    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    assert!(census.failures.is_empty(), "{:?}", census.failures);
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+}
+
+#[test]
+fn multi_family_top_level_call_skips_inapplicable_mappings_in_signature_pass() {
+    let text = "interface Factory<C>\n\
+        class Cfg\n\
+        class App(var name: String = \"\")\n\
+        class Env\n\
+        class RootCfg\n\
+        object CIO : Factory<Cfg>\n\
+        class EngineBuilder<T>\n\
+        interface ClientEngine\n\
+        interface ClientFactory<T>\n\
+        object OkHttp : ClientFactory<Cfg>\n\
+        fun <C> launch(f: Factory<C>, port: Int = 80, host: String = \"localhost\", block: App.() -> Unit): String { val a = App(); a.block(); return \"${port}:${a.name}\" }\n\
+        fun <C> launch(f: Factory<C>, env: Env, configure: C.() -> Unit = {}, block: App.() -> Unit): Int = 1\n\
+        fun <C> launch(f: Factory<C>, root: RootCfg, configure: C.() -> Unit = {}): Boolean = false\n\
+        fun withEngine(engine: ClientEngine, timeout: Int = 1, retries: Int = 1, block: EngineBuilder<Any?>.() -> Unit): Int = 1\n\
+        fun <T> withEngine(factory: ClientFactory<T>, loader: String? = null, timeout: Int = 1, retries: Int = 1, block: EngineBuilder<T>.() -> Unit): String = \"ok\"\n\
+        fun portInferred() = launch(CIO, 8080) { name = \"cio\" }\n\
+        fun engineInferred() = withEngine(OkHttp) { }\n";
+    let inputs = [SourceInput::kotlin(text).with_file_stem("MultiFamilyTrailingLambda")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &crate::features::Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let streamed = analysis.streamed.as_ref().expect("Pass 1 state");
+    assert!(
+        !streamed.diagnostic_recovery,
+        "multi-family trailing-lambda calls must finalize without recovery"
+    );
+    for fn_name in ["portInferred", "engineInferred"] {
+        let ret = analysis
+            .finalized_signature(fn_name)
+            .map(|sig| sig.result.get())
+            .unwrap_or_else(|| panic!("finalized signature for {fn_name}"));
+        assert_eq!(ret, crate::types::Ty::String, "{fn_name}");
+    }
+    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    assert!(census.failures.is_empty(), "{:?}", census.failures);
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+}
+
+fn assert_multi_family_overload_ambiguity(
+    file_stem: &str,
+    text: &str,
+    expected_msg: &str,
+    expected_rendered: &str,
+) {
+    let inputs = [SourceInput::kotlin(text).with_file_stem(file_stem)];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &crate::features::Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+    let streamed = analysis.streamed.as_ref().expect("Pass 1 state");
+    assert!(
+        streamed.diagnostic_recovery,
+        "ambiguous or undecided mapping family must stay undecided rather than picking another family"
+    );
+    struct RecoveryBackend;
+    impl crate::backend::Backend for RecoveryBackend {
+        type State = ();
+        fn compilation_target(&self) -> crate::compilation_target::CompilationTarget {
+            crate::compilation_target::CompilationTarget::Jvm
+        }
+        fn lower_ir_file(
+            &self,
+            _file: crate::backend::CheckedIrFile<'_>,
+            _state: &mut Self::State,
+            _diags: &mut DiagSink,
+        ) -> Vec<crate::backend::Artifact> {
+            panic!("diagnostic recovery must not reach common lowering")
+        }
+        fn finalize(
+            &self,
+            _state: Self::State,
+            _module_name: &str,
+        ) -> Vec<crate::backend::Artifact> {
+            panic!("diagnostic recovery must not finalize backend output")
+        }
+    }
+    assert!(crate::compiler::emit_analyzed(
+        analysis,
+        &[file_stem.to_string()],
+        &RecoveryBackend,
+        &mut diagnostics,
+    )
+    .is_empty());
+    assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
+    assert_eq!(diagnostics.diags[0].file, 0);
+    assert_eq!(diagnostics.diags[0].severity, crate::diag::Severity::Error);
+    assert_eq!(diagnostics.diags[0].msg, expected_msg);
+    let file_name = format!("{file_stem}.kt");
+    assert_eq!(
+        diagnostics.render_all(&[(&file_name, text)], crate::diag::DiagnosticNames::Hidden),
+        expected_rendered
+    );
+}
+
+#[test]
+fn multi_family_top_level_call_keeps_ambiguous_family_undecided() {
+    let text = "interface A\n\
+        interface B\n\
+        class C : A, B\n\
+        class BoxA\n\
+        class BoxB\n\
+        fun pick(x: A, block: BoxA.() -> Unit): Int = 1\n\
+        fun pick(x: B, block: BoxB.() -> Unit): Int = 2\n\
+        fun pick(x: A, tag: String = \"\", block: BoxA.() -> Unit): String = tag\n\
+        fun bad() = pick(C()) { }\n";
+    let expected_msg = concat!(
+        "Overload resolution ambiguity between candidates:\n",
+        "fun pick(x: A, block: BoxA.() -> Unit): Int\n",
+        "fun pick(x: B, block: BoxB.() -> Unit): Int\n",
+        "fun pick(x: A, tag: String = ..., block: BoxA.() -> Unit): String",
+    );
+    let expected_rendered = concat!(
+        "MultiFamilyAmbiguous.kt:9:13: error: overload resolution ambiguity between candidates:\n",
+        "fun pick(x: A, block: BoxA.() -> Unit): Int\n",
+        "fun pick(x: B, block: BoxB.() -> Unit): Int\n",
+        "fun pick(x: A, tag: String = ..., block: BoxA.() -> Unit): String\n",
+        "fun bad() = pick(C()) { }\n",
+        "            ^^^^\n",
+    );
+    assert_multi_family_overload_ambiguity(
+        "MultiFamilyAmbiguous",
+        text,
+        expected_msg,
+        expected_rendered,
+    );
+}
+
+#[test]
+fn multi_family_top_level_call_keeps_lambda_undecided_family_undecided() {
+    let text = "class BoxA\n\
+        class BoxB\n\
+        fun over(x: Any, block: BoxA.() -> Int): String = \"any\"\n\
+        fun over(x: Int, pad: Int = 0, block: BoxB.() -> Int): Int = 1\n\
+        fun over(x: Int, pad: String = \"\", block: BoxB.() -> String): String = \"s\"\n\
+        fun testLambdaUndecided() = over(1) { 42 }\n";
+    let expected_msg = concat!(
+        "Overload resolution ambiguity between candidates:\n",
+        "fun over(x: Any, block: BoxA.() -> Int): String\n",
+        "fun over(x: Int, pad: Int = ..., block: BoxB.() -> Int): Int\n",
+        "fun over(x: Int, pad: String = ..., block: BoxB.() -> String): String",
+    );
+    let expected_rendered = concat!(
+        "MultiFamilyLambdaUndecided.kt:6:29: error: overload resolution ambiguity between candidates:\n",
+        "fun over(x: Any, block: BoxA.() -> Int): String\n",
+        "fun over(x: Int, pad: Int = ..., block: BoxB.() -> Int): Int\n",
+        "fun over(x: Int, pad: String = ..., block: BoxB.() -> String): String\n",
+        "fun testLambdaUndecided() = over(1) { 42 }\n",
+        "                            ^^^^\n",
+    );
+    assert_multi_family_overload_ambiguity(
+        "MultiFamilyLambdaUndecided",
+        text,
+        expected_msg,
+        expected_rendered,
+    );
+}
