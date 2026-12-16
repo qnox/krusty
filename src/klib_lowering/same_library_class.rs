@@ -22,7 +22,9 @@ use super::class_initialization::{record_initializer, InitializationStep};
 use super::class_storage::{member_field, stored_field};
 use super::constructor_calls::{require_constructor_kind, ConstructorDeclaration};
 use super::decline::KlibBodyDeclineReason;
-use super::function_lowering::{local_initializer_header, local_member_header, FunctionHeader};
+use super::function_lowering::{
+    local_initializer_header, local_member_header, FunctionHeader, LocalInitializerInstance,
+};
 use super::klib_types::{semantic_type_in, KlibTypeParameters};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
@@ -1375,9 +1377,11 @@ fn prepare_class<'a>(
     let init_header = local_initializer_header(
         function,
         primary.is_some(),
-        receiver,
-        self_type,
-        outer_instance.map(|_| params[0]),
+        LocalInitializerInstance {
+            receiver,
+            receiver_ty: self_type,
+            outer: outer_instance.map(|_| params[0]),
+        },
         arena,
         &types,
         &resolve,

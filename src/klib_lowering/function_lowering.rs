@@ -27,6 +27,7 @@ mod class_initializers;
 mod closure_headers;
 pub(super) use class_initializers::{
     constructor_template_header, initializer_header, local_initializer_header, local_member_header,
+    LocalInitializerInstance,
 };
 mod declared_type_parameters;
 pub(super) use closure_headers::{closure_header, local_function_header, CaptureParameter};
