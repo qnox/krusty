@@ -496,6 +496,27 @@ impl<'a> StringTable<'a> {
         if let Some(predefined) = predefined_index(classifier) {
             return self.builtin(predefined);
         }
+        if let Some(names) = self.declaration_names {
+            let key = crate::libraries::ClassifierDeclarationKey::Ordinary(classifier);
+            match crate::metadata::class_id::ResolvedClassId::resolve(key, names) {
+                Ok(resolved) => {
+                    return self
+                        .declaration_class_id(&resolved)
+                        .expect("a resolved ordinary declaration encodes to a metadata class ID");
+                }
+                // Synthesized function classifiers (`kotlin/FunctionN`, `SuspendFunctionN`,
+                // `KFunctionN`), builtin annotation markers when stdlib is absent, and plain
+                // Java/external classifiers without a Kotlin declaration-name record are absent
+                // from `declaration_names` and use their canonical internal spelling.
+                Err(
+                    crate::metadata::class_id::ClassIdError::MissingDeclaration(_)
+                    | crate::metadata::class_id::ClassIdError::UnknownName(_),
+                ) => {}
+                Err(error) => {
+                    panic!("cannot encode metadata class ID for {classifier}: {error}");
+                }
+            }
+        }
         let encoded = class_id_of(classifier);
         if encoded.descriptor_shortcut {
             if let Some(index) = self.non_local_name(&encoded.literal) {
@@ -597,13 +618,46 @@ impl<'a> StringTable<'a> {
             outer = owner;
         }
         let mut literal = if self.enum_entry_bodies.contains(&outer) {
-            class_id_of(outer).literal
+            let enum_root = outer
+                .existing_nested_owners()
+                .into_iter()
+                .rev()
+                .find(|owner| self.enum_entry_bodies.contains(owner))
+                .unwrap_or(outer);
+            if let Some(enum_owner) = enum_root.nested_owner() {
+                nested.push(
+                    outer
+                        .nested_segment_within(enum_owner)
+                        .expect("a recorded nested owner must own the classifier segment"),
+                );
+                outer = enum_owner;
+            }
+            match self.declaration_names {
+                Some(names) => {
+                    let key = crate::libraries::ClassifierDeclarationKey::Ordinary(outer);
+                    let resolved = crate::metadata::class_id::ResolvedClassId::resolve(key, names)
+                        .unwrap_or_else(|error| {
+                            panic!("enum entry body owner {outer} missing from metadata declaration names: {error}")
+                        });
+                    let (package, segments) = resolved
+                        .declaration()
+                        .expect("resolved enum entry body owner has a declared name");
+                    if package == TypeName::ROOT {
+                        segments.join(".")
+                    } else {
+                        format!("{}/{}", package.render(), segments.join("."))
+                    }
+                }
+                None => class_id_of(outer).literal,
+            }
         } else {
             outer.render()
         };
         for segment in nested.into_iter().rev() {
             literal.push('.');
-            literal.push_str(segment);
+            for ch in segment.chars() {
+                literal.push(if ch == '$' { '.' } else { ch });
+            }
         }
         literal
     }

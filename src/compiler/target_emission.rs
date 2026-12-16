@@ -99,11 +99,19 @@ impl CheckedModule {
         if diags.has_errors() {
             return;
         }
-        let represented = crate::resolve::RepresentedOverrides::new(
-            self.state.symbols.semantic_platform(),
-            dispatched_classes,
-        );
+        let platform = self.state.symbols.semantic_platform();
+        let represented = crate::resolve::RepresentedOverrides::new(platform, dispatched_classes);
         for file in &mut self.files {
+            if let Err(error) = super::backend_handoff::record_checked_klib_dependency_facts(
+                &mut file.callables,
+                platform,
+                dispatched_classes,
+                &super::backend_handoff::source_read_objects(&file.ir),
+            ) {
+                diags.set_file(file.raw_source as u32);
+                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                return;
+            }
             if let Err(identity) = super::builtin_implementations::record_checked(
                 &mut file.callables,
                 &file.ir,
@@ -118,6 +126,50 @@ impl CheckedModule {
                 );
                 return;
             }
+        }
+    }
+
+    /// Record dependency metadata for each transformed source file before target emission consumes
+    /// it.
+    pub(super) fn observe_metadata<M: crate::backend::DependencyMetadata>(
+        &mut self,
+        metadata: &M,
+        state: &mut M::State,
+        diags: &mut DiagSink,
+    ) {
+        let semantic_platform = self.state.symbols.semantic_platform();
+        let native_plugins = self.state.symbols.native_plugins();
+        for retained in &mut self.files {
+            let mut ir = std::mem::replace(&mut retained.ir, crate::ir::IrFile::with_package(None));
+            let mut callables = std::mem::take(&mut retained.callables);
+            let dependency_exports = std::mem::take(&mut retained.dependency_exports);
+            let exports = {
+                let file = CheckedIrFile {
+                    ir,
+                    kind: CheckedIrUnitKind::Source,
+                    source: retained.source,
+                    classifiers: CheckedBackendClassifiers::new(
+                        &self.state.facts,
+                        semantic_platform,
+                    ),
+                    callables,
+                    klib_first_stage_inlining: retained.klib_first_stage_inlining,
+                    klib_dependency_inline_bodies: None,
+                    dependency_exports,
+                    native_plugins,
+                    module_name: &self.state.module_name,
+                    program_module_name: &self.state.module_name,
+                    stems: &self.state.stems,
+                    origins: self.state.file_origins(retained.raw_source),
+                };
+                let exports = metadata.record_ir_file(&file, state, diags);
+                ir = file.ir;
+                callables = file.callables;
+                exports
+            };
+            retained.ir = ir;
+            retained.callables = callables;
+            retained.dependency_exports = exports;
         }
     }
 }

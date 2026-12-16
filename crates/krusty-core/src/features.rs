@@ -253,6 +253,7 @@ const MODELED_FEATURES: &[&str] = &[
     "BareArrayClassLiteral",
     "CallableReferencesToContextual",
     "CheckOptInOnPureEnumEntries",
+    "CollectionLiterals",
     "ConcurrentMapPurelyImplemented",
     "ContextParameters",
     "ContextReceivers",

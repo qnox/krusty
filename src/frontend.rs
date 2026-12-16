@@ -21,12 +21,13 @@ mod library_classifiers;
 mod literal_spacing;
 mod local_class_names;
 pub(crate) use local_class_names::{
-    settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ReferenceNameReads,
-    ResolvedNamingFacts, SettledGeneratedClassNames,
+    settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ResolvedNamingFacts,
+    SettledGeneratedClassNames,
 };
 mod local_function_names;
 mod modifier_containing_declarations;
 mod no_expect_for_actual;
+mod plugin_declarations;
 mod published_declarations;
 mod published_overrides;
 mod reserved_declaration_names;
@@ -1756,7 +1757,7 @@ where
         .source_fragments
         .publish_actualized_alias_callables(alias_callables);
     prepare_symbols(&files, &mut symbols);
-    crate::resolve::install_streamed_plugin_declarations(&mut pass1_headers, &mut symbols);
+    plugin_declarations::install_streamed_plugin_declarations(&mut pass1_headers, &mut symbols);
     let bound_imports =
         crate::resolve::check_module_import_paths(&files[..inferred_end], &symbols, diags);
     let inline_capture_selection = pass1_headers.inline_body_ranges(files.len());

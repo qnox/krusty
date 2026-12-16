@@ -9,6 +9,9 @@ use super::IrModuleSource;
 pub struct IrLocalPropertyReference {
     pub name: Box<str>,
     pub property_type: Ty,
+    /// Enclosing type parameters referenced by [`Self::property_type`], retaining declaration
+    /// facts such as `reified` across lowering.
+    pub type_parameters: Box<[super::IrTypeParameter]>,
     /// The local delegated property's declaration identity, as the checker allocated it. Every
     /// reference of one declaration carries it, in whichever function its read or write is
     /// lowered; two declarations never share it, whatever their names. A backend that realizes
