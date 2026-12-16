@@ -51,8 +51,8 @@ impl Emitter<'_> {
                 // the operand stack across the RHS's branch — matching kotlinc. Final-bytecode analysis
                 // carries that prefix through every edge, so emitter-side frame annotation is unnecessary. A
                 // non-branchy RHS (or a branchy LHS) keeps the ordinary `emit_operands` path (spill only if
-                // needed) — bytecode unchanged for the common case. NOT applicable when the RHS can enter
-                // an exception handler, suspend, or transfer to an enclosing loop (`must_spill_across`):
+                // needed) — bytecode unchanged for the common case. NOT applicable when the RHS can
+                // suspend or transfer to an enclosing loop (`must_spill_across`):
                 // those boundaries cannot carry the held LHS to this operation.
                 if self.emits_control_flow(rhs)
                     && !self.emits_control_flow(lhs)
