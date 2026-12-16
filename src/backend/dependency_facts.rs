@@ -67,6 +67,11 @@ pub struct BackendCallableFact {
     /// Exact declarations this declaration overrides, as checked FIR froze them from the member
     /// hierarchy. A target keys a specially implemented language declaration on them.
     pub overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
+    /// The slot identities of the interface members a serialized class member overrides, from the
+    /// serialized declaration. A final class member that implements an interface member is
+    /// reached through that member's stub by any receiver of the class, including an object a
+    /// unit or module this one cannot see made.
+    pub overridden_interface_slots: Box<[Vec<u8>]>,
     /// For a member of a supertype of builtin classes (`CharSequence.length`, `Number.toLong`,
     /// `Comparable.compareTo`), or a property's getter of one, what each such class runs when a
     /// value of it is the receiver, as the member hierarchy proves. A target carrying the builtin
@@ -391,6 +396,7 @@ mod tests {
             compiler_intrinsic: None,
             semantic_role: None,
             overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
             builtin_implementations: Box::new([]),
             member_realization: MemberRealization::Dispatch,
             params: params.clone(),
@@ -858,6 +864,7 @@ mod tests {
             compiler_intrinsic: None,
             semantic_role: None,
             overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
             builtin_implementations: Box::new([]),
             member_realization: MemberRealization::Dispatch,
             params: vec![Ty::Int],
@@ -1367,6 +1374,23 @@ impl CheckedBackendCallables {
                 fact.overridden_declarations = overridden.clone();
             }
         }
+        for fact in facts.callables.values_mut() {
+            if fact.owner_is_interface || !fact.is_member_function() {
+                continue;
+            }
+            let Some(callable) = fact.dependency_callable.as_ref() else {
+                continue;
+            };
+            let slots = provider
+                .klib_overridden_callables(callable)
+                .iter()
+                .filter_map(|overridden| provider.external_callable_by_dependency(overridden))
+                .filter(|(_, realization)| realization.callable.owner_is_interface)
+                .filter_map(|(_, realization)| realization.dependency_callable)
+                .map(|linked| super::interface_identity::member_identity(&linked))
+                .collect::<Vec<_>>();
+            fact.overridden_interface_slots = slots.into_boxed_slice();
+        }
         Ok(facts)
     }
 
@@ -1664,6 +1688,7 @@ impl CheckedBackendCallables {
                     compiler_intrinsic: callable.compiler_intrinsic,
                     semantic_role: callable.semantic_role,
                     overridden_declarations: Box::new([]),
+                    overridden_interface_slots: Box::new([]),
                     builtin_implementations: Box::new([]),
                     member_realization: callable.member_realization,
                     params: callable.params,
