@@ -520,6 +520,13 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
         None
     }
 
+    /// The first serialized declaration of a dependency that failed to decode when a compilation
+    /// asked for it. A dependency decodes a declaration the first time one is needed, so this is
+    /// only complete once the compilation has asked for everything it needs.
+    fn dependency_decode_failure(&self) -> Option<String> {
+        None
+    }
+
     /// Provider-owned policy for exact friend-module access to compiled declarations.
     fn dependency_access_policy(&self) -> &dyn DependencyAccessPolicy {
         dependency_access_policy::closed_dependency_access()

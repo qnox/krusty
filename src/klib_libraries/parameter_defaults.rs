@@ -12,11 +12,12 @@ use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrExprId, KlibIrExprKind, KlibIrFunction};
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrModuleTrees, KlibIrSignature};
 
-/// The top-level declarations, by package and simple name, whose IR a compilation decodes for
-/// defaults. A member's defaults live in the tree of the top-level classifier that encloses it.
+/// The declarations whose IR a compilation reads for defaults: those metadata marks as having a
+/// parameter with a default. A declaration it does not mark has no default to read, so its tree
+/// is not decoded for them.
 #[derive(Default)]
 pub(super) struct DefaultSelection {
-    by_module: HashMap<String, HashMap<Vec<String>, HashSet<String>>>,
+    defaulted: HashSet<(String, KlibPublicIdSignature)>,
     /// Exact top-level function identities whose selected metadata came from the typed platform
     /// stdlib input. A manifest cannot add an identity to this set.
     authoritative_functions: HashSet<(String, KlibPublicIdSignature)>,
@@ -27,15 +28,16 @@ impl DefaultSelection {
         let Some(module) = module else {
             return;
         };
-        let Some(top_level) = signature.declaration().segments().first() else {
-            return;
-        };
-        self.by_module
-            .entry(module.to_owned())
-            .or_default()
-            .entry(signature.package().segments().to_vec())
-            .or_default()
-            .insert(top_level.clone());
+        self.defaulted
+            .insert((module.to_owned(), signature.clone()));
+    }
+
+    fn selects(&self, module: &str, signature: &KlibIrSignature) -> bool {
+        matches!(
+            signature,
+            KlibIrSignature::Public(public)
+                if self.defaulted.contains(&(module.to_owned(), public.clone()))
+        )
     }
 
     pub(super) fn select_authoritative_function(
@@ -68,7 +70,8 @@ pub(super) struct ParameterDefaults {
 }
 
 impl ParameterDefaults {
-    /// Read the defaults of every function `trees` declares.
+    /// Read the defaults of every function `trees` declares that `selection` selects, and record
+    /// that `module` declares each of the others.
     pub(super) fn add_library(
         &mut self,
         module: &str,
@@ -77,10 +80,14 @@ impl ParameterDefaults {
         compiler_builtin_owner: bool,
     ) {
         for signature in trees.function_signatures() {
-            let Some((arena, function)) = trees.function(signature) else {
-                continue;
+            let defaults = if selection.selects(module, signature) {
+                trees
+                    .function(signature)
+                    .map(|(arena, function)| value_parameter_defaults(arena, function))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
             };
-            let defaults = value_parameter_defaults(arena, function);
             self.record_selected(
                 module,
                 signature.clone(),
