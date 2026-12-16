@@ -1329,6 +1329,16 @@ fn native_official_dependency_calls_abstract_member_of_private_class() {
     );
 }
 
+/// A library body loops over a stepped progression: the progression is not a range literal, so
+/// the loop iterates through the iterator protocol and each call stays a reached declaration.
+#[test]
+fn native_official_dependency_loops_over_stepped_range() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyLoopsOverSteppedRange.kt"),
+        "DependencyBodyLoopsOverSteppedRange",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //

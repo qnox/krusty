@@ -38,8 +38,15 @@ fn emit_member(
     let parameters = member.physical_parameters();
     let result = member.physical_result();
     let descriptor = method_descriptor(&parameters, result);
+    let signature_parameters = if member.boxed_int_parameter && !member.parameters.is_empty() {
+        let mut adjusted = member.parameters.clone();
+        adjusted[0] = krusty::types::Ty::nullable(adjusted[0]);
+        std::borrow::Cow::Owned(adjusted)
+    } else {
+        std::borrow::Cow::Borrowed(&member.parameters)
+    };
     let signature = formatter
-        .method_positions(&member.parameters, &member.result)
+        .method_positions(&signature_parameters, &member.result)
         .filter(|signature| *signature != descriptor);
     cw.add_abstract_method_sig(
         ACC_PUBLIC | ACC_ABSTRACT,
