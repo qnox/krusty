@@ -1,5 +1,7 @@
 //! The exact constructor graph of a same-library class.
 
+use super::super::constructor_calls::constructor_arguments;
+use super::super::klib_types::{semantic_type_in, KlibTypeParameters};
 use super::{
     constructor_access, constructor_parameters, local_initializer_header, mismatch, unsupported,
     ConstructorDeclaration, FunctionHeader, KlibBodyDeclineReason, KlibIrArena, KlibIrClass,
@@ -7,8 +9,6 @@ use super::{
 };
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::IrConstructorTarget;
-use crate::klib_lowering::constructor_calls::constructor_arguments;
-use crate::klib_lowering::klib_types::{semantic_type_in, KlibTypeParameters};
 use crate::metadata::klib_ir::tree::{
     KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
 };
