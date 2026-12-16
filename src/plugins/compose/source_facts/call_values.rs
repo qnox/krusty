@@ -108,6 +108,32 @@ pub(super) fn capture_kind(ir: &IrFile, caller: FunId, index: u32) -> CaptureKin
     }
 }
 
+/// The initializer of the local `index` of `function` when it is declared once and never
+/// reassigned, which kotlinc reads as an immutable value.
+pub(super) fn local_initializer(ir: &IrFile, function: FunId, index: u32) -> Option<ExprId> {
+    let mut initializers = Vec::new();
+    let mut pending = ir.functions[function as usize]
+        .body
+        .into_iter()
+        .collect::<Vec<_>>();
+    while let Some(expression) = pending.pop() {
+        match ir.exprs[expression as usize] {
+            IrExpr::Variable {
+                index: declared,
+                init,
+                ..
+            } if declared == index => initializers.push(init),
+            IrExpr::SetValue { var, .. } if var == index => return None,
+            _ => {}
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    match initializers.as_slice() {
+        [Some(initializer)] => Some(*initializer),
+        _ => None,
+    }
+}
+
 /// Whether any expression under `expression` reads one of the first `parameters` values.
 fn reads_any_parameter(ir: &IrFile, expression: ExprId, parameters: u32) -> bool {
     let mut pending = vec![expression];
