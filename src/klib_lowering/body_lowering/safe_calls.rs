@@ -142,7 +142,7 @@ impl BodyLowering<'_> {
         // A receiver that is itself a stable value stays non-null for the whole selector, as
         // `x?.let { x… }` smart-casts `x` there.
         let receiver_proof = initializer
-            .and_then(|receiver| self.stable_value_proof(receiver))
+            .and_then(|receiver| self.tested_value_proof(receiver, false))
             .into_iter()
             .collect();
         let entered = self.enter_null_proofs(receiver_proof);

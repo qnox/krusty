@@ -1,0 +1,33 @@
+package fixture.host
+
+external fun hostSum(left: Int, right: Int): Int
+
+external fun hostGreet(name: String): String
+
+@JsName("hostRenamedFlip")
+external fun renamedFlip(flag: Boolean): Boolean
+
+external fun hostRecord(message: String)
+
+external fun hostNarrow(): Byte
+
+external interface Counter {
+    fun total(): Int
+}
+
+external fun hostCounter(start: Int): Counter
+
+fun sum(): Int = hostSum(3, 4)
+
+fun greeting(): String = hostGreet("krusty")
+
+fun flipped(): Boolean = renamedFlip(true)
+
+fun recorded() {
+    hostRecord("first")
+    hostRecord("second")
+}
+
+fun narrow(): Int = hostNarrow().toInt()
+
+fun counted(): Int = hostCounter(40).total()
