@@ -28,6 +28,10 @@ pub enum SyntheticOriginKind {
     /// A script statement's read of an implicit receiver from its constructor parameter. kotlinc
     /// builds it without source offsets too, so the call's line is marked after it.
     ScriptReceiver,
+    /// The `null` `thisRef` argument a top-level or local delegated property passes to
+    /// `provideDelegate`. kotlinc builds it without source offsets, so the property reference's
+    /// load marks the call's line instead.
+    DelegateNullThisRef,
     /// An operand a compiler plugin's expression plan composes from a frontend-selected
     /// declaration rather than from source syntax, such as the companion accessor call that
     /// supplies kotlinx's `serializer<T>()`. It belongs to the planned expression's line.
@@ -41,6 +45,11 @@ pub enum SyntheticOriginKind {
     /// the binding the local's own storage. The parameter's declared type is the binding's
     /// recorded inline declaration type. The origin outlives every copy of the node.
     InlineLocalOperand,
+    /// A directly invoked lambda or callable reference (`{ ... }()`, `(::f)(x)`) expanded in
+    /// place into a block (`kotlinc`'s `DirectInvokeOptimizationLowering`). The block carries no
+    /// start/source offset of its own, while keeping the invocation's closing line for an
+    /// enclosing expression body's implicit return.
+    DirectInvokeBlock,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

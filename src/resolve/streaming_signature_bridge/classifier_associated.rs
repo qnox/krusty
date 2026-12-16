@@ -86,19 +86,27 @@ impl ProductionSignatureSemantics<'_> {
                         }
                         crate::symbol_resolver::CandidateSelection::None
                         | crate::symbol_resolver::CandidateSelection::Ambiguous => {
-                            Self::uniquely_mapped_candidate(&candidates, arguments, trailing_lambda)?
+                            Self::uniquely_mapped_candidate(
+                                &candidates,
+                                arguments,
+                                trailing_lambda,
+                            )?
                         }
                     };
                     let beside_reference = arguments.iter().any(|arg| {
-                        matches!(arg, crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
+                        matches!(
+                            arg,
+                            crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. }
+                        )
                     });
-                    let parameters = crate::symbol_resolver::contextual_call_parameters::contextual_call_parameters(
-                        &selected,
-                        &kinds,
-                        &resolved_type_arguments,
-                        beside_reference,
-                    )
-                    .unwrap_or_else(|| selected.applied_params().to_vec());
+                    let parameters = resolver
+                        .contextual_call_parameters(
+                            &selected,
+                            &kinds,
+                            &resolved_type_arguments,
+                            beside_reference,
+                        )
+                        .unwrap_or_else(|| selected.applied_params().to_vec());
                     let parameters = parameters
                         .get(selected.context_count.min(parameters.len())..)
                         .unwrap_or_default()
