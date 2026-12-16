@@ -702,20 +702,20 @@ impl KlibDeclarationBodies {
         reachable
     }
 
-    /// Exact callable references these bodies serialize, by the module serializing them. No
+    /// The exact callable references of the tree that declares `identity`: every call,
+    /// construction and callable reference of the function and of what is nested in it. No
     /// inherited alias enters the declaration index or the narrower intrinsic-support call graph.
-    pub(super) fn callable_references(&self) -> Vec<(String, KlibDeclarationSignature)> {
-        let mut references = HashSet::default();
-        for (module, &library) in &self.modules {
-            for (arena, function) in self.libraries[library].all_functions() {
-                for symbol in arena.callable_symbols(function) {
-                    if let Some(signature) = declaration_signature(&symbol.signature) {
-                        references.insert((module.clone(), signature));
-                    }
-                }
-            }
-        }
-        references.into_iter().collect()
+    pub(crate) fn tree_references(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Vec<KlibDeclarationSignature> {
+        let Some((arena, _)) = self.function(identity) else {
+            return Vec::new();
+        };
+        arena
+            .callable_symbols_of_every_function()
+            .filter_map(|symbol| declaration_signature(&symbol.signature))
+            .collect()
     }
 
     /// The first library whose serialized IR failed to decode a declaration it was asked for.
@@ -728,14 +728,6 @@ impl KlibDeclarationBodies {
                     format!("the serialized IR of the library {module} does not decode: {error}")
                 })
             })
-    }
-
-    /// Whether a call that expands a declaration of `module` names the callable `signature`, among
-    /// the trees of `module` decoded so far (see [`KlibIrModuleTrees::expansion_names`]).
-    pub(super) fn expansion_names(&self, module: &str, signature: &KlibIrSignature) -> bool {
-        self.modules
-            .get(module)
-            .is_some_and(|&library| self.libraries[library].expansion_names(signature))
     }
 
     /// The declaration a call in an ordinary body links to: the serialized origin, or for a

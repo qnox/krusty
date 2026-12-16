@@ -323,8 +323,7 @@ impl KlibLibraries {
             api_version: LanguageVersion::default(),
             memos: Default::default(),
         });
-        libraries.references =
-            std::sync::Arc::new(KlibReferenceBindings::freeze(&libraries, opened));
+        libraries.references = std::sync::Arc::new(KlibReferenceBindings::over(opened));
         libraries
     }
 
@@ -366,6 +365,16 @@ impl SymbolSource for KlibLibraries {
 
     fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
         Some(&self.memos.body_graph)
+    }
+
+    fn bind_klib_body_references(&self, identity: &crate::libraries::KlibDependencyCallable) {
+        self.references.bind(
+            &identity.module,
+            self.bodies
+                .tree_references(identity)
+                .into_iter()
+                .chain(self.inline_bodies.tree_references(identity)),
+        );
     }
 
     fn classifier_declaration_name(
