@@ -1582,6 +1582,7 @@ mod analysis;
 mod builtin_operations;
 mod classes;
 mod compiled_entries;
+mod composable_parameters;
 mod file_private_intrinsics;
 mod implementation_coverage;
 mod implementation_inventory;
