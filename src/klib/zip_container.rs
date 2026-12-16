@@ -62,13 +62,7 @@ pub(super) fn zip_entries(
         if name.ends_with('/') {
             continue;
         }
-        records.insert(
-            name.to_string(),
-            EntryRecord {
-                size: file.size(),
-                crc32: file.crc32(),
-            },
-        );
+        records.insert(name.to_string(), EntryRecord { size: file.size() });
         entries.push(name.to_string());
     }
     entries.sort();
