@@ -1582,6 +1582,26 @@ fn native_program_defines_the_library_exports_its_runtime_references() {
     );
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.ref.WeakReference` exists only on Native, so there is no JVM
+/// oracle. The standard library binds `getWeakReferenceImpl` to the runtime by
+/// `@GCUnsafeCall("Konan_getWeakReferenceImpl")`; a collection must clear a reference whose
+/// referent died and leave one whose referent is alive.
+#[test]
+fn native_a_weak_reference_is_cleared_when_its_referent_dies() {
+    let source = include_str!("box_regressions/nativeWeakReference.kt");
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWeakReference",
+        &[("nativeWeakReference.kt".to_string(), source.to_string())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWeakReference");
+}
+
 // PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
 #[test]
 fn native_class_initialization_follows_kotlin_native() {
