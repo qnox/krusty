@@ -46,6 +46,8 @@ const FILE_PRIVATE_FUNCTIONS: &str =
     include_str!("box_regressions/multimodule/libraryFilePrivateFunctions.kt");
 const DEFAULT_ARGUMENTS: &str =
     include_str!("box_regressions/multimodule/libraryDefaultArguments.kt");
+const SUSPEND_FUNCTIONS: &str =
+    include_str!("box_regressions/multimodule/librarySuspendFunctionBodies.kt");
 
 /// The shared program's library files, by stem, and its main source.
 fn program_sources(program: &str) -> (Vec<(String, String)>, String) {
@@ -887,4 +889,27 @@ fn kotlinc_reads_krusty_written_native_annotation_arguments_as_it_writes_them() 
 #[test]
 fn kotlinc_native_runs_a_program_against_krusty_written_native_annotation_arguments() {
     kotlinc_native_runs(NATIVE_ANNOTATION_ARGUMENTS, "native-annotation-arguments");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_suspend_function_bodies_as_it_writes_them() {
+    let (library_files, _) = program_sources(SUSPEND_FUNCTIONS);
+    let work = scratch("krusty-suspend-functions-dump");
+    let krusty_library = write_library(&work, &library_files);
+    let kotlinc_library = kotlinc_library(&work, &library_files);
+    let shaped = |dump: String| dump.replace("origin=IMPLICIT_ARGUMENT", "origin=null");
+    assert_eq!(
+        shaped(dump_inlinable(&krusty_library)),
+        shaped(dump_inlinable(&kotlinc_library)),
+    );
+    assert_eq!(
+        shaped(dump_ir(&krusty_library)),
+        shaped(dump_ir(&kotlinc_library)),
+    );
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_suspend_functions() {
+    kotlinc_native_runs(SUSPEND_FUNCTIONS, "suspend-functions");
 }

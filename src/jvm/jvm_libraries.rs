@@ -3,6 +3,7 @@
 //! resolution and checked FIR see only Kotlin-level `Ty`s and opaque descriptor tokens.
 
 mod builtin_classifier_shapes;
+mod builtin_package_functions;
 mod builtin_property_realization;
 mod builtins_customizer;
 mod callable_availability;
@@ -545,85 +546,7 @@ impl JvmLibraries {
                 &mut overloads,
             );
         }
-        for builtin in self.cp.builtin_package_functions(pkg, name) {
-            if overloads.iter().any(|candidate| {
-                candidate.generic_sig.as_ref().is_some_and(|signature| {
-                    signature.receiver == builtin.generic_sig.receiver
-                        && signature.params == builtin.generic_sig.params
-                        && signature.ret == builtin.generic_sig.ret
-                })
-            }) {
-                continue;
-            }
-            let inline = InlineKind::from_flags(builtin.is_inline, builtin.is_inline);
-            let mut callable = LibraryCallable::library(
-                pkg,
-                name.to_string(),
-                builtin.params.clone(),
-                builtin.ret,
-                builtin.ret,
-                String::new(),
-            );
-            callable.declaration_owner = Some(SemanticCallableOwner::Package(pkg));
-            callable.inline = inline;
-            callable.suspend = builtin.is_suspend;
-            callable.source_receiver = builtin.generic_sig.receiver;
-            callable.generic_sig = Some(Box::new(builtin.generic_sig.clone()));
-            callable.return_value_status = Some(builtin.return_value_status);
-            callable.reified_type_parameter_ordinals = builtin
-                .reified_type_parameter_ordinals
-                .clone()
-                .into_boxed_slice();
-            let kind = if builtin.generic_sig.receiver.is_some() {
-                FnKind::Extension
-            } else {
-                FnKind::TopLevel
-            };
-            let mut function = FunctionInfo::plain(kind, builtin.generic_sig.receiver, callable);
-            function.generic_sig = Some(builtin.generic_sig);
-            function.call_sig = CallSig::metadata_member(
-                function
-                    .generic_sig
-                    .as_ref()
-                    .map_or(0, |signature| signature.params.len()),
-                builtin.param_names,
-                builtin.param_defaults,
-                builtin.vararg,
-            );
-            for (ordinal, identity) in function.call_sig.parameter_identities
-                [..builtin.context_count]
-                .iter_mut()
-                .enumerate()
-            {
-                *identity = crate::fir::ResolvedParameterIdentity::LegacyContextReceiver {
-                    ordinal: ordinal as u32,
-                };
-            }
-            function.call_sig.only_input_type_formals = builtin.only_input_type_formals;
-            function.call_sig.reified_type_parameter_ordinals =
-                builtin.reified_type_parameter_ordinals;
-            function.context_count = builtin.context_count;
-            function.callable.context_count = builtin.context_count;
-            function.visibility = builtin.visibility;
-            function.flags = FnFlags {
-                inline,
-                reified: builtin.has_reified_type_params,
-                suspend: builtin.is_suspend,
-                operator: builtin.is_operator,
-                infix: builtin.is_infix,
-                is_abstract: false,
-                is_final: true,
-                deprecated_hidden: false,
-                inherited_by_delegation: false,
-                signature_polymorphic: false,
-                return_value_status: Some(builtin.return_value_status),
-                realizes_kotlin_property: false,
-            };
-            function.callable.annotations = builtin.annotations;
-            let authority = builtin.compiler_builtin_owner;
-            overloads.push(function);
-            normalize_tail(&self.cp, cm, namespace, name, authority, &mut overloads);
-        }
+        builtin_package_functions::append(&self.cp, cm, pkg, namespace, name, &mut overloads);
         overloads
     }
 
@@ -3821,6 +3744,7 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
 
 impl JvmLibraries {
     pub fn range_construction(&self, lo: Ty, hi: Ty) -> Option<RangeConstruction> {
+        let (lo, hi) = (lo.range_operand_bound(), hi.range_operand_bound());
         let (internal, elem, trailing_nulls) = match (lo, hi) {
             (Ty::Char, Ty::Char) => ("kotlin/ranges/CharRange", Ty::Char, 0),
             (Ty::UInt, Ty::UInt) => ("kotlin/ranges/UIntRange", Ty::UInt, 1),
@@ -3839,8 +3763,8 @@ impl JvmLibraries {
             _ => return None,
         };
         let prim = type_descriptor(elem);
-        let marker = "Lkotlin/jvm/internal/DefaultConstructorMarker;";
-        let marker_suffix = marker.repeat(trailing_nulls);
+        let (lo_d, hi_d) = (type_descriptor(lo), type_descriptor(hi));
+        let marker_suffix = "Lkotlin/jvm/internal/DefaultConstructorMarker;".repeat(trailing_nulls);
         let through = PlatformRangeCtor {
             internal: internal.to_string(),
             ctor_desc: format!("({prim}{prim}{marker_suffix})V"),
@@ -3848,17 +3772,13 @@ impl JvmLibraries {
         };
         let until = match elem {
             Ty::Double | Ty::Float => None,
-            Ty::UInt => Some(LibraryCallable::declared(
+            Ty::UInt | Ty::ULong => Some(LibraryCallable::declared(
                 type_name("kotlin/ranges/URangesKt"),
-                "until-J1ME1BU",
-                vec![elem, elem],
-                Ty::obj(internal),
-                Ty::obj(internal),
-                format!("({prim}{prim})L{internal};"),
-            )),
-            Ty::ULong => Some(LibraryCallable::declared(
-                type_name("kotlin/ranges/URangesKt"),
-                "until-eb3DHEI",
+                if elem == Ty::UInt {
+                    "until-J1ME1BU"
+                } else {
+                    "until-eb3DHEI"
+                },
                 vec![elem, elem],
                 Ty::obj(internal),
                 Ty::obj(internal),
@@ -3867,10 +3787,10 @@ impl JvmLibraries {
             _ if trailing_nulls == 0 => Some(LibraryCallable::declared(
                 type_name("kotlin/ranges/RangesKt"),
                 "until",
-                vec![elem, elem],
+                vec![lo, hi],
                 Ty::obj(internal),
                 Ty::obj(internal),
-                format!("({prim}{prim})L{internal};"),
+                format!("({lo_d}{hi_d})L{internal};"),
             )),
             _ => None,
         };
