@@ -342,6 +342,14 @@ pub(super) trait CallLinker {
         self.link(ir, callee)
     }
 
+    fn link_super_accessor(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibAccessorIdSignature,
+    ) -> Lowered<LinkedAccessorCall> {
+        self.link_accessor(ir, callee)
+    }
+
     fn link_reference(
         &mut self,
         _ir: &mut IrFile,
