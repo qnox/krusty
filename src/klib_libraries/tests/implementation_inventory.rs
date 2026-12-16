@@ -1103,7 +1103,7 @@ pub(super) fn fixture_class(functions: Vec<KotlinFunction>) -> KotlinClass {
 }
 
 #[test]
-fn prepared_inline_filter_keeps_an_associated_member_signature() {
+fn an_associated_member_is_signed_as_declared_inline() {
     let module = "prepared-associated";
     let mut associated = function("materialize", None, Vec::new());
     associated.is_static = true;
