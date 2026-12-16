@@ -63,6 +63,10 @@ pub(super) struct SignedClassifier {
     pub(super) private_constructors: Vec<SignedConstructor>,
     /// Instance members and member extensions.
     pub(super) functions: Vec<SignedFunction>,
+    /// The `external` functions private to the class, which its library's own bodies call by their
+    /// serialized identity (a private member the runtime implements). They name nothing in source:
+    /// only an exact dependency-identity join finds one.
+    pub(super) private_externals: Vec<SignedFunction>,
     pub(super) properties: Vec<SignedProperty>,
     /// Type aliases declared in this classifier's namespace.
     pub(super) type_aliases: Vec<AliasExpansion>,
@@ -306,13 +310,20 @@ pub(super) fn sign_package_classes(
         }
         let mut functions = Vec::new();
         let mut associated_functions = Vec::new();
-        let public_functions: Vec<_> = std::mem::take(&mut class.functions)
+        let mut private_externals = Vec::new();
+        // A private member is no candidate of its class: only its library's own bodies call
+        // one. An external one has no body to lower, so it is retained for the exact
+        // dependency-identity join that finds its realization.
+        let retained_functions: Vec<_> = std::mem::take(&mut class.functions)
             .into_iter()
-            .filter(|declaration| declaration.visibility != Visibility::Private)
+            .filter(|declaration| {
+                declaration.visibility != Visibility::Private || declaration.is_external
+            })
             .collect();
         let entries =
-            super::declaration_signatures::pair_functions(inside, &public_functions, compiled)?;
-        for (declaration, entry) in public_functions.into_iter().zip(entries) {
+            super::declaration_signatures::pair_functions(inside, &retained_functions, compiled)?;
+        for (declaration, entry) in retained_functions.into_iter().zip(entries) {
+            let private = declaration.visibility == Visibility::Private;
             let path = format!("{local}.{}", declaration.name);
             let mut signed = sign_function(
                 inside,
@@ -325,6 +336,10 @@ pub(super) fn sign_package_classes(
             signed.compiler_builtin_owner = compiler_builtin_owner;
             signed.module = module.map(str::to_owned);
             if !declared.insert((module.map(str::to_owned), signed.signature.clone())) {
+                continue;
+            }
+            if private {
+                private_externals.push(signed);
                 continue;
             }
             if signed.declaration.is_static {
@@ -387,6 +402,7 @@ pub(super) fn sign_package_classes(
                 constructors,
                 private_constructors,
                 functions,
+                private_externals,
                 properties,
                 type_aliases,
                 associated_functions,
