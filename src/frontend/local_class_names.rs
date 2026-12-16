@@ -588,16 +588,12 @@ impl Inventor<'_> {
         for constructor in constructors {
             self.secondary_constructor(constructor, chain);
         }
-        // An interface member property initializes nothing, so it takes no place in the
-        // initialization order, but its accessor bodies still declare what they declare.
-        for (index, property) in class.body_props.iter().enumerate() {
-            let initialized = class.init_order.iter().any(
-                |step| matches!(step, ClassInit::PropInit(initialized) if *initialized == index),
-            );
-            if !initialized {
-                self.property(property, chain, initializer.clone());
-            }
-        }
+        self.uninitialized_properties(
+            &class.init_order,
+            &class.body_props,
+            chain,
+            initializer.clone(),
+        );
         for (index, method) in class.methods.iter().enumerate() {
             let identity = AnonymousEnclosingFunction::Member {
                 class: declaration,
@@ -616,6 +612,26 @@ impl Inventor<'_> {
                 ClassInit::PropInit(index) => {
                     self.property(&properties[*index], chain, InstanceInitializer)
                 }
+            }
+        }
+        self.uninitialized_properties(order, properties, chain, InstanceInitializer);
+    }
+
+    /// An interface or computed member property initializes nothing in `order`, yet its accessor
+    /// bodies still declare local classifiers and callable references.
+    fn uninitialized_properties(
+        &mut self,
+        order: &[ClassInit],
+        properties: &[PropDecl],
+        chain: &Chain,
+        initializer: EnclosingDeclaration,
+    ) {
+        for (index, property) in properties.iter().enumerate() {
+            let initialized = order.iter().any(
+                |step| matches!(step, ClassInit::PropInit(initialized) if *initialized == index),
+            );
+            if !initialized {
+                self.property(property, chain, initializer.clone());
             }
         }
     }

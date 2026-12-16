@@ -60,6 +60,11 @@ mod inline_returns;
 mod inlining;
 mod interface_delegation;
 mod local_callables;
+pub(crate) use local_callables::{
+    captured_value_parameter_identity, create_lambda_expression, finalize_lambda_bodies,
+    next_local_class_name_ordinal, record_lambda_origin, record_lambda_provenance, LambdaBodySpec,
+    LambdaExprSpec, LambdaOriginSpec,
+};
 mod local_delegates;
 #[cfg(test)]
 mod local_property_reference_tests;
@@ -69,7 +74,7 @@ mod loops;
 mod member_dispatch;
 mod metadata_constants;
 mod module_declarations;
-pub(crate) use module_declarations::module_callable_record;
+pub(crate) use module_declarations::{module_callable_record, publish_module_classifier};
 mod node_positions;
 mod package_declarations;
 mod properties;
@@ -98,8 +103,10 @@ pub use dependency_templates::{DependencyInlineTemplate, DependencyInlineTemplat
 pub use error::*;
 pub use sink::*;
 pub(crate) use source_calls::{
-    lower_plugin_external_call, lower_plugin_external_property_access, lower_plugin_module_call,
-    DispatchOperand, ExternalCallRequest, ExternalPropertyRequest, ModuleCallRequest,
+    lower_plugin_binary, lower_plugin_external_call, lower_plugin_external_property_access,
+    lower_plugin_module_call, lower_plugin_numeric_conversion, lower_plugin_primitive_compare,
+    lower_plugin_string_plus, lower_plugin_unary, DispatchOperand, ExternalCallRequest,
+    ExternalPropertyRequest, ModuleCallRequest, PluginBinaryRequest,
 };
 
 use crate::fir::{BodyOwnerId, FirBody, FirExprId, FirStatementId, ResolvedModuleIndex};

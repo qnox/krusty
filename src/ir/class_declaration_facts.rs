@@ -107,10 +107,23 @@ impl IrFile {
             .map(|spans| spans.name)
     }
 
+    /// Whether an override edge names `function` as the implementation. An inline-only member that
+    /// overrides something keeps its table entry, so the member it overrides is never reached
+    /// through an abstract slot: emitting no body for it is declined where that body is needed.
+    fn overrides_a_member(&self, function: super::FunId) -> bool {
+        self.function_overrides
+            .values()
+            .flatten()
+            .any(|edge| self.edge_implements(edge, function))
+    }
+
     /// Whether `function` has an implementation a table slot can name: a body, or the entry a
     /// runtime-bound member (`@GCUnsafeCall`) is realized by. Any other bodyless member is abstract.
+    /// An inline-only declaration keeps its body as the template each call expands, and no target
+    /// emits a function for it, so a table has nothing to name there either.
     pub(crate) fn has_implementation(&self, function: super::FunId) -> bool {
-        self.functions[function as usize].body.is_some()
+        (self.functions[function as usize].body.is_some()
+            && (!self.inline_only_fns.contains(&function) || self.overrides_a_member(function)))
             || matches!(
                 self.runtime_bindings.get(&function),
                 Some(super::RuntimeBinding::Entry(_))

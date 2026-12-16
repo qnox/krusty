@@ -238,10 +238,13 @@ fn bind_expression(
     packages: &dyn ClasspathPackages,
 ) -> Result<(), String> {
     match &expression.kind {
-        ExpressionKind::Constant(_) | ExpressionKind::GetValue(_) => Ok(()),
-        ExpressionKind::SetValue { to: inner, .. } | ExpressionKind::Return(inner) => {
-            bind_expression(table, inner, packages)
-        }
+        ExpressionKind::Constant(_)
+        | ExpressionKind::GetValue(_)
+        | ExpressionKind::GetImplicitArgument(_)
+        | ExpressionKind::GetObject(_) => Ok(()),
+        ExpressionKind::SetValue { to: inner, .. }
+        | ExpressionKind::Return(inner)
+        | ExpressionKind::Throw(inner) => bind_expression(table, inner, packages),
         ExpressionKind::Call(call) => {
             if let Callee::External(callee) = &call.callee {
                 if table.symbol(callee).is_none() {
@@ -254,7 +257,51 @@ fn bind_expression(
                 .flatten()
                 .try_for_each(|argument| bind_expression(table, argument, packages))
         }
+        ExpressionKind::Block(block) => bind_statements(table, &block.statements, packages),
+        ExpressionKind::StringConcatenation(parts) => parts
+            .iter()
+            .try_for_each(|part| bind_expression(table, part, packages)),
+        ExpressionKind::FunctionExpression(lambda) => {
+            bind_statements(table, &lambda.body.statements, packages)
+        }
+        ExpressionKind::When(when) => when.branches.iter().try_for_each(|branch| {
+            bind_expression(table, &branch.condition, packages)?;
+            bind_expression(table, &branch.result, packages)
+        }),
+        ExpressionKind::Try(try_expr) => {
+            bind_expression(table, &try_expr.try_result, packages)?;
+            for catch in &try_expr.catches {
+                if let Some(init) = &catch.parameter.initializer {
+                    bind_expression(table, init, packages)?;
+                }
+                bind_expression(table, &catch.result, packages)?;
+            }
+            if let Some(finally) = &try_expr.finally {
+                bind_expression(table, finally, packages)?;
+            }
+            Ok(())
+        }
     }
+}
+
+fn bind_statements(
+    table: &mut ExternalCallees,
+    statements: &[StatementIr],
+    packages: &dyn ClasspathPackages,
+) -> Result<(), String> {
+    for statement in statements {
+        match statement {
+            StatementIr::Variable(variable) => {
+                if let Some(initializer) = &variable.initializer {
+                    bind_expression(table, initializer, packages)?;
+                }
+            }
+            StatementIr::Expression(expression) => {
+                bind_expression(table, expression, packages)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The symbol `callee` links to in the classpath's KLIB IR.

@@ -61,7 +61,6 @@ closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
 collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
-contracts/referenceToGenericInDeserializedContract.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
 coroutines/asyncIteratorToList_1_3.kt
 coroutines/asyncIterator_1_3.kt
@@ -78,8 +77,6 @@ coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
-coroutines/featureIntersection/safeCallOnTwoReceivers.kt
-coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
@@ -103,7 +100,6 @@ coroutines/suspendFunctionAsCoroutine/superCall.kt
 coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
-coroutines/suspensionInsideSafeCallWithElvis.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/tryCatch.kt
 coroutines/tailCallToNothing.kt
@@ -119,8 +115,6 @@ delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
-delegatedProperty/optimizedDelegatedProperties/definedInSources.kt
-delegatedProperty/optimizedDelegatedProperties/definedInSourcesWithNonNullParameter.kt
 delegatedProperty/provideDelegate/genericProvideDelegateOnNumberLiteral.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegationDifferentModule.kt
@@ -195,7 +189,6 @@ properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
-ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 reflection/typeOf/ktype1_anonymousObject.kt
 reflection/typeOf/localClass.kt

@@ -99,7 +99,7 @@ pub(super) struct LocalInitialize<'a> {
     pub(super) steps: Vec<InitializationStep<'a>>,
     pub(super) outer: Option<OuterInstance<'a>>,
     /// The arguments the constructor passes its superclass's constructor.
-    pub(super) superclass_arguments: Vec<KlibIrExprId>,
+    pub(super) superclass_arguments: Vec<Option<KlibIrExprId>>,
 }
 
 /// The field frame of one member of a file-local class.
@@ -478,7 +478,7 @@ pub(super) struct PreparedLocalClass<'a> {
 /// argument it passes for each of its parameters.
 pub(super) struct LocalSuperclass<'a> {
     pub(super) constructor: SuperclassConstructor<'a>,
-    pub(super) arguments: Vec<KlibIrExprId>,
+    pub(super) arguments: Vec<Option<KlibIrExprId>>,
 }
 
 /// The constructor a same-library class's constructor delegates to.
@@ -1527,14 +1527,6 @@ fn local_superclass<'a>(
             ))
         }
     };
-    let arguments = arguments
-        .into_iter()
-        .map(|argument| {
-            argument.ok_or(unsupported(
-                "a superclass delegation leaving a parameter to its default",
-            ))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(LocalSuperclass {
         constructor,
         arguments,

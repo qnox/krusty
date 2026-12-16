@@ -374,3 +374,53 @@ fn a_value_classs_member_implementing_a_dependency_interface_keeps_its_slot() {
     assert_eq!(vtable[3], Slot::Function(implemented));
     assert!(!vtable.contains(&Slot::Function(own)));
 }
+
+#[test]
+fn an_inline_only_member_has_no_implementation_for_a_table_slot_to_name() {
+    // A dependency inline member keeps its body as the template each call expands, and no target
+    // emits a function for it, so its table entry is the abstract one rather than a function.
+    let mut ir = IrFile::default();
+    let queue = class(&mut ir, "Queue", "kotlin/Any", 0);
+    let emitted = add_method(
+        &mut ir,
+        queue,
+        function("size", "Queue", vec![], Ty::Int, false),
+    );
+    let inline = add_method(
+        &mut ir,
+        queue,
+        function("withState", "Queue", vec![], Ty::Int, false),
+    );
+    ir.inline_only_fns.insert(inline);
+    let table = tables(&ir).expect("tables");
+    let vtable = &table.table(queue).vtable;
+    assert!(vtable.contains(&Slot::Function(emitted)));
+    assert!(vtable.contains(&Slot::Abstract));
+    assert!(!vtable.contains(&Slot::Function(inline)));
+}
+
+#[test]
+fn an_inline_only_member_that_overrides_keeps_the_slot_it_overrides() {
+    // An inline member may override (kotlinc accepts `override inline`). Its entry must not become
+    // an abstract slot a call through the supertype would reach: it keeps naming the function, so
+    // the missing body is declined where it is needed.
+    let mut ir = IrFile::default();
+    let base = class(&mut ir, "Base", "kotlin/Any", 0);
+    let declared = add_method(
+        &mut ir,
+        base,
+        function("withState", "Base", vec![], Ty::Int, false),
+    );
+    let derived = class(&mut ir, "Derived", "Base", 1);
+    let inline = add_method(
+        &mut ir,
+        derived,
+        function("withState", "Derived", vec![], Ty::Int, false),
+    );
+    record_override(&mut ir, derived, inline, declared);
+    ir.inline_only_fns.insert(inline);
+    let table = tables(&ir).expect("tables");
+    let vtable = &table.table(derived).vtable;
+    assert!(vtable.contains(&Slot::Function(inline)));
+    assert!(!vtable.contains(&Slot::Function(declared)));
+}

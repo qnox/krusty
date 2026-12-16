@@ -1518,13 +1518,7 @@ impl BodyLowering<'_> {
         invocation: ExprId,
         binding: LambdaParameterBinding<'_>,
     ) -> Option<()> {
-        let IrExpr::InvokeFunction {
-            func,
-            args,
-            params: _,
-            ret: _,
-        } = self.ir.expr(invocation).clone()
-        else {
+        let IrExpr::InvokeFunction { func, args, .. } = self.ir.expr(invocation).clone() else {
             return None;
         };
         if !lambda_splice_contract::invocation_is_spliceable(self.ir, invocation, func) {
