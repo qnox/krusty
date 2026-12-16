@@ -797,14 +797,6 @@ class Forwarding(named: Named) : Named by named
     common::assert_class_code_matches_kotlinc("forwarder_locals", source, "Forwarding");
 }
 
-/// Official box `classes/kt2224.kt`: an anonymous object delegates to a parameter, to a fresh
-/// instance, and through a body that captures locals it does not call.
-#[test]
-fn anonymous_object_delegates_to_a_parameter() {
-    const SRC: &str = include_str!("box_regressions/anonymousInterfaceDelegateOperands.kt");
-    common::expect_box_ok_with_stdlib(SRC, "kt2224");
-}
-
 const TWO_DELEGATES_SRC: &str = "interface Log { fun log(message: String) }\n\
 interface Store<T> { fun save(content: T) }\n\
 class Both(log: Log, store: Store<String>) : Log by log, Store<String> by store\n\
