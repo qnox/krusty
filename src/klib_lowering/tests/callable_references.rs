@@ -7,6 +7,7 @@ use crate::libraries::ExternalCallableRealization;
 
 mod bound_extensions;
 mod constructor_references;
+mod private_sealed_class;
 
 struct ProducerDirectory(PathBuf);
 

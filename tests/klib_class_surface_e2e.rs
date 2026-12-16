@@ -490,6 +490,7 @@ fn render(ty: &KotlinType) -> String {
         KotlinType::Param { name, id, nullable } => {
             format!("{name}#{}{}", id.0, if *nullable { "?" } else { "" })
         }
+        KotlinType::Dynamic => ty.render(),
         KotlinType::InProjection(inner) => format!("in {}", render(inner)),
         KotlinType::OutProjection(inner) => format!("out {}", render(inner)),
         KotlinType::Star => "*".to_string(),
