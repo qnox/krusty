@@ -1221,6 +1221,11 @@ fn compose_captured_call_arguments_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_initializer_stability_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("initializerStabilityArguments");
+}
+
+#[test]
 fn compose_generic_class_members_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("genericClassMembers");
 }
