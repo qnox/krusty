@@ -88,17 +88,17 @@ pub(super) fn realize(
             }
             return Err(failure);
         };
-        let start = coerce(
-            ir,
-            expression as ExprId,
-            start,
-            start_type,
-            construction.elem,
-        );
-        let end = coerce(ir, expression as ExprId, end, end_type, construction.elem);
         let physical_result = construction.result;
         let (physical, declared_parameters) = match operation {
             FirRangeOperation::Through => {
+                let start = coerce(
+                    ir,
+                    expression as ExprId,
+                    start,
+                    start_type,
+                    construction.elem,
+                );
+                let end = coerce(ir, expression as ExprId, end, end_type, construction.elem);
                 if let Some(callable) = construction.through_static {
                     static_call(callable, start, end)
                 } else {
@@ -122,11 +122,15 @@ pub(super) fn realize(
                     (construction, None)
                 }
             }
-            FirRangeOperation::OpenEnd | FirRangeOperation::Until => static_call(
-                construction.until.ok_or_else(|| failure.clone())?,
-                start,
-                end,
-            ),
+            FirRangeOperation::OpenEnd | FirRangeOperation::Until => {
+                let callable = construction.until.ok_or_else(|| failure.clone())?;
+                let [param_start, param_end] = callable.params.as_slice() else {
+                    return Err(failure);
+                };
+                let start = coerce(ir, expression as ExprId, start, start_type, *param_start);
+                let end = coerce(ir, expression as ExprId, end, end_type, *param_end);
+                static_call(callable, start, end)
+            }
             // `downTo` is an ordinary provider-selected extension call and must not arrive as a
             // compiler-supplied range-construction operation.
             FirRangeOperation::DownTo => return Err(failure),
