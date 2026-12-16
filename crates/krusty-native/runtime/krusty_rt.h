@@ -1430,6 +1430,8 @@ kt_double Kotlin_math_floor(kt_double x);
 kt_double Kotlin_math_ceil(kt_double x);
 kt_float Kotlin_math_floorf(kt_float x);
 kt_float Kotlin_math_ceilf(kt_float x);
+kt_double Kotlin_native_FloatingPointParser_parseDoubleImpl(KRef text, kt_int exponent);
+kt_float Kotlin_native_FloatingPointParser_parseFloatImpl(KRef text, kt_int exponent);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
