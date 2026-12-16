@@ -559,6 +559,55 @@ mod tests {
     }
 
     #[test]
+    fn a_global_call_reuses_the_wrapped_callback_and_converts_other_arguments() {
+        let functions = JsFunctions {
+            functions: vec![
+                JsFunction {
+                    source: JsSource::GlobalCall("exports".into()),
+                    crossings: vec![
+                        Crossing::Closure(Closure {
+                            export: "krusty_call_function_0".to_string(),
+                            nullable: false,
+                            parameters: Vec::new(),
+                            result: CallbackValue::Unit,
+                        }),
+                        Crossing::Boolean,
+                    ],
+                    result: JsResult::Direct,
+                },
+                JsFunction {
+                    source: JsSource::GlobalCall("args".into()),
+                    crossings: vec![],
+                    result: JsResult::Direct,
+                },
+            ],
+            ..JsFunctions::default()
+        };
+        assert_eq!(functions.module_binding("exports"), "exports$");
+        assert_eq!(
+            functions.loader_globals("globals"),
+            "const globals = {\n  '0': (...args) => exports(...args),\n  '1': (...$args) => args(...$args),\n};\n"
+        );
+        assert_eq!(
+            functions.loader_imports("exports", "globals"),
+            "const kotlinFunctionWrappers = new WeakMap();\n\
+             const kotlinFunction = (value, key, create) => {\n  \
+             let wrappers = kotlinFunctionWrappers.get(value);\n  \
+             if (wrappers === undefined) {\n    \
+             wrappers = new Map();\n    \
+             kotlinFunctionWrappers.set(value, wrappers);\n  }\n  \
+             let wrapper = wrappers.get(key);\n  \
+             if (wrapper === undefined) {\n    \
+             wrapper = create();\n    \
+             wrappers.set(key, wrapper);\n  }\n  \
+             return wrapper;\n};\n\
+             const js_code = {\n  \
+             '0': (p0, p1) => globals['0'](kotlinFunction(p0, 'krusty_call_function_0', () => (...args) => { exports.krusty_call_function_0(p0); }), Boolean(p1)),\n  \
+             '1': () => globals['1'](),\n};\n"
+        );
+    }
+
+    #[test]
     fn a_global_function_named_like_the_rest_parameter_is_not_shadowed() {
         let mut functions = JsFunctions::default();
         functions.functions.push(JsFunction {
