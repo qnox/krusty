@@ -465,11 +465,13 @@ impl BodyLowering<'_> {
                 extension_receiver,
                 context_arguments,
                 adaptation,
+                type_arguments,
             } => self.checked_local_callable_reference(
                 target.clone(),
                 super::local_callables::LocalReferenceBindings {
                     extension_receiver: *extension_receiver,
                     context_arguments,
+                    type_arguments,
                 },
                 adaptation.as_deref(),
                 function_type.get(),
@@ -1382,6 +1384,7 @@ impl BodyLowering<'_> {
                 extension_receiver,
                 arguments,
                 parameter_types,
+                type_arguments,
             } => {
                 let source_line = self.body.expression_debug_lines(expression_id).source;
                 let (call, declared) = self.checked_local_call(
@@ -1389,6 +1392,7 @@ impl BodyLowering<'_> {
                     *extension_receiver,
                     arguments,
                     parameter_types,
+                    type_arguments,
                 )?;
                 self.declaration_result(call, Some(declared), expression.ty.get(), source_line)
             }

@@ -947,6 +947,7 @@ fn local_extension_receiver_resolves_a_preceding_local_classifier_before_fir() {
         extension_receiver,
         context_arguments,
         adaptation,
+        ..
     } = &reference.kind
     else {
         unreachable!("the search selected a local callable reference")

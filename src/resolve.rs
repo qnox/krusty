@@ -2127,6 +2127,7 @@ pub struct ResolvedLocalFunctionCall {
     pub provided_arg_count: usize,
     pub context_args: Vec<ResolvedContextArgument>,
     pub receiver: Option<ExprId>,
+    pub type_arguments: Box<[Ty]>,
 }
 
 #[derive(Clone, Debug)]
@@ -2753,6 +2754,7 @@ pub enum ExprLowering {
     LocalFunction {
         stmt_id: StmtId,
         bound_receiver: bool,
+        type_arguments: Box<[Ty]>,
     },
     /// A local function reference whose expected shape applies defaults or packs a vararg.
     AdaptedLocalFunctionRef {
@@ -2764,6 +2766,7 @@ pub enum ExprLowering {
         /// Declared types of the leading context parameters the reference site binds
         /// (`CallableReferencesToContextual`); empty when it binds none.
         bound_context_types: Vec<Ty>,
+        type_arguments: Box<[Ty]>,
     },
     /// A fun-interface constructor reference (`::Action`) after ordinary SAM discovery and generic
     /// specialization. Checked FIR consumes this complete semantic method shape directly.
@@ -9618,69 +9621,14 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(callable) = local_function {
                     let mut sig = callable.signature;
-                    // Lexical member callables (notably methods on an enum-entry subclass) own the
-                    // same generic specialization step as local functions. The origin changes only
-                    // receiver realization; it must not leave `T` unsubstituted before argument
-                    // checking merely because the callable dispatches through an entry receiver.
-                    if let Some(generic) = sig.generic_sig.clone() {
-                        let actuals = candidate_arg_tys.clone().unwrap_or_else(|| {
-                            args.iter()
-                                .map(|&argument| {
-                                    if let Expr::Lambda { params, body } =
-                                        self.file.expr(argument).clone()
-                                    {
-                                        self.expr_inner_lambda(
-                                            scope,
-                                            argument,
-                                            None,
-                                            params,
-                                            body,
-                                            Some(&fname),
-                                        )
-                                    } else {
-                                        self.expr(scope, argument)
-                                    }
-                                })
-                                .collect()
-                        });
-                        let call_sig = sig.call_sig();
-                        let parameters = call_argument_parameter_indices(
-                            args.len(),
-                            generic.params.len(),
-                            arg_names.as_deref(),
-                            self.file.call_has_trailing_lambda.contains(&call.0),
-                            &call_sig,
-                        )
-                        .unwrap_or_else(|| (0..actuals.len()).collect());
-                        let explicit = self.resolved_explicit_type_args(scope, call);
-                        let mut bindings =
-                            crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
-                        let inferred = crate::symbol_resolver::infer_generic_call_bindings(
-                            &generic,
-                            parameters
-                                .iter()
-                                .copied()
-                                .zip(actuals.iter().copied())
-                                // A constructed symbolic type is useful evidence (`Context<T>` can
-                                // bind a helper's `U`); only a bare foreign type variable is wholly
-                                // postponed. Declaration identity keeps same-spelled formals apart.
-                                .filter(|(_, actual)| !actual.is_ty_param())
-                                .map(|(parameter, actual)| (parameter, actual, false)),
-                            sig.vararg_index,
-                        );
-                        for (formal, actual) in inferred {
-                            bindings.entry(formal).or_insert(actual);
-                        }
-                        sig.params = generic
-                            .params
-                            .iter()
-                            .map(|parameter| {
-                                crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings)
-                            })
-                            .collect();
-                        sig.ret =
-                            crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, &bindings);
-                    }
+                    let type_arguments = self.specialize_direct_local_call(
+                        scope,
+                        call,
+                        args,
+                        &candidate_arg_tys,
+                        &fname,
+                        &mut sig,
+                    );
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
                         let arg_tys =
                             candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
@@ -9797,11 +9745,14 @@ impl<'a> Checker<'a> {
                             self.mark_context_extension_receiver_used(scope, call, &sources);
                             self.mark_local_function_call(
                                 call,
-                                stmt_id,
-                                sig.clone(),
-                                args.len(),
-                                sources,
-                                None,
+                                ResolvedLocalFunctionCall {
+                                    stmt_id,
+                                    sig: sig.clone(),
+                                    provided_arg_count: args.len(),
+                                    context_args: sources,
+                                    receiver: None,
+                                    type_arguments,
+                                },
                             );
                             return sig.ret;
                         }
@@ -9840,11 +9791,14 @@ impl<'a> Checker<'a> {
                             let ret = sig.ret;
                             self.mark_local_function_call(
                                 call,
-                                stmt_id,
-                                sig,
-                                args.len(),
-                                Vec::new(),
-                                None,
+                                ResolvedLocalFunctionCall {
+                                    stmt_id,
+                                    sig,
+                                    provided_arg_count: args.len(),
+                                    context_args: Vec::new(),
+                                    receiver: None,
+                                    type_arguments,
+                                },
                             );
                             return ret;
                         }
@@ -9916,7 +9870,17 @@ impl<'a> Checker<'a> {
                         }
                     }
                     let ret = sig.ret;
-                    self.mark_local_function_call(call, stmt_id, sig, args.len(), Vec::new(), None);
+                    self.mark_local_function_call(
+                        call,
+                        ResolvedLocalFunctionCall {
+                            stmt_id,
+                            sig,
+                            provided_arg_count: args.len(),
+                            context_args: Vec::new(),
+                            receiver: None,
+                            type_arguments,
+                        },
+                    );
                     return ret;
                 }
                 if let Some((implicit, selected)) = selected_local_extension {
@@ -9924,8 +9888,10 @@ impl<'a> Checker<'a> {
                         statement: stmt_id,
                         signature,
                         context_args,
-                        ..
+                        bindings,
                     } = selected;
+                    let type_arguments =
+                        local_call_applicability::bound_local_type_arguments(&signature, &bindings);
                     let context_count = signature.context_count.min(signature.params.len());
                     let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
                     let Some(slots) = self.check_local_call_arguments(
@@ -9962,11 +9928,14 @@ impl<'a> Checker<'a> {
                     let ret = signature.ret;
                     self.mark_local_function_call(
                         call,
-                        stmt_id,
-                        signature,
-                        args.len(),
-                        context_args,
-                        Some(callee),
+                        ResolvedLocalFunctionCall {
+                            stmt_id,
+                            sig: signature,
+                            provided_arg_count: args.len(),
+                            context_args,
+                            receiver: Some(callee),
+                            type_arguments,
+                        },
                     );
                     return ret;
                 }
@@ -27748,39 +27717,16 @@ impl<'a> Checker<'a> {
     fn mark_receiver_lambda(&mut self, e: ExprId, receiver: Ty) {
         self.update_lambda_info(e, |info| info.receiver = Some(receiver));
     }
-    fn mark_local_function_ref(&mut self, e: ExprId, stmt_id: StmtId, bound_receiver: bool) {
-        self.expr_lowers.insert(
-            e,
-            ExprLowering::LocalFunction {
-                stmt_id,
-                bound_receiver,
-            },
-        );
-    }
-
-    fn mark_local_function_call(
-        &mut self,
-        call: ExprId,
-        stmt_id: StmtId,
-        sig: Signature,
-        provided_arg_count: usize,
-        context_args: Vec<ResolvedContextArgument>,
-        receiver: Option<ExprId>,
-    ) {
+    fn mark_local_function_call(&mut self, call: ExprId, resolved: ResolvedLocalFunctionCall) {
         crate::trace_compiler!(
             "resolve",
-            "selected local call={call:?} stmt={stmt_id:?} receiver={receiver:?} context={context_args:?}",
+            "selected local call={call:?} stmt={:?} receiver={:?} context={:?}",
+            resolved.stmt_id,
+            resolved.receiver,
+            resolved.context_args,
         );
-        self.resolved_calls.insert(
-            call,
-            ResolvedCall::LocalFunction(Box::new(ResolvedLocalFunctionCall {
-                stmt_id,
-                sig,
-                provided_arg_count,
-                context_args,
-                receiver,
-            })),
-        );
+        self.resolved_calls
+            .insert(call, ResolvedCall::LocalFunction(Box::new(resolved)));
     }
     fn mark_source_call(&mut self, call: ExprId, source_key: Option<(u32, u32)>) {
         if let Some(source_key) = source_key {
@@ -38343,13 +38289,20 @@ impl<'a> Checker<'a> {
                             &its,
                         );
                         let ret = selected.signature.ret;
+                        let type_arguments = local_call_applicability::bound_local_type_arguments(
+                            &selected.signature,
+                            &selected.bindings,
+                        );
                         self.mark_local_function_call(
                             e,
-                            selected.statement,
-                            selected.signature,
-                            indices.len(),
-                            selected.context_args,
-                            Some(array),
+                            ResolvedLocalFunctionCall {
+                                stmt_id: selected.statement,
+                                sig: selected.signature,
+                                provided_arg_count: indices.len(),
+                                context_args: selected.context_args,
+                                receiver: Some(array),
+                                type_arguments,
+                            },
                         );
                         return self.set(e, ret);
                     }

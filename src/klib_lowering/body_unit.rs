@@ -2618,6 +2618,18 @@ impl<'s> Linker<'_, 's> {
     ) -> Result<FunId, KlibBodyDeclineReason> {
         // A host function has no body to queue; the target imports it.
         if let Some(declared) = host_imports::declare(ir, arena, function, &header) {
+            if !function.type_parameters.is_empty() {
+                super::function_lowering::sign_type_parameters(
+                    ir,
+                    declared,
+                    function,
+                    &header,
+                    selected,
+                    &mut |name| {
+                        self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                    },
+                )?;
+            }
             self.functions.insert(identity.clone(), declared);
             return Ok(declared);
         }
@@ -2636,7 +2648,19 @@ impl<'s> Linker<'_, 's> {
         }
         let declared = declare_function(ir, &header);
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
-        callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
+        callee.declare(ir, self.root, identity)?;
+        if !function.type_parameters.is_empty() {
+            super::function_lowering::sign_type_parameters(
+                ir,
+                declared,
+                function,
+                &header,
+                selected,
+                &mut |name| {
+                    self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                },
+            )?;
+        }
         self.functions.insert(identity.clone(), declared);
         if let Some(formals) = self.private_members.get_mut(identity) {
             *formals = header.own_formals(function);

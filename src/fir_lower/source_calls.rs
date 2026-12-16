@@ -2065,7 +2065,10 @@ impl BodyLowering<'_> {
                 } else {
                     receiver
                 };
-                let type_arguments = self.local_call_type_arguments(function, substitutions);
+                let type_arguments = match self.local_call_type_arguments(function, substitutions) {
+                    Ok(type_arguments) => type_arguments,
+                    Err(error) => return Some(Err(error)),
+                };
                 self.ir.add_expr(IrExpr::MethodCall {
                     class,
                     index: method,
@@ -2118,7 +2121,11 @@ impl BodyLowering<'_> {
             Some(_) => return None,
             None if has_defaults => {
                 if let Some(function) = physical_function {
-                    let type_arguments = self.local_call_type_arguments(function, substitutions);
+                    let type_arguments =
+                        match self.local_call_type_arguments(function, substitutions) {
+                            Ok(type_arguments) => type_arguments,
+                            Err(error) => return Some(Err(error)),
+                        };
                     self.ir.add_expr(IrExpr::Call {
                         callee: Box::new(Callee::LocalWithDefaults {
                             function,
@@ -2150,7 +2157,10 @@ impl BodyLowering<'_> {
             }
             None if !has_defaults && physical_function.is_some() => {
                 let function = physical_function.expect("same-file callable realization");
-                let type_arguments = self.local_call_type_arguments(function, substitutions);
+                let type_arguments = match self.local_call_type_arguments(function, substitutions) {
+                    Ok(type_arguments) => type_arguments,
+                    Err(error) => return Some(Err(error)),
+                };
                 self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::Local {
                         function,
@@ -2216,44 +2226,14 @@ impl BodyLowering<'_> {
     }
 
     /// Checked type arguments passed to a same-file generic `function`, in the order of its
-    /// declared type parameters. Returns empty unless every own parameter of `function` has a
-    /// single checked substitution.
+    /// declared type parameters. Fails unless every own parameter of `function` has a single
+    /// checked substitution.
     fn local_call_type_arguments(
         &self,
         function: crate::ir::FunId,
         substitutions: &[crate::fir::FirTypeSubstitution],
-    ) -> Box<[Ty]> {
-        let Some(signature) = self.ir.signatures.get(&function) else {
-            return Box::default();
-        };
-        if signature.type_params.is_empty() {
-            return Box::default();
-        }
-        let mut arguments = vec![None; signature.type_params.len()];
-        for substitution in substitutions {
-            let crate::fir::FirTypeParameterRef::Module(parameter) = substitution.parameter else {
-                continue;
-            };
-            let Some(semantic) = self.index.type_parameter_semantic_name(parameter) else {
-                continue;
-            };
-            let Some(index) = signature
-                .type_params
-                .iter()
-                .position(|formal| formal.semantic_name == semantic)
-            else {
-                continue;
-            };
-            if arguments[index].is_some() || !substitution.additional_bounds.is_empty() {
-                return Box::default();
-            }
-            arguments[index] = Some(substitution.value.get());
-        }
-        arguments
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .map(Vec::into_boxed_slice)
-            .unwrap_or_default()
+    ) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+        checked_local_call_type_arguments(self.ir, self.index, function, substitutions)
     }
 
     /// Consume the checker's parameter mapping once for all ordinary source calls. This is the
@@ -2443,6 +2423,70 @@ impl BodyLowering<'_> {
     fn direct_call_operand(&mut self, value: ExprId, _target: Ty) -> ExprId {
         value
     }
+}
+
+/// Checked type arguments passed to a same-file generic `function`, in the order of its own
+/// declared type parameters (excluding captured enclosing parameters). Fails cleanly if a generic
+/// call lacks an unambiguous checked substitution for every own parameter.
+pub(super) fn checked_local_call_type_arguments(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: &[crate::fir::FirTypeSubstitution],
+) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+    let Some(signature) = ir.signatures.get(&function) else {
+        return Ok(Box::default());
+    };
+    let declared = signature.declared_type_parameters().collect::<Vec<_>>();
+    if declared.is_empty() {
+        return Ok(Box::default());
+    }
+    let mut arguments = vec![None; declared.len()];
+    for substitution in substitutions {
+        let crate::fir::FirTypeParameterRef::Module(parameter) = substitution.parameter else {
+            continue;
+        };
+        let Some(semantic) = index.type_parameter_semantic_name(parameter) else {
+            continue;
+        };
+        let Some(slot) = declared
+            .iter()
+            .position(|formal| formal.semantic_name == semantic)
+        else {
+            continue;
+        };
+        if arguments[slot].is_some() {
+            return Err(super::FirLoweringFailure::MissingLocalTypeArguments {
+                function,
+                expected: declared.len(),
+                actual: arguments.iter().flatten().count(),
+            });
+        }
+        let value = if substitution.additional_bounds.is_empty() {
+            substitution.value.get()
+        } else {
+            let mut parts = Vec::with_capacity(1 + substitution.additional_bounds.len());
+            parts.push(substitution.value.get());
+            parts.extend(
+                substitution
+                    .additional_bounds
+                    .iter()
+                    .map(|bound| bound.get()),
+            );
+            Ty::intersection(&parts)
+        };
+        arguments[slot] = Some(value);
+    }
+    let actual = arguments.iter().flatten().count();
+    arguments
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .map(Vec::into_boxed_slice)
+        .ok_or(super::FirLoweringFailure::MissingLocalTypeArguments {
+            function,
+            expected: declared.len(),
+            actual,
+        })
 }
 
 /// A lambda literal, or a callable reference whose adapter is that literal, stays in the argument

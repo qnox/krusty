@@ -48,6 +48,7 @@ fn a_local_call_with_a_mismatched_checked_parameter_count_is_rejected() {
             extension_receiver: None,
             arguments: Box::new([]),
             parameter_types: Box::new([resolved(Ty::Int)]),
+            type_arguments: Box::new([]),
         },
     });
     let result = body.add_statement(FirStatement {
@@ -67,5 +68,42 @@ fn a_local_call_with_a_mismatched_checked_parameter_count_is_rejected() {
             checked: 1,
             declared: 0,
         }
+    );
+}
+
+#[test]
+fn generic_local_function_calls_record_type_arguments_and_validate() {
+    let ir = lower_single_source_with_jvm_stdlib(
+        "fun <T> outer(outerValue: T): String {\n\
+             fun <R> localId(value: R, tag: String = \"d\"): String = \"$value:$tag\"\n\
+             fun <S : T> forwardOuter(value: S): String = localId(value)\n\
+             val direct = localId<Int>(42, \"x\")\n\
+             val defaulted = localId(\"ok\")\n\
+             return direct + defaulted + forwardOuter(outerValue)\n\
+         }\n",
+        "GenericLocalCalls",
+    );
+    assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+    let has_direct_int = ir.exprs.iter().any(|expr| {
+        matches!(
+            expr,
+            IrExpr::Call { callee, .. }
+                if matches!(&**callee, Callee::Local { type_arguments, .. } if type_arguments.as_ref() == [Ty::Int])
+        )
+    });
+    assert!(
+        has_direct_int,
+        "direct generic local call must record [Int]"
+    );
+    let has_defaulted_string = ir.exprs.iter().any(|expr| {
+        matches!(
+            expr,
+            IrExpr::Call { callee, .. }
+                if matches!(&**callee, Callee::LocalWithDefaults { type_arguments, .. } if type_arguments.as_ref() == [Ty::String])
+        )
+    });
+    assert!(
+        has_defaulted_string,
+        "defaulted generic local call must record [String]"
     );
 }

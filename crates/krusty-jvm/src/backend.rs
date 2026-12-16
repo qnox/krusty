@@ -2571,7 +2571,7 @@ mod tests {
 
         let add_suspend_call = |ir: &mut IrFile| {
             let call = ir.add_expr(krusty::ir::IrExpr::Call {
-                callee: Box::new(krusty::ir::Callee::Local(target)),
+                callee: Box::new(krusty::ir::Callee::local(target)),
                 dispatch_receiver: None,
                 args: Vec::new(),
             });

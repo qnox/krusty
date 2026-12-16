@@ -1278,6 +1278,25 @@ impl TemplateCalls<'_, '_> {
     }
 }
 
+fn linked_type_parameter_bounds(
+    declaration: &crate::metadata::klib_ir::tree::KlibIrFunction,
+    realization: &ExternalCallableRealization,
+    formal_count: usize,
+) -> Result<Option<Vec<Vec<Ty>>>, KlibBodyDeclineReason> {
+    if declaration.type_parameters.len() != formal_count {
+        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+            "{} serialized type parameters, {} selected",
+            declaration.type_parameters.len(),
+            formal_count
+        )));
+    }
+    Ok(realization
+        .callable
+        .generic_sig
+        .as_ref()
+        .map(|signature| signature.formal_bounds.clone()))
+}
+
 /// A template's call of the generic top-level function or extension `declaration`, by the
 /// provider's identity `target`. Its signature is the provider's, naming the provider's type
 /// parameters `formals`, which each call binds to its type arguments.
@@ -1287,13 +1306,8 @@ fn generic_call(
     realization: &ExternalCallableRealization,
     formals: Vec<crate::types::TyParamName>,
 ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
-    if declaration.type_parameters.len() != formals.len() {
-        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-            "{} serialized type parameters, {} selected",
-            declaration.type_parameters.len(),
-            formals.len()
-        )));
-    }
+    let type_parameter_bounds =
+        linked_type_parameter_bounds(declaration, realization, formals.len())?;
     let extension = declaration.extension_receiver.is_some();
     let expected_kind = if extension {
         ExternalCallableKind::Extension
@@ -1331,11 +1345,7 @@ fn generic_call(
         context_count,
         singleton_dispatch: None,
         type_parameters: formals,
-        type_parameter_bounds: realization
-            .callable
-            .generic_sig
-            .as_ref()
-            .map(|signature| signature.formal_bounds.clone()),
+        type_parameter_bounds,
         class_type_parameters: Vec::new(),
         parameter_defaults: Vec::new(),
         edge: Default::default(),
@@ -1375,13 +1385,9 @@ fn member_call(
         .as_deref()
         .map(|generic| generic.formals.clone())
         .unwrap_or_default();
-    if declaration.type_parameters.len() != formals.len() {
-        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-            "{} serialized type parameters, {} selected",
-            declaration.type_parameters.len(),
-            formals.len()
-        )));
-    }
+    let type_parameter_bounds =
+        linked_type_parameter_bounds(declaration, realization, formals.len())?
+            .or_else(|| Some(Vec::new()));
     if declaration.extension_receiver.is_some() {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
             "a member extension",
@@ -1430,12 +1436,7 @@ fn member_call(
         context_count: realization.callable.context_count,
         singleton_dispatch: None,
         type_parameters: formals,
-        type_parameter_bounds: realization
-            .callable
-            .generic_sig
-            .as_ref()
-            .map(|signature| signature.formal_bounds.clone())
-            .or_else(|| Some(Vec::new())),
+        type_parameter_bounds,
         class_type_parameters,
         parameter_defaults: Vec::new(),
         edge: Default::default(),

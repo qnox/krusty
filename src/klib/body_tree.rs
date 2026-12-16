@@ -1591,8 +1591,7 @@ impl Translation<'_> {
                     .filter(|_| !type_arguments.is_empty())
                     .map(|generic| {
                         let formals = generic
-                            .type_params
-                            .iter()
+                            .declared_type_parameters()
                             .map(|formal| formal.semantic_name.clone())
                             .collect::<Vec<_>>();
                         let map = formals
@@ -1853,7 +1852,8 @@ impl Translation<'_> {
             .ir
             .signatures
             .get(&function)
-            .map_or(&[][..], |signature| signature.type_params.as_slice());
+            .map(|signature| signature.declared_type_parameters().collect::<Vec<_>>())
+            .unwrap_or_default();
         if formals.is_empty() {
             return recorded.is_empty().then(Vec::new);
         }

@@ -282,6 +282,7 @@ impl BodyFirChecker<'_> {
             argument_mapping,
             signature,
             suspend_conversion,
+            type_arguments,
             ..
         }) = self.info.expr_lowers.get(&expression).cloned()
         {
@@ -316,12 +317,14 @@ impl BodyFirChecker<'_> {
                     .transpose()?,
                 context_arguments: Box::new([]),
                 adaptation: Some(Box::new(adaptation)),
+                type_arguments: self.published_parameter_types(span, &type_arguments)?,
             });
         }
 
         if let Some(ExprLowering::LocalFunction {
             stmt_id,
             bound_receiver,
+            type_arguments,
         }) = self.info.expr_lowers.get(&expression).cloned()
         {
             let origin = self.expression_origin(expression)?;
@@ -345,6 +348,7 @@ impl BodyFirChecker<'_> {
                     .transpose()?,
                 context_arguments: Box::new([]),
                 adaptation: None,
+                type_arguments: self.published_parameter_types(span, &type_arguments)?,
             });
         }
 

@@ -210,6 +210,7 @@ impl BodyLowering<'_> {
         extension_receiver: Option<crate::fir::FirReceiver>,
         arguments: &[crate::fir::FirCallArgument],
         parameter_types: &[crate::fir::ResolvedTy],
+        type_arguments: &[crate::fir::ResolvedTy],
     ) -> Result<(ExprId, Ty), FirLoweringFailure> {
         let (realization, external) = self.local_function(&target)?;
         let captures = if external {
@@ -281,12 +282,14 @@ impl BodyLowering<'_> {
             let source = self.converted_type(*source, *conversion)?;
             *value = self.coerce_to_declared(*value, source, declared);
         }
+        let type_arguments = type_arguments.iter().map(|ty| ty.get()).collect::<Vec<_>>();
         let call = self.materialize_local_call(
             &target,
             &realization,
             captures,
             extension_receiver,
             &lowered,
+            &type_arguments,
         )?;
         let declared = self.ir.functions[realization.function as usize].ret;
         Ok((call, declared))
@@ -299,7 +302,21 @@ impl BodyLowering<'_> {
         captures: Vec<ExprId>,
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
+        type_arguments: &[Ty],
     ) -> Result<ExprId, FirLoweringFailure> {
+        let expected_type_arguments = self
+            .ir
+            .signatures
+            .get(&realization.function)
+            .map_or(0, |signature| signature.declared_type_parameters().count());
+        if type_arguments.len() != expected_type_arguments {
+            return Err(FirLoweringFailure::MissingLocalTypeArguments {
+                function: realization.function,
+                expected: expected_type_arguments,
+                actual: type_arguments.len(),
+            });
+        }
+        let type_arguments = type_arguments.to_vec().into_boxed_slice();
         let logical_count = self.ir.functions[realization.function as usize]
             .params
             .len()
@@ -392,7 +409,7 @@ impl BodyLowering<'_> {
                     Callee::LocalWithDefaults {
                         function: realization.function,
                         defaults: default_arguments.clone(),
-                        type_arguments: Box::default(),
+                        type_arguments: type_arguments.clone(),
                     },
                     |owner| Callee::ClassStaticWithDefaults {
                         owner,
@@ -404,14 +421,16 @@ impl BodyLowering<'_> {
             )
         } else {
             (
-                realization
-                    .owner
-                    .map_or(Callee::local(realization.function), |owner| {
-                        Callee::ClassStatic {
-                            owner,
-                            function: realization.function,
-                        }
-                    }),
+                realization.owner.map_or(
+                    Callee::Local {
+                        function: realization.function,
+                        type_arguments,
+                    },
+                    |owner| Callee::ClassStatic {
+                        owner,
+                        function: realization.function,
+                    },
+                ),
                 physical
                     .into_iter()
                     .collect::<Option<Vec<_>>>()
@@ -575,6 +594,7 @@ impl BodyLowering<'_> {
         let LocalReferenceBindings {
             extension_receiver,
             context_arguments,
+            type_arguments,
         } = bindings;
         let (realization, external) = self.local_function(&target)?;
         let captures = if external {
@@ -606,6 +626,7 @@ impl BodyLowering<'_> {
                 contexts: &contexts,
                 captures: &captures,
                 extension_receiver,
+                type_arguments,
             },
             adaptation,
             reference_ty,
@@ -629,6 +650,7 @@ impl BodyLowering<'_> {
             contexts: bound_contexts,
             captures: bound_captures,
             extension_receiver: bound_extension_receiver,
+            type_arguments,
         } = bound;
         // The adapter takes the bound context arguments first, then the local function's
         // captures, then a bound extension receiver, then its own parameters.
@@ -829,12 +851,14 @@ impl BodyLowering<'_> {
         } else {
             None
         };
+        let type_arguments = type_arguments.iter().map(|ty| ty.get()).collect::<Vec<_>>();
         let call = self.materialize_local_call(
             target,
             realization,
             wrapper_captures,
             wrapper_extension_receiver,
             &arguments,
+            &type_arguments,
         )?;
         let selected_result = self.ir.functions[realization.function as usize].ret;
         let body = self
@@ -2007,6 +2031,7 @@ pub(super) fn record_lifting_sites(
 pub(super) struct LocalReferenceBindings<'a> {
     pub(super) extension_receiver: Option<crate::fir::FirReceiver>,
     pub(super) context_arguments: &'a [crate::fir::FirReceiver],
+    pub(super) type_arguments: &'a [crate::fir::ResolvedTy],
 }
 
 /// The lowered values a local callable reference captures: the reference site's context
@@ -2015,6 +2040,7 @@ struct LocalReferenceValues<'a> {
     contexts: &'a [ExprId],
     captures: &'a [ExprId],
     extension_receiver: Option<ExprId>,
+    type_arguments: &'a [crate::fir::ResolvedTy],
 }
 
 /// Shared lambda origin specification recorded for both source-checked lambdas and plugin lambdas.

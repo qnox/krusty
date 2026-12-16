@@ -131,6 +131,7 @@ impl FirExprKind {
             FirExprKind::LocalCallableReference {
                 context_arguments,
                 adaptation,
+                type_arguments,
                 ..
             } => {
                 context_arguments.len() * std::mem::size_of::<FirReceiver>()
@@ -138,6 +139,7 @@ impl FirExprKind {
                         std::mem::size_of::<FirReferenceAdaptation>()
                             + adaptation.storage_payload_bytes()
                     })
+                    + type_arguments.len() * std::mem::size_of::<ResolvedTy>()
             }
             FirExprKind::Call(call) => call.storage_payload_bytes(),
             FirExprKind::ConstructorCall(call) => call.storage_payload_bytes(),
@@ -157,6 +159,7 @@ impl FirExprKind {
             FirExprKind::LocalCall {
                 arguments,
                 parameter_types,
+                type_arguments,
                 ..
             } => {
                 arguments.len() * std::mem::size_of::<FirCallArgument>()
@@ -164,7 +167,8 @@ impl FirExprKind {
                         .iter()
                         .map(FirCallArgument::storage_payload_bytes)
                         .sum::<usize>()
-                    + parameter_types.len() * std::mem::size_of::<ResolvedTy>()
+                    + (parameter_types.len() + type_arguments.len())
+                        * std::mem::size_of::<ResolvedTy>()
             }
             FirExprKind::FunctionInvoke {
                 context_arguments,

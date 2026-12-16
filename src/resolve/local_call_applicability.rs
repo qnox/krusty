@@ -100,3 +100,101 @@ pub(super) fn score(
         bindings,
     })
 }
+
+/// Bound type arguments for a local function call in declaration-formal order.
+pub(super) fn bound_local_type_arguments(
+    signature: &Signature,
+    bindings: &crate::symbol_resolver::GSigBinds,
+) -> Box<[Ty]> {
+    let Some(generic) = signature.generic_sig.as_ref() else {
+        return Box::default();
+    };
+    generic
+        .formals
+        .iter()
+        .filter_map(|formal| bindings.get(formal.as_str()).copied())
+        .collect::<Vec<_>>()
+        .into_boxed_slice()
+}
+
+impl Checker<'_> {
+    /// Specialize a directly called lexical/member local function and return its bound own type
+    /// arguments in declaration-formal order.
+    pub(super) fn specialize_direct_local_call(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        args: &[ExprId],
+        candidate_arg_tys: &Option<Vec<Ty>>,
+        fname: &str,
+        sig: &mut Signature,
+    ) -> Box<[Ty]> {
+        let Some(generic) = sig.generic_sig.clone() else {
+            return Box::default();
+        };
+        let actuals = candidate_arg_tys.clone().unwrap_or_else(|| {
+            args.iter()
+                .map(|&argument| {
+                    if let Expr::Lambda { params, body } = self.file.expr(argument).clone() {
+                        self.expr_inner_lambda(scope, argument, None, params, body, Some(fname))
+                    } else {
+                        self.expr(scope, argument)
+                    }
+                })
+                .collect()
+        });
+        let call_sig = sig.call_sig();
+        let parameters = call_argument_parameter_indices(
+            args.len(),
+            generic.params.len(),
+            self.file.call_arg_names.get(&call.0).map(Vec::as_slice),
+            self.file.call_has_trailing_lambda.contains(&call.0),
+            &call_sig,
+        )
+        .unwrap_or_else(|| (0..actuals.len()).collect());
+        let explicit = self.resolved_explicit_type_args(scope, call);
+        let mut bindings = crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
+        let inferred = crate::symbol_resolver::infer_generic_call_bindings(
+            &generic,
+            parameters
+                .iter()
+                .copied()
+                .zip(actuals.iter().copied())
+                // A constructed symbolic type is useful evidence (`Context<T>` can bind a
+                // helper's `U`); concrete arguments take precedence before bare type-parameter
+                // inputs are consulted below.
+                .filter(|(_, actual)| !actual.is_ty_param())
+                .map(|(parameter, actual)| (parameter, actual, false)),
+            sig.vararg_index,
+        );
+        for (formal, actual) in inferred {
+            bindings.entry(formal).or_insert(actual);
+        }
+        if generic
+            .formals
+            .iter()
+            .any(|formal| !bindings.contains_key(formal.as_str()))
+        {
+            let symbolic = crate::symbol_resolver::infer_generic_call_bindings(
+                &generic,
+                parameters
+                    .iter()
+                    .copied()
+                    .zip(actuals.iter().copied())
+                    .filter(|(_, actual)| actual.is_ty_param())
+                    .map(|(parameter, actual)| (parameter, actual, false)),
+                sig.vararg_index,
+            );
+            for (formal, actual) in symbolic {
+                bindings.entry(formal).or_insert(actual);
+            }
+        }
+        sig.params = generic
+            .params
+            .iter()
+            .map(|parameter| crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings))
+            .collect();
+        sig.ret = crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, &bindings);
+        bound_local_type_arguments(sig, &bindings)
+    }
+}
