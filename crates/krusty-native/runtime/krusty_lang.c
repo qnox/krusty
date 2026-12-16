@@ -321,6 +321,20 @@ kt_double kt_abs_double(kt_double value) {
     return result;
 }
 
+/* `kotlin.native.internal.intBitsToFloat` and `longBitsToDouble`: the standard library's
+ * hexadecimal floating-point parser builds the bit pattern of its answer and reinterprets it. */
+kt_float Kotlin_native_int_bits_to_float(kt_int bits) {
+    kt_float result;
+    memcpy(&result, &bits, sizeof result);
+    return result;
+}
+
+kt_double Kotlin_native_long_bits_to_double(kt_long bits) {
+    kt_double result;
+    memcpy(&result, &bits, sizeof result);
+    return result;
+}
+
 /* `countLeadingZeroBits`: the zero bits above the highest set one, the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value) {
     uint32_t bits = (uint32_t)value;

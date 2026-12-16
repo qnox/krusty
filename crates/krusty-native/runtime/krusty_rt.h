@@ -1413,6 +1413,8 @@ kt_double Kotlin_math_atan2(kt_double y, kt_double x);
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
 kt_int kt_count_leading_zero_bits_long(kt_long value);
+kt_float Kotlin_native_int_bits_to_float(kt_int bits);
+kt_double Kotlin_native_long_bits_to_double(kt_long bits);
 
 /* `compareTo` on scalars. Separate functions rather than an emitted `a < b ? -1 : ...` so neither
    operand is evaluated twice, and so the floating-point cases can implement Kotlin's TOTAL order
