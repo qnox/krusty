@@ -47,12 +47,7 @@ impl<'s> Linker<'_, 's> {
                             signature,
                             super::ConstructorRole::Delegation,
                         )?;
-                        if linked.declaration.classifier != classifier
-                            || !self
-                                .classes
-                                .values()
-                                .any(|class| ir.classes[*class as usize].fq_name_id() == classifier)
-                        {
+                        if linked.declaration.classifier != classifier {
                             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                                 "a superclass this unit does not materialize",
                             ));
