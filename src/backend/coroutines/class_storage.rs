@@ -338,6 +338,11 @@ impl MachineStorage for ContinuationFields {
         let Some(logical_result) =
             recorded_suspension_result(ir, call).or_else(|| ir.checked_type(call))
         else {
+            crate::trace_compiler!(
+                "suspend",
+                "suspension {call} has no result type: {:?}",
+                ir.expr(call)
+            );
             return Err(ReentryDecline::unsupported_call_shape());
         };
         let source_declaration = if ir.suspend_calls.contains_key(&call) {
