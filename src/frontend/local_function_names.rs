@@ -268,6 +268,7 @@ impl Walker<'_> {
         for constructor in constructors {
             self.secondary_constructor(constructor, &initializer);
         }
+        self.uninitialized_properties(&class.init_order, &class.body_props, owner);
         for method in &class.methods {
             self.function(method, owner);
         }
@@ -279,6 +280,25 @@ impl Walker<'_> {
             match step {
                 ClassInit::Block(block) => self.expr(*block, &initializer),
                 ClassInit::PropInit(index) => self.property(&properties[*index], owner),
+            }
+        }
+        self.uninitialized_properties(order, properties, owner);
+    }
+
+    /// An interface or computed member property initializes nothing in `order`, yet its getter and
+    /// setter bodies still declare local callables that need lifting sites.
+    fn uninitialized_properties(
+        &mut self,
+        order: &[ClassInit],
+        properties: &[PropDecl],
+        owner: &str,
+    ) {
+        for (index, property) in properties.iter().enumerate() {
+            let initialized = order.iter().any(
+                |step| matches!(step, ClassInit::PropInit(initialized) if *initialized == index),
+            );
+            if !initialized {
+                self.property(property, owner);
             }
         }
     }
@@ -411,5 +431,53 @@ impl Walker<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_lifting_sites_in_interface_property_accessors() {
+        let source = r#"
+interface Api {
+    val action: suspend () -> String
+        get() = { "OK" }
+    var sink: String
+        get() = ""
+        set(value) {
+            fun format() = value
+            val build = { format() }
+            build()
+        }
+}
+"#;
+        let mut diags = crate::diag::DiagSink::new();
+        let tokens = crate::lexer::lex(source, &mut diags);
+        let file = crate::parser::parse(source, &tokens, &mut diags);
+        assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+
+        let sites = record(&file, &mut LiftingCounters::default());
+        let getter_lambda = sites
+            .lambdas
+            .values()
+            .find(|site| site.owner == "class:Api" && site.container == "<get-action>")
+            .expect("interface property getter lambda must receive a lifting site");
+        assert_eq!(getter_lambda.path.len(), 1);
+
+        let setter_local = sites
+            .local_functions
+            .values()
+            .find(|site| site.owner == "class:Api" && site.container == "<set-sink>")
+            .expect("interface property setter local function must receive a lifting site");
+        assert_eq!(setter_local.path[0].name.as_deref(), Some("format"));
+
+        let setter_lambda = sites
+            .lambdas
+            .values()
+            .find(|site| site.owner == "class:Api" && site.container == "<set-sink>")
+            .expect("interface property setter lambda must receive a lifting site");
+        assert_eq!(setter_lambda.path.len(), 1);
     }
 }
