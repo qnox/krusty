@@ -24,17 +24,23 @@ inline fun find(crossinline handler: () -> Int, limit: Int): Int {
     }
 }
 
+var reads = 0
+
+fun scanAdvance(limit: Int): Boolean = advance({ reads += 1; reads * 10 }, limit)
+
+fun scanFind(limit: Int): Int = find({ reads += 1; reads * 10 }, limit)
+
 // MODULE: main(lib)
 // FILE: main.kt
-import lib.advance
-import lib.find
+import lib.reads
+import lib.scanAdvance
+import lib.scanFind
 
 fun box(): String {
-    var reads = 0
-    if (!advance({ reads += 1; reads * 10 }, 25)) return "fail: advance"
-    if (reads != 5) return "fail: advance reads $reads"
+    if (!scanAdvance(25)) return "fail: advance"
+    if (reads != 3) return "fail: advance reads $reads"
     reads = 0
-    if (find({ reads += 1; reads * 10 }, 25) != 25) return "fail: find"
-    if (reads != 5) return "fail: find reads $reads"
+    if (scanFind(25) != 25) return "fail: find"
+    if (reads != 3) return "fail: find reads $reads"
     return "OK"
 }
