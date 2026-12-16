@@ -10,7 +10,6 @@ assert/jvmNestedClass.kt
 boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf_before.kt
 boxingOptimization/safeCallToPrimitiveEquality3.kt
-builtinFunctions/removeAt.kt
 callableReference/kt39612.kt
 capturedVarsOptimization/capturedValInLambdaInitializedOutside.kt
 capturedVarsOptimization/returnValueOfArrayConstructor.kt
