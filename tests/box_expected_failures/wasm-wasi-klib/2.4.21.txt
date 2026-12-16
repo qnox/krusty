@@ -40,7 +40,6 @@ callableReference/arrayOfNulls.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/enumValueOfMethod.kt
-callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/generticReferences.kt
 casts/asForConstants.kt
@@ -60,7 +59,6 @@ closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
 collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
-contracts/referenceToGenericInDeserializedContract.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
 coroutines/asyncIteratorToList_1_3.kt
 coroutines/asyncIterator_1_3.kt
@@ -77,8 +75,6 @@ coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
-coroutines/featureIntersection/safeCallOnTwoReceivers.kt
-coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
@@ -91,7 +87,6 @@ coroutines/intrinsicSemantics/intercepted.kt
 coroutines/intrinsicSemantics/releaseIntercepted.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/kt21080.kt
-coroutines/kt28844.kt
 coroutines/kt45377.kt
 coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
@@ -102,7 +97,6 @@ coroutines/suspendFunctionAsCoroutine/superCall.kt
 coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
-coroutines/suspensionInsideSafeCallWithElvis.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/tryCatch.kt
 coroutines/tailCallToNothing.kt
@@ -112,7 +106,6 @@ coroutines/tryFinallyInsideInlineLambda.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 dataClasses/unitComponent.kt
-delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
 delegatedProperty/delegateToConstVal.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
@@ -144,9 +137,6 @@ inline/crossinlineLambdaAllocation.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
-inlineClasses/boxReturnValueOnOverride/kt35234.kt
-inlineClasses/boxReturnValueOnOverride/kt35234Generic.kt
-inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
@@ -191,7 +181,6 @@ properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
-ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 reflection/typeOf/ktype1_anonymousObject.kt
 reflection/typeOf/localClass.kt

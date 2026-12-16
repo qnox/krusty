@@ -275,7 +275,14 @@ fn range_call(
             _ => return None,
         },
     };
-    Some((access, start, end))
+    // A receiver that is itself a progression (`start until end step 2`) makes the call a
+    // progression operator, not a range literal: the loop keeps the iterator protocol, so every
+    // call of the chain stays a declaration edge the body reaches.
+    let receiver_is_progression = arena
+        .expr(start)
+        .ty
+        .is_some_and(|ty| is_progression_type(arena, ty));
+    (!receiver_is_progression).then_some((access, start, end))
 }
 
 /// `iterable` as the indices read a loop counts, and the `reversed()` call applied to it, if any.
