@@ -1528,7 +1528,8 @@ fn run_native_ok_program_over_runtime_exports(
     assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
     let objects = artifacts
         .iter()
-        .filter_map(|(name, object)| name.ends_with(".o").then(|| object.clone()))
+        .filter(|(name, _)| name.ends_with(".o"))
+        .map(|(_, object)| object.clone())
         .collect();
     let work = super::common::scratch_dir().expect("scratch directory");
     let outcome = NativeLane {
