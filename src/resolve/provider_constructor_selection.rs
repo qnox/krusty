@@ -351,6 +351,7 @@ impl Checker<'_> {
                 let explicit_bindings =
                     crate::symbol_resolver::seeded_gsig_binds(signature, &explicit_type_arguments);
                 let mut enclosing_context_formals = crate::fx_hash::HashSet::default();
+                let mut postponed_inputs = Vec::new();
                 let actuals = args
                     .iter()
                     .zip(&argument_slots)
@@ -432,6 +433,7 @@ impl Checker<'_> {
                                 }
                             }
                             if carries_enclosing_context {
+                                postponed_inputs.push((argument, parameter, whole_array));
                                 return None;
                             }
                         }
@@ -632,6 +634,50 @@ impl Checker<'_> {
                             expected,
                             |actual, bound| self.receiver_is_assignable(actual, bound),
                         );
+                    }
+                }
+                // A postponed producer whose result its enclosing parameter fixes contributes that
+                // result to the constructor's still-open variables, as it does for a function
+                // call: `Req2(p, idF())` gives `R` the producer's `String`, not the declared bound.
+                for &(argument, parameter, whole_array) in &postponed_inputs {
+                    let Some(producer) = self.unbound_contextual_result_signature(argument) else {
+                        continue;
+                    };
+                    let mut declared = signature.params[parameter];
+                    if call_sig.vararg_index == Some(parameter) && !whole_array {
+                        declared = declared.array_read_elem().unwrap_or(declared);
+                    }
+                    let expectation = super::nested_producer_bindings::producer_expectation(
+                        signature,
+                        &explicit_type_arguments,
+                        &bindings,
+                        declared,
+                    );
+                    let Ok(Some(result)) =
+                        crate::symbol_resolver::nested_result_from_concrete_parameter(
+                            &producer,
+                            expectation,
+                            &signature.formals,
+                            |actual, bound| self.receiver_is_assignable(actual, bound),
+                        )
+                    else {
+                        continue;
+                    };
+                    let solved =
+                        crate::symbol_resolver::infer_generic_call_constraints_from_symbols(
+                            &source,
+                            signature,
+                            [(parameter, result, whole_array)],
+                            call_sig.vararg_index,
+                        );
+                    for (formal, binding) in solved.bindings {
+                        if enclosing_context_formals.contains(&formal)
+                            && !bindings
+                                .get(formal.as_str())
+                                .is_some_and(|known| *known != Ty::Error)
+                        {
+                            bindings.insert(formal, binding);
+                        }
                     }
                 }
                 // Without independent evidence, a constructor variable that supplies context to a
