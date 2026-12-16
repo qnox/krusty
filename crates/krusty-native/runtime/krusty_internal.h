@@ -106,6 +106,8 @@ struct KThread {
 /* `kt_check_uncaught` for a thread of another name: report what is in flight, if anything, as
    Kotlin reports an exception nothing caught on `thread`, and end the process with 134. */
 void kt_report_uncaught(const char *thread, size_t thread_length);
+/* Write the running thread's name (`main`, `Thread-<n>`) into `name`, of at least 20 bytes, and answer its length. */
+size_t kt_current_thread_name(char *name);
 
 /* The thread that holds the mutator lock, or NULL while every thread is in foreign code. */
 extern KThread *kt_running;
