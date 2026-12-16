@@ -1155,7 +1155,6 @@ regressions/knownPrimaryConstructorRoles.kt
 regressions/kt10143.kt
 regressions/kt1172.kt
 regressions/kt15196.kt
-regressions/kt1779.kt
 regressions/kt2470.kt
 regressions/kt344.kt
 regressions/kt47279.kt
