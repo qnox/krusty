@@ -92,12 +92,16 @@ pub(super) fn materialize_top_level_delegate(
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
     let metadata = MetadataReference::of(&plan);
+    let delegate_line = ir
+        .initializer_store_line(initializer)
+        .unwrap_or(property.decl_line);
     let reference =
         move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
-    let owner = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
+        let owner = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+        let provide_first = ir.exprs.len();
         let property_reference = reference(ir);
-        delegated_call(
+        let call = delegated_call(
             index,
             ir,
             templates,
@@ -108,7 +112,9 @@ pub(super) fn materialize_top_level_delegate(
                 (owner, Ty::Null),
                 (property_reference, property_reference_ty),
             ],
-        )?
+        )?;
+        at_property_line(ir, provide_first, call, delegate_line);
+        call
     } else {
         initializer
     };
@@ -119,6 +125,7 @@ pub(super) fn materialize_top_level_delegate(
         storage_initializer,
         static_owner,
         source_order,
+        delegate_line,
     )?;
     if block_owner.is_some() {
         ir.companion_blocks.mark_storage(delegate_static);
@@ -148,7 +155,7 @@ pub(super) fn materialize_top_level_delegate(
             (property_reference, property_reference_ty),
         ],
     )?;
-    at_property_line(ir, getter_body, read, property.decl_line);
+    at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -189,7 +196,7 @@ pub(super) fn materialize_top_level_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, property.decl_line);
+            at_property_line(ir, setter_body, write, delegate_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -299,6 +306,9 @@ pub(super) fn materialize_member_delegate(
     let owner_type = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    let delegate_line = ir
+        .initializer_store_line(initializer)
+        .unwrap_or(property.decl_line);
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -306,7 +316,7 @@ pub(super) fn materialize_member_delegate(
     .with_is_final(true)
     .with_is_private(true)
     .with_property_delegate(true);
-    storage.constructor_store_line = property.decl_line;
+    storage.constructor_store_line = delegate_line;
     storage.source_order = Some(property.source_order);
     ir.classes[class_id as usize].fields.push(storage);
     let flags = property.flags;
@@ -330,9 +340,11 @@ pub(super) fn materialize_member_delegate(
         }
     };
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
-        let this_ref = thisref_argument(ir);
+        let script_this_ref = script.then(|| thisref_argument(ir));
+        let provide_first = ir.exprs.len();
+        let this_ref = script_this_ref.unwrap_or_else(|| thisref_argument(ir));
         let property_reference = reference(ir);
-        delegated_call(
+        let call = delegated_call(
             index,
             ir,
             templates,
@@ -340,7 +352,9 @@ pub(super) fn materialize_member_delegate(
             provide,
             initializer,
             vec![this_ref, (property_reference, property_reference_ty)],
-        )?
+        )?;
+        at_property_line(ir, provide_first, call, delegate_line);
+        call
     } else {
         initializer
     };
@@ -383,7 +397,7 @@ pub(super) fn materialize_member_delegate(
         receiver,
         vec![this_ref, (property_reference, property_reference_ty)],
     )?;
-    at_property_line(ir, getter_body, read, property.decl_line);
+    at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -426,7 +440,7 @@ pub(super) fn materialize_member_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, property.decl_line);
+            at_property_line(ir, setter_body, write, delegate_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -586,6 +600,9 @@ pub(super) fn materialize_member_extension_delegate(
     let owner = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    let delegate_line = ir
+        .initializer_store_line(initializer)
+        .unwrap_or(property.decl_line);
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -593,7 +610,7 @@ pub(super) fn materialize_member_extension_delegate(
     .with_is_final(true)
     .with_is_private(true)
     .with_property_delegate(true);
-    storage.constructor_store_line = property.decl_line;
+    storage.constructor_store_line = delegate_line;
     storage.source_order = Some(property.source_order);
     ir.classes[class_id as usize].fields.push(storage);
 
@@ -608,9 +625,10 @@ pub(super) fn materialize_member_extension_delegate(
     let reference =
         move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
+        let provide_first = ir.exprs.len();
         let dispatch = ir.add_expr(IrExpr::GetValue(0));
         let property_reference = reference(ir);
-        delegated_call(
+        let call = delegated_call(
             index,
             ir,
             templates,
@@ -621,7 +639,9 @@ pub(super) fn materialize_member_extension_delegate(
                 (dispatch, Ty::obj_name(owner)),
                 (property_reference, property_reference_ty),
             ],
-        )?
+        )?;
+        at_property_line(ir, provide_first, call, delegate_line);
+        call
     } else {
         initializer
     };
@@ -667,7 +687,7 @@ pub(super) fn materialize_member_extension_delegate(
             (property_reference, property_reference_ty),
         ],
     )?;
-    at_property_line(ir, getter_body, read, property.decl_line);
+    at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -710,7 +730,7 @@ pub(super) fn materialize_member_extension_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, property.decl_line);
+            at_property_line(ir, setter_body, write, delegate_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -891,6 +911,7 @@ fn push_delegate_static(
     init: ExprId,
     owner: Option<TypeName>,
     source_order: u32,
+    line: u32,
 ) -> Result<u32, FirFileLoweringFailure> {
     let index = u32::try_from(ir.statics.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
@@ -905,7 +926,7 @@ fn push_delegate_static(
         visibility: crate::types::Visibility::Private,
         erased_declared_ty: None,
         accessors: crate::ir::IrStaticAccessors::ABSENT,
-        line: 0,
+        line,
         accessor_lines: crate::ir::IrAccessorLines::default(),
         source_order,
         property_delegate: true,
