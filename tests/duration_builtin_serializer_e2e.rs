@@ -3,13 +3,18 @@
 //! list it, so a `Duration`-typed property left the plugin's `serialize-body` placeholder and the
 //! whole file was rejected as "not yet supported by the IR backend".
 //!
-//! PLATFORM-SPECIFIC (for now): kotlinx.serialization ships Native and Wasm runtimes, but no box
-//! lane provisions or links one, and the Native backend rejects a call into a non-stdlib KLIB
-//! (`Json.encodeToString` is "not supported by the native backend yet"). Until those lanes can
-//! compile against the runtime KLIB, these programs run through the JVM differential here instead
-//! of from `tests/box_regressions/`; they move there once every lane can run them.
+//! The whole program, with its exact ISO strings and a round trip through a hand-written encoder,
+//! is `tests/box_regressions/serialization/durationProperty.kt`, which every lane runs. The tests
+//! here add the JVM `Json` wire format on top of it.
 
 use super::serialization_test_support::both_compilers_box;
+
+/// The shared regression program, compiled by krusty and kotlinc and run on the JVM.
+#[test]
+fn the_shared_duration_program_runs_on_the_jvm() {
+    const MAIN: &str = include_str!("box_regressions/serialization/durationProperty.kt");
+    assert_eq!(both_compilers_box(MAIN, "duration_shared_program"), "OK");
+}
 
 /// A `Duration`-typed property of a `@Serializable` class.
 #[test]
