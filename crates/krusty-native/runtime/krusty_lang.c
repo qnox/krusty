@@ -340,8 +340,9 @@ kt_int kt_count_leading_zero_bits_long(kt_long value) {
     return kt_count_leading_zero_bits_int((kt_int)(uint32_t)(bits >> 32));
 }
 
-/* `countTrailingZeroBits`: the zero bits below the lowest set one, the whole width for zero. */
-kt_int kt_count_trailing_zero_bits_int(kt_int value) {
+/* `countTrailingZeroBits`: the zero bits below the lowest set one. The standard library answers
+ * the width for zero itself and asks the runtime only for a nonzero value. */
+kt_int Kotlin_Int_countTrailingZeroBits(kt_int value) {
     uint32_t bits = (uint32_t)value;
     if (bits == 0) return 32;
     kt_int count = 0;
@@ -353,12 +354,12 @@ kt_int kt_count_trailing_zero_bits_int(kt_int value) {
     return count;
 }
 
-kt_int kt_count_trailing_zero_bits_long(kt_long value) {
+kt_int Kotlin_Long_countTrailingZeroBits(kt_long value) {
     uint64_t bits = (uint64_t)value;
     if ((uint32_t)bits == 0) {
-        return 32 + kt_count_trailing_zero_bits_int((kt_int)(uint32_t)(bits >> 32));
+        return 32 + Kotlin_Int_countTrailingZeroBits((kt_int)(uint32_t)(bits >> 32));
     }
-    return kt_count_trailing_zero_bits_int((kt_int)(uint32_t)bits);
+    return Kotlin_Int_countTrailingZeroBits((kt_int)(uint32_t)bits);
 }
 
 #define KT_COMPARE(suffix, type)                                                                   \

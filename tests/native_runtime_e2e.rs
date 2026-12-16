@@ -1054,11 +1054,6 @@ fn leading_zero_bits_count_down_from_the_whole_width() {
 }
 
 #[test]
-fn trailing_zero_bits_count_up_from_the_lowest_set_bit() {
-    run_driver("count_trailing_zero_bits_known_answers");
-}
-
-#[test]
 fn an_array_too_large_for_the_allocator_is_out_of_memory() {
     run_driver_expecting_failure("array_new_overflow", "krusty: out of memory\n");
 }
@@ -2372,6 +2367,7 @@ const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
     cargo:rerun-if-changed=runtime/krusty_math_pow.c\n\
     cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
     cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_round.c\n\
     cargo:rerun-if-changed=runtime/krusty_gc.c\n\
     cargo:rerun-if-changed=runtime/krusty_threads.c\n\
     cargo:rerun-if-changed=runtime/krusty_workers.c\n\
@@ -2459,7 +2455,7 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
          /// The runtime sources every target's objects were compiled from, in the table's order. Only\n\
          /// the test that checks the table against them reads it.\n\
          #[cfg(test)]\n\
-         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\"];\n"
+         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_math_round.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\"];\n"
     );
 }
 

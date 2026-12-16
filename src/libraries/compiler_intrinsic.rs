@@ -107,16 +107,6 @@ pub enum AdjacentDirection {
     Down,
 }
 
-/// Which end of an integer an authenticated `countLeadingZeroBits`/`countTrailingZeroBits` counts
-/// the zero bits from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ZeroBitsEnd {
-    /// The zero bits above the highest set one.
-    Leading,
-    /// The zero bits below the lowest set one.
-    Trailing,
-}
-
 /// Which half of a UTF-16 surrogate pair an authenticated `Char` predicate recognizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurrogateHalf {
@@ -236,12 +226,10 @@ pub enum CompilerIntrinsic {
         operand: crate::types::Ty,
         direction: AdjacentDirection,
     },
-    /// Native's exact `GCUnsafeCall` `countLeadingZeroBits`/`countTrailingZeroBits` declaration of
-    /// `Int` or `Long`: the zero bits above the highest set one, or below the lowest set one,
-    /// the whole width for zero.
-    CountZeroBits {
+    /// Native's exact `GCUnsafeCall` `countLeadingZeroBits` declaration of `Int` or `Long`: the
+    /// zero bits above the highest set one, the whole width for zero.
+    CountLeadingZeroBits {
         operand: crate::types::Ty,
-        end: ZeroBitsEnd,
     },
     /// Native's exact `GCUnsafeCall` `Char` surrogate predicate declaration. A target answers it
     /// with a range test of the receiver's code unit.
