@@ -865,10 +865,6 @@ inlineClasses/kt27096_nullablePrimitiveGeneric2.kt
 inlineClasses/kt27096_reference.kt
 inlineClasses/kt27096_referenceGeneric.kt
 inlineClasses/kt27132Generic.kt
-inlineClasses/kt27705.kt
-inlineClasses/kt27705Generic.kt
-inlineClasses/kt27706.kt
-inlineClasses/kt27706Generic.kt
 inlineClasses/kt38680b.kt
 inlineClasses/kt38680bGeneric.kt
 inlineClasses/kt44141.kt
