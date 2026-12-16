@@ -32,7 +32,10 @@ fn native_links_an_exact_owner_its_producer_manifest_does_not_list() {
     let (owner, caller) = (fixture("owner.klib"), fixture("caller.klib"));
     let caller_archive = krusty::klib::KlibArchive::open(&caller).expect("the caller archive");
     assert_eq!(
-        caller_archive.manifest().expect("the caller manifest").depends(),
+        caller_archive
+            .manifest()
+            .expect("the caller manifest")
+            .depends(),
         ["stdlib"],
         "the caller's manifest lists no edge to the owner"
     );
@@ -44,10 +47,14 @@ fn native_links_an_exact_owner_its_producer_manifest_does_not_list() {
     assert_eq!(expected, "OK\n");
 
     let native_target = krusty_native::NativeTarget::host().expect("host Native target");
-    let profile =
-        krusty::kotlin_version::ReferenceProfile::of_release(krusty::kotlin_version::environment_release());
+    let profile = krusty::kotlin_version::ReferenceProfile::of_release(
+        krusty::kotlin_version::environment_release(),
+    );
     let inputs = [
-        KlibLibraryInput::platform_stdlib(root.join("klib/common/stdlib"), KlibStdlibSemantics::Native),
+        KlibLibraryInput::platform_stdlib(
+            root.join("klib/common/stdlib"),
+            KlibStdlibSemantics::Native,
+        ),
         KlibLibraryInput::dependency(owner),
         KlibLibraryInput::dependency(caller),
     ];
@@ -75,7 +82,11 @@ fn native_links_an_exact_owner_its_producer_manifest_does_not_list() {
     let artifacts =
         krusty::compiler::emit_analyzed(analysis, &["Main".to_owned()], &backend, &mut diags);
     assert_eq!(
-        diags.diags.iter().map(|diag| diag.msg.as_str()).collect::<Vec<_>>(),
+        diags
+            .diags
+            .iter()
+            .map(|diag| diag.msg.as_str())
+            .collect::<Vec<_>>(),
         Vec::<&str>::new()
     );
     let objects = artifacts
