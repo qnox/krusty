@@ -50,6 +50,7 @@ pub(super) enum T {
     NullableAny,
     NullableBoolean,
     NullableInt,
+    NullableDouble,
     NullableString,
     /// `Nothing?`, the type of `null`.
     NullableNothing,
@@ -133,6 +134,7 @@ impl T {
             T::NullableAny => "Any",
             T::NullableBoolean => "Boolean",
             T::NullableInt => "Int",
+            T::NullableDouble => "Double",
             T::NullableString => "String",
             T::NullableNothing => "Nothing",
             T::ListString | T::ListNullableAny | T::ListP => "List",
@@ -258,6 +260,7 @@ impl T {
             T::NullableAny
                 | T::NullableBoolean
                 | T::NullableInt
+                | T::NullableDouble
                 | T::NullableString
                 | T::NullableNothing
                 | T::NullableCharSequence
