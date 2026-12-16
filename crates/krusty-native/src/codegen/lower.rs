@@ -500,7 +500,10 @@ fn extended_elsewhere(
     let classes = module_facts.classes();
     let support = unit_kind != krusty::backend::CheckedIrUnitKind::Source;
     for (id, class) in ir.classes.iter().enumerate() {
-        if class.is_interface || krusty::backend::is_declared_in_executable_code(ir, id as u32) {
+        if class.is_interface
+            || class.ownership == krusty::ir::ClassOwnership::EarlierUnit
+            || krusty::backend::is_declared_in_executable_code(ir, id as u32)
+        {
             continue;
         }
         // A local class of a later file, which no header names, may extend any class open to

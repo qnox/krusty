@@ -278,6 +278,20 @@ impl<'a> FileLowering<'a> {
     /// vtables synthesize — everything a body may reference, before any body is compiled.
     pub(super) fn declare_classes(&mut self) -> Result<(), Unsupported> {
         for class in 0..self.ir.classes.len() as ClassId {
+            if self.ir.classes[class as usize].ownership == krusty::ir::ClassOwnership::EarlierUnit
+            {
+                // An earlier unit owns the class's descriptor, constructors and tables: this unit
+                // adds final members over its layout and reads the descriptor it published.
+                let descriptor = self.earlier_unit_descriptor(class)?;
+                self.classes.push(ClassItems {
+                    descriptor,
+                    published_descriptor: None,
+                    constructor: None,
+                    singleton: None,
+                    secondaries: Vec::new(),
+                });
+                continue;
+            }
             let base = self.class_base(class).to_string();
             let (descriptor, linkable_symbol) = self.declare_descriptor(class, &base)?;
             let published_descriptor =
@@ -544,9 +558,39 @@ impl<'a> FileLowering<'a> {
         Ok(())
     }
 
+    /// The descriptor of `class`, which an earlier support unit defined and published under the
+    /// class's KLIB identity.
+    fn earlier_unit_descriptor(&mut self, class: ClassId) -> Result<DataId, Unsupported> {
+        let name = self.ir.classes[class as usize].fq_name;
+        let identity = self
+            .classifiers
+            .classifier(name)
+            .and_then(|fact| fact.klib_identity.clone())
+            .ok_or_else(|| {
+                declined!(
+                    "a class of an earlier unit with no KLIB identity (`{}`)",
+                    name.render()
+                )
+            })?;
+        let symbol = self
+            .laid_out
+            .published_descriptor(&identity)?
+            .ok_or_else(|| {
+                declined!(
+                    "a class of an earlier unit with no published descriptor (`{}`)",
+                    name.render()
+                )
+            })?;
+        self.import_data(symbol)
+    }
+
     /// Define what `declare_classes` declared.
     pub(super) fn define_classes(&mut self) -> Result<(), Unsupported> {
         for &class in &self.model.order.clone() {
+            if self.ir.classes[class as usize].ownership == krusty::ir::ClassOwnership::EarlierUnit
+            {
+                continue;
+            }
             self.define_descriptor(class)?;
         }
         let accessors: Vec<(Slot, FuncId)> = self

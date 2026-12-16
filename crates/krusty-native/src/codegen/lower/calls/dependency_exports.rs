@@ -515,7 +515,15 @@ impl BodyLowering<'_, '_, '_> {
         defaults: &[u32],
         default_prefix_count: u32,
     ) -> Option<Result<Option<Value>, Unsupported>> {
-        if self.file.ir.class_id_by_name(internal).is_some() {
+        if self
+            .file
+            .ir
+            .class_id_by_name(internal)
+            .is_some_and(|class| {
+                self.file.ir.classes[class as usize].ownership
+                    != krusty::ir::ClassOwnership::EarlierUnit
+            })
+        {
             return None;
         }
         let identity = self
