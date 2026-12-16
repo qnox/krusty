@@ -2198,7 +2198,7 @@ impl SignatureConstraintExtractor {
                 result,
                 labeled_receiver,
                 scope,
-                implicit_it: params.is_empty(),
+                implicit_it: implicit_parameter_allowed,
                 suspend: file.suspend_lambdas.contains(&expression.0),
             }));
         }
@@ -2435,7 +2435,8 @@ impl SignatureConstraintExtractor {
                 ),
                 name,
                 spread: file.is_spread_arg(argument),
-                lambda: matches!(file.expr(argument), Expr::Lambda { .. }),
+                lambda: matches!(file.expr(argument), Expr::Lambda { .. })
+                    && !file.anon_fun_lambdas.contains(&argument.0),
                 trailing_lambda: index + 1 == arguments.len()
                     && file.call_has_trailing_lambda.contains(&call.0),
             });

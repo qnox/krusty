@@ -178,6 +178,18 @@ impl CallArgKind {
         )
     }
 
+    /// When this argument is a typed lambda literal passed to a function-typed parameter, decide
+    /// applicability solely by value-parameter arity and parameter/return compatibility rather
+    /// than falling through to raw total-arity or function-value assignability.
+    pub(super) fn lambda_literal_fits_function(
+        &self,
+        src: &dyn SymbolSource,
+        parameter: Ty,
+    ) -> Option<bool> {
+        (self.is_lambda_literal() && self.ty() != Ty::Error && parameter.non_null().is_fun())
+            .then(|| super::overload_selection::fun_arg_matches(src, &parameter, &self.ty(), true))
+    }
+
     /// Whether this argument can be passed to a parameter of type `parameter` when overload
     /// applicability is decided: an omitted default always, an unchecked lambda literal when the
     /// parameter can host a function value, a function-shaped argument by SAM conversion, and
@@ -195,6 +207,9 @@ impl CallArgKind {
         }
         if self.is_lambda_literal() && self.ty() == Ty::Error {
             return super::untyped_lambda_pertinent(lib, src, parameter);
+        }
+        if let Some(fits) = self.lambda_literal_fits_function(src, parameter) {
+            return fits;
         }
         let sam = super::sam_arg_matches(src, parameter, self);
         sam || super::arg_fits_source(lib, src, &parameter, &self.type_for(parameter))
