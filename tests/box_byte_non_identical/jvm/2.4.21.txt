@@ -60,8 +60,6 @@ bce/forEachIndexedTest.kt
 bce/inheritance.kt
 binaryOp/divisionByZero.kt
 binaryOp/overflowChar.kt
-boxing/boxing5.kt
-boxing/boxing8.kt
 boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/fold.kt
@@ -417,7 +415,6 @@ coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt38925.kt
 coroutines/varSpilling/kt83372.kt
 coroutines/varSpilling/kt85203_2.kt
-coroutines/varSpilling/nullSpilling.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt
 coroutines/varargCallFromSuspend.kt
 cycles/cycle_for.kt
@@ -1113,7 +1110,6 @@ reified/catchParameter/tryCatchReifiedType.kt
 reified/copyToArray.kt
 reified/kt16445.kt
 reified/kt36237.kt
-reified/lambdaNameClash.kt
 reified/recursiveNewArray.kt
 reified/reifiedIntersectionType.kt
 reified/reifiedIntersectionTypeArgument.kt
