@@ -28,6 +28,10 @@ pub enum SyntheticOriginKind {
     /// A script statement's read of an implicit receiver from its constructor parameter. kotlinc
     /// builds it without source offsets too, so the call's line is marked after it.
     ScriptReceiver,
+    /// The `null` `thisRef` argument a top-level or local delegated property passes to
+    /// `provideDelegate`. kotlinc builds it without source offsets, so the property reference's
+    /// load marks the call's line instead.
+    DelegateNullThisRef,
     /// An operand a compiler plugin's expression plan composes from a frontend-selected
     /// declaration rather than from source syntax, such as the companion accessor call that
     /// supplies kotlinx's `serializer<T>()`. It belongs to the planned expression's line.

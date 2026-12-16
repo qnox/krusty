@@ -272,3 +272,94 @@ fn safe_map_publishes_one_complete_receiver_specialized_collection_plan() {
     assert_ne!(prepare[0].declaration, has_next.declaration);
     assert_ne!(has_next.declaration, next.declaration);
 }
+
+#[test]
+fn projected_mutable_list_collection_transforms_publish_exact_plans() {
+    for (src, fn_name, expected_element) in [
+        (
+            "class Item(val id: Int)\n\
+             suspend fun step(value: Int): Int = value\n\
+             suspend fun collect(values: MutableList<out Item>): List<Int> =\n\
+                 values.map { step(it.id) }\n",
+            "collect",
+            Ty::obj("Item"),
+        ),
+        (
+            "suspend fun step(value: String): String = value\n\
+             suspend fun collect(values: MutableList<*>): List<String> =\n\
+                 values.map { step(it.toString()) }\n",
+            "collect",
+            Ty::nullable(Ty::obj("kotlin/Any")),
+        ),
+        (
+            "suspend fun step(flag: Boolean): Boolean = flag\n\
+             suspend fun collect(values: MutableList<in String>): List<Boolean> =\n\
+                 values.map { step(it == null) }\n",
+            "collect",
+            Ty::nullable(Ty::obj("kotlin/Any")),
+        ),
+    ] {
+        let (body, _) = checked_function_body_with_platform(src, fn_name, jvm_stdlib_semantics());
+        let plan = (0..body.expression_count()).find_map(|raw| {
+            let FirExprKind::Call(call) = &body.expr(FirExprId::from_raw(raw as u32))?.kind else {
+                return None;
+            };
+            let FirCallTarget::External {
+                inline_plan: Some(plan),
+                ..
+            } = &call.target
+            else {
+                return None;
+            };
+            matches!(plan.as_ref(), FirInlineBodyPlan::CollectionTransform { .. })
+                .then_some(plan.as_ref())
+        });
+        let Some(FirInlineBodyPlan::CollectionTransform { traversal, .. }) = plan else {
+            panic!("projected map in {fn_name} must publish a CollectionTransform plan:\n{src}");
+        };
+        let crate::fir::FirInlineIterationTraversal::Iterator { next, .. } = traversal else {
+            panic!("projected map must retain its iterator traversal");
+        };
+        assert_eq!(next.result.get(), expected_element, "source:\n{src}");
+    }
+
+    for src in [
+        "class Item(val id: Int)\n\
+         fun collect(values: MutableList<out Item>): List<Int> = values.map { it.id }\n",
+        "fun collect(values: MutableList<*>): List<String> = values.map { it.toString() }\n",
+        "fun collect(values: MutableList<in String>): List<Boolean> = values.map { it == null }\n",
+    ] {
+        let _ = checked_function_body_with_platform(src, "collect", jvm_stdlib_semantics());
+    }
+}
+
+#[test]
+fn projected_mutable_list_iteration_publishes_exact_element_type() {
+    let (body, _) = checked_function_body_with_platform(
+        "class Item(val id: Int)\n\
+         fun visit(values: MutableList<out Item>): Int {\n\
+             var sum = 0\n\
+             values.forEach { sum += it.id }\n\
+             return sum\n\
+         }\n",
+        "visit",
+        jvm_stdlib_semantics(),
+    );
+    let plan = (0..body.expression_count()).find_map(|raw| {
+        let FirExprKind::Call(call) = &body.expr(FirExprId::from_raw(raw as u32))?.kind else {
+            return None;
+        };
+        let FirCallTarget::External {
+            inline_plan: Some(plan),
+            ..
+        } = &call.target
+        else {
+            return None;
+        };
+        matches!(plan.as_ref(), FirInlineBodyPlan::Iteration { .. }).then_some(plan.as_ref())
+    });
+    let Some(FirInlineBodyPlan::Iteration { element, .. }) = plan else {
+        panic!("projected forEach must publish an Iteration plan");
+    };
+    assert_eq!(element.get(), Ty::obj("Item"));
+}

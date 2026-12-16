@@ -8,6 +8,7 @@ use crate::fx_hash::HashSet;
 use crate::ir::{Callee, ExprId, IrExpr, IrFile};
 use crate::types::Ty;
 
+use super::block_splicing::splice_return_blocks;
 use super::control_flow::stmt_diverges;
 use super::suspension_points::expr_calls_suspend;
 use super::value_namespace::{max_value_index, temporary_initializer};
@@ -170,6 +171,7 @@ pub(super) fn assign_branch_to_tmp(
         IrExpr::Block { stmts, value } => (stmts, value),
         _ => (Vec::new(), Some(branch)),
     };
+    let mut bound_suspending_value = false;
     if let Some(mut v) = value {
         if stmt_diverges(ir, v) {
             // A divergent branch VALUE (`else -> throw …`, `-> return …`, or a nested all-arms-divergent
@@ -195,6 +197,7 @@ pub(super) fn assign_branch_to_tmp(
                 stmts.push(value_try);
                 stmts.push(ir.add_expr(IrExpr::SetValue { var: tmp, value }));
             } else if expr_calls_suspend(ir, v, suspend_set) {
+                bound_suspending_value = true;
                 let fresh = max_value_index(ir) + 1;
                 let var = ir.add_expr(IrExpr::Variable {
                     index: fresh,
@@ -215,7 +218,13 @@ pub(super) fn assign_branch_to_tmp(
             }
         }
     }
-    ir.add_expr(IrExpr::Block { stmts, value: None })
+    let block = ir.add_expr(IrExpr::Block { stmts, value: None });
+    if bound_suspending_value {
+        // This arm was built after the body's initial splicing pass. Expose blocks in its
+        // new value consumer inside the arm, so label re-entry can see the suspension.
+        splice_return_blocks(ir, block);
+    }
+    block
 }
 /// Desugar a VALUE-position `try` whose body suspends into a STATEMENT-position one binding a temp, so the
 /// flattener (which models a `try` STATEMENT) can handle it: `return try { … } catch { … }` becomes
