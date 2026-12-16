@@ -474,6 +474,8 @@ extern const KType kt_type_kmutable_property2;
    has instances of its own; each lists its own bases. */
 extern const KType kt_type_iterator_interface;
 extern const KType kt_type_list_iterator_interface;
+extern const KType kt_type_mutable_iterator_interface;
+extern const KType kt_type_mutable_list_iterator_interface;
 extern const KType kt_type_iterable_interface;
 extern const KType kt_type_mutable_iterable_interface;
 extern const KType kt_type_collection_interface;
@@ -540,6 +542,8 @@ kt_boolean kt_collection_contains_all(KRef self, KRef elements);
    clears through to its map); a read-only list throws `UnsupportedOperationException`. */
 kt_boolean kt_mutable_collection_add(KRef self, KRef value);
 kt_boolean kt_mutable_collection_remove(KRef self, KRef value);
+kt_boolean kt_mutable_collection_remove_all(KRef self, KRef elements);
+kt_boolean kt_mutable_collection_retain_all(KRef self, KRef elements);
 void kt_mutable_collection_clear(KRef self);
 kt_boolean kt_mutable_collection_add_all(KRef self, KRef elements);
 kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements);
@@ -1124,6 +1128,8 @@ KRef kt_map_entries(KRef self);
 kt_boolean kt_set_contains(KRef self, KRef value);
 kt_boolean kt_set_add(KRef self, KRef value);
 kt_boolean kt_set_remove(KRef self, KRef value);
+kt_boolean kt_set_remove_all(KRef self, KRef elements);
+kt_boolean kt_set_retain_all(KRef self, KRef elements);
 
 /* An entry's halves, read from its map: `ConcurrentModificationException` once the map has changed
    structurally since the entry was handed out. */

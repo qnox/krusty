@@ -331,12 +331,26 @@ impl<'a> BodyLowering<'a> {
         // The superclass constructor's arguments read the constructor's values, which this
         // initialization's frame numbers as the constructor does.
         if !plan.superclass_arguments.is_empty() {
-            let arguments = plan
-                .superclass_arguments
-                .iter()
-                .map(|&argument| self.expression(argument))
-                .collect::<Lowered<Vec<_>>>()?;
+            let params = self.ir.classes[plan.class as usize]
+                .super_ctor_params
+                .clone();
+            let mut arguments = Vec::with_capacity(plan.superclass_arguments.len());
+            let mut omitted = Vec::new();
+            for (ordinal, (argument, &ty)) in
+                plan.superclass_arguments.iter().zip(&params).enumerate()
+            {
+                arguments.push(match *argument {
+                    Some(argument) => self.expression(argument)?,
+                    None => self.omitted_argument(ordinal, ty, &mut omitted),
+                });
+            }
+            let classifier = self.ir.classes[plan.class as usize].fq_name_id();
             self.ir.classes[plan.class as usize].super_args = arguments;
+            if !omitted.is_empty() {
+                self.ir
+                    .super_constructor_default_arguments
+                    .insert(classifier, omitted);
+            }
         }
         let mut stmts = Vec::new();
         for step in &plan.steps {
