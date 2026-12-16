@@ -174,7 +174,22 @@ impl Host {
         entries: &[String],
         options: &[String],
     ) -> Result<Vec<LoadedPlugin>, HostError> {
-        let request = Request::Load { entries, options };
+        self.load_registrars(entries, &[], options)
+    }
+
+    /// Loads `entries` and `options`, registering only `registrars` when non-empty (refusing any
+    /// requested registrar that the plugin classpath does not declare).
+    pub fn load_registrars(
+        &mut self,
+        entries: &[String],
+        registrars: &[String],
+        options: &[String],
+    ) -> Result<Vec<LoadedPlugin>, HostError> {
+        let request = Request::Load {
+            entries,
+            registrars,
+            options,
+        };
         match self.exchange(&request)? {
             Reply::Loaded(plugins) => Ok(plugins),
             Reply::Failed(message) => Err(HostError::Plugin { message }),

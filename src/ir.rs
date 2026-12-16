@@ -118,7 +118,7 @@ mod jvm_static_realization;
 pub mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
-mod local_class_names;
+pub mod local_class_names;
 pub(crate) use local_class_names::{ty as remap_type, IdentityRemap};
 mod local_delegates;
 mod loop_exits;
@@ -127,7 +127,7 @@ pub use local_delegates::IrLocalDelegateAccess;
 pub use local_delegates::{IrInlineDeclaration, IrLocalDelegateAccessorPlan, IrLocalDelegatePlan};
 mod declared_parameters;
 pub use declared_parameters::IrDeclaredParameters;
-mod function_bridge_parameters;
+pub mod function_bridge_parameters;
 mod function_positions;
 pub use function_positions::IrFunctionPosition;
 pub mod local_property_references;
@@ -891,16 +891,15 @@ pub enum IrExpr {
     AbsentArgument {
         ty: Ty,
     },
-    /// Invoke a function value (`f(args)` where `f: (A,…) -> R`) via the `FunctionN.invoke` interface
-    /// method. Arguments are boxed to `Object`; the `Object` result is cast/unboxed to `ret`.
-    /// `params` retains the semantic Kotlin parameter types through backend carrier lowering so an
-    /// adapter can distinguish equal carriers with different wrappers (`UInt` versus `Int`) without
-    /// rediscovering the signature from the expression that produced `func`.
+    /// Invoke a function value via `FunctionN.invoke` (or `owner.invoke` when recorded).
+    /// `params` retains semantic Kotlin parameter types through carrier lowering so adapters
+    /// distinguish equal carriers (`UInt` vs `Int`); the `Object` result narrows to `ret`.
     InvokeFunction {
         func: ExprId,
         args: Vec<ExprId>,
         params: Vec<Ty>,
         ret: Ty,
+        owner: Option<TypeName>,
     },
     /// A not-null assertion: yields `operand`, throwing if it is null. `check` says whether the
     /// source wrote it (`operand!!`) or it guards a Java value committed to a declared non-null

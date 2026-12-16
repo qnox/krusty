@@ -395,6 +395,70 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_library_private_class_delegation_leaves_superclass_defaults() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyDelegatesToSuperclassDefaults.kt");
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyDelegatesToSuperclassDefaults",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyDelegatesToSuperclassDefaults"),
+        Outcome::Pass,
+        "a private class's delegation must take the superclass constructor's defaults"
+    );
+}
+
+#[test]
+fn native_library_body_runs_a_restricted_suspension_lambda() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyRunsRestrictedSuspensionLambda.kt");
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyRunsRestrictedSuspensionLambda",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyRunsRestrictedSuspensionLambda"),
+        Outcome::Pass,
+        "a library body must run a lambda whose receiver restricts suspension"
+    );
+}
+
+#[test]
+fn native_dependency_interface_call_reaches_a_unit_parameter_implementor() {
+    let source = include_str!("box_regressions/multimodule/dependencyInterfaceUnitImplementor.kt");
+    super::box_reference_classes::checked_box(source, "dependencyInterfaceUnitImplementor")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyInterfaceUnitImplementor"),
+        Outcome::Pass,
+        "an implementor with a Unit parameter must be reached through a dependency interface"
+    );
+}
+
+#[test]
+fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyConstructsPrivateClassBelowDependencyClass",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(
+            source,
+            "DependencyBodyConstructsPrivateClassBelowDependencyClass"
+        ),
+        Outcome::Pass,
+        "a private class's constructor must reach the dependency superclass constructor"
+    );
+}
+
+#[test]
 fn native_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
@@ -614,6 +678,12 @@ fn native_an_observable_delegate_reports_each_write_after_it_happened() {
 fn native_library_suspend_coroutine_runs() {
     let source = include_str!("box_regressions/librarySuspendCoroutine.kt");
     expect_native_klib_box(source, "nativeLibrarySuspendCoroutine");
+}
+
+#[test]
+fn native_a_suspend_lambda_with_a_unit_parameter_runs() {
+    let source = include_str!("box_regressions/suspendLambdaUnitParameter.kt");
+    expect_native_klib_box(source, "nativeSuspendLambdaUnitParameter");
 }
 
 #[test]
@@ -1216,6 +1286,25 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
             "box_regressions/multimodule/DependencyBodyCallsArrayFactoryWithNoElements.kt"
         ),
         "DependencyBodyCallsArrayFactoryWithNoElements",
+    );
+}
+
+/// A library body tests for a sealed interface private to its file and calls a member of it.
+#[test]
+fn native_official_dependency_uses_private_sealed_interface() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyUsesPrivateSealedInterface.kt"),
+        "DependencyBodyUsesPrivateSealedInterface",
+    );
+}
+
+/// A library body loops over a stepped progression: the progression is not a range literal, so
+/// the loop iterates through the iterator protocol and each call stays a reached declaration.
+#[test]
+fn native_official_dependency_loops_over_stepped_range() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyLoopsOverSteppedRange.kt"),
+        "DependencyBodyLoopsOverSteppedRange",
     );
 }
 
@@ -1923,6 +2012,14 @@ fn native_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryKeepsItsOwnInlineCalls.kt"),
         "nativeLibraryKeepsItsOwnInlineCalls",
+    );
+}
+
+#[test]
+fn native_classifies_read_object_initializer_target_members_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/dependencyObjectInitTargetMember.kt"),
+        "nativeDependencyObjectInitTargetMember",
     );
 }
 

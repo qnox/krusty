@@ -32,6 +32,18 @@ fun checkCharLt(a: Char, b: Char) {
     require(a < b)
 }
 
+fun checkDoubleLt(a: Double, b: Double) {
+    require(a < b)
+}
+
+fun checkFloatLt(a: Float, b: Float) {
+    require(a < b)
+}
+
+fun checkByteShortLt(a: Byte, b: Short) {
+    require(a < b)
+}
+
 fun checkAnd(a: Boolean, b: Boolean) {
     require(a && b)
 }
@@ -132,6 +144,26 @@ fun box(): String {
         checkBoolLt(true, false)
     } catch (e: Throwable) {
         result = "$result[13:${e.message}]"
+    }
+    try {
+        checkCharLt('z', 'a')
+    } catch (e: Throwable) {
+        result = "$result[14:${e.message}]"
+    }
+    try {
+        checkDoubleLt(2.5, 1.25)
+    } catch (e: Throwable) {
+        result = "$result[15:${e.message}]"
+    }
+    try {
+        checkFloatLt(3.5f, 1.5f)
+    } catch (e: Throwable) {
+        result = "$result[16:${e.message}]"
+    }
+    try {
+        checkByteShortLt(7, 3)
+    } catch (e: Throwable) {
+        result = "$result[17:${e.message}]"
     }
     return result
 }

@@ -74,7 +74,7 @@ mod loops;
 mod member_dispatch;
 mod metadata_constants;
 mod module_declarations;
-pub(crate) use module_declarations::module_callable_record;
+pub(crate) use module_declarations::{module_callable_record, publish_module_classifier};
 mod node_positions;
 mod package_declarations;
 mod properties;
@@ -103,8 +103,10 @@ pub use dependency_templates::{DependencyInlineTemplate, DependencyInlineTemplat
 pub use error::*;
 pub use sink::*;
 pub(crate) use source_calls::{
-    lower_plugin_external_call, lower_plugin_external_property_access, lower_plugin_module_call,
-    DispatchOperand, ExternalCallRequest, ExternalPropertyRequest, ModuleCallRequest,
+    lower_plugin_binary, lower_plugin_external_call, lower_plugin_external_property_access,
+    lower_plugin_module_call, lower_plugin_numeric_conversion, lower_plugin_primitive_compare,
+    lower_plugin_string_plus, lower_plugin_unary, DispatchOperand, ExternalCallRequest,
+    ExternalPropertyRequest, ModuleCallRequest, PluginBinaryRequest,
 };
 
 use crate::fir::{BodyOwnerId, FirBody, FirExprId, FirStatementId, ResolvedModuleIndex};
@@ -342,6 +344,8 @@ pub(crate) fn lower_body_with_context(
                     value,
                     target,
                 ));
+                lowering.ir.copy_position(value, converted);
+                lowering.ir.copy_inline_copy_mark(value, converted);
                 lowering.ir.set_logical_type(converted, target);
                 converted
             } else {
@@ -469,6 +473,9 @@ struct BodyLowering<'a> {
     declaration_lambda: Option<crate::ir::FunId>,
     /// Whether the expression currently being lowered belongs to a default-argument fragment.
     in_default_argument: bool,
+    /// Interface-delegation field initializers run after `super(...)`, once `this` and `this$0`
+    /// are initialized.
+    in_interface_delegation_initializer: bool,
     /// The checked block this body's root evaluates, when it is one, and the block it lowered to.
     /// A callable body publishes the lowered block as its own scope (see
     /// [`crate::ir::IrFile::callable_scopes`]).
@@ -819,6 +826,7 @@ impl<'a> BodyLowering<'a> {
             callables_reading_inline_parameters: Default::default(),
             declaration_lambda: None,
             in_default_argument: body.is_default_fragment(),
+            in_interface_delegation_initializer: false,
             expression_depth: 0,
             elvis_chain_start: None,
             root_block: root_scope_block(body),
@@ -1033,12 +1041,13 @@ impl<'a> BodyLowering<'a> {
                     kind: crate::fir::SyntheticOriginKind::GeneratedControlFlow,
                 });
         }
-        // A statement whose root is an expression that ends an inlined call (`d.code;`) keeps that
-        // provenance: the JVM still forgets the caller's line after the discarded root.
+        // A statement whose root is an expression that ends an inlined call (`d.code;`) or a
+        // directly invoked lambda/reference keeps that provenance.
         if !matches!(
             self.ir.fir_origins.get(&root),
             Some(IrNodeOrigin::Synthetic {
-                kind: crate::fir::SyntheticOriginKind::InlinedCall,
+                kind: crate::fir::SyntheticOriginKind::InlinedCall
+                    | crate::fir::SyntheticOriginKind::DirectInvokeBlock,
                 ..
             })
         ) {
@@ -1178,7 +1187,15 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     // value that region returns, keep their own ends for SMAP and do not replace the call.
     // `suspendCoroutineUninterceptedOrReturn` is an inline call too, whose block is its body.
     let is_inline_call = |expression| {
-        ir.inline_regions.contains(&expression) || ir.is_unintercepted_suspension(expression)
+        ir.inline_regions.contains(&expression)
+            || ir.is_unintercepted_suspension(expression)
+            || matches!(
+                ir.fir_origins.get(&expression),
+                Some(crate::ir::IrNodeOrigin::Synthetic {
+                    kind: crate::fir::SyntheticOriginKind::DirectInvokeBlock,
+                    ..
+                })
+            )
     };
     let mut inline_call_end = is_inline_call(value);
     let mut returned = value;

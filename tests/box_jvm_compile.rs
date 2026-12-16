@@ -199,28 +199,27 @@ fn harness_classpath_with_friends(
     }
 }
 
-/// In-memory dependency classes applied to the (usually thread-cached, SHARED) `Classpath` for one
-/// compile, and ALWAYS cleared afterward — a stale overlay on the shared instance would leak one
-/// case's classes into the next case on the same worker thread. Passing dependency classes this way
-/// (instead of a scratch directory on the classpath) keeps the classpath entry set all-files, so
-/// the per-thread instance — and its composed package tree — is reused instead of being rebuilt
-/// per case, which profiling showed was ~a third of harness CPU.
-struct OverlayGuard(std::sync::Arc<Classpath>);
-
-impl OverlayGuard {
-    fn set(cp: &std::sync::Arc<Classpath>, classes: &[(String, Vec<u8>)]) -> Option<OverlayGuard> {
-        if classes.is_empty() {
-            return None;
-        }
-        cp.set_stub_overlay(classes.to_vec());
-        Some(OverlayGuard(cp.clone()))
+/// The classpath one compile runs against. A case without dependency classes shares the
+/// thread-cached classpath, which only the library caches behind it warm. A case with them gets a
+/// classpath of its own with the classes installed, so the overlay never reaches the shared
+/// instance and nothing has to be cleared afterwards. Passing the classes this way (instead of a
+/// scratch directory on the classpath) keeps the entry set all-files, so the library caches and the
+/// composed package tree are reused: a classpath over them costs milliseconds.
+fn compilation_classpath(
+    paths: Vec<PathBuf>,
+    friend_paths: &[PathBuf],
+    classes: &[(String, Vec<u8>)],
+) -> std::sync::Arc<Classpath> {
+    if classes.is_empty() {
+        return harness_classpath_with_friends(paths, friend_paths.to_vec());
     }
-}
-
-impl Drop for OverlayGuard {
-    fn drop(&mut self) {
-        self.0.clear_stub_overlay();
-    }
+    let classpath = if friend_paths.is_empty() {
+        Classpath::new(paths)
+    } else {
+        Classpath::new_with_friend_paths(paths, friend_paths.to_vec())
+    };
+    classpath.set_stub_overlay(classes.to_vec());
+    std::sync::Arc::new(classpath)
 }
 
 /// The command line krusty compiles one unit of `case` under: the directive arguments the reference
@@ -825,8 +824,7 @@ fn compile_blocks_mixed(
         cp_paths.push(p.to_path_buf());
     }
     let resolved_plugins = resolve_box_plugins(&options, &cp_paths)?;
-    let cp = harness_classpath_with_friends(cp_paths, friend_paths.to_vec());
-    let _overlay = OverlayGuard::set(&cp, overlay);
+    let cp = compilation_classpath(cp_paths.clone(), friend_paths, overlay);
     report("module two-pass FIR");
     let platform = Box::new(jvm_libraries(&cp, &options));
     let stems: Vec<String> = blocks

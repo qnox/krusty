@@ -238,7 +238,10 @@ fn bind_expression(
     packages: &dyn ClasspathPackages,
 ) -> Result<(), String> {
     match &expression.kind {
-        ExpressionKind::Constant(_) | ExpressionKind::GetValue(_) => Ok(()),
+        ExpressionKind::Constant(_)
+        | ExpressionKind::GetValue(_)
+        | ExpressionKind::GetImplicitArgument(_)
+        | ExpressionKind::GetObject(_) => Ok(()),
         ExpressionKind::SetValue { to: inner, .. }
         | ExpressionKind::Return(inner)
         | ExpressionKind::Throw(inner) => bind_expression(table, inner, packages),
