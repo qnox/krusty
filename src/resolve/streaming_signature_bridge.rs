@@ -80,6 +80,7 @@ use declaration_spellings::finalized_compact_declared_spellings;
 pub(super) use header_projection::*;
 use header_star_bounds::{compact_header_star_bounds, compact_header_value_parameter_star_bounds};
 
+use crate::symbol_resolver::MappedTopLevelSelection;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use local_signatures::publish_checked_local_signatures;
 #[cfg(test)]
@@ -90,7 +91,6 @@ pub(crate) use local_signatures::{
     publish_checked_default_local_signatures, publish_checked_inline_local_signatures,
     publish_checked_local_signatures_in_pass_two_root,
 };
-use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
 
 pub(super) struct ProductionSignatureSemantics<'a> {
