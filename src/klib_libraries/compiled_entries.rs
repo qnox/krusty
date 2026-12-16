@@ -148,7 +148,8 @@ impl CompiledEntries {
             .iter()
             .map(|entries| !entries.is_empty())
             .collect::<Vec<_>>();
-        let entries = settle_candidates(&mut settled, &mut candidates, |entry| &entry.signature);
+        let mut entries =
+            settle_candidates(&mut settled, &mut candidates, |entry| &entry.signature);
         taken.extend(
             entries
                 .iter()
