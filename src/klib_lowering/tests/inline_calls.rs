@@ -2,8 +2,7 @@
 //! body, as kotlinc expands it when it links a library compiled before Kotlin 2.4.20.
 
 use super::demo_package::{
-    demo_file_private_inlining, demo_inlining, demo_suspend_inlining, eqeq, operator, Body, Demo,
-    T,
+    demo_file_private_inlining, demo_inlining, demo_suspend_inlining, eqeq, operator, Body, Demo, T,
 };
 use super::{base, local_symbol, validated, DependencyBodyUnit};
 use crate::ir::{Callee, FunId, IrConst, IrExpr, IrFile};
