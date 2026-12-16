@@ -45,7 +45,7 @@ mod zip_container;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use std::io::{Cursor, Read, Seek};
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -135,9 +135,8 @@ struct SemanticEntry {
 }
 
 enum Source {
-    /// `zip::ZipArchive` reads through `&mut self`, so a shared archive needs the lock; the
-    /// alternative is reopening the file per entry, which costs a central-directory parse each time.
-    Zip(Mutex<crate::archive::FileArchive>),
+    /// `zip::ZipArchive` reads through `&mut self`, so a shared archive needs the lock. It reads
+    /// the bytes the archive was digested from, kept for as long as the archive is open.
     MemoryZip(Mutex<crate::archive::MemoryArchive>),
     Directory {
         canonical_root: PathBuf,
@@ -399,58 +398,17 @@ impl KlibArchive {
                 path: path.to_path_buf(),
             });
         }
-        let mut file = std::fs::File::open(path).map_err(|source| KlibError::Io {
-            operation: "open",
-            path: path.to_path_buf(),
-            source,
-        })?;
-        let length = file
-            .metadata()
+        // One read of the file is both digested and parsed, so the identity names exactly the
+        // generation this archive serves, however the path changes afterwards.
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|mut file| file.read_to_end(&mut bytes))
             .map_err(|source| KlibError::Io {
-                operation: "inspect",
-                path: path.to_path_buf(),
-                source,
-            })?
-            .len();
-        let directory = zip_container::census(path, &mut file, length)?;
-        file.rewind().map_err(|source| KlibError::Io {
-            operation: "seek",
-            path: path.to_path_buf(),
-            source,
-        })?;
-        // The digest covers the bytes of the handle every later read goes through, so it names
-        // the generation this archive serves even if the path is replaced meanwhile.
-        let fingerprint = OnceLock::new();
-        {
-            let mut raw = Vec::with_capacity(length as usize);
-            file.read_to_end(&mut raw).map_err(|source| KlibError::Io {
                 operation: "read",
                 path: path.to_path_buf(),
                 source,
             })?;
-            let _ = fingerprint.set(archive_host::archive_host().sha256(&raw));
-        }
-        file.rewind().map_err(|source| KlibError::Io {
-            operation: "seek",
-            path: path.to_path_buf(),
-            source,
-        })?;
-        let mut archive =
-            crate::archive::open_file(file).map_err(|error| KlibError::InvalidZip {
-                path: path.to_path_buf(),
-                detail: error.to_string(),
-            })?;
-        let (entries, records) = zip_container::zip_entries(path, &mut archive, directory)?;
-        let mut archive = Self {
-            root: path.to_path_buf(),
-            source: Source::Zip(Mutex::new(archive)),
-            entries,
-            semantic_entries: BTreeMap::new(),
-            fingerprint,
-            native_imports_frozen,
-        };
-        archive.select_semantic_entries(&records);
-        Ok(archive)
+        Self::open_bytes(path, bytes.into(), native_imports_frozen)
     }
 
     /// Where this klib was opened from, for diagnostics.
@@ -467,7 +425,7 @@ impl KlibArchive {
     /// rebuilt in place from the one an earlier independently analyzed module selected.
     ///
     /// A zip KLIB is identified by the SHA-256 of its file's bytes, taken once when it is opened
-    /// from the same handle every later read goes through. It inflates nothing: the compressed
+    /// from the same bytes every later read goes through. It inflates nothing: the compressed
     /// bytes already determine every entry, so any change to any entry, its name or the container
     /// changes the digest.
     ///
@@ -591,7 +549,6 @@ impl KlibArchive {
 
     fn read_source(&self, entry: &str) -> Result<Vec<u8>, KlibError> {
         match &self.source {
-            Source::Zip(archive) => zip_container::read_zip_entry(&self.root, archive, entry),
             Source::MemoryZip(archive) => zip_container::read_zip_entry(&self.root, archive, entry),
             Source::Directory { canonical_root } => {
                 let path = self.root.join(entry);
@@ -1455,26 +1412,34 @@ mod tests {
             opened_fingerprint
         );
 
-        // Rewritten in place with the same layout: an entry first read afterwards fails its
-        // CRC-32 against the central directory read at open instead of yielding new bytes.
+        // Rewritten in place with the same layout: the archive reads the bytes it was digested
+        // from, so an entry first read afterwards is still the opened generation's.
         let path = write_generation("rewritten.klib", b"first");
         let opened = KlibArchive::open(&path).expect("open before the rewrite");
+        let digest = opened
+            .content_fingerprint()
+            .expect("fingerprint the opened");
         let rewritten = write_generation("rewritten-bytes.klib", b"fresh");
         std::fs::write(&path, std::fs::read(&rewritten).expect("read the rewrite"))
             .expect("rewrite the KLIB in place");
-        match opened.read("default/linkdata/module") {
-            Err(KlibError::Io {
-                operation,
-                path: entry,
-                source,
-            }) => {
-                assert_eq!(operation, "read");
-                assert_eq!(entry, path.join("default/linkdata/module"));
-                assert_eq!(source.to_string(), "Invalid checksum");
-            }
-            Err(error) => panic!("unexpected in-place rewrite error: {error}"),
-            Ok(bytes) => panic!("read {bytes:?} from a rewritten generation"),
-        }
+        assert_eq!(
+            opened
+                .read("default/linkdata/module")
+                .expect("read after the in-place rewrite"),
+            b"first"
+        );
+        assert_eq!(
+            opened.content_fingerprint().expect("fingerprint again"),
+            digest
+        );
+        assert_ne!(
+            opened
+                .reopen_selected(&path)
+                .expect("open the rewrite")
+                .content_fingerprint()
+                .expect("fingerprint the rewrite"),
+            digest
+        );
 
         // The fingerprint reads no entry, so a corrupt one nothing read is reported by its first
         // read, every time, and never published as bytes.
