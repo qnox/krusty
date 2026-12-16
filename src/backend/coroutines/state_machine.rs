@@ -38,12 +38,12 @@ pub(super) fn realize(
     };
     let runtime = ir
         .coroutine_runtime
-        .ok_or_else(ReentryDecline::unsupported_call_shape)?;
+        .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
     let (source_parameters, function_result) = ir
         .suspend_declared_sigs
         .get(&function)
         .cloned()
-        .ok_or_else(ReentryDecline::unsupported_call_shape)?;
+        .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
     let pre_values = super::value_namespace::function_value_types(ir, function, body);
     let mut type_parameters = machine_type_parameters(ir, function);
     adopt_value_type_parameters(
@@ -161,7 +161,7 @@ pub(super) fn realize(
     let completion_field = *frame
         .slots
         .get(&completion_slot)
-        .ok_or_else(ReentryDecline::unsupported_call_shape)?;
+        .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
     let storage = ContinuationFields {
         class,
         machine_ty,
@@ -238,7 +238,7 @@ pub(super) fn realize(
         let field_index = *frame
             .slots
             .get(&frame_slot)
-            .ok_or_else(ReentryDecline::unsupported_call_shape)?;
+            .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
         let ty = if slot == completion_slot {
             ir.functions[function as usize].params[slot as usize - receiver_slots as usize]
         } else if receiver.is_some() && slot == 0 {
