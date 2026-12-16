@@ -881,6 +881,14 @@ fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
 }
 
 #[test]
+fn wasm_array_list_ensure_capacity_matches_the_jvm() {
+    expect_wasm_box(
+        include_str!("box_regressions/arrayListEnsureCapacity.kt"),
+        "arrayListEnsureCapacity",
+    );
+}
+
+#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),

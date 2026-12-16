@@ -637,6 +637,20 @@ static void kt_mutable_list_reserve(KRef self) {
     list->elements = replacement;
 }
 
+/* `ArrayList.ensureCapacity(minCapacity)`: the backing storage grows to at least that many slots,
+   which counts as a modification (an iterator taken before it fails afterwards), and a request the
+   storage already satisfies changes nothing. A negative request is out of memory, as it is there. */
+void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum) {
+    KMutableList *list = (KMutableList *)self;
+    if (minimum <= kt_length_of(list->elements)) {
+        return;
+    }
+    list->modifications++;
+    KRef replacement = kt_array_new(&kt_type_array, minimum);
+    kt_array_copy_into(replacement, 0, list->elements);
+    list->elements = replacement;
+}
+
 /* `mutableListOf(a, b, c)` — a COPY of what the vararg call packed, not a share of it. The array
    belongs to the caller, and this list can be written through. */
 KRef kt_mutable_list_of(KRef elements) {

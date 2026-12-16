@@ -570,6 +570,7 @@ KRef kt_mutable_list_new(void);
 KRef kt_mutable_list_with_capacity(kt_int capacity);
 /* `ArrayList.build()`: the list a `buildList` block filled. */
 KRef kt_mutable_list_build(KRef self);
+void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
