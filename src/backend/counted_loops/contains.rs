@@ -26,7 +26,10 @@ use crate::types::Ty;
 
 use super::header::Direction;
 use super::membership_calls::{ComparableMembership, IndicesBound, IndicesMembership};
-use super::{constant_bound, integral_value, CounterLoopStyle, HeaderInlining, Realizer};
+use super::{
+    constant_bound, converted_constant, unsigned_widening, CounterLoopStyle, HeaderInlining,
+    Realizer,
+};
 
 /// A checked membership test in a range literal, compared in `comparison`.
 pub(super) struct Membership {
@@ -437,7 +440,9 @@ impl Realizer<'_> {
         }
         // An unsigned constant is not folded: kotlinc converts it with the inline member like any
         // other unsigned operand.
-        let widening = unsigned_widening(self.ir, operand, target).cloned();
+        let widening = (self.inlining == HeaderInlining::Kotlinc)
+            .then(|| unsigned_widening(self.ir, operand, target).cloned())
+            .flatten();
         if let Some(constant) = constant_bound(self.ir, operand).filter(|_| widening.is_none()) {
             if let Some(converted) = converted_constant(&constant, target) {
                 let converted = self.add_checked(IrExpr::Const(converted), target);
@@ -448,12 +453,7 @@ impl Realizer<'_> {
             return operand;
         }
         if let Some(widening) = widening {
-            // The selected member's receiver is the unsigned class itself, so a `T : UInt`
-            // operand is the member's receiver as that bound.
-            if let Some(bound) = ty.map(Ty::range_operand_bound) {
-                self.ir.set_logical_type(operand, bound);
-            }
-            return self.runtime_member_call(&widening, operand);
+            return self.widen_unsigned_operand(operand, &widening);
         }
         self.add_checked(
             IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, target),
@@ -530,41 +530,6 @@ impl Realizer<'_> {
         self.ir.set_logical_type(rhs, ty);
         self.add_checked(IrExpr::primitive_bin_op(operation, lhs, rhs), Ty::Boolean)
     }
-}
-
-/// A numeric constant as the same value of `target`.
-fn converted_constant(constant: &IrConst, target: Ty) -> Option<IrConst> {
-    let floating = match *constant {
-        IrConst::Float(value) => Some(f64::from(value)),
-        IrConst::Double(value) => Some(value),
-        _ => None,
-    };
-    let integral = integral_value(constant);
-    Some(match target {
-        Ty::Int => IrConst::Int(integral? as i32),
-        Ty::Long => IrConst::Long(integral?),
-        Ty::Char => IrConst::Char(integral? as u16),
-        Ty::Float => IrConst::Float(match floating {
-            Some(value) => value as f32,
-            None => integral? as f32,
-        }),
-        Ty::Double => IrConst::Double(floating.or_else(|| integral.map(|v| v as f64))?),
-        _ => return None,
-    })
-}
-
-/// The member conversion `operand` takes to the wider unsigned `target`, as kotlinc's
-/// `castIfNecessary` converts it (`UByte.toUInt()`, `UInt.toULong()`), a constant included.
-fn unsigned_widening(
-    ir: &crate::ir::IrFile,
-    operand: ExprId,
-    target: Ty,
-) -> Option<&super::IrRuntimeFunction> {
-    let ty = ir.checked_type(operand)?.range_operand_bound();
-    if ty == target || !ty.is_unsigned() || !target.is_unsigned() {
-        return None;
-    }
-    ir.range_runtime.unsigned_widening(ty, target)
 }
 
 /// The conversions a scalar membership's operands take, in the order they are cast.

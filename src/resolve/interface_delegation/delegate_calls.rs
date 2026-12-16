@@ -163,6 +163,10 @@ fn delegate_function_call(
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
     let candidates = available.functions().iter().filter(|function| {
         function.kind == FnKind::Member
+            && !matches!(
+                function.visibility,
+                crate::types::Visibility::Private | crate::types::Visibility::PackagePrivate
+            )
             && crate::symbol_resolver::function_override_input_slots_match(
                 source,
                 &declaration,
@@ -213,10 +217,11 @@ fn delegate_property_calls(
     // A Java read is flexible, or enhanced from the builtin property it realizes.
     let unchecked =
         property_type.is_platform_nullable() || getter.getter.enhanced_result.marks.head();
+    // A forwarded interface property is always a Kotlin property getter (`<get-name>(...)`), even
+    // when the selected delegate implementation is a Java accessor.
     let result_check = (unchecked && expected_type_rejects_null(forwarded.ty.get())).then(|| {
-        getter
-            .producer
-            .platform_check_name(&getter.name, Some(getter.getter.name.as_str()))
+        crate::libraries::PropertyProducer::KotlinAccessor
+            .platform_check_name(&forwarded.name, None)
             .into_boxed_str()
     });
     let getter_call = ResolvedDelegateCall {

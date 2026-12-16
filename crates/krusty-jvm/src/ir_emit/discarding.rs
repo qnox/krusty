@@ -242,6 +242,10 @@ impl Emitter<'_> {
                     code.invokestatic(check, 1, 0);
                     return;
                 }
+                IrExpr::LateinitCheck { operand, name } => {
+                    self.emit_lateinit_local_read(*operand, name, true, code);
+                    return;
+                }
                 _ => {}
             }
         }
@@ -290,8 +294,18 @@ impl Emitter<'_> {
         if self.diverges(expression) {
             return;
         }
+        // A non-diverging cast whose result type is `Nothing` (e.g., `null as Nothing` before
+        // exception handling/unreachable optimization) still leaves its checked reference operand
+        // on the stack when control continues; pop that 1-word reference when discarded.
+        let discarded_nothing_cast = matches!(
+            node,
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::Cast | krusty::ir::IrTypeOp::CastNonNull,
+                ..
+            }
+        ) && self.value_ty(expression) == krusty::types::Ty::Nothing;
         discard(
-            if discarded_erased_invocation {
+            if discarded_erased_invocation || discarded_nothing_cast {
                 krusty::types::Ty::obj("java/lang/Object")
             } else {
                 self.value_ty(expression)

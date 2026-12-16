@@ -597,6 +597,7 @@ fn spliced_lambda_frame(
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth: 0,
+            default_entry: false,
         },
     );
     // The spliced caller body is copied code: the holder classes it names are not mapped into

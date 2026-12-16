@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct ScoredLocalCall {
     pub(super) rank: (usize, std::cmp::Reverse<usize>, bool),
     pub(super) signature: Signature,
+    pub(super) bindings: crate::symbol_resolver::GSigBinds,
 }
 
 pub(super) fn score(
@@ -27,7 +28,7 @@ pub(super) fn score(
         trailing_lambda,
         &call_sig,
     )?;
-    let selected = if let Some(generic) = signature.generic_sig.as_ref() {
+    let (selected, bindings) = if let Some(generic) = signature.generic_sig.as_ref() {
         let source = checker.fed_source();
         let whole_arrays = named_whole_array_varargs(&mapping, arg_names, &call_sig);
         let mut bindings =
@@ -68,11 +69,12 @@ pub(super) fn score(
         ) {
             return None;
         }
-        local_extension_applicability::specialize_local_signature(
+        let selected = local_extension_applicability::specialize_local_signature(
             &source, signature, generic, &bindings,
-        )
+        );
+        (selected, bindings)
     } else {
-        signature.clone()
+        (signature.clone(), Default::default())
     };
     if let (Some(actual), Some(expected)) = (signature.source_receiver, selected.source_receiver) {
         if !checker.receiver_is_assignable(actual, expected) {
@@ -95,5 +97,6 @@ pub(super) fn score(
     Some(ScoredLocalCall {
         rank: score.rank,
         signature: selected,
+        bindings,
     })
 }

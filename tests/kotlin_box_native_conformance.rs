@@ -395,6 +395,106 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_library_private_class_delegation_leaves_superclass_defaults() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyDelegatesToSuperclassDefaults.kt");
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyDelegatesToSuperclassDefaults",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyDelegatesToSuperclassDefaults"),
+        Outcome::Pass,
+        "a private class's delegation must take the superclass constructor's defaults"
+    );
+}
+
+#[test]
+fn native_library_body_runs_a_restricted_suspension_lambda() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyRunsRestrictedSuspensionLambda.kt");
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyRunsRestrictedSuspensionLambda",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyRunsRestrictedSuspensionLambda"),
+        Outcome::Pass,
+        "a library body must run a lambda whose receiver restricts suspension"
+    );
+}
+
+#[test]
+fn native_dependency_interface_call_reaches_a_unit_parameter_implementor() {
+    let source = include_str!("box_regressions/multimodule/dependencyInterfaceUnitImplementor.kt");
+    super::box_reference_classes::checked_box(source, "dependencyInterfaceUnitImplementor")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyInterfaceUnitImplementor"),
+        Outcome::Pass,
+        "an implementor with a Unit parameter must be reached through a dependency interface"
+    );
+}
+
+#[test]
+fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
+    let source = include_str!("box_regressions/mathFloorCeil.kt");
+    expect_native_klib_box(source, "nativeMathFloorCeil");
+}
+
+#[test]
+fn native_dependency_annotation_class_instance_check_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
+    super::box_reference_classes::checked_box(source, "dependencyAnnotationInstanceCheck")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyAnnotationInstanceCheck"),
+        Outcome::Pass,
+        "a library body must test a value against its annotation class"
+    );
+}
+
+#[test]
+fn native_count_trailing_zero_bits_reaches_the_runtime() {
+    let source = include_str!("box_regressions/countTrailingZeroBits.kt");
+    expect_native_klib_box(source, "nativeCountTrailingZeroBits");
+}
+
+#[test]
+fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyConstructsPrivateClassBelowDependencyClass",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(
+            source,
+            "DependencyBodyConstructsPrivateClassBelowDependencyClass"
+        ),
+        Outcome::Pass,
+        "a private class's constructor must reach the dependency superclass constructor"
+    );
+}
+
+#[test]
+fn native_reified_suspend_inline_extension_from_a_library_runs() {
+    let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
+    super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "reifiedSuspendInlineExtension"),
+        Outcome::Pass,
+        "a reified suspend inline extension of a library must expand in the consumer"
+    );
+}
+
+#[test]
 fn native_lambdas_converted_to_a_dependency_fun_interface_answer_by_identity() {
     let source = include_str!("box_regressions/multimodule/dependencyFunInterfaceLambda.kt");
     super::box_reference_classes::checked_box(source, "dependencyFunInterfaceLambda")
@@ -605,6 +705,12 @@ fn native_library_suspend_coroutine_runs() {
 }
 
 #[test]
+fn native_a_suspend_lambda_with_a_unit_parameter_runs() {
+    let source = include_str!("box_regressions/suspendLambdaUnitParameter.kt");
+    expect_native_klib_box(source, "nativeSuspendLambdaUnitParameter");
+}
+
+#[test]
 fn native_suspension_as_library_property_receiver_runs() {
     let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
     expect_native_klib_box(source, "nativeSuspensionAsLibraryPropertyReceiver");
@@ -636,6 +742,91 @@ fn expect_native_klib_box(source: &str, stem: &str) {
         source,
     );
     assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+/// The program of the worker termination tests: a worker queues a job, requests its termination,
+/// queues another, parks on its own queue and observes the future, the worker and the job log.
+/// The answers are the ones kotlinc-native's runtime gives (2.4.21).
+fn worker_termination_program(process_scheduled: bool, expected: &str) -> String {
+    format!(
+        r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {{
+    val worker = Worker.current
+    val log = StringBuilder()
+    worker.executeAfter(0L) {{ log.append("a") }}
+    val future = worker.requestTermination({process_scheduled})
+    log.append(future.state.toString() + ";")
+    worker.executeAfter(0L) {{ log.append("x") }}
+    for (i in 1..4) {{ log.append(if (worker.park(20000L, true)) "T" else "F") }}
+    log.append(";" + future.state)
+    try {{
+        worker.executeAfter(0L) {{ }}
+        log.append(";accepted")
+    }} catch (e: Throwable) {{
+        log.append(";" + e.message)
+    }}
+    log.append(";" + future.result)
+    log.append(";" + future.state)
+    return if (log.toString() == "{expected}") "OK" else log.toString()
+}}
+"#
+    )
+}
+
+fn expect_worker_termination(stem: &str, process_scheduled: bool, expected: &str) {
+    let source = worker_termination_program(process_scheduled, expected);
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        stem,
+        &[(format!("{stem}.kt"), source.clone())],
+        &source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected log is kotlinc-native's. `requestTermination` is `external`, bound to the
+/// runtime by `@GCUnsafeCall("Kotlin_Worker_requestTerminationWorkerInternal")`. With
+/// `processScheduledJobs` the termination job queues behind the queued jobs: the first runs, the one
+/// queued after the request lands behind the termination job and is dropped with it. The worker
+/// takes jobs until the termination job runs, then refuses them, and its future is computed.
+#[test]
+fn native_a_worker_requests_its_termination() {
+    expect_worker_termination(
+        "native_a_worker_requests_its_termination",
+        true,
+        "SCHEDULED;aTFFF;COMPUTED;Worker is already terminated;kotlin.Unit;INVALID",
+    );
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected log is kotlinc-native's. Without `processScheduledJobs` the termination job
+/// goes in front of the queue, so the job queued before the request never runs.
+#[test]
+fn native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue() {
+    expect_worker_termination(
+        "native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue",
+        false,
+        "SCHEDULED;FFFF;COMPUTED;Worker is already terminated;kotlin.Unit;INVALID",
+    );
+}
+
+/// `StringBuilder.deleteAt` removes one UTF-16 unit and answers the builder; the program is the
+/// portable regression every backend runs, which the JVM oracle checks first.
+#[test]
+fn native_string_builder_delete_at_removes_one_unit() {
+    expect_native_klib_box(
+        include_str!("box_regressions/StringBuilderDeleteAt.kt"),
+        "nativeStringBuilderDeleteAt",
+    );
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
@@ -1122,6 +1313,25 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
     );
 }
 
+/// A library body tests for a sealed interface private to its file and calls a member of it.
+#[test]
+fn native_official_dependency_uses_private_sealed_interface() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyUsesPrivateSealedInterface.kt"),
+        "DependencyBodyUsesPrivateSealedInterface",
+    );
+}
+
+/// A library body loops over a stepped progression: the progression is not a range literal, so
+/// the loop iterates through the iterator protocol and each call stays a reached declaration.
+#[test]
+fn native_official_dependency_loops_over_stepped_range() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyLoopsOverSteppedRange.kt"),
+        "DependencyBodyLoopsOverSteppedRange",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
@@ -1286,6 +1496,113 @@ fn native_virtual_getter_reads_a_captured_inline_parameter_from_an_official_klib
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/objectCapturesInlineParameter.kt"),
         "objectCapturesInlineParameter",
+    );
+}
+
+/// Compile `box()` returning `"OK"` against the Native stdlib, as a program whose runtime
+/// references the `@ExportForCppRuntime` symbols `runtime_exports`, and run it.
+fn run_native_ok_program_over_runtime_exports(
+    target: NativeTarget,
+    runtime_exports: &[&str],
+) -> (Outcome, Vec<Vec<u8>>) {
+    let source = "fun box(): String = \"OK\"\n";
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(
+        krusty::compilation_target::CompilationTarget::Native,
+    )
+    .expect("the Native stdlib KLIB");
+    let (libraries, native_imports) = krusty_native::NativeKlibInputs::open(
+        &[krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+            stdlib,
+            krusty::klib_libraries::KlibStdlibSemantics::Native,
+        )],
+        target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
+    )
+    .map(krusty_native::NativeKlibInputs::into_parts)
+    .expect("the Native stdlib");
+    let libraries = libraries.with_runtime_exports(
+        runtime_exports
+            .iter()
+            .map(|name| name.to_string())
+            .collect(),
+    );
+    let mut diags = krusty::diag::DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &[krusty::source::SourceInput::kotlin(source).with_file_stem("runtimeExports")],
+        krusty::frontend::PlatformProvider::new(
+            krusty::compilation_target::CompilationTarget::Native,
+            Box::new(libraries),
+        ),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "runtimeExports",
+        ),
+        &mut diags,
+    );
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .with_entry_module("runtimeExports".to_owned())
+        .verified();
+    let artifacts = krusty::compiler::emit_analyzed(
+        analysis,
+        &["runtimeExports".to_owned()],
+        &backend,
+        &mut diags,
+    );
+    assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
+    let objects = artifacts
+        .iter()
+        .filter(|(name, _)| name.ends_with(".o"))
+        .map(|(_, object)| object.clone())
+        .collect();
+    let work = super::common::scratch_dir().expect("scratch directory");
+    let outcome = NativeLane {
+        target: Some(target),
+    }
+    .run_artifacts(
+        &work,
+        "runtimeExports",
+        "exports",
+        source,
+        box_lane::CompiledProgram {
+            artifacts,
+            native_imports,
+        },
+    );
+    std::fs::remove_dir_all(work).expect("remove the scratch directory");
+    (outcome, objects)
+}
+
+/// Whether one of the program's objects defines `symbol` as a global.
+fn objects_define(objects: &[Vec<u8>], symbol: &str) -> bool {
+    use object::{Object, ObjectSymbol};
+    objects.iter().any(|bytes| {
+        object::File::parse(bytes.as_slice())
+            .expect("a relocatable object")
+            .symbols()
+            .any(|candidate| {
+                candidate.is_global() && !candidate.is_undefined() && candidate.name() == Ok(symbol)
+            })
+    })
+}
+
+// PLATFORM-SPECIFIC: the C runtime calls library functions back through `@ExportForCppRuntime`
+// symbols, which exists only on Native.
+#[test]
+fn native_program_defines_the_library_exports_its_runtime_references() {
+    let target = host().expect("the Native KLIB and runtime are required for this test");
+    let hook = "Kotlin_runUnhandledExceptionHook";
+    let (outcome, objects) = run_native_ok_program_over_runtime_exports(target, &[hook]);
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(
+        objects_define(&objects, hook),
+        "the library's hook runner is emitted under the symbol the runtime references"
+    );
+    let (outcome, objects) = run_native_ok_program_over_runtime_exports(target, &[]);
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(
+        !objects_define(&objects, hook),
+        "a program whose runtime references no export carries none"
     );
 }
 
@@ -1830,6 +2147,14 @@ fn native_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
 }
 
 #[test]
+fn native_classifies_read_object_initializer_target_members_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/dependencyObjectInitTargetMember.kt"),
+        "nativeDependencyObjectInitTargetMember",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_generic_classes_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryGenericClasses.kt"),
@@ -1938,6 +2263,14 @@ fn native_links_a_library_with_annotated_declarations_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryAnnotatedDeclarations.kt"),
         "nativeLibraryAnnotatedDeclarations",
+    );
+}
+
+#[test]
+fn native_links_a_library_with_constant_member_properties_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryConstantMemberProperties.kt"),
+        "nativeLibraryConstantMemberProperties",
     );
 }
 

@@ -1,5 +1,6 @@
 mod accessor_modifiers;
 mod declaration_names;
+mod signature_links;
 
 use super::*;
 use crate::fir::ResolvedParameterIdentity;
@@ -1065,6 +1066,44 @@ fn a_platform_body_snapshot_changes_when_the_archive_is_rebuilt_in_place() {
     drop(first);
     drop(second);
     std::fs::remove_dir_all(directory).expect("remove rebuilt stdlib fixture");
+}
+
+#[test]
+fn memory_inputs_publish_their_frozen_generation_without_a_file() {
+    use std::io::{Cursor, Write};
+
+    let input = |generation: &str| {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("default/manifest", zip::write::SimpleFileOptions::default())
+            .expect("open manifest entry");
+        write!(zip, "unique_name=memory-fixture\ngeneration={generation}\n")
+            .expect("write fixture manifest");
+        let bytes = zip
+            .finish()
+            .expect("finish the memory fixture")
+            .into_inner();
+        KlibLibraryInput::platform_stdlib(
+            "embedded/memory-fixture.klib".into(),
+            KlibStdlibSemantics::Plain,
+        )
+        .with_archive_bytes(bytes.into())
+    };
+
+    let first_input = input("first");
+    let second_input = input("second");
+    assert_eq!(
+        first_input
+            .manifest()
+            .expect("first manifest")
+            .get("generation"),
+        Some("first")
+    );
+    let first = KlibLibraries::open(&[first_input]).expect("first memory KLIB opens");
+    let second = KlibLibraries::open(&[second_input]).expect("second memory KLIB opens");
+    assert_ne!(
+        first.dependency_body_snapshot().expect("first snapshot"),
+        second.dependency_body_snapshot().expect("second snapshot")
+    );
 }
 
 #[test]

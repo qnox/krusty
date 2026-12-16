@@ -18,7 +18,6 @@ annotations/repeatable/kotlinSpecificTargets.kt
 annotations/repeatable/multipleRepeatableOrder.kt
 annotations/repeatable/propertyGetterUseSiteTarget.kt
 annotations/repeatable/retentionAndTarget.kt
-callableReference/adaptedReference.kt
 callableReferenceArrayConstructorArguments.kt
 cloneable.kt
 collectionStubs/abstractMapRedefiningGetAny.kt
@@ -36,7 +35,6 @@ collectionStubs/inheritingFromAbstractCollections.kt
 collectionStubs/inheritingFromAbstractMap.kt
 collectionStubs/inheritingFromAbstractMutableList.kt
 collectionStubs/intArrayList.kt
-collectionStubs/noStubsInJavaSuperClass.kt
 collectionStubs/stubForAbstractFunInAbstractClassWithCovariantOverride.kt
 collectionStubs/stubLikeMethodSignatures.kt
 collectionStubs/stubsFromSuperclassNoBridges.kt
@@ -65,8 +63,6 @@ fileClassWithPrivateDeclarationsOnly_after.kt
 inline/InlineOnlyMultifile.kt
 inline/InlineOnlyPropertyMultifile.kt
 inline/enclosingInfo/crossinlineLambdaChain.kt
-inline/enclosingInfo/transformedConstructor.kt
-inline/enclosingInfo/transformedConstructorWithNestedInline.kt
 inline/inlineOnly.kt
 inline/inlineOnlyProperty.kt
 inline/simpleNamed.kt
@@ -77,11 +73,7 @@ inlineClasses/inlineClassMembersVisibility.kt
 inlineClasses/inlineClassTypeParametersInConstructor.kt
 inlineClasses/inlineClassWithManyKindsOfMembers.kt
 inlineClasses/inlineCollection/mutableMapEntry.kt
-inlineClasses/inlineCollectionOfInlineClass/mutableCollection.kt
-inlineClasses/inlineCollectionOfInlineClass/mutableList.kt
 inlineClasses/inlineCollectionOfInlineClass/mutableMapEntry.kt
-inlineClasses/inlineCollectionOfInlineClass/mutableSet.kt
-inlineClasses/inlineCollectionOfInlineClass/mutableSet2.kt
 inlineClasses/jvmName.kt
 inlineClasses/nullabilityAnnotationsOnInlineClassMembers.kt
 inlineClasses/primaryValsWithDifferentVisibilities.kt
@@ -114,17 +106,13 @@ privateCompanionFields.kt
 sam/callableRefGenericFunInterface.kt
 sam/indySamConversionViaProxyFun.kt
 sam/reusedSamWrapperClasses.kt
-sam/samWithContravariantProjection.kt
 sam/severalProxyFunsInInit.kt
 sam/wrapperInlinedFromAnotherClass.kt
 specialBridges/abstractIterables.kt
 specialBridges/abstractMutableCollectionOfPrimitive.kt
 specialBridges/abstractMutableListOfPrimitive.kt
 specialBridges/abstractMutableLists.kt
-specialBridges/contains.kt
 specialBridges/kt48945.kt
-specialBridges/mutableCollectionOfPrimitive.kt
-specialBridges/mutableListOfPrimitive.kt
 specialBridges/removeAtTwoSpecialBridges.kt
 specialBridges/signatures/implementsJavaMap.kt
 specialBridges/signatures/implementsJavaMapWithCustomEntries.kt

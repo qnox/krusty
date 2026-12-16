@@ -83,7 +83,7 @@ pub struct CharSequenceIndexing {
 
 fn iterator_protocol_indexes_char_sequence(protocol: &IteratorProtocolTarget) -> bool {
     matches!(
-        protocol.iterator.as_ref(),
+        protocol.iterator.call.as_ref(),
         super::ResolvedCall::Extension(call)
             if call.callable.semantic_role
                 == Some(crate::types::SemanticCallRole::KotlinCharSequenceIterator)
@@ -258,7 +258,7 @@ impl Checker<'_> {
             // The loop counts over a range class's selected members and helpers.
             self.record_progression_plans();
             let span = self.file.stmt_spans[statement.0 as usize];
-            if let Some((_, selected)) = self.operator_call_ret(OperatorCall {
+            if let Some((_, selected)) = self.resolve_operator_call(OperatorCall {
                 scope,
                 site: range.start,
                 receiver: st,
@@ -276,7 +276,7 @@ impl Checker<'_> {
             counter
         } else {
             let span = self.file.stmt_spans[statement.0 as usize];
-            match self.operator_call_ret(OperatorCall {
+            match self.resolve_operator_call(OperatorCall {
                 scope,
                 site: range.start,
                 receiver: st,

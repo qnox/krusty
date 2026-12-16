@@ -188,6 +188,7 @@ impl BodyLowering<'_> {
             crate::ir::IrCheckedOperation::RangeLoop {
                 variable: self.value_slot(variable),
                 variable_name: self.body.debug_value_name(variable).map(Into::into),
+                destructuring_container: self.body.is_destructuring_loop_container(variable),
                 counter: lp.counter.ty(),
                 source,
                 unsigned_compare: lp.unsigned_compare.map(runtime_function),
@@ -671,6 +672,7 @@ impl BodyLowering<'_> {
             extension_receiver,
             &arguments,
             &context_parameter_types,
+            &call.substitutions,
         )?;
         let Some(check) = call.result_check else {
             return Ok(result);
@@ -695,6 +697,7 @@ impl BodyLowering<'_> {
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
         context_parameter_types: &[Ty],
+        substitutions: &[crate::fir::FirTypeSubstitution],
     ) -> Result<ExprId, FirLoweringFailure> {
         match target {
             // A loop protocol is never reached through `super`.
@@ -711,7 +714,7 @@ impl BodyLowering<'_> {
                     extension_receiver,
                     arguments,
                     specialized_parameters: context_parameter_types,
-                    substitutions: &[],
+                    substitutions,
                     source_line: None,
                 })
                 .unwrap_or(Err(FirLoweringFailure::MissingCallable(*target))),
@@ -751,7 +754,7 @@ impl BodyLowering<'_> {
                     suspend: *suspend,
                     inline: *inline,
                     inline_plan: inline_plan.as_deref(),
-                    substitutions: &[],
+                    substitutions,
                     extension_receiver_parameter: *extension_receiver_parameter,
                     dispatch_receiver,
                     dispatch_class: Self::static_class(*receiver),

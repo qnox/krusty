@@ -1,6 +1,6 @@
 //! JVM layout for safe-call guards and chains.
 
-use super::{discard, when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Ty};
+use super::{when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Ty};
 
 /// The selector being emitted and the local its guard proved non-null on that path.
 pub(super) struct ActiveSafeCallSelector {
@@ -84,10 +84,11 @@ impl Emitter<'_> {
                 let shared = matches!(self.safe_call_null_exits.get(&expression), Some((_, false)));
                 if self.ir.null_guards.contains(&expression) && !shared {
                     let end = code.new_label();
-                    let entry_height = code.stack_height().max(0) as u16;
+                    let entry_stack = code.stack_snapshot();
                     let elvis = self.ir.elvis_safe_call_guards.contains(&expression);
                     let (value_ty, selector_to_unit) = if elvis {
-                        (Some(self.when_value_ty(expression)), false)
+                        let ty = self.when_value_ty(expression);
+                        (when::keeps_discarded_value(true, ty).then_some(ty), false)
                     } else {
                         let scalar = self.discarded_safe_call_scalar_wrapper(*selector);
                         let selector_to_unit = scalar.is_some()
@@ -106,13 +107,11 @@ impl Emitter<'_> {
                     self.emit_safe_call_guard(
                         expression,
                         (*guard, *null_result, *selector),
-                        when::Emission::new(value_ty.is_none(), result_ty, entry_height, end, None),
+                        when::Emission::new(value_ty.is_none(), result_ty, entry_stack, end, None),
                         selector_to_unit,
                         code,
                     );
-                    if value_ty.is_some() && !self.diverges(expression) {
-                        discard(result_ty, code);
-                    }
+                    when::discard_joined_value(value_ty.is_some(), result_ty, code);
                     return true;
                 }
             }

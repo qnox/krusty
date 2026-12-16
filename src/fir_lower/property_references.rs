@@ -83,6 +83,9 @@ impl BodyLowering<'_> {
                 ..
             } => (*receiver, *extension_receiver, *property_type),
             FirPropertyReferenceTarget::Classifier { .. } => return Ok(None),
+            FirPropertyReferenceTarget::Emitted { .. } => {
+                return Err(FirLoweringFailure::UnsupportedPropertyReferenceTarget);
+            }
             FirPropertyReferenceTarget::External {
                 getter,
                 extension_receiver,
@@ -116,7 +119,8 @@ impl BodyLowering<'_> {
                         .declaration
                 }
                 FirPropertyReferenceTarget::Classifier { .. }
-                | FirPropertyReferenceTarget::External { .. } => {
+                | FirPropertyReferenceTarget::External { .. }
+                | FirPropertyReferenceTarget::Emitted { .. } => {
                     return Err(FirLoweringFailure::UnsupportedPropertyReferenceTarget);
                 }
             };
@@ -214,7 +218,8 @@ impl BodyLowering<'_> {
                 self.record_inline_property_splice(read, getter_inline_splice);
                 read
             }
-            FirPropertyReferenceTarget::Classifier { .. } => {
+            FirPropertyReferenceTarget::Classifier { .. }
+            | FirPropertyReferenceTarget::Emitted { .. } => {
                 return Err(FirLoweringFailure::UnsupportedPropertyReferenceTarget);
             }
             FirPropertyReferenceTarget::External { getter, .. } => {

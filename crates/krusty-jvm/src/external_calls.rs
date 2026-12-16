@@ -77,6 +77,9 @@ impl Realized {
                 Callee::External { target, .. } => Some(target),
                 _ => None,
             },
+            IrExpr::New {
+                external_target, ..
+            } => *external_target,
             _ => None,
         };
         let appended =
@@ -727,18 +730,24 @@ fn realize_expressions(
                 callable.descriptor,
                 callable.default_realization,
             );
-            let default = if let Some(provider) = default_provider {
-                callables
-                    .callable(provider)
-                    .and_then(|fact| fact.default_realization.as_deref())
-                    .cloned()
-                    .ok_or(provider)?
+            let (default, default_member_realization) = if let Some(provider) = default_provider {
+                let fact = callables.callable(provider).ok_or(provider)?;
+                (
+                    fact.default_realization
+                        .as_deref()
+                        .cloned()
+                        .ok_or(provider)?,
+                    fact.member_realization,
+                )
             } else {
-                callable
-                    .default_realization
-                    .as_deref()
-                    .cloned()
-                    .ok_or(target)?
+                (
+                    callable
+                        .default_realization
+                        .as_deref()
+                        .cloned()
+                        .ok_or(target)?,
+                    member_realization,
+                )
             };
             // Reconstruct the selected bridge's complete physical parameter prefix here. Common IR
             // carries only supplied operands; a value class such as `Duration` may require a `long`
@@ -834,6 +843,8 @@ fn realize_expressions(
                     }
                 })
                 .collect::<Vec<_>>();
+            let consumes_dispatch = member_call_consumes_dispatch(default_member_realization, true);
+            let mut discarded_dispatch_receiver = None;
             {
                 let IrExpr::Call {
                     dispatch_receiver,
@@ -855,12 +866,20 @@ fn realize_expressions(
                             .insert(expression, position as u32);
                     }
                     ExternalCallableKind::Member => {
-                        let receiver = dispatch_receiver.take().ok_or(target)?;
-                        args.insert(0, receiver);
-                        operand_plan.insert(0, DefaultCallOperand::supplied(receiver));
-                        if let Some(position) = extension_receiver {
-                            ir.static_extension_receivers
-                                .insert(expression, (position + 1) as u32);
+                        if consumes_dispatch {
+                            let receiver = dispatch_receiver.take().ok_or(target)?;
+                            args.insert(0, receiver);
+                            operand_plan.insert(0, DefaultCallOperand::supplied(receiver));
+                            if let Some(position) = extension_receiver {
+                                ir.static_extension_receivers
+                                    .insert(expression, (position + 1) as u32);
+                            }
+                        } else {
+                            discarded_dispatch_receiver = dispatch_receiver.take();
+                            if let Some(position) = extension_receiver {
+                                ir.static_extension_receivers
+                                    .insert(expression, position as u32);
+                            }
                         }
                     }
                     ExternalCallableKind::Constructor
@@ -912,7 +931,7 @@ fn realize_expressions(
                 ir,
                 index as krusty::ir::ExprId,
                 kind,
-                member_realization,
+                default_member_realization,
                 true,
                 declared_params,
             );
@@ -921,14 +940,16 @@ fn realize_expressions(
                 expression,
                 target,
                 kind,
-                member_realization,
+                default_member_realization,
                 true,
                 inline_modifiers,
             )?;
             // The invoked operation is the provider's `$default` bridge, so its descriptor result is
             // the physical value on the stack. An inherited provider can erase a generic result
             // (`Base<T>.f$default(...): Object`) that the selected override returns as `int`.
-            let physical_call = bridge_external_result(ir, index, default.ret, semantic_ret);
+            let call_index =
+                wrap_discarded_dispatch_receiver(ir, index, discarded_dispatch_receiver);
+            let physical_call = bridge_external_result(ir, call_index, default.ret, semantic_ret);
             default_call_operands.record(physical_call, operand_plan);
             default_call_operands.record_declaration(
                 physical_call,
@@ -1106,6 +1127,7 @@ fn realize_expressions(
             *args = polymorphic.arguments;
         }
         let mut extension_receiver_at = None;
+        let mut discarded_dispatch_receiver = None;
         let annotation_receiver = match &ir.exprs[index] {
             IrExpr::Call {
                 dispatch_receiver: Some(receiver),
@@ -1458,7 +1480,7 @@ fn realize_expressions(
                     if pass_receiver {
                         args.insert(0, dispatch_receiver.take().ok_or(target)?);
                     } else {
-                        *dispatch_receiver = None;
+                        discarded_dispatch_receiver = dispatch_receiver.take();
                     }
                     **callee = Callee::Static {
                         owner: callable.physical_owner,
@@ -1614,6 +1636,17 @@ fn realize_expressions(
                         target: Some(selected),
                     };
                 }
+                krusty::libraries::MemberRealization::RangeConstruction { .. }
+                    if callable.inline.can_inline() =>
+                {
+                    args.insert(0, dispatch_receiver.take().ok_or(target)?);
+                    **callee = Callee::Static {
+                        owner: callable.physical_owner,
+                        name: physical_name.clone(),
+                        descriptor,
+                        inline: callable.inline,
+                    };
+                }
                 krusty::libraries::MemberRealization::Intrinsic(_)
                 | krusty::libraries::MemberRealization::RangeConstruction { .. } => {
                     return Err(target.into());
@@ -1629,12 +1662,7 @@ fn realize_expressions(
         }
         if extension_receiver_at.is_none() && kind == ExternalCallableKind::Member {
             if let Some(position) = extension_receiver_parameter {
-                let consumes_dispatch = matches!(
-                    member_realization,
-                    krusty::libraries::MemberRealization::Direct {
-                        pass_receiver: true
-                    }
-                );
+                let consumes_dispatch = member_realization_consumes_dispatch(member_realization);
                 extension_receiver_at = Some(position + u32::from(consumes_dispatch));
             }
         }
@@ -1659,7 +1687,8 @@ fn realize_expressions(
             false,
             inline_modifiers,
         )?;
-        let realized_call = bridge_external_result(ir, index, physical_result, semantic_ret);
+        let call_index = wrap_discarded_dispatch_receiver(ir, index, discarded_dispatch_receiver);
+        let realized_call = bridge_external_result(ir, call_index, physical_result, semantic_ret);
         if polymorphic_result.is_some_and(|result| {
             krusty::jvm::names::type_descriptor(result)
                 == krusty::jvm::names::type_descriptor(krusty::types::Ty::obj_name(
@@ -1986,6 +2015,9 @@ pub(super) fn bridge_external_result(
     let call = ir.exprs[index].clone();
     let call = ir.add_expr(call);
     copy_call_facts(ir, index as krusty::ir::ExprId, call);
+    // The physical call is the same code the expression was: a copy of an inline body stays one,
+    // under the frames it was copied through.
+    ir.copy_inline_copy_mark(index as krusty::ir::ExprId, call);
     // Realization itself is the authoritative boundary between the checked Kotlin result and the
     // provider's physical result. Do not depend on an incidental pre-existing side-table entry:
     // value-class lowering needs both facts on the cloned operation to distinguish an erased generic
@@ -1999,11 +2031,67 @@ pub(super) fn bridge_external_result(
     call
 }
 
+fn member_realization_consumes_dispatch(
+    member_realization: krusty::libraries::MemberRealization,
+) -> bool {
+    matches!(
+        member_realization,
+        krusty::libraries::MemberRealization::Direct {
+            pass_receiver: true
+        } | krusty::libraries::MemberRealization::RangeConstruction { .. }
+    )
+}
+
+fn member_call_consumes_dispatch(
+    member_realization: krusty::libraries::MemberRealization,
+    default_call: bool,
+) -> bool {
+    if default_call {
+        !matches!(
+            member_realization,
+            krusty::libraries::MemberRealization::Direct {
+                pass_receiver: false
+            }
+        )
+    } else {
+        member_realization_consumes_dispatch(member_realization)
+    }
+}
+
+/// Evaluate a side-effecting dispatch receiver before invoking a receiverless `@JvmStatic` object
+/// member. Pure singleton/local loads are omitted to match kotlinc bytecode directly.
+fn wrap_discarded_dispatch_receiver(
+    ir: &mut IrFile,
+    index: usize,
+    receiver: Option<krusty::ir::ExprId>,
+) -> usize {
+    let Some(receiver) = receiver else {
+        return index;
+    };
+    if matches!(
+        ir.expr(receiver),
+        IrExpr::SingletonValue { .. }
+            | IrExpr::ExternalStaticInstance { .. }
+            | IrExpr::StaticInstance { .. }
+            | IrExpr::GetValue(_)
+    ) {
+        return index;
+    }
+    let call = ir.add_expr(ir.exprs[index].clone());
+    copy_call_facts(ir, index as krusty::ir::ExprId, call);
+    ir.copy_inline_copy_mark(index as krusty::ir::ExprId, call);
+    ir.exprs[index] = IrExpr::Block {
+        stmts: vec![receiver],
+        value: Some(call),
+    };
+    call as usize
+}
+
 /// Attach the selected declaration's parameter shape to the realized call. The provider shape omits
 /// an ordinary dispatch receiver; static member realizations that consume it prepend the receiver type
-/// already recorded by checked lowering. Default stubs do the same independently of the member's normal
-/// realization. Mask/marker suffixes deliberately have no semantic entries and fall back to their JVM
-/// descriptor slots in the representation pass.
+/// already recorded by checked lowering. Default stubs do the same unless the bridge itself is a
+/// receiverless `@JvmStatic` object method. Mask/marker suffixes deliberately have no semantic entries
+/// and fall back to their JVM descriptor slots in the representation pass.
 fn publish_declared_call_params(
     ir: &mut IrFile,
     expression: krusty::ir::ExprId,
@@ -2017,13 +2105,7 @@ fn publish_declared_call_params(
     };
     let mut declared = declared.into_vec();
     let consumes_dispatch = kind == ExternalCallableKind::Member
-        && (default_call
-            || matches!(
-                member_realization,
-                krusty::libraries::MemberRealization::Direct {
-                    pass_receiver: true
-                }
-            ));
+        && member_call_consumes_dispatch(member_realization, default_call);
     if consumes_dispatch {
         let Some(receiver) = ir.ext_call_source_receiver.get(&expression).copied() else {
             return;
@@ -2077,13 +2159,7 @@ fn publish_inline_modifiers(
         return Ok(());
     }
     let consumes_dispatch = kind == ExternalCallableKind::Member
-        && (default_call
-            || matches!(
-                member_realization,
-                krusty::libraries::MemberRealization::Direct {
-                    pass_receiver: true
-                }
-            ));
+        && member_call_consumes_dispatch(member_realization, default_call);
     let extension_receiver = ir
         .static_extension_receivers
         .get(&expression)
@@ -2185,8 +2261,47 @@ fn logical_descriptor(callable: &krusty::backend::BackendCallableFact) -> String
 
 #[cfg(test)]
 mod tests {
-    use super::align_inline_modifiers;
-    use krusty::types::InlineParameterModifier as Modifier;
+    use super::{
+        align_inline_modifiers, bridge_external_result, member_call_consumes_dispatch,
+        wrap_discarded_dispatch_receiver,
+    };
+    use krusty::ir::{Callee, IrExpr, IrFile};
+    use krusty::libraries::InlineKind;
+    use krusty::types::{InlineParameterModifier as Modifier, Ty};
+
+    #[test]
+    fn a_bridged_external_call_in_an_inline_copy_stays_that_copy() {
+        let mut ir = IrFile::default();
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner: krusty::types::type_name("java/util/Iterator"),
+                name: "next".to_string(),
+                descriptor: "()Ljava/lang/Object;".to_string(),
+                inline: InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        let function = ir.add_fun(krusty::ir::IrFunction {
+            name: "template".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.record_inline_copy_owner(call, function, None, krusty::fir::SourceFileId::from_raw(1));
+        ir.record_inline_copy_call_line(call, 12);
+        let physical = bridge_external_result(&mut ir, call as usize, Ty::String, Ty::Int);
+        assert_ne!(physical, call, "the physical call is a node of its own");
+        assert_eq!(
+            ir.inline_copy_provenance(physical),
+            ir.inline_copy_provenance(call),
+            "the call keeps the frames it was copied through"
+        );
+        assert!(ir.inline_copy_provenance(physical).is_some());
+    }
 
     #[test]
     fn inline_modifiers_follow_realized_receiver_and_default_operands() {
@@ -2245,5 +2360,75 @@ mod tests {
             ),
             None,
         );
+    }
+
+    #[test]
+    fn receiverless_direct_calls_skip_dispatch_and_preserve_side_effecting_receivers() {
+        let direct_no_receiver = krusty::libraries::MemberRealization::Direct {
+            pass_receiver: false,
+        };
+        assert!(!member_call_consumes_dispatch(direct_no_receiver, false));
+        assert!(!member_call_consumes_dispatch(direct_no_receiver, true));
+        assert!(member_call_consumes_dispatch(
+            krusty::libraries::MemberRealization::Direct {
+                pass_receiver: true
+            },
+            false,
+        ));
+        assert!(member_call_consumes_dispatch(
+            krusty::libraries::MemberRealization::Dispatch,
+            true,
+        ));
+
+        let mut ir = IrFile::default();
+        let owner = krusty::types::type_name("dep/Obj");
+        let pure_receiver = ir.add_expr(IrExpr::SingletonValue { classifier: owner });
+        let pure_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner,
+                name: "f".to_string(),
+                descriptor: "()V".to_string(),
+                inline: krusty::libraries::InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        assert_eq!(
+            wrap_discarded_dispatch_receiver(&mut ir, pure_call as usize, Some(pure_receiver)),
+            pure_call as usize
+        );
+        assert!(matches!(ir.expr(pure_call), IrExpr::Call { .. }));
+
+        let side_effect = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner,
+                name: "getObj".to_string(),
+                descriptor: "()Ldep/Obj;".to_string(),
+                inline: krusty::libraries::InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner,
+                name: "f".to_string(),
+                descriptor: "()I".to_string(),
+                inline: krusty::libraries::InlineKind::CanInline,
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        ir.inline_call_sites.insert(call);
+        let inner = wrap_discarded_dispatch_receiver(&mut ir, call as usize, Some(side_effect))
+            as krusty::ir::ExprId;
+        assert_ne!(inner, call);
+        assert!(matches!(
+            ir.expr(call),
+            IrExpr::Block { stmts, value: Some(value) }
+                if stmts.as_slice() == [side_effect] && *value == inner
+        ));
+        assert!(ir.inline_call_sites.contains(&inner));
+        assert!(!ir.inline_call_sites.contains(&call));
     }
 }

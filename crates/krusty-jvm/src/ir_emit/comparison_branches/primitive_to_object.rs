@@ -111,7 +111,7 @@ impl Emitter<'_> {
             store(primitive, slot, code);
             (slot, self.lease_frame_temporary(temp, primitive))
         });
-        let height = code.stack_height().max(0);
+        let compare_stack = code.stack_snapshot();
         let compare = code.new_label();
         code.dup();
         if jvm_box_primitive(reference).is_some() {
@@ -132,7 +132,7 @@ impl Emitter<'_> {
         }
         code.goto(wrong_type);
         self.bind(compare, code);
-        code.set_stack(u16::try_from(height).unwrap_or(u16::MAX));
+        code.restore_stack(&compare_stack);
         unbox_prim_from(self.cw, code, reference, primitive);
         if let Some((slot, lease)) = stored {
             load(primitive, slot, code);

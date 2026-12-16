@@ -191,18 +191,24 @@ impl BodyFirChecker<'_> {
             Ty::fun_with_shape(params.clone(), ret, context_count, true, suspend),
         )?;
         let callee = match origin {
-            ReceiverFnValueOrigin::Local => {
-                if let Some((depth, binding)) = self.delegated_binding(&name) {
-                    self.delegated_read(expression, depth, binding)?
-                } else if let Some(binding) = self.local_binding(&name) {
-                    self.body.add_expr(FirExpr {
-                        origin: origin_id,
-                        ty: binding.ty,
-                        kind: FirExprKind::ValueRead(binding.value),
-                    })
-                } else if let Some((enclosing_depth, binding)) =
-                    self.outer_values.get(&name).copied()
-                {
+            ReceiverFnValueOrigin::Local => match self.lexical_binding(&name) {
+                Some(
+                    outer_values::LexicalBinding::LocalDelegate(binding)
+                    | outer_values::LexicalBinding::ClassDelegate(binding),
+                ) => self.delegated_read(expression, u32::MAX, *binding)?,
+                Some(outer_values::LexicalBinding::OuterDelegate {
+                    enclosing_depth,
+                    binding,
+                }) => self.delegated_read(expression, enclosing_depth, *binding)?,
+                Some(outer_values::LexicalBinding::Local(binding)) => self.body.add_expr(FirExpr {
+                    origin: origin_id,
+                    ty: binding.ty,
+                    kind: FirExprKind::ValueRead(binding.value),
+                }),
+                Some(outer_values::LexicalBinding::OuterValue {
+                    enclosing_depth,
+                    binding,
+                }) => {
                     self.body.add_capture(FirCapture {
                         origin: origin_id,
                         enclosing_depth,
@@ -218,13 +224,14 @@ impl BodyFirChecker<'_> {
                             source: binding.value,
                         },
                     })
-                } else {
+                }
+                Some(outer_values::LexicalBinding::ClassValue(_)) | None => {
                     return Err(self.failure(
                         self.file.expr_span(expression),
                         BodyCheckFailureKind::UnknownLocal,
                     ));
                 }
-            }
+            },
             ReceiverFnValueOrigin::ClassStorage(storage) => {
                 let span = self
                     .file
@@ -347,6 +354,7 @@ impl BodyFirChecker<'_> {
                 ret,
             )?,
             suspend,
+            owner: None,
         })
     }
 
@@ -489,6 +497,15 @@ impl BodyFirChecker<'_> {
                         )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                let owner = match callee_ty.non_null().kind() {
+                    TyKind::Obj(classifier, _)
+                        if crate::libraries::function_classifiers::classifier(classifier)
+                            .is_none() =>
+                    {
+                        Some(classifier)
+                    }
+                    _ => None,
+                };
                 Ok(FirExprKind::FunctionInvoke {
                     callee,
                     context_arguments,
@@ -501,6 +518,7 @@ impl BodyFirChecker<'_> {
                         ret,
                     )?,
                     suspend,
+                    owner,
                 })
             }
             InvokeKind::Operator { target, .. } => {

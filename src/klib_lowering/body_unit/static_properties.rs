@@ -209,17 +209,20 @@ impl Linker<'_, '_> {
         &mut self,
         ir: &mut IrFile,
     ) -> Result<(), KlibBodyDeclineReason> {
-        let lowered = self
+        // In function order: the map's own order is randomized per process, and the statics and
+        // file initializations declared while walking this list would inherit it.
+        let mut lowered = self
             .functions
             .iter()
             .filter(|(_, function)| !self.initialized_functions.contains(function))
             .map(|(identity, &function)| (identity.clone(), function))
             .collect::<Vec<_>>();
+        lowered.sort_unstable_by_key(|&(_, function)| function);
         for (identity, function) in lowered {
             self.initialized_functions.insert(function);
             // A declared host import has no executable body at this boundary. Code owned by
             // the dependency keeps its own file initializer before it calls the import.
-            if ir.host_imports.contains_key(&function) {
+            if ir.host_imports.contains_key(&function) || ir.js_externals.contains_key(&function) {
                 continue;
             }
             let Some(file) = self.sources.bodies.top_level_file(&identity) else {

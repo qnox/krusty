@@ -21,4 +21,6 @@ pub(crate) use result_frame::{
 pub(crate) use specialization::{
     intrinsic_type_operand, specialize_inline_copy, type_operation_reifies,
 };
-pub(crate) use value_numbering::{mark_subtree, rebase_values, value_indices};
+pub(crate) use value_numbering::{
+    mark_subtree, rebase_values, rehome_inline_body_values, value_indices,
+};

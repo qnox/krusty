@@ -102,7 +102,7 @@ pub(super) fn emit_default_stub(
             facade,
         },
         ret,
-        defaults.iter().flatten().copied(),
+        default_stub_roots(ir, fid, defaults),
     );
     // Default expressions are source code: an inline call among them opens the same frame, with
     // its marker store and variable-table entries, as it does in any other body.
@@ -249,19 +249,6 @@ pub(super) fn emit_default_stub(
     };
     emitter.cw.add_method(access, &stub_name, &stub_desc, &code);
     mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &stub_desc);
-    drop(emitter);
-    emit_published_default_accessor(
-        ir,
-        fid,
-        cw,
-        PublishedDefaultAccessor {
-            owner,
-            stub_name: &stub_name,
-            parameters: stub_parameters,
-            result: ret,
-            is_interface,
-        },
-    );
 }
 
 /// kotlinc repeats the classic `Deprecated` attribute of a `@Deprecated` function on its
@@ -342,6 +329,43 @@ pub(super) fn emit_primitive_box_if_needed(
     if primitive_wrapper(produced) == Some(slot) {
         emit_primitive_value_of(cw, produced, code);
     }
+}
+
+/// Whether `expr` already ends in a value-class `box-impl` (or its null-safe wrapper).
+/// kotlinc treats boxing an unboxed value class into a reference supertype default slot as
+/// the coercion itself and emits no trailing `checkcast` before storing the slot.
+fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
+    match ir.expr(expr) {
+        IrExpr::Call { callee, .. } => match callee.as_ref() {
+            Callee::ValueClassAdapter {
+                adapter: krusty::ir::ValueClassAdapter::Box,
+                ..
+            } => true,
+            Callee::Static { name, .. } => name == "box-impl",
+            _ => false,
+        },
+        IrExpr::Block {
+            value: Some(value), ..
+        } => is_value_class_box_result(ir, *value),
+        IrExpr::When { branches, .. } => {
+            ir.jvm_value_class_null_guards.contains(&expr) || is_when_box_result(ir, branches)
+        }
+        _ => false,
+    }
+}
+
+fn is_when_box_result(ir: &IrFile, branches: &[(Option<ExprId>, ExprId)]) -> bool {
+    let mut has_box = false;
+    for &(_, value) in branches {
+        if matches!(ir.expr(value), IrExpr::Const(krusty::ir::IrConst::Null)) {
+            continue;
+        }
+        if !is_value_class_box_result(ir, value) {
+            return false;
+        }
+        has_box = true;
+    }
+    has_box
 }
 
 /// Narrow a default value to its parameter slot when the value's class is a proper subtype.
@@ -504,19 +528,23 @@ pub(super) fn emit_default_param_overwrites(
                 emitter.emit_value(*expression, code);
                 ir_ty_to_jvm(&emitter.value_ty(*expression))
             });
-            if crate::default_parameter_representation::scalar_stub_value_class(
-                emitter.ir, produced, ty,
-            )
-            .is_some()
-            {
+            let boxed_value_class =
+                crate::default_parameter_representation::scalar_stub_value_class(
+                    emitter.ir, produced, ty,
+                )
+                .is_some();
+            if boxed_value_class {
                 emit_box_impl(emitter.ir, emitter.cw, &ty, code);
             } else {
                 emit_primitive_box_if_needed(emitter.cw, produced, ty, code);
             }
             // A lambda class, or a `String` stored into `CharSequence`, is narrower than the
-            // slot. kotlinc `checkcast`s to the slot's class; `Object` needs none, and `null`
-            // is already that type.
-            emit_default_store_narrowing(emitter.cw, produced, ty, code);
+            // slot. kotlinc `checkcast`s to the slot's class; `Object` needs none, `null`
+            // is already that type, and a value-class `box-impl` directly coerces into its
+            // reference supertype slot without a trailing `checkcast`.
+            if !boxed_value_class && !is_value_class_box_result(emitter.ir, *expression) {
+                emit_default_store_narrowing(emitter.cw, produced, ty, code);
+            }
             store(ty, slot, code);
             code.bind(skip);
         }
@@ -645,7 +673,7 @@ pub(super) fn emit_facade_default_stub(
             facade,
         },
         ret,
-        defaults.iter().flatten().copied(),
+        default_stub_roots(ir, fid, defaults),
     );
     // Default expressions are source code: an inline call among them opens the same frame, with
     // its marker store and variable-table entries, as it does in any other body.
@@ -752,19 +780,6 @@ pub(super) fn emit_facade_default_stub(
         .cw
         .add_method(default_stub_access(ir, fid), &stub_name, &descriptor, &code);
     mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &descriptor);
-    drop(emitter);
-    emit_published_default_accessor(
-        ir,
-        fid,
-        cw,
-        PublishedDefaultAccessor {
-            owner: facade,
-            stub_name: &stub_name,
-            parameters: &stub_params,
-            result: ret,
-            is_interface: static_owner.is_interface(ir),
-        },
-    );
 }
 
 /// The JVM name of a call to `bridge_name` (`foo$default`). A non-private inline body publishes
@@ -799,6 +814,24 @@ fn release_default_stub_suffix(
             .frame
             .leave(FrameKey::Parameter((parameter_count + mask) as u16));
     }
+    // The body starts in the first mask slot, so the leases over the mask and marker slots no
+    // longer bound where it is laid out.
+    let first = emitter.frame.size();
+    emitter.temporaries.hand_back_from(first);
+}
+
+/// Expression roots emitted inside a `$default` stub: the default-parameter initializers,
+/// together with any copied inline function body emitted directly in the stub tail.
+fn default_stub_roots<'a>(
+    ir: &'a IrFile,
+    fid: u32,
+    defaults: &'a [Option<u32>],
+) -> impl Iterator<Item = ExprId> + 'a {
+    defaults
+        .iter()
+        .flatten()
+        .copied()
+        .chain(copied_inline_body(ir, fid))
 }
 
 /// The body an inline function's `$default` stub carries. kotlinc's stub calls the function
@@ -965,140 +998,6 @@ fn record_stub_parameter_locals(
     }
 }
 
-/// Owner and descriptor of a `$default` bridge that a non-private inline function publishes.
-struct PublishedDefaultAccessor<'a> {
-    owner: &'a str,
-    stub_name: &'a str,
-    parameters: &'a [Ty],
-    result: Ty,
-    is_interface: bool,
-}
-
-/// `access$foo$default` forwards to the selected `foo$default` bridge with that bridge's
-/// descriptor, masks, marker, and receiver. A copied inline body must not invent `access$foo`.
-fn emit_published_default_accessor(
-    ir: &IrFile,
-    fid: u32,
-    cw: &mut ClassWriter,
-    access: PublishedDefaultAccessor<'_>,
-) {
-    if !private_default_published_by_inline(ir, fid) {
-        return;
-    }
-    let descriptor = method_descriptor(access.parameters, access.result);
-    let name = format!("access${}", access.stub_name);
-    if cw.declares_method(&name, &descriptor) {
-        return;
-    }
-    cw.reserve_method_name(&name);
-    cw.reserve_descriptor(&descriptor);
-    let words: u16 = access.parameters.iter().map(|ty| slot_words(*ty)).sum();
-    let mut code = CodeBuilder::new(words);
-    let mut slot = 0u16;
-    for &ty in access.parameters {
-        load(ty, slot, &mut code);
-        slot += slot_words(ty);
-    }
-    let method = if access.is_interface {
-        cw.interface_methodref(access.owner, access.stub_name, &descriptor)
-    } else {
-        cw.methodref(access.owner, access.stub_name, &descriptor)
-    };
-    code.invokestatic(method, i32::from(words), slot_words(access.result) as i32);
-    emit_return(access.result, &mut code);
-    code.ensure_locals(words);
-    code.link();
-    let flags = if access.is_interface { 0x1009 } else { 0x1019 };
-    cw.add_method(flags, &name, &descriptor, &code);
-    if let Some(line) = ir.function_position(fid).header_line() {
-        cw.set_method_lines(&name, &descriptor, &[(0, line)]);
-    }
-}
-
-/// Whether a non-private `inline` function, or a private `inline` function it expands, calls
-/// `target`'s default-argument bridge. The accessor exists only for that publication.
-fn private_default_published_by_inline(ir: &IrFile, target: u32) -> bool {
-    if !ir.method_visibility(target).is_private() || ir.lifted_functions.contains_key(&target) {
-        return false;
-    }
-    let mut pending = ir
-        .functions
-        .iter()
-        .enumerate()
-        .filter_map(|(index, _)| {
-            let function = index as u32;
-            (ir.inline_fns.contains(&function) && !ir.method_visibility(function).is_private())
-                .then_some(function)
-        })
-        .collect::<Vec<_>>();
-    let mut seen = HashSet::default();
-    while let Some(function) = pending.pop() {
-        if !seen.insert(function) {
-            continue;
-        }
-        let Some(body) = ir.functions[function as usize].body else {
-            continue;
-        };
-        let mut expressions = vec![body];
-        while let Some(expression) = expressions.pop() {
-            if let Some(callee) = default_or_inline_callee(ir, expression) {
-                if callee == target && calls_default_bridge(ir, expression, target) {
-                    return true;
-                }
-                if ir.inline_fns.contains(&callee) {
-                    pending.push(callee);
-                }
-            }
-            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| expressions.push(child));
-        }
-    }
-    false
-}
-
-/// The local function a call names, when this expression is a direct call.
-fn default_or_inline_callee(ir: &IrFile, expression: krusty::ir::ExprId) -> Option<u32> {
-    match ir.expr(expression) {
-        IrExpr::Call { callee, .. } => match &**callee {
-            Callee::Local(function)
-            | Callee::LocalDefault(function)
-            | Callee::LocalWithDefaults { function, .. }
-            | Callee::ClassStatic { function, .. }
-            | Callee::ClassStaticDefault { function, .. }
-            | Callee::ClassStaticWithDefaults { function, .. } => Some(*function),
-            _ => None,
-        },
-        IrExpr::MethodCall { class, index, .. } => ir
-            .classes
-            .get(*class as usize)
-            .and_then(|class| class.methods.get(*index as usize))
-            .copied(),
-        _ => None,
-    }
-}
-
-fn calls_default_bridge(ir: &IrFile, expression: krusty::ir::ExprId, target: u32) -> bool {
-    match ir.expr(expression) {
-        IrExpr::Call { callee, .. } => match &**callee {
-            Callee::LocalDefault(function)
-            | Callee::LocalWithDefaults { function, .. }
-            | Callee::ClassStaticDefault { function, .. }
-            | Callee::ClassStaticWithDefaults { function, .. } => *function == target,
-            _ => false,
-        },
-        IrExpr::MethodCall {
-            class, index, args, ..
-        } => {
-            args.iter().any(Option::is_none)
-                && ir
-                    .classes
-                    .get(*class as usize)
-                    .and_then(|class| class.methods.get(*index as usize))
-                    .is_some_and(|function| *function == target)
-        }
-        _ => false,
-    }
-}
-
 impl Emitter<'_> {
     /// Emit the operands a call of `fid` passes its `$default` stub after any receiver: each
     /// supplied argument (or a zero placeholder for an omitted one, with its mask bit set), the
@@ -1209,5 +1108,111 @@ mod catch_marker_tests {
             value: None,
         });
         assert!(body_has_reified_markers(&ir, wrapper));
+    }
+}
+
+#[cfg(test)]
+mod default_store_tests {
+    use super::is_value_class_box_result;
+    use krusty::ir::{
+        Callee, IrConst, IrExpr, IrFile, IrWhenOrigin, NullCheck, NullCheckSite, ValueClassAdapter,
+    };
+    use krusty::libraries::InlineKind;
+    use krusty::types::type_name;
+
+    #[test]
+    fn recognizes_value_class_box_results_and_skips_other_expressions() {
+        let mut ir = IrFile::default();
+        let owner = type_name("Z");
+        let unit = ir.add_expr(IrExpr::UnitInstance);
+        let null = ir.add_expr(IrExpr::Const(IrConst::Null));
+
+        let box_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::ValueClassAdapter {
+                adapter: ValueClassAdapter::Box,
+                owner,
+            }),
+            dispatch_receiver: None,
+            args: vec![unit],
+        });
+        assert!(is_value_class_box_result(&ir, box_call));
+
+        let realized_box_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner,
+                name: "box-impl".to_string(),
+                descriptor: "(I)LZ;".to_string(),
+                inline: InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: vec![unit],
+        });
+        assert!(is_value_class_box_result(&ir, realized_box_call));
+
+        let other_static_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner,
+                name: "other".to_string(),
+                descriptor: "(I)LZ;".to_string(),
+                inline: InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: vec![unit],
+        });
+        assert!(!is_value_class_box_result(&ir, other_static_call));
+
+        let null_guard = ir.add_expr(IrExpr::When {
+            branches: vec![(None, null)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        ir.jvm_value_class_null_guards.insert(null_guard);
+        let null_guard_block = ir.add_expr(IrExpr::Block {
+            stmts: vec![unit],
+            value: Some(null_guard),
+        });
+        assert!(is_value_class_box_result(&ir, null_guard_block));
+
+        let unbox_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::ValueClassAdapter {
+                adapter: ValueClassAdapter::Unbox,
+                owner,
+            }),
+            dispatch_receiver: Some(unit),
+            args: Vec::new(),
+        });
+        assert!(!is_value_class_box_result(&ir, unbox_call));
+
+        let plain_when = ir.add_expr(IrExpr::When {
+            branches: vec![(None, null)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(!is_value_class_box_result(&ir, plain_when));
+
+        let when_all_box = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(unit), box_call), (None, realized_box_call)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(is_value_class_box_result(&ir, when_all_box));
+
+        let when_box_or_null = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(unit), box_call), (None, null)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(is_value_class_box_result(&ir, when_box_or_null));
+
+        let when_mixed_non_box = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(unit), box_call), (None, other_static_call)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(!is_value_class_box_result(&ir, when_mixed_non_box));
+
+        let not_null = ir.add_expr(IrExpr::NotNullAssert {
+            operand: unit,
+            check: NullCheck::Named {
+                message: "v!!".to_string(),
+                site: NullCheckSite::Value,
+            },
+        });
+        assert!(!is_value_class_box_result(&ir, not_null));
     }
 }

@@ -35,7 +35,7 @@ mod ranges;
 
 pub(crate) use super::single_source_lowering::{
     lower_single_source, lower_single_source_with_jvm_stdlib, lower_single_source_with_platform,
-    lower_source_from_set, lower_with_jvm_stdlib_into,
+    lower_source_from_set, lower_source_from_set_with_inlining, lower_with_jvm_stdlib_into,
 };
 use lambda_return_flow::expression_subtree_contains;
 

@@ -22,8 +22,9 @@
 //! [`super::local_slots`]); the pipeline does that once, after the final run, since no step in
 //! between adds or moves an access, so closing the gaps twice numbers them as closing them once.
 
+use crate::fx_hash::HashSet;
 use crate::jvm::method_node::LabelPositions;
-use crate::jvm::method_node::{Insn, MethodNode, Node};
+use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
 
 const JSR: u8 = 0xa8;
 const RET: u8 = 0xa9;
@@ -88,12 +89,21 @@ fn liveness(
 
 /// Per node, whether it is a line number kotlinc's `shouldRemove` drops.
 fn removed_lines(nodes: &[Node], live: &[bool]) -> Vec<bool> {
+    let placed: HashSet<LabelId> = nodes
+        .iter()
+        .filter_map(|node| match node {
+            Node::Label(label) => Some(*label),
+            _ => None,
+        })
+        .collect();
     let mut removed = vec![false; nodes.len()];
     for (at, node) in nodes.iter().enumerate() {
-        let Node::Line { line, .. } = *node else {
+        let Node::Line { line, start } = *node else {
             continue;
         };
-        let mut passed_dead = false;
+        // An unplaced `start` label marks dead instructions that the builder already dropped right
+        // after this line; scanning forward thus starts as if dead instructions already passed.
+        let mut passed_dead = !placed.contains(&start);
         removed[at] = 'scan: {
             for (p, node) in nodes.iter().enumerate().skip(at + 1) {
                 match node {
@@ -113,7 +123,6 @@ fn removed_lines(nodes: &[Node], live: &[bool]) -> Vec<bool> {
 /// The live instructions and protected ranges of `method`, and each local variable's liveness;
 /// `None` for a body outside what the analysis models.
 struct Liveness {
-    at: LabelPositions,
     live: Vec<bool>,
     handler_live: Vec<bool>,
 }
@@ -125,21 +134,7 @@ impl Liveness {
         }
         let at = LabelPositions::of(method);
         let (live, handler_live) = liveness(method, &at, true);
-        Some(Liveness {
-            at,
-            live,
-            handler_live,
-        })
-    }
-
-    /// Per local variable, whether no live instruction stands in its range, whether this pass or
-    /// an earlier one removed the others (`prepareForEmitting`).
-    fn empty_locals(&self, method: &MethodNode) -> Vec<bool> {
-        method
-            .local_variables
-            .iter()
-            .map(|local| !(self.at.at(local.start)..self.at.at(local.end)).any(|p| self.live[p]))
-            .collect()
+        Some(Liveness { live, handler_live })
     }
 
     fn removes_code(&self, method: &MethodNode) -> bool {
@@ -202,21 +197,43 @@ pub(crate) fn eliminate(method: &mut MethodNode) -> bool {
     true
 }
 
-/// The final transformer with `prepareForEmitting`: [`eliminate`], and every local variable left
-/// with no instruction goes too; `None` when there is nothing to remove.
-pub(crate) fn eliminate_for_emitting(method: &mut MethodNode) -> Option<Elimination> {
-    let liveness = Liveness::of(method)?;
-    let removed_locals = liveness.empty_locals(method);
-    if !liveness.removes_code(method) && !removed_locals.contains(&true) {
+/// Remove every local variable entry whose range contains no instruction (`prepareForEmitting`);
+/// `None` when none was empty. Run after `local_slots::compact` so dead named locals reserve
+/// their slots before disappearing, matching kotlinc.
+pub(crate) fn remove_empty_locals(method: &mut MethodNode) -> Option<Elimination> {
+    let at = LabelPositions::of(method);
+    let removed_locals: Vec<bool> = method
+        .local_variables
+        .iter()
+        .map(|local| {
+            !(at.at(local.start)..at.at(local.end))
+                .any(|p| matches!(method.nodes[p], Node::Insn(_)))
+        })
+        .collect();
+    if !removed_locals.contains(&true) {
         return None;
     }
-    liveness.remove_code(method);
     let mut local = 0;
     method.local_variables.retain(|_| {
         local += 1;
         !removed_locals[local - 1]
     });
     Some(Elimination { removed_locals })
+}
+
+/// The final transformer with `prepareForEmitting`: [`eliminate`], and every local variable left
+/// with no instruction goes too; `None` when there is nothing to remove.
+#[cfg(test)]
+pub(crate) fn eliminate_for_emitting(method: &mut MethodNode) -> Option<Elimination> {
+    let removed_code = eliminate(method);
+    let emptied = remove_empty_locals(method);
+    match (removed_code, emptied) {
+        (_, Some(elimination)) => Some(elimination),
+        (true, None) => Some(Elimination {
+            removed_locals: vec![false; method.local_variables.len()],
+        }),
+        (false, None) => None,
+    }
 }
 
 #[cfg(test)]

@@ -377,8 +377,12 @@ const SHARED_SOURCE: &str = "\
 import fixture.sharedc.krusty_shared_scale
 import fixture.sharedc.krusty_shared_sum
 import fixture.sharedc.krusty_shared_total
+import fixture.sharedc.krusty_shared_mean
 
 fun box(): String {
+    if (krusty_shared_mean(3, 1.5, 2.5f, 3.5) != 2.5) return \"wrong mean\"
+    if (krusty_shared_mean(10, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0) != 5.5) return \"wrong stack mean\"
+    if (krusty_shared_mean(0) != 0.0) return \"wrong empty mean\"
     if (krusty_shared_sum(19, 23) != 42) return \"wrong sum\"
     if (krusty_shared_total(0) != 0) return \"wrong empty total\"
     if (krusty_shared_total(3, 20, 12.toByte(), 10.toShort()) != 42) return \"wrong total\"
@@ -392,6 +396,14 @@ const SHARED_IMPLEMENTATION: &str = "\
 #include <stdarg.h>
 #include \"shared_call.h\"
 
+double krusty_shared_mean(int count, ...) {
+    va_list values;
+    va_start(values, count);
+    double total = 0;
+    for (int index = 0; index < count; index++) total += va_arg(values, double);
+    va_end(values);
+    return count == 0 ? 0 : total / count;
+}
 int krusty_shared_total(int count, ...) {
     va_list values;
     va_start(values, count);
@@ -575,6 +587,7 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
         vec![(
             SHARED_LIBRARY,
             vec![
+                "krusty_shared_mean",
                 "krusty_shared_scale",
                 "krusty_shared_sum",
                 "krusty_shared_total"
@@ -616,11 +629,11 @@ const VARIADIC_SOURCE: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 import fixture.sharedc.krusty_shared_total
 
-fun box(): String = if (krusty_shared_total(1, 1.5) == 1) \"OK\" else \"wrong\"
+fun box(): String = if (krusty_shared_total(1, *arrayOf<Any?>(1)) == 1) \"OK\" else \"wrong\"
 ";
 
 #[test]
-fn a_call_of_a_variadic_c_function_with_a_floating_point_argument_declines_exactly() {
+fn a_spread_into_the_variable_arguments_of_a_c_function_declines_exactly() {
     let Some(target) = NativeTarget::host()
         .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
     else {
@@ -697,7 +710,7 @@ fn a_call_of_a_variadic_c_function_with_a_floating_point_argument_declines_exact
             &[("variadicCall.kt", VARIADIC_SOURCE)],
             krusty::diag::DiagnosticNames::Hidden
         ),
-        "variadicCall.kt:4:25: error: krusty: the native backend does not support a floating-point variable argument of the C function `krusty_shared_total` yet\nfun box(): String = if (krusty_shared_total(1, 1.5) == 1) \"OK\" else \"wrong\"\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+        "variadicCall.kt:4:25: error: krusty: the native backend does not support a spread into the variable arguments of the C function `krusty_shared_total` yet\nfun box(): String = if (krusty_shared_total(1, *arrayOf<Any?>(1)) == 1) \"OK\" else \"wrong\"\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
     );
 }
 
@@ -783,7 +796,6 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
             .find_map(|line| line.strip_prefix("includedHeaders="))
             .expect("the manifest lists its headers")
             .split(' ')
-            .filter(|id| id.starts_with("usr/"))
             .map(str::to_owned)
             .collect()
     };
@@ -792,22 +804,37 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
         "klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix/default/manifest",
     ));
     assert!(!ours.is_empty(), "posix reads headers from the sysroot");
-    let foreign: Vec<_> = ours.iter().filter(|id| !stock.contains(id)).collect();
+    // The sysroot headers by path, the clang resource headers by content hash: the same list, in
+    // the same order, as the stock library records.
+    assert_eq!(ours, stock, "includedHeaders");
+    // 2.5 renamed the tool's signature dump. Its output is a `// Declared signatures` section and
+    // then a `// Imported signatures` one; the imports follow the call mode the library was built
+    // in (the stock 2.5 library annotates with `CCall`, krusty's direct one with `CCall.Direct`),
+    // so only the declarations are compared.
+    let dump = if release >= krusty::kotlin_version::KotlinVersion::V2_5_0 {
+        "dump-signatures"
+    } else {
+        "dump-metadata-signatures"
+    };
+    let signatures = |library: &Path| -> std::collections::BTreeSet<String> {
+        common::klib_tool_output(dump, library)
+            .lines()
+            .take_while(|line| !line.starts_with("// Imported signatures"))
+            .filter(|line| !line.starts_with("Picked up ") && !line.starts_with("//"))
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let stock_library =
+        distribution.join("klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix");
+    let ours = signatures(&library);
+    let stock = signatures(&stock_library);
     assert_eq!(
-        foreign,
-        Vec::<&String>::new(),
-        "every sysroot header krusty records is one the stock library records"
-    );
-    assert_eq!(
-        ours[..7],
-        [
-            "usr/include/alloca.h",
-            "usr/include/features.h",
-            "usr/include/stdc-predef.h",
-            "usr/include/sys/cdefs.h",
-            "usr/include/bits/wordsize.h",
-            "usr/include/gnu/stubs.h",
-            "usr/include/gnu/stubs-64.h",
-        ]
+        (
+            stock.difference(&ours).cloned().collect::<Vec<_>>(),
+            ours.difference(&stock).cloned().collect::<Vec<_>>()
+        ),
+        (Vec::<String>::new(), Vec::<String>::new()),
+        "the posix library declares exactly the stock library's signatures"
     );
 }

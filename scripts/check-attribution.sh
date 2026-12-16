@@ -14,7 +14,7 @@ set -euo pipefail
 # Assistant and vendor names, their no-reply addresses, and the usual attribution phrases. A
 # "Generated with/by" provenance line names its tool as a link; the bare phrase is ordinary prose
 # ("the value is generated with the flag set").
-pattern='claude|codex|anthropic|openai|copilot|chatgpt|gemini|cursor(agent| agent)|\bgpt-?[0-9]|generated (with|by) \[|🤖'
+pattern='claude|codex|anthropic|openai|copilot|chatgpt|gemini|cursor(agent| agent)|\bgpt-?[0-9]|\bneon\b|antigravity|generated (with|by) \[|🤖'
 
 failures=0
 

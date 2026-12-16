@@ -761,6 +761,16 @@ impl IrFile {
                 .values()
                 .map(|point| point.result),
         )?;
+        for kept in self
+            .intrinsic_suspension_points
+            .values()
+            .filter_map(|point| point.kept_call.as_deref())
+        {
+            reject("kept suspension call result", kept.ret)?;
+            for substitution in &kept.substitutions {
+                validate_substitution(substitution)?;
+            }
+        }
         for signature in self
             .signatures
             .values()

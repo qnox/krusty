@@ -37,6 +37,7 @@ fn inline_rehome_moves_a_checked_range_loops_declared_value() {
     let range = ir.add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
         variable: 2,
         variable_name: Some("element".into()),
+        destructuring_container: false,
         counter: Ty::Int,
         source: crate::ir::IrProgressionSource::Literal {
             operation: FirRangeOperation::Until,

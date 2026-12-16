@@ -27,6 +27,88 @@ pub(super) enum ModuleRealizationTarget {
     Static(u32),
 }
 
+fn super_accessor_parameter_identities(
+    ir: &IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+    owner: TypeName,
+    kind: krusty::ir::IrSuperCallKind,
+    declaration: Option<krusty::fir::ResolvedFunctionOverrideTarget>,
+    param_count: usize,
+) -> Result<Vec<krusty::ir::IrParameterIdentity>, ModuleRealizationTarget> {
+    let mut identities = Vec::with_capacity(param_count + 1);
+    identities.push(krusty::ir::IrParameterIdentity::generated(
+        krusty::ir::IrGeneratedParameterRole::HolderReceiver,
+        None,
+    ));
+    let push_resolved =
+        |identities: &mut Vec<krusty::ir::IrParameterIdentity>,
+         resolved: &krusty::fir::ResolvedParameterIdentity| {
+            let mut converted = krusty::ir::IrParameterIdentity::resolved(resolved);
+            converted.provenance = krusty::ir::IrParameterProvenance::CompilerGenerated;
+            identities.push(converted);
+        };
+    match (kind, declaration) {
+        (_, Some(krusty::fir::ResolvedFunctionOverrideTarget::Module(callable_id))) => {
+            let target_identities = ir
+                .referenced_module_callables
+                .get(&callable_id)
+                .map(|callable| &*callable.parameter_identities)
+                .or_else(|| {
+                    ir.checked_callable_functions
+                        .get(&callable_id)
+                        .and_then(|&fid| ir.function_parameter_identities(fid))
+                })
+                .ok_or(ModuleRealizationTarget::Callable(callable_id))?;
+            if target_identities.len() != param_count {
+                return Err(ModuleRealizationTarget::Callable(callable_id));
+            }
+            identities.extend(target_identities.iter().cloned().map(|mut identity| {
+                identity.provenance = krusty::ir::IrParameterProvenance::CompilerGenerated;
+                identity
+            }));
+        }
+        (_, Some(krusty::fir::ResolvedFunctionOverrideTarget::External(external_id))) => {
+            let callable = callables
+                .callable(external_id)
+                .ok_or(ModuleRealizationTarget::DependencyCallable(external_id))?;
+            if callable.parameter_identities.len() != param_count {
+                return Err(ModuleRealizationTarget::DependencyCallable(external_id));
+            }
+            for identity in &callable.parameter_identities {
+                push_resolved(&mut identities, identity);
+            }
+        }
+        (krusty::ir::IrSuperCallKind::PropertyGetter(property), None) => {
+            if param_count != 0 {
+                return Err(ModuleRealizationTarget::Property(property));
+            }
+        }
+        (krusty::ir::IrSuperCallKind::PropertySetter(property), None) => {
+            let record = ir
+                .referenced_module_properties
+                .get(&property)
+                .ok_or(ModuleRealizationTarget::Property(property))?;
+            if !record.context_parameters.is_empty()
+                || record.extension_receiver.is_some()
+                || param_count != 1
+            {
+                return Err(ModuleRealizationTarget::Property(property));
+            }
+            let setter_identity = record
+                .setter_parameter
+                .as_ref()
+                .ok_or(ModuleRealizationTarget::Property(property))?;
+            push_resolved(&mut identities, setter_identity);
+        }
+        (krusty::ir::IrSuperCallKind::Function, None) => {
+            if param_count != 0 {
+                return Err(ModuleRealizationTarget::Classifier(owner));
+            }
+        }
+    }
+    Ok(identities)
+}
+
 fn jvm_field_access(
     property: &IrModuleProperty,
     facades: &[FacadeClass],
@@ -341,11 +423,6 @@ pub(super) fn realize_default_arguments(
     let mut supplied = arguments.into_iter();
     let mut physical = Vec::with_capacity(parameters.len() + masks.len() + 1);
     let mut plan = Vec::with_capacity(parameters.len() + masks.len() + 1);
-    let primitive_bounds = parameters
-        .iter()
-        .copied()
-        .map(super::default_parameter_representation::primitive_bounded_type_parameter)
-        .collect::<Vec<_>>();
     for (parameter, ty) in parameters.iter().copied().enumerate() {
         let parameter = u32::try_from(parameter).ok()?;
         let logical = match extension_receiver_parameter {
@@ -360,22 +437,21 @@ pub(super) fn realize_default_arguments(
             // the real method and the JDK wrapper on `$default`. The omitted slot is the primitive
             // zero; emission boxes it with `valueOf`, which is what kotlinc writes even though the
             // stub overwrites the slot when the mask bit is set.
-            let produced = primitive_bounds[parameter as usize]
-                .map(|(primitive, _)| primitive)
-                .unwrap_or(ty);
             let stub = stub_boxed
                 .iter()
                 .find_map(|&(index, stub)| (index == parameter as usize).then_some(stub))
                 .unwrap_or(ty);
+            let placeholder_ty =
+                super::default_parameter_representation::omitted_placeholder_ty(ty, stub);
             let placeholder = super::default_parameter_representation::boxed_scalar_zero(
                 ir,
-                produced,
+                ty,
                 stub,
                 super::value_classes::box_callee,
             )
             .unwrap_or_else(|| {
                 ir.add_expr(IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(
-                    produced,
+                    placeholder_ty,
                 )))
             });
             physical.push(placeholder);
@@ -775,6 +851,15 @@ pub(super) fn realize_super_calls(
                     .iter()
                     .position(|class| class.fq_name_id() == dispatch_owner)
                     .ok_or(ModuleRealizationTarget::Classifier(dispatch_owner))?;
+                let decl_line = ir.classes[class].decl_line;
+                let parameter_identities = super_accessor_parameter_identities(
+                    ir,
+                    callables,
+                    owner,
+                    kind,
+                    declaration,
+                    params.len(),
+                )?;
                 let receiver = ir.add_expr(IrExpr::GetValue(0));
                 let bridge_arguments = (0..params.len())
                     .map(|parameter| {
@@ -818,6 +903,9 @@ pub(super) fn realize_super_calls(
                         ));
                     }
                 };
+                if decl_line != 0 {
+                    ir.mark_dispatch_line(invocation, decl_line);
+                }
                 // The bridge forwards its own parameters, which are the declaration's.
                 ir.call_declared_params
                     .insert(invocation, params.clone().into_boxed_slice());
@@ -849,6 +937,15 @@ pub(super) fn realize_super_calls(
                 });
                 ir.classes[class].methods.push(function);
                 ir.synthetic_methods.insert(function);
+                ir.publish_generated_debug_member(
+                    dispatch_owner,
+                    krusty::ir::IrGeneratedFunctionPublication {
+                        function,
+                        parameter_identities,
+                        metadata: None,
+                        debug: krusty::ir::IrGeneratedDeclarationDebug::LocalsOnly,
+                    },
+                );
                 accessors.record(selected, function, invocation);
                 function
             };
