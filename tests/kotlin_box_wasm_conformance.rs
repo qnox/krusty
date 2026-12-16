@@ -1133,6 +1133,26 @@ fun box(): String {{
 }
 
 #[test]
+fn wasm_library_annotation_class_instance_check_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
+    let stem = "dependencyAnnotationInstanceCheck";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{stem} {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     let stem = "reifiedSuspendInlineExtension";
