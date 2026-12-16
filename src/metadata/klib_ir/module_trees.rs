@@ -96,14 +96,6 @@ struct FilePrivateFunctions {
     by_identity: HashMap<KlibDeclarationSignature, Vec<KlibIrSignature>>,
 }
 
-/// What the trees decoded so far reach through a call that expands a declaration.
-#[derive(Debug, Default)]
-struct ExpandedReferences {
-    /// How many of [`BodyDeclarations::decoded`] this set already covers.
-    covered: usize,
-    signatures: HashSet<KlibIrSignature>,
-}
-
 /// Every declaration tree of one KLIB, with its functions indexed by their linkable identity.
 #[derive(Debug, Default)]
 pub struct KlibIrModuleTrees {
@@ -117,7 +109,6 @@ pub struct KlibIrModuleTrees {
     file_annotations: Vec<Vec<KlibIrSymbol>>,
     index: StructureIndex,
     body_declarations: Mutex<BodyDeclarations>,
-    expanded_references: Mutex<ExpandedReferences>,
     file_private_functions: Mutex<FilePrivateFunctions>,
 }
 
@@ -505,20 +496,6 @@ impl KlibIrModuleTrees {
         self.index.functions.keys()
     }
 
-    /// Every function declaration together with the arena that owns its types and annotations,
-    /// decoding every tree.
-    ///
-    /// Unlike [`Self::function`], this includes file-local declarations. Consumers must retain the
-    /// declaration's serialized signature rather than attempting to publish it by source name.
-    pub(crate) fn all_functions(&self) -> impl Iterator<Item = (&KlibIrArena, &KlibIrFunction)> {
-        self.trees().flat_map(|tree| {
-            tree.arena
-                .functions
-                .iter()
-                .map(move |function| (&tree.arena, function))
-        })
-    }
-
     /// The functions the structure of the module declares that carry an annotation whose
     /// constructor `wanted` accepts, with their arenas. Only the trees of those functions are
     /// decoded.
@@ -549,6 +526,34 @@ impl KlibIrModuleTrees {
         found
             .into_iter()
             .filter_map(move |(entry, signature)| self.resolve_function(entry, &signature))
+    }
+
+    /// The public functions this library serializes with `@ExportForCppRuntime(symbol)` for a
+    /// `symbol` of `symbols`, ordered by symbol and then by declaration. Only the trees of the
+    /// functions carrying that annotation are decoded.
+    pub(crate) fn runtime_exports(&self, symbols: &HashSet<String>) -> Vec<&KlibIrSignature> {
+        let mut found = self
+            .functions_annotated(|constructor| {
+                crate::klib_libraries::names_annotation(
+                    constructor,
+                    &["kotlin", "native", "internal"],
+                    &["ExportForCppRuntime", "<init>"],
+                )
+            })
+            .filter_map(|(arena, function)| {
+                let symbol = crate::klib_libraries::runtime_export_symbol(arena, function)?;
+                let signature = self
+                    .index
+                    .functions
+                    .get_key_value(&function.base.symbol.signature)?
+                    .0;
+                symbols.contains(symbol).then_some((symbol, signature))
+            })
+            .collect::<Vec<_>>();
+        // Declaration order is the order the structure lists the functions in, which a stable
+        // sort by symbol keeps.
+        found.sort_by_key(|&(symbol, _)| symbol);
+        found.into_iter().map(|(_, signature)| signature).collect()
     }
 
     // ---- properties ---------------------------------------------------------------------
@@ -875,44 +880,6 @@ impl KlibIrModuleTrees {
             [only] => Some(only.clone()),
             _ => None,
         }
-    }
-
-    // ---- references ---------------------------------------------------------------------
-
-    /// Whether a call that expands a declaration of a tree decoded so far names the callable
-    /// `signature`: a declaration a call expands from is an inline function with the closures and
-    /// local functions nested in it, or a constructor that runs statements after delegating to
-    /// another constructor of its class. A serialized tree holds the functions nested in its
-    /// declaration, so the references of a tree declaring an inline function are all included.
-    pub(crate) fn expansion_names(&self, signature: &KlibIrSignature) -> bool {
-        let mut expanded = self
-            .expanded_references
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let decoded = self.locked_body_declarations().decoded.clone();
-        for &index in &decoded[expanded.covered..] {
-            let Some(tree) = self.tree(index as usize) else {
-                continue;
-            };
-            let declares_inline = tree.arena.functions.iter().any(|function| {
-                !function.constructor
-                    && function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
-            });
-            for function in &tree.arena.functions {
-                let runs_statements = function.constructor
-                    && matches!(&function.body,
-                        Some(super::tree::KlibIrBody::Block(statements)) if statements.len() > 1);
-                if runs_statements || declares_inline {
-                    expanded.signatures.extend(
-                        tree.arena
-                            .callable_symbols(function)
-                            .map(|symbol| symbol.signature.clone()),
-                    );
-                }
-            }
-        }
-        expanded.covered = decoded.len();
-        expanded.signatures.contains(signature)
     }
 }
 

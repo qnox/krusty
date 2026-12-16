@@ -44,6 +44,8 @@ pub(crate) use builtin_overrides::{
 mod hierarchy_projection;
 mod indexed_convention_selection;
 mod lambda_call_shape;
+mod mapped_top_level_expectation;
+pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLevelSelection};
 mod member_hierarchy;
 mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
@@ -309,57 +311,6 @@ fn specialized_constructor_params(
         // coerces the lambda result to `Any` before the checked call can contribute its constraint.
         .map(|parameter| ty_subst_keep_unbound(*parameter, &bindings))
         .collect()
-}
-
-/// Kotlin's internal `@Exact` is a declaration-site applicability constraint. After the callable's
-/// type parameters are fixed (explicitly, or inferred from this call), an annotated parameter admits
-/// only the same semantic type—not an ordinary subtype.
-fn top_level_exact_parameters_admit(
-    candidate: &FunctionInfo,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> bool {
-    if !candidate.call_sig.exact_params.iter().any(|exact| *exact) {
-        return true;
-    }
-    let signature = candidate.semantic_signature();
-    let mut bindings = seeded_gsig_binds(&signature, type_args);
-    if type_args.is_empty() {
-        for (index, (&parameter, argument)) in signature
-            .params
-            .iter()
-            .skip(candidate.context_count)
-            .zip(args)
-            .enumerate()
-        {
-            if !candidate
-                .call_sig
-                .parameter_contributes_to_inference(index + candidate.context_count)
-            {
-                continue;
-            }
-            if argument.is_omitted_default() {
-                continue;
-            }
-            unify_inferred_ty(parameter, argument.ty(), &mut bindings);
-        }
-    }
-    signature
-        .params
-        .iter()
-        .skip(candidate.context_count)
-        .zip(args)
-        .enumerate()
-        .all(|(index, (&parameter, argument))| {
-            if argument.is_omitted_default() {
-                return true;
-            }
-            candidate.call_sig.parameter_admits(
-                index + candidate.context_count,
-                ty_subst(parameter, &bindings),
-                argument.ty(),
-            )
-        })
 }
 
 pub(crate) enum CandidateSelection<T> {

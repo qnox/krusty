@@ -126,7 +126,7 @@ mod tests {
         KlibIrArena, KlibIrClass, KlibIrClassId, KlibIrDeclarationBase, KlibIrEnumEntry,
         KlibIrFunction, KlibIrFunctionId, KlibIrMember, KlibIrProperty, KlibIrType,
     };
-    use crate::metadata::klib_ir::KlibIrDeclarationTree;
+    use crate::metadata::klib_ir::{KlibIrDeclarationTree, KlibIrModuleTrees};
     use crate::metadata::semantic::KotlinType;
 
     fn scope(name: &str) -> ClassScope<'_, KotlinType> {
@@ -337,6 +337,35 @@ mod tests {
         assert_eq!(declaring(member(&["Color", "Nested"], "p")), [nested]);
         assert_eq!(declaring(member(&["Color", "RED", "Inner"], "g")), [inner]);
         assert_eq!(declaring(member(&["Color"], "f")), []);
+
+        // The module resolves each of them to the class and to the exact member it declares.
+        let trees = KlibIrModuleTrees::from_trees(vec![tree]).unwrap();
+        let declared = |owner: &[&str], name: &str| {
+            trees
+                .classes_declaring_function(&KlibIrSignature::Public(member(owner, name)))
+                .map(|(_, class, function)| {
+                    (
+                        class.base.symbol.signature.clone(),
+                        function.base.symbol.signature.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        for (owner, name) in [
+            (&["Color", "Nested"][..], "f"),
+            (&["Color", "Nested"], "p"),
+            (&["Color", "RED", "Inner"], "g"),
+        ] {
+            assert_eq!(
+                declared(owner, name),
+                [(
+                    KlibIrSignature::Public(class_path(owner)),
+                    KlibIrSignature::Public(member(owner, name))
+                )],
+                "{owner:?}.{name}"
+            );
+        }
+        assert_eq!(declared(&["Color"], "f"), []);
     }
 
     #[test]

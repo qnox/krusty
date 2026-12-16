@@ -323,6 +323,10 @@ impl SymbolSource for DependencyPlatform {
         Some(&self.body_graph)
     }
 
+    fn bind_klib_body_references(&self, identity: &crate::libraries::KlibDependencyCallable) {
+        self.platform.bind_klib_body_references(identity);
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -370,6 +374,10 @@ impl SymbolSource for DependencyPlatform {
         crate::libraries::ExternalCallableRealization,
     )> {
         self.platform.external_callable_by_dependency(identity)
+    }
+
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.platform.runtime_export_roots()
     }
 
     fn is_platform_stdlib_dependency(
