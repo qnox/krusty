@@ -41,6 +41,9 @@ use crate::metadata::semantic::{
 };
 use crate::types::{type_name, Ty};
 
+mod property_abi;
+pub(super) use property_abi::CompiledPropertyAccessors;
+
 type Tree = SignatureTree<KotlinTypeParameterId>;
 
 /// The identity a function's library serialized it under, and the parameters its compiled entry
@@ -145,34 +148,20 @@ impl CompiledEntries {
             .iter()
             .map(|entries| !entries.is_empty())
             .collect::<Vec<_>>();
-        let mut entries: Vec<Option<CompiledEntry>> = declarations.iter().map(|_| None).collect();
-        // A candidate only one declaration can be is that declaration's; the others give it up.
-        while let Some(index) =
-            (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
-        {
-            let entry = candidates[index].remove(0);
-            for (other, others) in candidates.iter_mut().enumerate() {
-                if other != index {
-                    others.retain(|candidate| candidate.signature != entry.signature);
-                }
-            }
-            settled[index] = true;
-            taken.insert(entry.signature.clone());
-            entries[index] = Some(entry);
-        }
+        let mut entries =
+            settle_candidates(&mut settled, &mut candidates, |entry| &entry.signature);
+        taken.extend(
+            entries
+                .iter()
+                .flatten()
+                .map(|entry| entry.signature.clone()),
+        );
         for (index, declaration) in declarations.iter().enumerate() {
             if settled[index] {
                 continue;
             }
             if had_candidate[index] {
-                let detail = match candidates[index].len() {
-                    0 => "every matching compiled entry also matches another metadata declaration"
-                        .to_owned(),
-                    count => format!(
-                        "{count} functions the library's IR declares could each be its compiled entry"
-                    ),
-                };
-                return Err(PairingError::new(index, detail));
+                return Err(unsettled_error(index, candidates[index].len(), "functions"));
             }
             let declaration = declaration.borrow();
             if !declaration.is_expect
@@ -196,6 +185,11 @@ impl CompiledEntries {
                     index,
                     "no unclaimed IR function of its declaration shape matches its compiled signature",
                 ));
+            }
+        }
+        for ((entry, source), declaration) in entries.iter_mut().zip(&sources).zip(declarations) {
+            if entry.is_none() {
+                *entry = library.same_signature_result(declaration.borrow(), source);
             }
         }
         Ok(entries)
@@ -248,32 +242,55 @@ impl CompiledEntries {
                 }
             })
             .collect();
-        let mut entries: Vec<Option<CompiledConstructorEntry>> =
-            constructors.iter().map(|_| None).collect();
-        // A candidate only one constructor can be is that constructor's; the others give it up.
-        while let Some(index) =
-            (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
-        {
-            let entry = candidates[index].remove(0);
-            for (other, others) in candidates.iter_mut().enumerate() {
-                if other != index {
-                    others.retain(|candidate| candidate.signature != entry.signature);
-                }
-            }
-            settled[index] = true;
-            entries[index] = Some(entry);
-        }
-        match (0..settled.len()).find(|&index| !settled[index] && candidates[index].len() > 1) {
+        let had_candidate = candidates
+            .iter()
+            .map(|entries| !entries.is_empty())
+            .collect::<Vec<_>>();
+        let entries = settle_candidates(&mut settled, &mut candidates, |entry| &entry.signature);
+        match (0..settled.len()).find(|&index| !settled[index] && had_candidate[index]) {
             None => Ok(entries),
-            Some(index) => Err(PairingError::new(
+            Some(index) => Err(unsettled_error(
                 index,
-                format!(
-                    "{} constructors the library's IR declares could each be its compiled entry",
-                    candidates[index].len()
-                ),
+                candidates[index].len(),
+                "constructors",
             )),
         }
     }
+}
+
+/// Settles each declaration whose candidates only it can take: a candidate that only one
+/// declaration can be is that declaration's entry, and the others give it up. Returns each
+/// declaration's settled entry; a declaration left in `settled == false` is ambiguous or lost its
+/// candidates to another.
+fn settle_candidates<E>(
+    settled: &mut [bool],
+    candidates: &mut [Vec<E>],
+    signature: impl Fn(&E) -> &KlibPublicIdSignature,
+) -> Vec<Option<E>> {
+    let mut entries: Vec<Option<E>> = candidates.iter().map(|_| None).collect();
+    while let Some(index) =
+        (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
+    {
+        let entry = candidates[index].remove(0);
+        for (other, others) in candidates.iter_mut().enumerate() {
+            if other != index {
+                others.retain(|candidate| signature(candidate) != signature(&entry));
+            }
+        }
+        settled[index] = true;
+        entries[index] = Some(entry);
+    }
+    entries
+}
+
+fn unsettled_error(index: usize, remaining: usize, kind: &str) -> PairingError {
+    let detail = match remaining {
+        0 => "every matching compiled entry also matches another metadata declaration".to_owned(),
+        count => {
+            format!("{count} {kind} the library's IR declares could each be its compiled entry")
+        }
+    };
+    PairingError::new(index, detail)
 }
 
 impl Library {
@@ -364,6 +381,33 @@ impl Library {
             .collect()
     }
 
+    /// Return types are absent from public function mangling. A producer can publish a
+    /// transformed result under the exact signature of its source declaration.
+    fn same_signature_result(
+        &self,
+        declaration: &KotlinFunction,
+        signature: &KlibPublicIdSignature,
+    ) -> Option<CompiledEntry> {
+        if !has_callback_type_annotations(&declaration.ret) {
+            return None;
+        }
+        let (arena, function) = self
+            .trees
+            .function(&KlibIrSignature::Public(signature.clone()))?;
+        if !function_roles_agree_for_result(declaration, function) {
+            return None;
+        }
+        let result = compiled_callback_type(&declaration.ret, arena, function.return_type)?;
+        Some(CompiledEntry {
+            signature: signature.clone(),
+            compiled_parameters: Arc::new(KlibCompiledFunctionParameters::from_result_only(
+                arena, function, result.raw,
+            )),
+            synthetic_parameters: Box::default(),
+            target_scheme: target_scheme(arena, function),
+        })
+    }
+
     /// `candidate` as the compiled entry of `declaration`: the function's metadata mangled with the
     /// types `candidate` has is `candidate`'s own identity.
     fn entry(
@@ -381,13 +425,21 @@ impl Library {
         }
         let types = compiled_types(declaration, arena, function)?;
         let signature = compiled_function_signature(container, declaration, &types.mangled).ok()?;
-        (&signature == candidate).then(|| CompiledEntry {
+        if &signature != candidate {
+            return None;
+        }
+        let mut parameters = KlibCompiledFunctionParameters::from_paired_entry(
+            arena,
+            function,
+            function.regular_parameters.len() - types.appended.len(),
+        );
+        if let Some(result) = compiled_callback_type(&declaration.ret, arena, function.return_type)
+        {
+            parameters = parameters.with_result(result.raw);
+        }
+        Some(CompiledEntry {
             signature: candidate.clone(),
-            compiled_parameters: Arc::new(KlibCompiledFunctionParameters::from_paired_entry(
-                arena,
-                function,
-                function.regular_parameters.len() - types.appended.len(),
-            )),
+            compiled_parameters: Arc::new(parameters),
             synthetic_parameters: types.appended,
             target_scheme: target_scheme(arena, function),
         })
@@ -417,6 +469,79 @@ fn function_header_agrees(
             .len()
             .checked_sub(declaration.context_count)
             .is_some_and(|source_values| function.regular_parameters.len() >= source_values)
+}
+
+fn function_roles_agree_for_result(declared: &KotlinFunction, serialized: &KlibIrFunction) -> bool {
+    !serialized.constructor
+        && serialized.name == declared.name
+        && serialized.extension_receiver.is_some() == declared.receiver.is_some()
+        && serialized.context_parameters.len() == declared.context_count
+        && serialized.regular_parameters.len()
+            == declared.params.len().saturating_sub(declared.context_count)
+}
+
+fn has_callback_type_annotations(ty: &KotlinType) -> bool {
+    matches!(ty, KotlinType::Class { shape, .. } if !shape.type_annotations.is_empty())
+}
+
+/// A source function type whose exact compiled shape the producer published. The plugin
+/// authenticates its generated frame, and the structural matcher checks the declared input and
+/// result types independently of those new operands.
+struct CompiledCallbackType {
+    raw: KlibIrSignatureType,
+    mangled: Tree,
+}
+
+fn compiled_callback_type(
+    declared: &KotlinType,
+    arena: &KlibIrArena,
+    raw: KlibIrTypeId,
+) -> Option<CompiledCallbackType> {
+    let KotlinType::Class { args, shape, .. } = declared else {
+        return None;
+    };
+    if shape.type_annotations.is_empty() {
+        return None;
+    }
+    let source_arity = args.len().checked_sub(1)?;
+    let KlibIrType::Simple { arguments, .. } = arena.ty(raw) else {
+        return None;
+    };
+    let (_, generated_and_result) = arguments.split_at_checked(source_arity)?;
+    let (_, generated) = generated_and_result.split_last()?;
+    let generated = generated
+        .iter()
+        .map(|argument| {
+            let KlibIrTypeArgument::Type {
+                variance: KlibIrVariance::Invariant,
+                ty,
+            } = argument
+            else {
+                return None;
+            };
+            crate::metadata::klib_ir::semantic_types::semantic_type(arena, &Default::default(), *ty)
+                .ok()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if !crate::plugins::compose::authenticates_compiled_function_type(
+        &shape.type_annotations,
+        source_arity,
+        &generated,
+    ) {
+        return None;
+    }
+    // A type parameter requires evidence connecting its source and serialized formal. Without
+    // such a binding, a widened concrete callback is the full proof this provider can publish.
+    let physical =
+        crate::metadata::klib_ir::semantic_types::semantic_type(arena, &Default::default(), raw)
+            .ok()?;
+    if !physical.non_null().is_fun() {
+        return None;
+    }
+    Some(CompiledCallbackType {
+        mangled: expected(declared, false, arena, raw)?,
+        raw: KlibIrSignatureType::read(arena, raw),
+    })
 }
 
 /// The types of an IR function paired with a metadata declaration.

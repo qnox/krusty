@@ -1,5 +1,6 @@
 mod accessor_modifiers;
 mod declaration_names;
+mod signature_links;
 
 use super::*;
 use crate::fir::ResolvedParameterIdentity;
@@ -1582,6 +1583,7 @@ mod analysis;
 mod builtin_operations;
 mod classes;
 mod compiled_entries;
+mod composable_parameters;
 mod file_private_intrinsics;
 mod implementation_coverage;
 mod implementation_inventory;

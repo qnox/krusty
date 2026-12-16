@@ -32,6 +32,11 @@ pub(crate) enum TopLevelSelection<T> {
     Ambiguous(Vec<FunctionInfo>),
 }
 
+/// An internal failure while normalizing a selected callable back to its source declaration.
+pub(super) enum TopLevelSelectionError {
+    UnpairedDefaultBridge,
+}
+
 impl<T> TopLevelSelection<T> {
     /// The selected declaration; a call no declaration accepts, or an ambiguous one, has none.
     pub(crate) fn selected(self) -> Option<T> {
@@ -40,6 +45,57 @@ impl<T> TopLevelSelection<T> {
             Self::None | Self::Ambiguous(_) => None,
         }
     }
+}
+
+/// Kotlin's internal `@Exact` is a declaration-site applicability constraint. After the callable's
+/// type parameters are fixed (explicitly, or inferred from this call), an annotated parameter admits
+/// only the same semantic type—not an ordinary subtype.
+fn top_level_exact_parameters_admit(
+    candidate: &FunctionInfo,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> bool {
+    if !candidate.call_sig.exact_params.iter().any(|exact| *exact) {
+        return true;
+    }
+    let signature = candidate.semantic_signature();
+    let mut bindings = seeded_gsig_binds(&signature, type_args);
+    if type_args.is_empty() {
+        for (index, (&parameter, argument)) in signature
+            .params
+            .iter()
+            .skip(candidate.context_count)
+            .zip(args)
+            .enumerate()
+        {
+            if !candidate
+                .call_sig
+                .parameter_contributes_to_inference(index + candidate.context_count)
+            {
+                continue;
+            }
+            if argument.is_omitted_default() {
+                continue;
+            }
+            unify_inferred_ty(parameter, argument.ty(), &mut bindings);
+        }
+    }
+    signature
+        .params
+        .iter()
+        .skip(candidate.context_count)
+        .zip(args)
+        .enumerate()
+        .all(|(index, (&parameter, argument))| {
+            if argument.is_omitted_default() {
+                return true;
+            }
+            candidate.call_sig.parameter_admits(
+                index + candidate.context_count,
+                ty_subst(parameter, &bindings),
+                argument.ty(),
+            )
+        })
 }
 
 impl SymbolResolver<'_> {
@@ -54,6 +110,28 @@ impl SymbolResolver<'_> {
         expected: Option<Ty>,
         include_invisible: bool,
     ) -> TopLevelSelection<(FunctionInfo, LibraryCallable)> {
+        self.resolve_top_level_candidates_checked(
+            name,
+            candidates,
+            arguments,
+            type_args,
+            expected,
+            include_invisible,
+        )
+        .unwrap_or(TopLevelSelection::None)
+    }
+
+    /// Select from one top-level family while distinguishing an unpaired default-bridge realization
+    /// from genuine non-applicability.
+    pub(super) fn resolve_top_level_candidates_checked(
+        &self,
+        name: &str,
+        candidates: Vec<FunctionInfo>,
+        arguments: FamilyArguments<'_>,
+        type_args: &[Ty],
+        expected: Option<Ty>,
+        include_invisible: bool,
+    ) -> Result<TopLevelSelection<(FunctionInfo, LibraryCallable)>, TopLevelSelectionError> {
         let functions = FunctionSet {
             overloads: candidates,
         };
@@ -66,11 +144,11 @@ impl SymbolResolver<'_> {
             include_invisible,
         ) {
             TopLevelSelection::Selected(selected) => selected,
-            TopLevelSelection::None => return TopLevelSelection::None,
-            TopLevelSelection::Ambiguous(tied) => return TopLevelSelection::Ambiguous(tied),
+            TopLevelSelection::None => return Ok(TopLevelSelection::None),
+            TopLevelSelection::Ambiguous(tied) => return Ok(TopLevelSelection::Ambiguous(tied)),
         };
         if let Some(selected) = selected {
-            return TopLevelSelection::Selected((selected, callable));
+            return Ok(TopLevelSelection::Selected((selected, callable)));
         }
         // A default bridge is a provider-owned physical callable rather than one of the projected
         // source candidates above: it carries its realization's coordinates (`HttpClient$default`
@@ -93,9 +171,91 @@ impl SymbolResolver<'_> {
                         }))
         });
         match selected {
-            Some(selected) => TopLevelSelection::Selected((selected.clone(), callable)),
-            None => TopLevelSelection::None,
+            Some(selected) => Ok(TopLevelSelection::Selected((selected.clone(), callable))),
+            None => Err(TopLevelSelectionError::UnpairedDefaultBridge),
         }
+    }
+
+    /// Whether a single already-instantiated top-level candidate admits its mapped arguments.
+    fn candidate_is_applicable(&self, candidate: &Instantiated<'_>) -> bool {
+        let fits = |p: &Ty, a: &CallArgKind| a.fits_parameter(self.lib, &self.src, *p);
+        let adapts = |p: &Ty, a: &CallArgKind, _i: usize| a.adapts_integer_literal_to(*p);
+        let Instantiated {
+            function: o,
+            args,
+            params,
+            ..
+        } = candidate;
+        fixed_parameter_shape(params, args, |_, parameter, argument| {
+            fits(parameter, argument)
+        })
+        .is_some()
+            || omitted_parameter_shape(params, args, |position, parameter, argument| {
+                fits(parameter, argument) || adapts(parameter, argument, position)
+            })
+            .is_some()
+            || candidate_vararg_shape(o, params, args, |position, parameter, argument| {
+                fits(parameter, argument) || adapts(parameter, argument, position)
+            })
+            .is_some()
+    }
+
+    /// Instantiate a candidate only when it is visible (unless `include_invisible`), matches any
+    /// explicit type arguments, satisfies `@Exact`, and maps this call's arguments.
+    fn instantiate_admitted_candidate<'b>(
+        &self,
+        name: &str,
+        candidate: &'b FunctionInfo,
+        (args, call): (&'b [CallArgKind], Option<&'b CandidateCall>),
+        type_args: &[Ty],
+        expected: Option<Ty>,
+        include_invisible: bool,
+    ) -> Option<Instantiated<'b>> {
+        if !(include_invisible || self.non_member_callable_accessible(candidate)) {
+            return None;
+        }
+        if !candidate
+            .semantic_signature()
+            .admits_explicit_type_arguments(type_args.len())
+        {
+            return None;
+        }
+        if !top_level_exact_parameters_admit(candidate, args, type_args) {
+            return None;
+        }
+        self.instantiate(name, candidate, args, call, type_args, expected)
+    }
+
+    /// Whether any visible candidate in a mapped family admits its non-postponed (typed) arguments
+    /// when postponed arguments are replaced by `CallArgKind::OmittedDefault`.
+    pub(super) fn family_admits_typed_arguments(
+        &self,
+        name: &str,
+        candidates: &[FunctionInfo],
+        arguments: &[CallArgKind],
+        type_args: &[Ty],
+    ) -> bool {
+        let typed_only = arguments
+            .iter()
+            .map(|argument| match argument {
+                CallArgKind::LambdaLiteral(_) => CallArgKind::OmittedDefault,
+                CallArgKind::Typed(ty) if *ty == Ty::Error => CallArgKind::OmittedDefault,
+                other => other.clone(),
+            })
+            .collect::<Vec<_>>();
+        candidates.iter().any(|candidate| {
+            candidate.kind == FnKind::TopLevel
+                && self
+                    .instantiate_admitted_candidate(
+                        name,
+                        candidate,
+                        (&typed_only, None),
+                        type_args,
+                        None,
+                        false,
+                    )
+                    .is_some_and(|instantiated| self.candidate_is_applicable(&instantiated))
+        })
     }
 
     /// Select from a family one scope-tower level at a time, nearest first: the first level whose
@@ -186,17 +346,15 @@ impl SymbolResolver<'_> {
             };
         let mut parsed: Vec<Instantiated<'_>> = candidates
             .into_iter()
-            .filter(|(candidate, ..)| {
-                include_invisible || self.non_member_callable_accessible(candidate)
-            })
-            // Explicit type arguments apply only to a declaration with that many type parameters.
-            .filter(|(o, ..)| {
-                o.semantic_signature()
-                    .admits_explicit_type_arguments(type_args.len())
-            })
-            .filter(|(o, args, _)| top_level_exact_parameters_admit(o, args, type_args))
             .filter_map(|(o, args, call)| {
-                self.instantiate(name, o, args, call, type_args, expected)
+                self.instantiate_admitted_candidate(
+                    name,
+                    o,
+                    (args, call),
+                    type_args,
+                    expected,
+                    include_invisible,
+                )
             })
             .collect();
         let fits = |p: &Ty, a: &CallArgKind| a.fits_parameter(self.lib, &self.src, *p);
@@ -205,31 +363,11 @@ impl SymbolResolver<'_> {
         // Kotlin removes low-priority declarations only when an ordinary declaration is actually
         // applicable. Do that once, before specificity, so every exact/literal/default/vararg branch
         // below sees one coherent candidate tier.
-        let applicable = |candidate: &Instantiated<'_>| {
-            let Instantiated {
-                function: o,
-                args,
-                params,
-                ..
-            } = candidate;
-            fixed_parameter_shape(params, args, |_, parameter, argument| {
-                fits(parameter, argument)
-            })
-            .is_some()
-                || omitted_parameter_shape(params, args, |position, parameter, argument| {
-                    fits(parameter, argument) || adapts(parameter, argument, position)
-                })
-                .is_some()
-                || candidate_vararg_shape(o, params, args, |position, parameter, argument| {
-                    fits(parameter, argument) || adapts(parameter, argument, position)
-                })
-                .is_some()
-        };
         let low_priority =
             |candidate: &Instantiated<'_>| low_priority_in_overload_resolution(candidate.function);
         if parsed
             .iter()
-            .any(|candidate| !low_priority(candidate) && applicable(candidate))
+            .any(|candidate| !low_priority(candidate) && self.candidate_is_applicable(candidate))
         {
             parsed.retain(|candidate| !low_priority(candidate));
         }

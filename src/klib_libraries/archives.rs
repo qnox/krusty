@@ -379,7 +379,7 @@ impl<'a> OpenedKlibLibraries<'a> {
         let weight = super::resident_budget::retained_bytes(
             self.records
                 .iter()
-                .map(|record| record.archive.frozen_bytes())
+                .map(|record| record.archive.semantic_bytes())
                 .sum(),
         );
         let parts = super::shared_libraries::SharedLibraries::process().get_or_build(
@@ -435,7 +435,7 @@ impl<'a> OpenedKlibLibraries<'a> {
                 Some(published) => std::sync::Arc::new(sign_archive(record, published.clone())?),
                 None => super::shared_signed::SharedSignedArchives::process().get_or_sign(
                     record_key(record)?,
-                    super::resident_budget::retained_bytes(record.archive.frozen_bytes()),
+                    super::resident_budget::retained_bytes(record.archive.semantic_bytes()),
                     || sign_archive(record, Default::default()),
                 )?,
             };
@@ -587,6 +587,15 @@ impl<'a> OpenedKlibLibraries<'a> {
             .map_err(KlibLibrariesOpenError::Bodies)?
             .linked_by(signature_link);
         let body_snapshot = platform_module.as_ref().map(|platform_module| {
+            if signature_link.uses_whole_program_owners() {
+                return crate::libraries::DependencyBodySnapshot::for_whole_program(
+                    body_provider_snapshots
+                        .into_iter()
+                        .map(|(_, snapshot)| snapshot)
+                        .collect(),
+                    signature_link,
+                );
+            }
             let reachable = bodies.body_provider_modules(platform_module);
             crate::libraries::DependencyBodySnapshot::new(
                 body_provider_snapshots
