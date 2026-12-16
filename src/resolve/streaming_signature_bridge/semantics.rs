@@ -1962,7 +1962,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 value_parameters: mut specialized_parameters,
                 kinds,
                 slots,
-            } = Self::select_mapped_top_level_candidate(
+            } = Self::mapped_top_level_expectation(
                 resolver,
                 spelling,
                 &candidates,
@@ -1980,7 +1980,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 let beside_reference = arguments.iter().any(|argument| {
                     matches!(argument, Probe::PostponedCallableReference { .. })
                 });
-                if let Some(parameters) = crate::symbol_resolver::contextual_call_parameters::contextual_call_parameters(
+                if let Some(parameters) = resolver.contextual_call_parameters(
                     &selected,
                     &kinds,
                     &resolved_type_arguments,
