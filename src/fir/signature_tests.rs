@@ -356,3 +356,68 @@ fn compact_mutable_local_keeps_its_declared_value_beside_assignment_flow() {
     };
     assert_ne!(current, declared);
 }
+
+#[test]
+fn receiver_and_top_level_overloads_match_lambda_literal_value_arity() {
+    let text = "class Ctx(val tag: String)\n\
+        class Call(val path: String)\n\
+        class Builder {\n\
+            fun onCallRespond(block: suspend Ctx.(Call) -> Unit) {}\n\
+            fun onCallRespond(block: suspend Ctx.(Call, Any) -> Unit) {}\n\
+        }\n\
+        fun Builder.oneArg() = onCallRespond { call -> call.path }\n\
+        fun Builder.twoArgs() = onCallRespond { call, subject -> subject.toString() }\n\
+        fun topRun(block: Ctx.() -> Int): Int = block(Ctx(\"0\"))\n\
+        fun topRun(block: Ctx.(Int) -> Int): Int = block(Ctx(\"1\"), 1)\n\
+        fun topRun(block: Ctx.(Int, String) -> Int): Int = block(Ctx(\"2\"), 2, \"x\")\n\
+        val v0 = topRun { -> tag.length }\n\
+        val v1 = topRun { a -> a + tag.length }\n\
+        val v2 = topRun { a, b -> a + b.length + tag.length }\n\
+        val fnVal: (Ctx, Int) -> Int = { c, a -> a + c.tag.length }\n\
+        val vFn = topRun(fnVal)\n\
+        fun takeFn(f: (Ctx) -> Int): Int = f(Ctx(\"ok\"))\n\
+        val anonRecv = takeFn(fun Ctx.(): Int = tag.length)\n\
+        open class BaseNum(val n: Int)\n\
+        class SubNum(n: Int) : BaseNum(n)\n\
+        fun takeNum(f: () -> BaseNum): BaseNum = f()\n\
+        val anonCov = takeNum(fun(): SubNum = SubNum(1))\n\
+        val lambdaCov = takeNum { SubNum(2) }\n\
+        fun takeNested(f: () -> (() -> BaseNum)): BaseNum = f()()\n\
+        val lambdaNested = takeNested { { SubNum(3) } }\n";
+    let inputs = [SourceInput::kotlin(text).with_file_stem("LambdaReceiverArity")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &crate::features::Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let streamed = analysis.streamed.as_ref().expect("Pass 1 state");
+    assert!(
+        !streamed.diagnostic_recovery,
+        "lambda literal value-parameter arity overloads must finalize without recovery"
+    );
+    for (name, expected) in [
+        ("oneArg", crate::types::Ty::Unit),
+        ("twoArgs", crate::types::Ty::Unit),
+        ("v0", crate::types::Ty::Int),
+        ("v1", crate::types::Ty::Int),
+        ("v2", crate::types::Ty::Int),
+        ("vFn", crate::types::Ty::Int),
+        ("anonRecv", crate::types::Ty::Int),
+        ("anonCov", crate::types::Ty::obj("BaseNum")),
+        ("lambdaCov", crate::types::Ty::obj("BaseNum")),
+        ("lambdaNested", crate::types::Ty::obj("BaseNum")),
+    ] {
+        let ret = analysis
+            .finalized_signature(name)
+            .map(|sig| sig.result.get())
+            .unwrap_or_else(|| panic!("finalized signature for {name}"));
+        assert_eq!(ret, expected, "{name}");
+    }
+    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    assert!(census.failures.is_empty(), "{:?}", census.failures);
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+}

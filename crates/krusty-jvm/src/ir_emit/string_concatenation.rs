@@ -75,8 +75,8 @@ impl Emitter<'_> {
         let constructor = self
             .cw
             .methodref("java/lang/StringBuilder", "<init>", "()V");
-        // A part that cannot carry the operand stack (`"${try {…} finally {}}"`) is spilled with
-        // every other part to a temp first, then the builder is built.
+        // A part that cannot carry the operand stack (e.g. a suspension or branching inline call)
+        // is spilled with every other part to a temp first, then the builder is built.
         if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             let temps = parts
                 .iter()
@@ -308,9 +308,9 @@ impl Emitter<'_> {
             return false;
         }
         let with_constants = mode == StringConcatMode::IndyWithConstants;
-        // A branchy part (`v == null ? "null" : …`) merges with the earlier arguments on the
-        // stack, as kotlinc's does. One that cannot carry the stack at all (a `try`, a branching
-        // spliced inline) is spilled first, which only the `StringBuilder` form models.
+        // A branchy part (`v == null ? "null" : …`) and `try`/`catch` expressions merge with the
+        // earlier arguments on the stack. One that cannot carry the stack at all (e.g. a suspension
+        // or branching spliced inline) is spilled first, which only the `StringBuilder` form models.
         if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             return false;
         }
