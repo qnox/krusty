@@ -4,7 +4,8 @@
 # Source after scripts/test-deadline.sh and scripts/phase-timing.sh. run_test_binary captures the
 # binary's whole output in a log. While it runs, it prints `<prefix>: <phase> <done>/<total> tests
 # in <s>s` every KRUSTY_TEST_PROGRESS_SECONDS (default 60): `total` is what libtest announced in
-# its `running N tests` lines, `done` the result lines it has written so far. When the binary
+# its `running N tests` lines, `done` the result lines it has written so far, followed by the test
+# process's resident memory when it can be read. When the binary
 # fails or times out, the log is replayed to stderr in full except its `test … ... ok` lines, so
 # every failure, panic, captured output, timeout banner and the final summary still print.
 #
@@ -26,6 +27,22 @@ test_binary_progress() {
   ' "$1"
 }
 
+# The resident memory in MiB of the largest running process whose executable is `$1`, or nothing
+# when no such process runs (or /proc has no executables to read). The progress lines report it, so
+# a killed job's log shows whether the test process grew with the tests done or sat at a plateau.
+test_binary_resident_mib() {
+  local binary exe pid rss best=-1
+  binary=$(readlink -f "$1" 2>/dev/null) || return 0
+  for exe in /proc/[0-9]*/exe; do
+    [ "$(readlink "$exe" 2>/dev/null)" = "$binary" ] || continue
+    pid=${exe#/proc/}
+    pid=${pid%/exe}
+    rss=$(awk '$1 == "VmRSS:" { print int($2 / 1024) }' "/proc/$pid/status" 2>/dev/null) || continue
+    [ -z "$rss" ] || [ "$rss" -le "$best" ] || best=$rss
+  done
+  [ "$best" -lt 0 ] || echo "$best"
+}
+
 # The slowest tests of a log written with --report-time, longest first.
 test_binary_slowest() {
   sed -n -E 's/^test (.*) \.\.\. (ok|FAILED) <([0-9.]+)s>$/\3 \1/p' "$1" |
@@ -38,7 +55,7 @@ test_binary_replay() {
 }
 
 run_test_binary() {
-  local name="$1" seconds="$2" log pid status=0
+  local name="$1" seconds="$2" binary="$3" log pid resident status=0
   local interval="${KRUSTY_TEST_PROGRESS_SECONDS:-60}" started=$SECONDS next
   shift 2
   local -a timing=() bootstrap=()
@@ -54,7 +71,8 @@ run_test_binary() {
   while kill -0 "$pid" 2>/dev/null; do
     sleep 1
     if [ "$SECONDS" -ge "$next" ] && kill -0 "$pid" 2>/dev/null; then
-      echo "${phase_log_prefix}: ${name} $(test_binary_progress "$log") tests in $((SECONDS - started))s" >&2
+      resident=$(test_binary_resident_mib "$binary")
+      echo "${phase_log_prefix}: ${name} $(test_binary_progress "$log") tests in $((SECONDS - started))s${resident:+, ${resident} MiB resident}" >&2
       next=$((next + interval))
     fi
   done
