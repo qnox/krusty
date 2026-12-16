@@ -45,3 +45,50 @@ impl OwnParameters {
         slots
     }
 }
+
+/// An inline type-parameter variable whose erased JVM bound is a reference holds a value class
+/// boxed when the nullable form of that value class keeps its box.
+pub(super) fn erased_type_parameter_slot_ty(
+    ir: &IrFile,
+    declaration: krusty::ir::ExprId,
+    ty: Ty,
+    under: &super::Under,
+) -> Ty {
+    let Some(declared) = ir.inline_declared_type(declaration) else {
+        return ty;
+    };
+    if !declared.non_null().is_ty_param() || !super::is_ref(&super::erase(&declared, under)) {
+        return ty;
+    }
+    if ty.is_nullable() {
+        return ty;
+    }
+    let Some(classifier) = ty.non_null().obj_internal() else {
+        return ty;
+    };
+    if under.contains_key(&classifier) && super::nullable_is_boxed(classifier, under) {
+        Ty::nullable(Ty::obj_name(classifier))
+    } else {
+        ty
+    }
+}
+
+/// Pre-erasure boxed slot types for inline type-parameter variables before step-3 erasure mutates
+/// `ir.exprs`.
+pub(super) fn erased_type_parameter_boxes(
+    ir: &IrFile,
+    under: &super::Under,
+) -> HashMap<krusty::ir::ExprId, Ty> {
+    ir.exprs
+        .iter()
+        .enumerate()
+        .filter_map(|(id, expr)| {
+            let krusty::ir::IrExpr::Variable { ty, .. } = expr else {
+                return None;
+            };
+            let id = id as krusty::ir::ExprId;
+            let boxed = erased_type_parameter_slot_ty(ir, id, *ty, under);
+            (boxed != *ty).then_some((id, boxed))
+        })
+        .collect()
+}

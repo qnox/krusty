@@ -238,6 +238,7 @@ impl BodyLowering<'_> {
             args: vec![argument],
             params: vec![Ty::Int],
             ret: element,
+            owner: None,
         });
         let array = self.ir.add_expr(IrExpr::GetValue(array_slot));
         let position = self.ir.add_expr(IrExpr::GetValue(index_slot));

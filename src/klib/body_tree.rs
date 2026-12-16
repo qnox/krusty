@@ -337,6 +337,7 @@ pub(super) struct BodyLambda {
     /// The function a callable reference names.
     pub(super) reflection_target: Option<CallTarget>,
     pub(super) origin: Option<&'static str>,
+    pub(super) suspend: bool,
 }
 
 /// One `catch (parameter) result` clause of a `try`.
@@ -966,6 +967,7 @@ impl Translation<'_> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(*func, args, params, *ret),
             IrExpr::RefNew {
                 elem,
