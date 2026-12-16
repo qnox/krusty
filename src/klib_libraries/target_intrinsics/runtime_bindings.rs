@@ -1,6 +1,7 @@
 //! Runtime entry and export annotations in serialized Kotlin/Native library bodies.
 
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction};
+use crate::metadata::klib_ir::KlibIrSignature;
 
 use super::super::direct_c_calls::RuntimeEntryShape;
 use super::ir_string_annotation;
@@ -48,16 +49,31 @@ pub(crate) fn runtime_entry_symbol<'a>(
 }
 
 /// The symbol the runtime calls back through, named by `@ExportForCppRuntime("name")` on a
-/// serialized function that has a body.
+/// serialized function that has a body. An application that leaves the name to its default exports
+/// the function under its own name, as the Kotlin/Native runtime calls `ThrowCharacterCodingException`.
 pub(crate) fn runtime_export_symbol<'a>(
     arena: &'a KlibIrArena,
     function: &'a KlibIrFunction,
 ) -> Option<&'a str> {
     function.body.as_ref()?;
-    ir_string_annotation(
+    let arguments = super::ir_annotation_arguments::ir_string_annotation_arguments(
         arena,
         &function.base.annotations,
         &["kotlin", "native", "internal"],
         &["ExportForCppRuntime", "<init>"],
-    )
+    )?;
+    match arguments.as_slice() {
+        [Some(name)] if !name.is_empty() => Some(name),
+        [None] | [Some(_)] => {
+            let KlibIrSignature::Public(signature) = &function.base.symbol.signature else {
+                return None;
+            };
+            signature
+                .declaration()
+                .segments()
+                .last()
+                .map(String::as_str)
+        }
+        _ => None,
+    }
 }
