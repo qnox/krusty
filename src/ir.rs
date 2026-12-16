@@ -639,6 +639,10 @@ pub enum IrExpr {
         /// into a new expression slot; this identity follows the node so side-table realization facts do
         /// not accidentally remain attached to the obsolete arena index.
         operation: Option<u32>,
+        /// Position in `owner`'s declared `properties` of the exact declaration read, for a read
+        /// of a compiler-generated member whose declaration is known without a lookup by `name`.
+        /// Every copy of the node keeps it. `None` for a read the resolver selected.
+        declaration: Option<u32>,
     },
     /// Write a property. `ty` is the source type that the assigned value is bridged to. Physical
     /// storage or accessor realization is selected only by the target backend.
@@ -2594,7 +2598,6 @@ pub struct IrFile {
     /// no accessor spelling or target descriptor. As with the JVM realization table below, the stable
     /// operation identity survives backend rewrites that move a property node to another arena slot.
     pub property_declaration_types: crate::fx_hash::HashMap<u32, Ty>,
-    generated_member_properties: crate::fx_hash::HashMap<u32, (ClassId, u32)>,
     /// A call expression the JVM serialization plugin bound to one synthesized property
     /// accessor, by class and property index. The value-class pass renames only these calls
     /// when it mangles that accessor. Other calls that share a JVM spelling stay bound to
@@ -2902,6 +2905,19 @@ impl IrFile {
         self.construction_targets.get(&construction).copied()
     }
 
+    pub fn add_expr(&mut self, mut e: IrExpr) -> ExprId {
+        let id = self.exprs.len() as u32;
+        match &mut e {
+            IrExpr::PropertyRead { operation, .. } | IrExpr::PropertyWrite { operation, .. } => {
+                // Preserve an identity already assigned to a moved/cloned property operation. Fresh
+                // lowering constructors pass `None` and receive their original arena index here.
+                operation.get_or_insert(id);
+            }
+            _ => {}
+        }
+        self.exprs.push(e);
+        id
+    }
     /// The declaration facts of function `function`.
     pub fn facts(&self, function: FunId) -> &FunctionFacts {
         self.function_facts.get(function)

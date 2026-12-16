@@ -148,6 +148,7 @@ impl super::Emitter<'_> {
                 ty,
                 interface,
                 operation,
+                declaration,
             } => {
                 let (receiver, name, ty, interface, operation) = (
                     *receiver,
@@ -164,6 +165,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: *declaration,
                     },
                     code,
                 );
@@ -193,6 +195,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: None,
                     },
                     value,
                     code,

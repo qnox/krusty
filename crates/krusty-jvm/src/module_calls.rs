@@ -1021,6 +1021,7 @@ pub(super) fn realize(
                         ty: property.ty,
                         interface: owner_is_jvm_interface(&property),
                         operation: Some(raw as ExprId),
+                        declaration: None,
                     })
                 } else {
                     let RealizedAccessor {

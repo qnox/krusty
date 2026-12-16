@@ -4110,6 +4110,8 @@ struct PropertyOperation<'a> {
     name: &'a str,
     ty: &'a Ty,
     interface: bool,
+    /// Position of the exact declaration among `owner`'s properties, when the node records it.
+    declaration: Option<u32>,
 }
 
 struct Emitter<'a> {
@@ -4878,9 +4880,14 @@ impl<'a> Emitter<'a> {
         }
         // A source declaration from this compilation supplies the invocation shape; a checker-selected
         // spelling refines only its otherwise-conventional accessor name.
-        if let Some(mut access) = self.declared_property_operation_read(
-            &operation,
+        if let Some(mut access) = self.declared_property_read_access(
+            operation.owner,
+            operation.name,
+            operation
+                .declaration
+                .map(|declaration| declaration as usize),
             selected.map(|(name, _)| name.as_str()),
+            operation.interface,
             receiver_class,
         ) {
             self.retarget_explicit_backing_read(&operation, &mut access);

@@ -1277,15 +1277,18 @@ impl Body<'_> {
         operation: u32,
         receiver: u32,
     ) -> Result<(), Unsupported> {
-        let generated = match self.ir.expr(operation) {
-            IrExpr::PropertyRead {
-                operation: Some(stable),
-                ..
-            } => self.ir.generated_member_property(*stable),
-            _ => None,
-        };
-        if let Some((class, property)) = generated {
-            return self.read_member_property(class, property as usize, receiver);
+        // A generated member's declaration is recorded on the node: it has no checked property.
+        if let IrExpr::PropertyRead {
+            owner,
+            declaration: Some(declaration),
+            ..
+        } = self.ir.expr(operation)
+        {
+            let class = self
+                .ir
+                .class_id_by_name(*owner)
+                .ok_or_else(|| "a generated property read on an undeclared class".to_string())?;
+            return self.read_member_property(class, *declaration as usize, receiver);
         }
         let target = self.realized_property(operation)?;
         self.property_read(Some(operation), target, Some(receiver))

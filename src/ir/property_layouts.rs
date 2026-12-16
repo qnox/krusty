@@ -78,22 +78,15 @@ impl super::IrFile {
     ) -> super::ExprId {
         let declaration = &self.classes[class as usize];
         let member = &declaration.properties[property as usize];
-        let read = self.add_expr(super::IrExpr::PropertyRead {
+        self.add_expr(super::IrExpr::PropertyRead {
             receiver: Some(receiver),
             owner: declaration.fq_name_id(),
             name: member.name.clone(),
             ty: member.ty,
             interface: declaration.is_interface,
             operation: None,
-        });
-        self.generated_member_properties
-            .insert(read, (class, property));
-        read
-    }
-
-    /// The exact declaration coordinate of a generated read, keyed by its stable operation.
-    pub fn generated_member_property(&self, operation: u32) -> Option<(ClassId, u32)> {
-        self.generated_member_properties.get(&operation).copied()
+            declaration: Some(property),
+        })
     }
 
     /// The selected declaration's layout at this operation's recorded dispatch classifier.

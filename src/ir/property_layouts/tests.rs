@@ -582,40 +582,14 @@ fn generated_member_read_keeps_its_exact_property_when_copied() {
         let IrExpr::PropertyRead {
             operation: Some(operation),
             name,
+            declaration,
             ..
         } = ir.expr(expression)
         else {
             panic!("a member property read with a stable operation");
         };
         assert_eq!((*operation, name.as_str()), (read, "other"));
-        assert_eq!(
-            ir.generated_member_property(*operation),
-            Some((class as ClassId, 1))
-        );
+        assert_eq!(*declaration, Some(1));
         assert_eq!(ir.checked_type(expression), Some(Ty::String));
     }
-}
-
-#[test]
-fn rolling_back_generated_member_reads_releases_only_discarded_operations() {
-    let (mut ir, _) = fixture();
-    let receiver = ir.add_expr(IrExpr::GetValue(0));
-    let surviving = ir.add_generated_member_property_read(0, 0, receiver);
-    let discarded = ir.add_generated_member_property_read(0, 0, receiver);
-    assert_eq!(ir.generated_member_property(discarded), Some((0, 0)));
-
-    ir.exprs.truncate(discarded as usize);
-    crate::ir::truncate_expression_facts(&mut ir, discarded);
-    let replacement = ir.add_expr(IrExpr::PropertyRead {
-        receiver: Some(receiver),
-        owner: "p/Declaration".into(),
-        name: "value".into(),
-        ty: Ty::String,
-        interface: false,
-        operation: None,
-    });
-
-    assert_eq!(replacement, discarded);
-    assert_eq!(ir.generated_member_property(replacement), None);
-    assert_eq!(ir.generated_member_property(surviving), Some((0, 0)));
 }

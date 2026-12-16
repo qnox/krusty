@@ -650,6 +650,7 @@ fn realize_expressions(
                 ty: semantic_ret,
                 interface: false,
                 operation: Some(expression),
+                declaration: None,
             };
             continue;
         }
@@ -701,6 +702,7 @@ fn realize_expressions(
                         ty: semantic_ret,
                         interface: false,
                         operation,
+                        declaration: None,
                     };
                 }
                 ExternalCallableKind::InstanceFieldWrite if arguments.len() == 1 => {
