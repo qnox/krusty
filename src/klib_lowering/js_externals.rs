@@ -6,8 +6,7 @@ use crate::libraries::{
     ExternalCallableKind, KlibAccessorRole, KlibBodyCallable, KlibDependencyCallable,
 };
 use crate::metadata::klib_ir::tree::{
-    KlibIrAnnotation, KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType,
-    KlibIrTypeArgument, KlibIrTypeId,
+    KlibIrAnnotation, KlibIrArena, KlibIrFunction, KlibIrType, KlibIrTypeId,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
@@ -251,15 +250,20 @@ fn external_declaration(
     if let Some((ty, serialized)) = receiver.zip(function.dispatch_receiver.as_ref()) {
         parameters.push(crossing(source, bodies, arena, serialized.ty, ty)?);
     }
+    let supported_callback = Ty::fun(Vec::new(), Ty::Unit);
     for (parameter, &ty) in function.regular_parameters.iter().zip(params) {
-        parameters.push(crossing(source, bodies, arena, parameter.ty, ty)?);
+        let crossing = if ty == supported_callback {
+            IrJsExternalType::Callback(ty)
+        } else if ty.non_null().is_fun() {
+            return Err(unsupported(
+                "a JavaScript external declaration with an unsupported Kotlin callback shape",
+            ));
+        } else {
+            crossing(source, bodies, arena, parameter.ty, ty)?
+        };
+        parameters.push(crossing);
     }
     let result = crossing(source, bodies, arena, function.return_type, ret)?;
-    if matches!(result, IrJsExternalType::Function { .. }) {
-        return Err(unsupported(
-            "a JavaScript external declaration that returns a function",
-        ));
-    }
     Ok(JsExternalDeclaration {
         name: name.to_owned(),
         operation: IrJsExternal {
@@ -281,11 +285,13 @@ fn crossing(
     ty: Ty,
 ) -> Result<IrJsExternalType, KlibBodyDeclineReason> {
     let value = ty.non_null();
-    if IrJsExternalType::crosses_by_value(ty) {
+    if value == Ty::String
+        || matches!(
+            ty,
+            Ty::Unit | Ty::Boolean | Ty::Byte | Ty::Short | Ty::Int | Ty::Float | Ty::Double
+        )
+    {
         return Ok(IrJsExternalType::Kotlin(ty));
-    }
-    if let TyKind::Fun(signature) = value.kind() {
-        return function_crossing(source, bodies, arena, raw, ty, value, signature);
     }
     let class = match value.kind() {
         TyKind::Obj(owner, arguments) if arguments.is_empty() => {
@@ -312,69 +318,6 @@ fn crossing(
         })?;
     super::class_headers::authenticate_external_classifier(&class, serialized)?;
     Ok(IrJsExternalType::Reference {
-        nullable: value != ty,
-    })
-}
-
-/// A plain function type crosses as a JavaScript function that calls the Kotlin function value.
-/// Its components cross by value, as an external declaration's own operands of Kotlin types do.
-fn function_crossing(
-    source: &dyn SymbolSource,
-    bodies: &KlibDeclarationBodies,
-    arena: &KlibIrArena,
-    raw: KlibIrTypeId,
-    ty: Ty,
-    value: Ty,
-    signature: &crate::types::FnSig,
-) -> Result<IrJsExternalType, KlibBodyDeclineReason> {
-    if signature.suspend || signature.has_receiver || signature.context_count != 0 {
-        return Err(unsupported(
-            "a JavaScript external declaration with a suspend, receiver or context function type",
-        ));
-    }
-    let KlibIrType::Simple {
-        classifier,
-        nullability,
-        arguments,
-        ..
-    } = arena.ty(raw)
-    else {
-        return Err(mismatch(
-            "a JavaScript external function type has a different serialized form",
-        ));
-    };
-    let arity = signature.params.len();
-    let function = format!("Function{arity}");
-    if classifier.kind != KlibIrSymbolKind::Class
-        || !matches!(&classifier.signature, KlibIrSignature::Public(class)
-            if class.package().segments() == ["kotlin"]
-                && class.declaration().segments() == [function.as_str()])
-        || arguments.len() != arity + 1
-        || (*nullability == KlibIrNullability::MarkedNullable) != (value != ty)
-    {
-        return Err(mismatch(
-            "a JavaScript external function type has a different serialized classifier identity",
-        ));
-    }
-    for (argument, &component) in arguments
-        .iter()
-        .zip(signature.params.iter().chain([&signature.ret]))
-    {
-        let KlibIrTypeArgument::Type { ty: raw, .. } = argument else {
-            return Err(mismatch(
-                "a JavaScript external function type has a star argument",
-            ));
-        };
-        if !matches!(
-            crossing(source, bodies, arena, *raw, component)?,
-            IrJsExternalType::Kotlin(_)
-        ) {
-            return Err(unsupported(
-                "a JavaScript external function type with a non-value component",
-            ));
-        }
-    }
-    Ok(IrJsExternalType::Function {
         nullable: value != ty,
     })
 }
