@@ -209,8 +209,8 @@ impl BodyLowering<'_, '_, '_> {
     /// callee reads no array, so the elements are taken from the packed literal and lowered one by
     /// one at their own types. Each call site has its own signature, so the call goes through the
     /// address of the one symbol the declaration's fixed part imports. A floating-point element
-    /// also needs the number of vector registers in `%al`, which this code generator cannot set, so
-    /// it declines rather than pass a value the callee may not find.
+    /// also needs the number of vector registers in `%al`, which the stub sets on System V x86-64; on
+    /// any other target it declines rather than pass a value the callee may not find.
     fn variadic_c_call(
         &mut self,
         function: &krusty::libraries::DirectCFunction,
@@ -335,11 +335,12 @@ impl BodyLowering<'_, '_, '_> {
         // lists the variable arguments it passes.
         let id = self.file.import(symbol, fixed, ret)?;
         let signature = self.file.signature_of(&carried, ret)?;
-        let vector_registers = carried
+        let floating_arguments = carried
             .iter()
             .filter(|ty| matches!(self.carrier(**ty), Carrier::Scalar(clif, _) if clif.is_float()))
-            .count()
-            .min(8);
+            .count();
+        let vector_registers =
+            vector_register_count(self.sets_vector_register_count(), floating_arguments);
         let call = if vector_registers == 0 {
             let func_ref = self.func_ref(id);
             let address = self.builder.ins().func_addr(types::I64, func_ref);
@@ -377,9 +378,34 @@ fn is_c_identifier(symbol: &str) -> bool {
         && characters.all(|rest| rest == '_' || rest.is_ascii_alphanumeric())
 }
 
+/// The number of vector registers a variadic call reports to its callee. Only a convention that
+/// passes the count in a register (System V on x86-64) reports one; every other target makes an
+/// ordinary indirect call, whatever floating-point parameters the declaration fixes.
+fn vector_register_count(sets_count: bool, floating_arguments: usize) -> usize {
+    if sets_count {
+        floating_arguments.min(8)
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_c_identifier;
+    use super::{is_c_identifier, vector_register_count};
+
+    #[test]
+    fn a_target_without_a_vector_count_register_reports_none() {
+        assert_eq!(vector_register_count(false, 0), 0);
+        assert_eq!(vector_register_count(false, 1), 0);
+        assert_eq!(vector_register_count(false, 12), 0);
+    }
+
+    #[test]
+    fn the_system_v_count_is_capped_at_the_eight_vector_registers() {
+        assert_eq!(vector_register_count(true, 0), 0);
+        assert_eq!(vector_register_count(true, 3), 3);
+        assert_eq!(vector_register_count(true, 12), 8);
+    }
 
     #[test]
     fn only_linkable_c_identifiers_are_accepted() {
