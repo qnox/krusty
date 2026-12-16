@@ -161,21 +161,13 @@ pub(crate) fn authenticate(
                 "the serialized function disagrees with the external declaration",
             ));
         }
-        let file = bodies
-            .function_file_annotations(identity)
-            .ok_or_else(|| mismatch("the external function has no ordinary serialized file"))?;
-        if file.iter().any(module_annotation)
-            || function
-                .base
-                .annotations
-                .iter()
-                .any(|annotation| module_annotation(&annotation.access.symbol))
-        {
-            return Err(unsupported(
-                "a JavaScript external function with an explicit module or qualifier",
-            ));
-        }
-        let name = external_name(arena, &function.base.annotations, selected.name())?;
+        let name = external_global_name(
+            bodies,
+            identity,
+            arena,
+            &function.base.annotations,
+            selected.name(),
+        )?;
         let header = raw_function_header(Some(selected), HeaderPurpose::External, arena, function)?;
         (
             arena,
