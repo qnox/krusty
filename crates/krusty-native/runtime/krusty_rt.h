@@ -1411,6 +1411,10 @@ kt_double Kotlin_native_FloatingPointParser_parseDoubleImpl(KRef text, kt_int ex
 kt_float Kotlin_native_FloatingPointParser_parseFloatImpl(KRef text, kt_int exponent);
 kt_float Kotlin_native_int_bits_to_float(kt_int bits);
 kt_double Kotlin_native_long_bits_to_double(kt_long bits);
+kt_int Kotlin_text_regex_getCanonicalClassInternal(kt_int code_point);
+kt_boolean Kotlin_text_regex_hasSingleCodepointDecompositionInternal(kt_int code_point);
+kt_int Kotlin_text_regex_decomposeCodePoint(kt_int code_point, KRef output, kt_int from);
+kt_int Kotlin_text_regex_decomposeString(KRef input, kt_int input_length, KRef output);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
