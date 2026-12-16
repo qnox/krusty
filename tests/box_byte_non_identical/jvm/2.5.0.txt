@@ -573,7 +573,6 @@ delegation/hiddenSuperOverrideIn1.0.kt
 delegation/ifWithCallableReferenceInLazy.kt
 delegation/kt30102_comparable.kt
 delegation/smartCastedDelegation.kt
-destructuringDeclInLambdaParam/extensionComponents.kt
 destructuringDeclInLambdaParam/withIndexed.kt
 devirtualization/anonymousObject.kt
 diagnostics/functions/tailRecursion/checkStackDepth.kt
@@ -668,7 +667,6 @@ fir/functionsDifferInTypeParameterBounds3.kt
 fir/localInvokeExtension.kt
 fir/nestedClassTypeParameterDeserialization.kt
 fp/remainderMixedIntFp.kt
-fp/remainderMixedLongFpLargeRatio.kt
 fp/remainderVsModDouble.kt
 fp/remainderVsModFloat.kt
 fullValueClasses/construction.kt
@@ -1025,9 +1023,6 @@ localClasses/nameWithWhitespace.kt
 localClasses/subclassingExtensionReceiverClass.kt
 lower/forLoopsLowering/progressions.kt
 lower/forLoopsLowering/withIndex.kt
-multiDecl/nameBasedDestructuringFullForm.kt
-multiDecl/nameBasedDestructuringShortForm.kt
-multiDecl/nameBasedDestructuringUnderscoreWithRenaming.kt
 multiplatform/k2/annotations/expectAnnotationCallInLibrary.kt
 multiplatform/k2/annotations/optionalExpectation.kt
 multiplatform/k2/annotations/optionalExpectationAnnotation.kt
@@ -1047,10 +1042,6 @@ multiplatform/k2/kt66970.kt
 multiplatform/k2/migratedOldTests/mpp_default_args.kt
 multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
 multiplatform/k2/migratedOldTests/remap_expect_property_ref.kt
-nameBasedDestructuring/fullFormFromSmartCast.kt
-nameBasedDestructuring/fullFormLoopsAndLambdas.kt
-nameBasedDestructuring/shortFormFromSmartCast.kt
-nameBasedDestructuring/shortFormLoopsAndLambdas.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objectExpression/expr2.kt
