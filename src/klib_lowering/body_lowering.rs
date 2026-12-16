@@ -116,6 +116,8 @@ pub(super) enum LinkedReferenceTarget {
         name: Box<str>,
         function: FunId,
     },
+    /// A top-level function private to its file, which the unit emits as `function`.
+    PrivateFunction { name: Box<str>, function: FunId },
 }
 
 impl LinkedCallableReference {
@@ -466,6 +468,12 @@ pub(super) trait CallLinker {
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<LinkedCallee> {
         unsupported("a call of a file-private declaration")
+    }
+
+    /// Declare the formals of the generic function `function`, which `link_local_function` linked
+    /// and a callable reference to it reflects.
+    fn reflect_local_formals(&mut self, _ir: &mut IrFile, _function: FunId) -> Lowered<()> {
+        unsupported("a reference to a file-private declaration")
     }
 
     /// What a call of the property accessor `callee` reaches: the dependency property it reads or
