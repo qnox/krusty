@@ -963,8 +963,23 @@ fn unpublished_class_contract(
     identity: &KlibDependencyCallable,
     declaring: crate::types::TypeName,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
+    // A class a compiler plugin added to the library's IR has no provider record.
     platform
         .klib_body_class_contract(declaring)
+        .or_else(|| {
+            let (class, _) = declaring_class(bodies, identity)?;
+            let crate::metadata::klib_ir::KlibIrSignature::Public(signature) =
+                &class.base.symbol.signature
+            else {
+                return None;
+            };
+            crate::klib_lowering::serialized_class_contract(
+                bodies,
+                &identity.module,
+                signature,
+                declaring,
+            )
+        })
         .filter(|class| crate::klib_lowering::is_private_class_member(bodies, identity, class))
 }
 
