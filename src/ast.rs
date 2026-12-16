@@ -1378,6 +1378,8 @@ pub struct PropDecl {
     pub is_lateinit: bool,
     /// The written `lateinit` modifier, when this property came from source.
     pub lateinit_span: Option<Span>,
+    /// The written `const` modifier, when this property came from source.
+    pub const_span: Option<Span>,
     /// `true` if the source declaration carried the `external` modifier.
     pub is_external: bool,
     /// `true` if the source declaration carried the `expect` modifier.
