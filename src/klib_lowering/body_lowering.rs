@@ -1082,6 +1082,16 @@ impl<'a> BodyLowering<'a> {
             KlibIrExprKind::Block { .. } => {
                 return unsupported("a block of a compiler-introduced form");
             }
+            // A composite is a block that opens no scope: the variables it declares stay visible
+            // after it. A body's locals are declared by their symbols, so the block lowers as a
+            // block does.
+            KlibIrExprKind::Composite {
+                statements,
+                origin: None,
+            } => {
+                self.ty(expression, "composite block")?;
+                return self.block(statements);
+            }
             KlibIrExprKind::Composite { .. } => return unsupported("a composite block"),
             KlibIrExprKind::ReturnableBlock {
                 symbol,

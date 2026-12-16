@@ -36,6 +36,9 @@ pub(super) struct OperandLines {
     /// The variable being emitted binds an operand of a library inline expansion, before the
     /// expansion's lambda frame opens.
     pub(super) binds_external_operand: bool,
+    /// Expression whose `evaluated_result_end_line` `nop` is omitted because a scratch inline
+    /// lambda node marks that closing line on its own return instruction instead.
+    pub(super) omitted_evaluated_result_end: Option<ExprId>,
 }
 
 /// Whether `expression` or a node under it is a call of an inline conversion member a backend
@@ -297,7 +300,7 @@ impl Emitter<'_> {
         self.probe_intrinsic_suspension(e, code);
         self.machine_after(suspension, code);
         self.close_declared_suspension(e, code);
-        if !code.is_dead() {
+        if !code.is_dead() && self.operand_lines.omitted_evaluated_result_end != Some(e) {
             if let Some(line) = self.ir.evaluated_result_end_line(e) {
                 self.mark_expression_line(e, line, code);
                 code.nop();
