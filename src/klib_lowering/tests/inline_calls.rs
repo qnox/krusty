@@ -423,6 +423,127 @@ fn a_crossinline_lambda_passed_on_and_captured_is_expanded_where_it_is_invoked()
 }
 
 #[test]
+fn a_crossinline_lambda_passed_on_through_two_inline_calls_is_expanded_where_it_is_invoked() {
+    let mut demo = demo_inlining(
+        &[
+            ("run2", &[T::Function0Int, T::Function0Int], T::Int),
+            ("outer", &[T::Function0Int], T::Int),
+            ("middle", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run2", "outer", "middle"],
+        |name, body| match name {
+            "run2" => {
+                let second = invoke(body, 1);
+                Some(vec![body.ret(second)])
+            }
+            "outer" => {
+                let handler = body.param(0);
+                let action = lambda(body, |body, target| {
+                    let invocation = invoke(body, 0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, invocation,
+                    ))]
+                });
+                let call = body.call("run2", vec![handler, action], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            "middle" => {
+                let handler = body.param(0);
+                let call = body.call("outer", vec![handler], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            _ => {
+                let block = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let call = body.call("middle", vec![block], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    for name in ["outer", "middle"] {
+        demo.facts.get_mut(name).expect(name).inline_modifiers =
+            Box::new([crate::types::InlineParameterModifier::Crossinline]);
+    }
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "middle", "outer", "run2"])
+        .expect("the crossinline lambda expands where each inline body invokes it");
+    let ir = unit.ir();
+    validated(ir);
+    assert_no_function_value(ir, function_named(ir, "caller"));
+}
+
+#[test]
+fn a_crossinline_lambda_passed_on_into_a_lambda_that_passes_it_on_again_is_expanded_where_it_is_invoked(
+) {
+    let mut demo = demo_inlining(
+        &[
+            ("run2", &[T::Function0Int, T::Function0Int], T::Int),
+            ("outer", &[T::Function0Int], T::Int),
+            ("middle", &[T::Function0Int], T::Int),
+            ("again", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run2", "outer", "middle", "again"],
+        |name, body| match name {
+            "run2" => {
+                let second = invoke(body, 1);
+                Some(vec![body.ret(second)])
+            }
+            "outer" => {
+                let handler = body.param(0);
+                let action = lambda(body, |body, target| {
+                    let handler = body.param(0);
+                    let invocation = body.call("again", vec![handler], T::Int);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, invocation,
+                    ))]
+                });
+                let call = body.call("run2", vec![handler, action], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            "again" => {
+                let invocation = invoke(body, 0);
+                Some(vec![body.ret(invocation)])
+            }
+            "middle" => {
+                let handler = body.param(0);
+                let call = body.call("outer", vec![handler], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            _ => {
+                let block = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let call = body.call("middle", vec![block], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    for name in ["outer", "middle", "again"] {
+        demo.facts.get_mut(name).expect(name).inline_modifiers =
+            Box::new([crate::types::InlineParameterModifier::Crossinline]);
+    }
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(
+        &mut unit,
+        "caller",
+        &["caller", "middle", "outer", "run2", "again"],
+    )
+    .expect("the crossinline lambda expands where each inline body invokes it");
+    let ir = unit.ir();
+    validated(ir);
+    assert_no_function_value(ir, function_named(ir, "caller"));
+}
+
+#[test]
 fn a_lambda_parameter_the_inline_body_keeps_as_a_value_declines() {
     let demo = demo_inlining(
         &[
