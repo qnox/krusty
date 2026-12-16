@@ -15,6 +15,7 @@ fn function_value_invoke_keeps_callee_identity_and_final_parameter_types() {
         parameter_types,
         result,
         suspend,
+        owner,
     } = &body
         .expr(root_expression(&body))
         .expect("root expression")
@@ -22,6 +23,7 @@ fn function_value_invoke_keeps_callee_identity_and_final_parameter_types() {
     else {
         panic!("function value call must become function-invoke FIR")
     };
+    assert_eq!(*owner, None);
     assert!(matches!(
         body.expr(*callee).map(|expression| &expression.kind),
         Some(FirExprKind::ValueRead(_))
@@ -680,4 +682,39 @@ fn inherited_companion_property_uses_nominal_invoke_in_both_signature_and_body_p
         body.expr(receiver.value).map(|expression| &expression.kind),
         Some(FirExprKind::PropertyRead { .. })
     ));
+}
+
+#[test]
+fn property_reference_invoke_records_nominal_reflection_owner() {
+    let (body, _) = checked_function_body_with_platform(
+        "import kotlin.reflect.*\n\
+         val topVal: Int = 1\n\
+         var topVar: Int = 2\n\
+         class Holder(val v: Int, var m: Int)\n\
+         fun topFun(): Int = 3\n\
+         fun dispatch(h: Holder): Int {\n\
+             val kf: KFunction0<Int> = ::topFun\n\
+             return (::topVal)() + (::topVar)() + (Holder::v)(h) + (Holder::m)(h) + kf()\n\
+         }\n",
+        "dispatch",
+        jvm_stdlib_semantics(),
+    );
+    let owners = (0..body.expression_count())
+        .filter_map(
+            |raw| match &body.expr(FirExprId::from_raw(raw as u32))?.kind {
+                FirExprKind::FunctionInvoke { owner, .. } => Some(*owner),
+                _ => None,
+            },
+        )
+        .collect::<Vec<_>>();
+    assert_eq!(
+        owners,
+        vec![
+            Some(crate::types::type_name("kotlin/reflect/KProperty0")),
+            Some(crate::types::type_name("kotlin/reflect/KMutableProperty0")),
+            Some(crate::types::type_name("kotlin/reflect/KProperty1")),
+            Some(crate::types::type_name("kotlin/reflect/KMutableProperty1")),
+            None,
+        ]
+    );
 }
