@@ -1,3 +1,4 @@
+// TARGET_BACKEND: NATIVE
 @file:OptIn(kotlin.experimental.ExperimentalNativeApi::class, kotlin.native.runtime.NativeRuntimeApi::class)
 
 import kotlin.native.ref.WeakReference
