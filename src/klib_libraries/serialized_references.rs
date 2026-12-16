@@ -67,9 +67,9 @@ impl KlibReferenceBindings {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for reference in references {
             let key = (module.to_owned(), reference);
-            if !bound.contains_key(&key) {
-                let origin = normalize_reference(libraries, module, &key.1);
-                bound.insert(key, origin);
+            if let std::collections::hash_map::Entry::Vacant(slot) = bound.entry(key) {
+                let origin = normalize_reference(libraries, module, &slot.key().1);
+                slot.insert(origin);
             }
         }
     }
