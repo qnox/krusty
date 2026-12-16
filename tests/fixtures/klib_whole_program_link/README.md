@@ -18,3 +18,19 @@ node "$work/app/main.mjs"
 ```
 
 The program prints `OK` after writing and reading the generic interface property through the two serialized accessor signatures.
+
+## Kotlin/Native
+
+`native/owner.klib` and `native/caller.klib` are the same two sources compiled by kotlinc-native 2.4.21, the oldest supported release, so every supported kotlinc-native reads them. As above, the caller's manifest drops the `depends` entry for the owner. kotlinc-native 2.4.21 and 2.5.0 both link the program and print `OK`, so Kotlin/Native resolves an exact owner outside the producer's manifest the same way Kotlin/Wasm does.
+
+```sh
+work=$(mktemp -d)
+kotlinc-native -p library -nopack -module-name exact_owner -Xklib-relative-path-base="$PWD" -o "$work/owner" Producer.kt
+kotlinc-native -p library -nopack -module-name caller -Xklib-relative-path-base="$PWD" -l "$work/owner" -o "$work/caller" Caller.kt
+sed -i '/^depends=/c\depends=stdlib' "$work/caller/default/manifest"
+for module in owner caller; do
+    (cd "$work/$module" && zip -0 -q -r "$work/$module.klib" default)
+done
+kotlinc-native -p program -o "$work/app" -l "$work/owner.klib" -l "$work/caller.klib" Main.kt
+"$work/app.kexe"
+```
