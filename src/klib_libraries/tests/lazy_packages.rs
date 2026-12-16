@@ -187,3 +187,31 @@ fn a_declaration_is_found_by_name_before_anything_loaded_its_package() {
         Some(crate::libraries::ClassifierDeclaration::TypeAlias(_))
     ));
 }
+
+#[test]
+fn a_failed_package_load_is_kept_for_every_input_set_that_includes_its_archive() {
+    let archive = index(
+        "kept_damaged",
+        klib_bytes("kept_damaged", &[("kept", vec![vec![0xff; 6]])]),
+    );
+    assert_eq!(archive.recorded_failures(), [None]);
+
+    let first = PackageInventory::of_archives([&archive]);
+    assert_eq!(published(&first, "kept", "f"), 0);
+    let recorded = archive.recorded_failures();
+    let Some(Some(failure)) = recorded.first() else {
+        panic!("the first input set records the failure with the archive");
+    };
+
+    let second = PackageInventory::of_archives([&archive]);
+    assert_eq!(published(&second, "kept", "f"), 0);
+    let kept = archive.recorded_failures();
+    let Some(Some(again)) = kept.first() else {
+        panic!("the failure stays recorded");
+    };
+    assert!(
+        Arc::ptr_eq(failure, again),
+        "the second input set reads the recorded failure instead of loading the fragment again"
+    );
+    assert_eq!(second.package_failure().as_deref(), Some(&**failure));
+}

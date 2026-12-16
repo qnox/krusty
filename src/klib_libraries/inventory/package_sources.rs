@@ -141,6 +141,20 @@ impl ArchiveIndex {
         }
     }
 
+    /// The failure each package of this index has recorded so far, without loading any.
+    #[cfg(test)]
+    pub(in super::super) fn recorded_failures(&self) -> Vec<Option<Arc<str>>> {
+        self.packages
+            .iter()
+            .map(|package| {
+                package
+                    .signed
+                    .get()
+                    .and_then(|loaded| loaded.as_ref().err().cloned())
+            })
+            .collect()
+    }
+
     /// An index of no packages.
     #[cfg(test)]
     pub(in super::super) fn empty() -> Self {
