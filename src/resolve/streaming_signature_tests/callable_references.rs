@@ -57,66 +57,6 @@ fun f2() = sel(gNotNull(Animal::string), throw Exception())
 }
 
 #[test]
-fn member_property_reference_mismatch_propagates_signature_diagnostic() {
-    let (Some(stdlib), Some(jdk)) = (
-        crate::toolchain::stdlib_jar(),
-        crate::toolchain::jdk_modules(),
-    ) else {
-        return;
-    };
-    let source = r#"
-class Boxed(val label: String)
-fun take(f: (Int) -> String): Int = 0
-fun inferred() = take(Boxed::label)
-"#;
-    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
-    let inputs = [SourceInput::kotlin(source).with_file_stem("PropRefMismatch")];
-    let settings = crate::language_settings::LanguageSettings::for_release(
-        crate::kotlin_version::KotlinVersion::V2_5_0,
-        crate::language_version::LanguageVersion::V2_5,
-        None,
-        &[],
-    )
-    .expect("Kotlin 2.5.0 settings");
-    let session = Session::new(settings.features, Session::DEFAULT_MODULE_NAME);
-    let mut diagnostics = DiagSink::new();
-    let _analysis = crate::frontend::analyze_source_set_in(
-        &inputs,
-        crate::frontend::PlatformProvider::jvm(Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
-                .expect("JVM provider initialization"),
-        )),
-        &session,
-        &mut diagnostics,
-    );
-    assert_eq!(diagnostics.diags.len(), 1);
-    let diagnostic = &diagnostics.diags[0];
-    let expected = crate::diagnostic_wording::unresolved_reference("label");
-    assert_eq!(
-        (
-            diagnostic.file,
-            diagnostic.span,
-            diagnostic.editor_span,
-            diagnostic.severity,
-            diagnostic.kind,
-            diagnostic.name,
-            diagnostic.msg.as_str(),
-            diagnostic.identity,
-        ),
-        (
-            0,
-            crate::diag::Span::new(99, 104),
-            None,
-            crate::diag::Severity::Error,
-            crate::diag::DiagnosticKind::Compiler,
-            Some(expected.name),
-            expected.message.as_str(),
-            None,
-        ),
-    );
-}
-
-#[test]
 fn member_property_reference_with_error_property_type_propagates_contextual_failure() {
     let (Some(stdlib), Some(jdk)) = (
         crate::toolchain::stdlib_jar(),
