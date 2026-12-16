@@ -10,6 +10,7 @@ use krusty::ir::{ExprId, FrDispatch, FuncRef, IrClass, IrExpr, IrFile};
 use krusty::jvm::classpath::ExternalCallableKind;
 use krusty::types::{type_name, Ty, TyKind};
 
+mod fun_interface_constructor;
 mod projected_sam;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -989,6 +990,8 @@ fn realize_own_invoke(
     // The values bound for context parameters come first, read from the base class's array.
     let carrier = ir.classes[class as usize].func_ref.as_ref();
     let adapted_reference = carrier.is_some_and(|reference| reference.adapted);
+    let fun_interface_constructor =
+        carrier.is_some_and(|reference| reference.fun_interface_constructor);
     let bound_contexts = carrier.map_or(0, |reference| reference.bound_contexts as usize);
     // A dispatch receiver precedes the context arguments in the JVM call descriptor. Keep the
     // context array reads ahead of that receiver, as the reference adapter's declaration order
@@ -1259,6 +1262,16 @@ fn realize_own_invoke(
             }
         }
     }
+    if fun_interface_constructor {
+        if let Some(&param_ty) = function_type.params.first() {
+            fun_interface_constructor::spill_function_argument(
+                ir,
+                body,
+                param_ty,
+                ir.source_line(expression as u32),
+            );
+        }
+    }
     let parameters = function_type.params.clone();
     // A suspend `invoke` keeps its declared result: the suspend lowering that follows appends the
     // continuation and returns the result as an object, boxed as a coroutine boxes it. An unsigned
@@ -1296,11 +1309,13 @@ fn realize_own_invoke(
     // kotlinc's reference lowering declares the `invoke` parameters itself.
     let identities = (0..parameters.len())
         .map(|ordinal| {
+            let source_name = (fun_interface_constructor && ordinal == 0)
+                .then(|| fun_interface_constructor::PARAMETER_NAME.to_string());
             krusty::ir::IrParameterIdentity::generated(
                 krusty::ir::IrGeneratedParameterRole::ReferenceInvokeValue {
                     ordinal: u32::try_from(ordinal).expect("too many reference parameters"),
                 },
-                None,
+                source_name,
             )
         })
         .collect();
