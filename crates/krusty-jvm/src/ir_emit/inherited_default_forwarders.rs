@@ -275,7 +275,7 @@ fn forwarder(
             param_tys[0] = boxed_jvm;
             target_params[0] = if matches!(
                 realization,
-                Realization::DispatchHolder | Realization::DependencyHolder(_)
+                Realization::DispatchHolder | Realization::DependencyHolder { .. }
             ) {
                 Ty::Int
             } else {

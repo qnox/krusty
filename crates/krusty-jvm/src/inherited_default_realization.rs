@@ -104,16 +104,26 @@ pub(crate) fn forwarder_realization<'a>(
     use krusty::fir::InheritedDefaultBody;
     match (&default.body, jvm_default) {
         (InheritedDefaultBody::DependencyHolder(declaration), _) => {
-            let republished =
-                callables.republished_default_holder(*declaration, default.dispatch_interface);
-            Some(ForwarderRealization::DependencyHolder {
-                holder: republished.unwrap_or_else(|| {
+            // A dependency interface that inherits the default republishes it on a holder of its
+            // own; without such a republication the declaration's own frozen holder is the only
+            // body. A source interface between the class and the declaration (`interface Mid :
+            // CoroutineContext.Element`) is a third shape: kotlinc forwards to `Mid$DefaultImpls`
+            // there, which this realization does not yet write.
+            let holder = match callables
+                .republished_default_holder(*declaration, default.dispatch_interface)
+            {
+                Some(republished) => (republished, true),
+                None => (
                     callables
                         .callable_declaration(*declaration)
                         .and_then(|callable| callable.nonvirtual_realization.as_deref())
-                        .expect("a dependency holder default has frozen nonvirtual facts")
-                }),
-                republished: republished.is_some(),
+                        .expect("a dependency holder default has frozen nonvirtual facts"),
+                    false,
+                ),
+            };
+            Some(ForwarderRealization::DependencyHolder {
+                holder: holder.0,
+                republished: holder.1,
             })
         }
         (InheritedDefaultBody::Module, JvmDefaultMode::Disable) => {

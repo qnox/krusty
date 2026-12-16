@@ -4,7 +4,7 @@
 //! `CoroutineContext$Element$DefaultImpls.plus(Element, CoroutineContext)`.
 //!
 //! PLATFORM-SPECIFIC: the holder a forwarder names is a JVM class-file shape, so the program is
-//! compared on the JVM only; the shared inherited-default regression covers the other targets.
+//! compared on the JVM only; #5942 carries the shared program for the other targets.
 
 use super::common;
 
