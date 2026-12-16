@@ -157,12 +157,31 @@ mod tests {
 
         let mut disabled = LangFeatures::new();
         disabled.disable("ContextReceivers");
-        memo.classpath(
+        let own = memo.classpath(
             &classpath,
             &[],
             std::slice::from_ref(&java),
             &inputs,
             &disabled,
+        );
+        assert!(
+            !Arc::ptr_eq(&own, &classpath),
+            "a request with Java sources analyzes on a classpath of its own"
+        );
+        assert!(
+            own.class_exists("app/Box"),
+            "the own classpath resolves the stubs"
+        );
+        assert!(
+            !classpath.class_exists("app/Box"),
+            "the prepared classpath is never written"
+        );
+        assert!(
+            Arc::ptr_eq(
+                &memo.classpath(&classpath, &[], &[], &inputs, &disabled),
+                &classpath
+            ),
+            "without Java sources the prepared classpath is the one analyzed"
         );
         assert_eq!(java_stub_generations(), 1);
         assert!(
