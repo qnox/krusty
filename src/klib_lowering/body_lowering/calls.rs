@@ -949,6 +949,17 @@ impl BodyLowering<'_> {
                 }
             }
         }
+        // A call that leaves a bodyless member's argument to its default runs the forwarder that
+        // fills it: such a member exports no default-argument entry of its own.
+        if arguments(access)
+            .iter()
+            .skip(usize::from(linked.receiver.is_some()))
+            .any(Option::is_none)
+        {
+            if let Some(function) = self.linker.default_forwarder(self.ir, callee, &linked)? {
+                linked.callee = Callee::Local(function);
+            }
+        }
         self.linked_call(linked, access, ty)
     }
 

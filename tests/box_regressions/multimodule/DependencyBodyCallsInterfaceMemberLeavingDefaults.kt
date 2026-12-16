@@ -45,6 +45,14 @@ class Holder<T>(private val cell: Cell<T>) {
     fun named(value: T): String = cell.put(value, note = "x")
 }
 
+interface Greeter {
+    fun greet(name: String = "world", mark: String = "!"): String = "hello " + name + mark
+}
+
+open class Loud : Greeter {
+    override fun greet(name: String, mark: String): String = super.greet(name, mark) + "/" + "" + name
+}
+
 class Owner(private val sink: Sink) {
     fun finish(): Boolean = sink.close()
     fun fail(): Boolean = sink.close(IllegalStateException("boom"))
@@ -65,5 +73,6 @@ fun box(): String {
     val sender = Sender(Seven())
     if (sender.defaulted() != 107) return "FAIL this default ${sender.defaulted()}"
     if (sender.supplied() != 203) return "FAIL supplied ${sender.supplied()}"
+    if (Loud().greet("x", "y") != "hello xy/x") return "FAIL super ${Loud().greet("x", "y")}"
     return "OK"
 }

@@ -1063,6 +1063,15 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.inherited_defaults_supplier(callee)
     }
 
+    fn default_forwarder(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibPublicIdSignature,
+        linked: &LinkedCallee,
+    ) -> Result<Option<FunId>, KlibBodyDeclineReason> {
+        self.default_forwarder_of(ir, callee, linked)
+    }
+
     fn is_suspend_callable(&self, target: ExternalCallableId) -> bool {
         self.external_is_suspend(target)
     }
@@ -1811,24 +1820,8 @@ impl<'s> CallLinker for Linker<'_, 's> {
         if let Some(linked) = self.js_external(ir, &identity) {
             return Ok(linked);
         }
-        // The active selection decides every call, including one of a function an earlier
-        // lowering already put in the unit.
         let root = self.root.filter(|root| &identity == root.identity());
-        let selected = if let Some(root) = &root {
-            Some(SelectedKlibCallables::One(root))
-        } else {
-            match self.sources.callees.get(&identity) {
-                None => None,
-                Some(KlibCalleeFact::Ambiguous) => {
-                    return Err(KlibBodyDeclineReason::AmbiguousCallee(Box::new(
-                        callee.clone(),
-                    )))
-                }
-                Some(KlibCalleeFact::Selected(callables)) => {
-                    Some(SelectedKlibCallables::Variants(callables))
-                }
-            }
-        };
+        let selected = selected_callables(root.as_ref(), self.sources.callees, &identity, callee)?;
         let callee_declined = |reason| {
             KlibBodyDeclineReason::CalleeDeclined(Box::new(KlibBodyDecline::new(
                 signature.clone(),
@@ -1874,16 +1867,13 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     )));
                 }
             }
-            let purpose = if emitted.target_intrinsic().is_some()
-                || emitted.is_target_callable()
-                || emitted.is_target_member()
-                || declaration.body.is_none()
-                || self.is_published_member(&identity, arena, declaration, selected.is_none())
-            {
-                HeaderPurpose::External
-            } else {
-                HeaderPurpose::Body(emitted.singleton_dispatch())
-            };
+            let purpose = self.external_header_purpose(
+                &identity,
+                emitted,
+                arena,
+                declaration,
+                selected.is_none(),
+            );
             let selected = selected_callable_for_header_purpose(
                 selected,
                 purpose,
@@ -1929,15 +1919,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     super::CallEdge::default()
                 },
             };
-            return self
-                .with_default_forwarder(
-                    ir,
-                    &identity,
-                    (selected, purpose),
-                    (arena, declaration),
-                    linked,
-                )
-                .map_err(callee_declined);
+            return Ok(linked);
         }
         if declaration.dispatch_receiver.is_some() && selected.is_none() {
             if let Some(linked) = self
@@ -2957,4 +2939,50 @@ fn is_abstract_member(declaration: &KlibIrFunction) -> bool {
     declaration.body.is_none()
         && crate::metadata::semantic::declaration_modality(declaration.base.flags)
             == crate::metadata::semantic::KotlinModality::Abstract
+}
+
+impl<'s> Linker<'_, 's> {
+    /// Whether a dependency callable the unit realizes outside it is linked by its published
+    /// header (`External`) or by the body the unit emits for it.
+    fn external_header_purpose(
+        &self,
+        identity: &KlibDependencyCallable,
+        emitted: EmittedDependencyCallable,
+        arena: &'s KlibIrArena,
+        declaration: &'s KlibIrFunction,
+        unselected: bool,
+    ) -> HeaderPurpose {
+        if emitted.target_intrinsic().is_some()
+            || emitted.is_target_callable()
+            || emitted.is_target_member()
+            || declaration.body.is_none()
+            || self.is_published_member(identity, arena, declaration, unselected)
+        {
+            HeaderPurpose::External
+        } else {
+            HeaderPurpose::Body(emitted.singleton_dispatch())
+        }
+    }
+}
+
+/// The callables the active selection chose for `identity`, which decide every call of it,
+/// including one of a function an earlier lowering already put in the unit.
+fn selected_callables<'a, 'c>(
+    root: Option<&'a KlibBodyCallable<'c>>,
+    callees: &'a KlibCalleeFacts<'c>,
+    identity: &KlibDependencyCallable,
+    callee: &KlibPublicIdSignature,
+) -> Result<Option<SelectedKlibCallables<'c, 'a>>, KlibBodyDeclineReason> {
+    if let Some(root) = root {
+        return Ok(Some(SelectedKlibCallables::One(root)));
+    }
+    match callees.get(identity) {
+        None => Ok(None),
+        Some(KlibCalleeFact::Ambiguous) => Err(KlibBodyDeclineReason::AmbiguousCallee(Box::new(
+            callee.clone(),
+        ))),
+        Some(KlibCalleeFact::Selected(callables)) => {
+            Ok(Some(SelectedKlibCallables::Variants(callables)))
+        }
+    }
 }
