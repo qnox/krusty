@@ -881,6 +881,14 @@ fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
 }
 
 #[test]
+fn wasm_math_floor_and_ceil_round_toward_the_right_infinity() {
+    expect_wasm_box(
+        include_str!("box_regressions/mathFloorCeil.kt"),
+        "mathFloorCeil",
+    );
+}
+
+#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),
@@ -1092,6 +1100,14 @@ fn wasm_library_suspend_coroutine_runs() {
     expect_wasm_box(
         include_str!("box_regressions/librarySuspendCoroutine.kt"),
         "wasmLibrarySuspendCoroutine",
+    );
+}
+
+#[test]
+fn wasm_a_suspend_lambda_with_a_unit_parameter_runs() {
+    expect_wasm_box(
+        include_str!("box_regressions/suspendLambdaUnitParameter.kt"),
+        "wasmSuspendLambdaUnitParameter",
     );
 }
 
@@ -2537,6 +2553,14 @@ fn wasm_links_a_library_s_top_level_function_bodies_from_its_klib() {
 }
 
 #[test]
+fn wasm_classifies_read_object_initializer_target_members_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/dependencyObjectInitTargetMember.kt"),
+        "wasmDependencyObjectInitTargetMember",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_using_its_type_aliases_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryTypeAliases.kt"),
@@ -2665,9 +2689,8 @@ fn the_kotlinc_wasm_js_program_drives_a_compose_composition() {
     super::box_klib_bytes::assert_reference_composes(TestTarget::WasmJs);
 }
 
-/// kotlinc-wasm-js runs the shared Compose `else if` chain regression. krusty's own Compose pass does
-/// not run on KLIB targets yet (#5528, #5591, #5480 and #5494 carry it), so the program's box lane
-/// is JVM until they land.
+/// kotlinc-wasm-js runs the shared Compose `else if` chain regression, the reference result that krusty's own
+/// box lane for the same program is compared against.
 #[test]
 fn the_kotlinc_wasm_js_program_runs_the_compose_else_if_chain_regression() {
     super::box_klib_bytes::assert_reference_composes_else_if_chain(TestTarget::WasmJs);
