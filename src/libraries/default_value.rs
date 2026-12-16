@@ -31,11 +31,13 @@ pub enum DefaultValue {
         array_type: Ty,
         elements: Vec<DefaultValue>,
     },
-    /// A nested annotation instance whose every member value is present.
+    /// A nested annotation instance whose every member value is present, along with the nested
+    /// annotation declaration's own parameter defaults so its default constructor stub preserves them.
     Annotation {
         classifier: TypeName,
         members: Vec<(String, Ty)>,
         values: Vec<DefaultValue>,
+        defaults: Vec<Option<DefaultValue>>,
         arguments: super::AnnotationArgumentProvenance,
     },
 }

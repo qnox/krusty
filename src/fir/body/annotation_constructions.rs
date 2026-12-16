@@ -22,6 +22,7 @@ pub enum FirAnnotationDefaultValue {
         classifier: TypeName,
         members: Vec<(String, Ty)>,
         values: Vec<Self>,
+        defaults: Vec<Option<Self>>,
         arguments: AnnotationArgumentProvenance,
     },
 }
@@ -70,6 +71,7 @@ impl FirAnnotationDefaultValue {
             Self::Annotation {
                 members,
                 values,
+                defaults,
                 arguments,
                 ..
             } => {
@@ -78,6 +80,12 @@ impl FirAnnotationDefaultValue {
                     + values.len() * std::mem::size_of::<Self>()
                     + values
                         .iter()
+                        .map(Self::storage_payload_bytes)
+                        .sum::<usize>()
+                    + defaults.len() * std::mem::size_of::<Option<Self>>()
+                    + defaults
+                        .iter()
+                        .flatten()
                         .map(Self::storage_payload_bytes)
                         .sum::<usize>()
                     + arguments.storage_payload_bytes()

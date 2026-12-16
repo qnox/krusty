@@ -207,11 +207,11 @@ impl Folder<'_> {
         let TyKind::Obj(classifier, _) = ty.get().kind() else {
             return None;
         };
-        let seeded = self.defaults(*declaration);
-        if seeded.len() != plan.members.len() {
+        let defaults = self.defaults(*declaration);
+        if defaults.len() != plan.members.len() {
             return None;
         }
-        let mut values = seeded;
+        let mut values = defaults.clone();
         for argument in call.arguments.iter() {
             match argument {
                 FirCallArgument::Default { .. } => {}
@@ -261,6 +261,7 @@ impl Folder<'_> {
             classifier,
             members,
             values,
+            defaults,
             arguments: plan.arguments.clone(),
         })
     }

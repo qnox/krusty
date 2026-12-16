@@ -187,11 +187,11 @@ fn element_default(
             let declared_defaults = dependency_annotation_defaults(libraries, &nested, &members);
             let values = members
                 .iter()
-                .zip(declared_defaults)
+                .zip(&declared_defaults)
                 .map(|((member, ty), declared)| {
                     match values.iter().find(|(name, _)| name == member) {
                         Some((_, value)) => element_default(libraries, value, *ty),
-                        None => declared,
+                        None => declared.clone(),
                     }
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -199,6 +199,7 @@ fn element_default(
                 classifier: *internal,
                 members,
                 values,
+                defaults: declared_defaults,
                 arguments,
             })
         }
