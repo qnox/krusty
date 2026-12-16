@@ -40,8 +40,10 @@ pub struct KlibDeclarationBodies {
     direct_member_slots: Box<[direct_member_slots::DirectMemberSlots]>,
     wasm_js_libraries: HashSet<usize>,
     modules: HashMap<String, usize>,
-    /// Which library defines each linkable identity.
-    owners: HashMap<(String, KlibIrSignature), usize>,
+    /// The functions each library declares in its metadata alone, which its trees do not
+    /// serialize. A Native interop library declares every direct C function and struct accessor
+    /// here, so membership is a set lookup shared with the library's archive, not a scan.
+    metadata_functions: Vec<std::sync::Arc<HashSet<KlibIrSignature>>>,
     /// The producer-declared module graph. These are manifest `depends` edges, not the roles the
     /// current compilation assigned its inputs.
     dependencies: HashMap<String, Vec<String>>,
@@ -113,7 +115,7 @@ pub struct KlibBodyLibrary {
     dependencies: Vec<String>,
     trees: std::sync::Arc<KlibIrModuleTrees>,
     /// Functions the library declares in its metadata alone, which its trees do not serialize.
-    metadata_functions: Vec<KlibIrSignature>,
+    metadata_functions: std::sync::Arc<HashSet<KlibIrSignature>>,
     is_wasm_js: bool,
 }
 
@@ -133,7 +135,7 @@ impl KlibBodyLibrary {
             module: manifest.unique_name()?.to_owned(),
             dependencies: manifest.depends().into_iter().map(str::to_owned).collect(),
             trees,
-            metadata_functions: Vec::new(),
+            metadata_functions: Default::default(),
             is_wasm_js: manifest.builtins_platform() == Some("WASM")
                 && manifest.targets().contains(&"wasm-js"),
         })
@@ -146,7 +148,7 @@ impl KlibBodyLibrary {
         mut self,
         signatures: impl IntoIterator<Item = KlibIrSignature>,
     ) -> Self {
-        self.metadata_functions.extend(signatures);
+        std::sync::Arc::make_mut(&mut self.metadata_functions).extend(signatures);
         self
     }
 
@@ -170,7 +172,7 @@ impl KlibBodyLibrary {
             module,
             dependencies: dependencies.into_iter().collect(),
             trees: std::sync::Arc::new(trees),
-            metadata_functions: Vec::new(),
+            metadata_functions: Default::default(),
             is_wasm_js: false,
         }
     }
@@ -467,7 +469,6 @@ impl KlibDeclarationBodies {
     pub fn from_body_libraries(
         libraries: Vec<KlibBodyLibrary>,
     ) -> Result<Self, KlibDeclarationBodiesError> {
-        let mut owners = HashMap::default();
         let mut modules = HashMap::default();
         let mut duplicate_module = None;
         let mut dependencies = HashMap::<String, HashSet<String>>::default();
@@ -479,18 +480,35 @@ impl KlibDeclarationBodies {
                 .entry(input.module.clone())
                 .or_default()
                 .extend(input.dependencies.iter().cloned());
-            for signature in input
-                .trees
-                .function_signatures()
-                .chain(&input.metadata_functions)
-            {
-                let identity = (input.module.clone(), signature.clone());
-                if let Some(previous) = owners.insert(identity, library) {
-                    return Err(KlibDeclarationBodiesError {
-                        module: input.module.clone(),
-                        signature: Some(Box::new(signature.clone())),
-                        libraries: [previous, library],
-                    });
+        }
+        // A linkable identity belongs to the one library of its module that declares it, so a
+        // lookup asks that library and nothing is indexed per input set. Two libraries of one
+        // module, or a function a library declares both in its trees and in its metadata, make an
+        // identity ambiguous; only then is ownership walked to report which.
+        let ambiguous = duplicate_module.is_some()
+            || libraries.iter().any(|input| {
+                input
+                    .metadata_functions
+                    .iter()
+                    .any(|signature| input.trees.function(signature).is_some())
+            });
+        if ambiguous {
+            let mut owners = HashMap::<(&str, &KlibIrSignature), usize>::default();
+            for (library, input) in libraries.iter().enumerate() {
+                for signature in input
+                    .trees
+                    .function_signatures()
+                    .chain(input.metadata_functions.iter())
+                {
+                    if let Some(previous) =
+                        owners.insert((input.module.as_str(), signature), library)
+                    {
+                        return Err(KlibDeclarationBodiesError {
+                            module: input.module.clone(),
+                            signature: Some(Box::new(signature.clone())),
+                            libraries: [previous, library],
+                        });
+                    }
                 }
             }
         }
@@ -507,21 +525,27 @@ impl KlibDeclarationBodies {
                 .map(|input| (input.module.as_str(), input.dependencies.as_slice())),
         );
         let input_order = libraries.iter().map(|input| input.module.clone()).collect();
+        let wasm_js_libraries = libraries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, library)| library.is_wasm_js.then_some(index))
+            .collect();
+        let direct_member_slots = (0..libraries.len()).map(|_| Default::default()).collect();
+        let (trees, metadata_functions) = libraries
+            .into_iter()
+            .map(|input| (input.trees, input.metadata_functions))
+            .unzip();
         Ok(Self {
-            direct_member_slots: (0..libraries.len()).map(|_| Default::default()).collect(),
-            wasm_js_libraries: libraries
-                .iter()
-                .enumerate()
-                .filter_map(|(index, library)| library.is_wasm_js.then_some(index))
-                .collect(),
-            libraries: libraries.into_iter().map(|input| input.trees).collect(),
+            direct_member_slots,
+            wasm_js_libraries,
+            metadata_functions,
+            libraries: trees,
             modules,
             input_order,
             library_order,
             signature_links: HashMap::default(),
             link: KlibSignatureLink::DeclaringModule,
             stock_only: stock_only::StockOnlyDeclarations::default(),
-            owners,
             lowered_bodies: Default::default(),
             body_type_classifiers: Default::default(),
             dependencies: dependencies
@@ -529,6 +553,22 @@ impl KlibDeclarationBodies {
                 .map(|(module, dependencies)| (module, dependencies.into_iter().collect()))
                 .collect(),
         })
+    }
+
+    /// The library that defines the linkable identity `signature` of `module`: the one library of
+    /// that module, when it serializes the function or declares it in its metadata.
+    fn owner(&self, module: &str, signature: &KlibIrSignature) -> Option<usize> {
+        let library = *self.modules.get(module)?;
+        (self.libraries[library].function(signature).is_some()
+            || self.metadata_functions[library].contains(signature))
+        .then_some(library)
+    }
+
+    /// The linkable identities `library` defines.
+    fn library_signatures(&self, library: usize) -> impl Iterator<Item = &KlibIrSignature> {
+        self.libraries[library]
+            .function_signatures()
+            .chain(self.metadata_functions[library].iter())
     }
 
     /// These bodies as a program linking them under `link` reaches them.
@@ -542,16 +582,24 @@ impl KlibDeclarationBodies {
             return self;
         };
         let except_inline = link == KlibSignatureLink::FirstLibraryExceptInline;
-        self.signature_links = signature_links::signature_links(
+        let bodies = &self;
+        let links = signature_links::signature_links(
             order,
             winner,
-            self.owners
+            bodies
+                .input_order
                 .iter()
-                .filter(|&((_, signature), &library)| {
-                    !except_inline || !self.is_inline_function(library, signature)
-                })
-                .map(|((module, signature), _)| (module.as_str(), signature)),
+                .filter_map(|module| Some((module.as_str(), *bodies.modules.get(module)?)))
+                .flat_map(move |(module, library)| {
+                    bodies
+                        .library_signatures(library)
+                        .filter(move |signature| {
+                            !except_inline || !bodies.is_inline_function(library, signature)
+                        })
+                        .map(move |signature| (module, signature))
+                }),
         );
+        self.signature_links = links;
         self
     }
 
@@ -826,10 +874,7 @@ impl KlibDeclarationBodies {
         declaration: &KlibDeclarationSignature,
         signature: &KlibIrSignature,
     ) -> KlibCalleeOrigin {
-        if self
-            .owners
-            .contains_key(&(body_module.to_owned(), signature.clone()))
-        {
+        if self.owner(body_module, signature).is_some() {
             return KlibCalleeOrigin::Exact(KlibDependencyCallable {
                 module: body_module.to_owned(),
                 declaration: declaration.clone(),
@@ -849,11 +894,7 @@ impl KlibDeclarationBodies {
             if !visited.insert(module.clone()) {
                 continue;
             }
-            if self
-                .owners
-                .contains_key(&(module.clone(), signature.clone()))
-                && owner.replace(module.clone()).is_some()
-            {
+            if self.owner(&module, signature).is_some() && owner.replace(module.clone()).is_some() {
                 return KlibCalleeOrigin::Ambiguous;
             }
             if let Some(dependencies) = self.dependencies.get(&module) {
@@ -887,7 +928,7 @@ impl KlibDeclarationBodies {
     ) -> Option<KlibDependencyCallable> {
         let key = KlibIrSignature::Public(signature.clone());
         let mut matches = self.input_order.iter().filter_map(|module| {
-            let index = *self.owners.get(&(module.clone(), key.clone()))?;
+            let index = self.owner(module, &key)?;
             self.libraries[index].function(&key)?;
             let identity = KlibDependencyCallable {
                 module: module.clone(),
@@ -954,9 +995,7 @@ impl KlibDeclarationBodies {
             let (arena, function) = trees.file_private_function(&signature)?;
             return Some((trees, arena, function));
         }
-        let trees = &self.libraries[*self
-            .owners
-            .get(&(identity.module.clone(), signature.clone()))?];
+        let trees = &self.libraries[self.owner(&identity.module, &signature)?];
         let (arena, function) = trees.function(&signature)?;
         Some((trees, arena, function))
     }
@@ -1070,10 +1109,7 @@ impl KlibDeclarationBodies {
             return Ok(None);
         };
         let signature = ir_signature(&identity.declaration);
-        let Some(&library) = self
-            .owners
-            .get(&(identity.module.clone(), signature.clone()))
-        else {
+        let Some(library) = self.owner(&identity.module, &signature) else {
             return Ok(None);
         };
         let property_signature = KlibIrSignature::Public(accessor.property().clone());
@@ -1146,9 +1182,9 @@ impl KlibDeclarationBodies {
         let signature = ir_signature(&identity.declaration);
         let library = match identity.declaration {
             KlibDeclarationSignature::FileLocal { .. } => *self.modules.get(&identity.module)?,
-            KlibDeclarationSignature::Public(_) | KlibDeclarationSignature::Accessor(_) => *self
-                .owners
-                .get(&(identity.module.clone(), signature.clone()))?,
+            KlibDeclarationSignature::Public(_) | KlibDeclarationSignature::Accessor(_) => {
+                self.owner(&identity.module, &signature)?
+            }
         };
         self.libraries[library].top_level_file(&signature)
     }
@@ -1259,6 +1295,14 @@ impl KlibDeclarationBodies {
             crate::metadata::semantic::declaration_modality(function.base.flags)
                 == crate::metadata::semantic::KotlinModality::Final
         })
+    }
+
+    /// Whether `identity` is a synthetic accessor the library's compiler generated into its IR for
+    /// an inline function's access to a private member. Only bodies of that library call one, and
+    /// its metadata does not publish it.
+    pub(crate) fn is_synthetic_accessor(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity)
+            .is_some_and(|(_, function)| function.base.origin == "SYNTHETIC_ACCESSOR")
     }
 
     /// Whether `identity` is a top-level function its library declares `internal` in its IR.
@@ -1577,8 +1621,8 @@ impl KlibDeclarationBodies {
             identity.declaration,
             KlibDeclarationSignature::Public(_) | KlibDeclarationSignature::Accessor(_)
         ) && self
-            .owners
-            .contains_key(&(identity.module.clone(), ir_signature(&identity.declaration)))
+            .owner(&identity.module, &ir_signature(&identity.declaration))
+            .is_some()
             && self.function(identity).is_none()
     }
 

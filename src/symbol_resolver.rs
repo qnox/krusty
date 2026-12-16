@@ -44,6 +44,8 @@ pub(crate) use builtin_overrides::{
 mod hierarchy_projection;
 mod indexed_convention_selection;
 mod lambda_call_shape;
+mod mapped_top_level_expectation;
+pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLevelSelection};
 mod member_hierarchy;
 mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
@@ -128,19 +130,20 @@ pub(crate) use member_hierarchy::{
     specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
     InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
 };
+#[cfg(test)]
+use member_specialization::bind_member_return;
 pub(crate) use member_specialization::{
     apply_property_bindings, callback_parameter_type, compose_position as compose_type_position,
     instantiate_input_slot, instantiate_signature_parameters, instantiate_signature_result,
-    instantiate_slot, instantiate_vararg_element, specialize_inline_collection_transform,
-    specialize_inline_iteration_traversal, specialize_signature_input_type,
-    specialize_signature_output_type, specialize_signature_receiver_type,
-    specialized_function_params, specialized_member_params, InputProjection, TypePosition,
-    UnboundSpecialization,
+    instantiate_slot, instantiate_vararg_element, specialize_final_signature_output_type,
+    specialize_inline_collection_transform, specialize_inline_iteration_traversal,
+    specialize_signature_input_type, specialize_signature_output_type,
+    specialize_signature_receiver_type, specialized_function_params, specialized_member_params,
+    InputProjection, TypePosition, UnboundSpecialization,
 };
 use member_specialization::{
-    bind_member_return, bind_member_return_from_call_args_tracking,
-    preserve_receiver_identity_bindings, specialize_call_sig, specialize_callable,
-    specialize_final_signature_output_type, specialize_member_type, MemberReturnCall,
+    bind_function_member_return_tracking, preserve_receiver_identity_bindings, specialize_call_sig,
+    specialize_callable, specialize_member_type,
 };
 #[cfg(test)]
 use overload_selection::fun_return_compatible;
@@ -308,57 +311,6 @@ fn specialized_constructor_params(
         // coerces the lambda result to `Any` before the checked call can contribute its constraint.
         .map(|parameter| ty_subst_keep_unbound(*parameter, &bindings))
         .collect()
-}
-
-/// Kotlin's internal `@Exact` is a declaration-site applicability constraint. After the callable's
-/// type parameters are fixed (explicitly, or inferred from this call), an annotated parameter admits
-/// only the same semantic type—not an ordinary subtype.
-fn top_level_exact_parameters_admit(
-    candidate: &FunctionInfo,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> bool {
-    if !candidate.call_sig.exact_params.iter().any(|exact| *exact) {
-        return true;
-    }
-    let signature = candidate.semantic_signature();
-    let mut bindings = seeded_gsig_binds(&signature, type_args);
-    if type_args.is_empty() {
-        for (index, (&parameter, argument)) in signature
-            .params
-            .iter()
-            .skip(candidate.context_count)
-            .zip(args)
-            .enumerate()
-        {
-            if !candidate
-                .call_sig
-                .parameter_contributes_to_inference(index + candidate.context_count)
-            {
-                continue;
-            }
-            if argument.is_omitted_default() {
-                continue;
-            }
-            unify_inferred_ty(parameter, argument.ty(), &mut bindings);
-        }
-    }
-    signature
-        .params
-        .iter()
-        .skip(candidate.context_count)
-        .zip(args)
-        .enumerate()
-        .all(|(index, (&parameter, argument))| {
-            if argument.is_omitted_default() {
-                return true;
-            }
-            candidate.call_sig.parameter_admits(
-                index + candidate.context_count,
-                ty_subst(parameter, &bindings),
-                argument.ty(),
-            )
-        })
 }
 
 pub(crate) enum CandidateSelection<T> {
@@ -2616,23 +2568,7 @@ fn resolved_member_from_info_tracking(
     type_args: &[Ty],
     o: FunctionInfo,
 ) -> (ResolvedMember, GSigBinds) {
-    let (ret, bindings) = o.generic_sig.as_ref().map_or_else(
-        || (o.callable.ret, GSigBinds::default()),
-        |gsig| {
-            bind_member_return_from_call_args_tracking(
-                source,
-                gsig,
-                MemberReturnCall {
-                    receiver: recv,
-                    arguments: args,
-                    type_arguments: type_args,
-                    vararg_index: o.call_sig.vararg_index,
-                    no_infer_params: &o.call_sig.no_infer_params,
-                    provider_return: o.callable.ret,
-                },
-            )
-        },
-    );
+    let (ret, bindings) = bind_function_member_return_tracking(source, &o, recv, args, type_args);
     let ret = o.ret.apply(
         o.generic_sig
             .as_ref()

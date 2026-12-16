@@ -3744,6 +3744,7 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
 
 impl JvmLibraries {
     pub fn range_construction(&self, lo: Ty, hi: Ty) -> Option<RangeConstruction> {
+        let (lo, hi) = (lo.range_operand_bound(), hi.range_operand_bound());
         let (internal, elem, trailing_nulls) = match (lo, hi) {
             (Ty::Char, Ty::Char) => ("kotlin/ranges/CharRange", Ty::Char, 0),
             (Ty::UInt, Ty::UInt) => ("kotlin/ranges/UIntRange", Ty::UInt, 1),
@@ -3762,8 +3763,8 @@ impl JvmLibraries {
             _ => return None,
         };
         let prim = type_descriptor(elem);
-        let marker = "Lkotlin/jvm/internal/DefaultConstructorMarker;";
-        let marker_suffix = marker.repeat(trailing_nulls);
+        let (lo_d, hi_d) = (type_descriptor(lo), type_descriptor(hi));
+        let marker_suffix = "Lkotlin/jvm/internal/DefaultConstructorMarker;".repeat(trailing_nulls);
         let through = PlatformRangeCtor {
             internal: internal.to_string(),
             ctor_desc: format!("({prim}{prim}{marker_suffix})V"),
@@ -3771,17 +3772,13 @@ impl JvmLibraries {
         };
         let until = match elem {
             Ty::Double | Ty::Float => None,
-            Ty::UInt => Some(LibraryCallable::declared(
+            Ty::UInt | Ty::ULong => Some(LibraryCallable::declared(
                 type_name("kotlin/ranges/URangesKt"),
-                "until-J1ME1BU",
-                vec![elem, elem],
-                Ty::obj(internal),
-                Ty::obj(internal),
-                format!("({prim}{prim})L{internal};"),
-            )),
-            Ty::ULong => Some(LibraryCallable::declared(
-                type_name("kotlin/ranges/URangesKt"),
-                "until-eb3DHEI",
+                if elem == Ty::UInt {
+                    "until-J1ME1BU"
+                } else {
+                    "until-eb3DHEI"
+                },
                 vec![elem, elem],
                 Ty::obj(internal),
                 Ty::obj(internal),
@@ -3790,10 +3787,10 @@ impl JvmLibraries {
             _ if trailing_nulls == 0 => Some(LibraryCallable::declared(
                 type_name("kotlin/ranges/RangesKt"),
                 "until",
-                vec![elem, elem],
+                vec![lo, hi],
                 Ty::obj(internal),
                 Ty::obj(internal),
-                format!("({prim}{prim})L{internal};"),
+                format!("({lo_d}{hi_d})L{internal};"),
             )),
             _ => None,
         };

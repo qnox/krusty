@@ -1238,8 +1238,9 @@ pub enum FirExprKind {
         /// receiver and lifted captures. Varargs retain their complete selected array type.
         parameter_types: Box<[ResolvedTy]>,
     },
-    /// Invocation of an already-typed function value. The callable expression and final parameter
-    /// types are semantic inputs; lowering only chooses their backend representation.
+    /// Invocation of an already-typed function value. The callable expression, optional reflection
+    /// interface owner (when invoked as e.g. `KProperty0`), and final parameter types are semantic
+    /// inputs; lowering only chooses their backend representation.
     FunctionInvoke {
         callee: FirExprId,
         context_arguments: Box<[FirReceiver]>,
@@ -1247,6 +1248,7 @@ pub enum FirExprKind {
         parameter_types: Box<[ResolvedTy]>,
         result: ResolvedTy,
         suspend: bool,
+        owner: Option<crate::types::TypeName>,
     },
     /// A receiver-function value with its extension receiver bound by `receiver.(callable)`.
     /// The target invocation shape and exact receiver parameter are checker-owned; common lowering
@@ -2677,6 +2679,18 @@ impl FirBody {
         &self,
         callables: &mut crate::fx_hash::HashSet<CallableId>,
     ) {
+        if let Some(plan) = &self.property_delegate {
+            for call in plan
+                .provide_delegate
+                .iter()
+                .chain(std::iter::once(&plan.get_value))
+                .chain(plan.set_value.iter())
+            {
+                if let Some(callable) = call.target.module() {
+                    callables.insert(callable);
+                }
+            }
+        }
         // A local delegated-property convention is a selected semantic call even though its use
         // is represented by `LocalDelegateAccess`, not by an expression-level `FirCall`. Retained
         // inline bodies must publish these dependencies before their accessor plans are lowered in

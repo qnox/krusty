@@ -564,7 +564,9 @@ impl<'t> BodyEncoder<'t> {
             2,
             u64::from(self.tables.string("LOCAL_FUNCTION_FOR_LAMBDA")),
         );
-        base.field_varint(4, LOCAL_FUNCTION_FLAGS);
+        let suspend = u64::from(lambda.suspend)
+            << crate::metadata::function_flags::IS_SUSPEND.trailing_zeros();
+        base.field_varint(4, LOCAL_FUNCTION_FLAGS | suspend);
         let result = self.ty(lambda.result);
         let name = self.tables.string(&lambda.name);
         let mut function_base = Pb::new();
@@ -703,6 +705,7 @@ mod tests {
             overridden: function_class.member_function("invoke", "invoke(){}"),
             reflection_target: None,
             origin: None,
+            suspend: false,
         };
         let nested = body.push(
             Ty::fun(Vec::new(), Ty::Unit),
@@ -723,5 +726,99 @@ mod tests {
             [0x12, 4, 8, outer as u8, 16, 3],
         );
         assert_eq!(encoder.local_function_owner, Some(root));
+    }
+
+    #[test]
+    fn suspend_lambda_local_function_carries_is_suspend_flag() {
+        fn take_varint(bytes: &[u8], cursor: &mut usize) -> u64 {
+            let mut value = 0u64;
+            for shift in (0..64).step_by(7) {
+                let byte = bytes[*cursor];
+                *cursor += 1;
+                value |= u64::from(byte & 0x7f) << shift;
+                if byte & 0x80 == 0 {
+                    return value;
+                }
+            }
+            panic!("oversized test varint")
+        }
+
+        fn message_field(bytes: &[u8], target: u64) -> &[u8] {
+            let mut cursor = 0;
+            while cursor < bytes.len() {
+                let tag = take_varint(bytes, &mut cursor);
+                let field = tag >> 3;
+                match tag & 7 {
+                    0 => {
+                        take_varint(bytes, &mut cursor);
+                    }
+                    2 => {
+                        let len = take_varint(bytes, &mut cursor) as usize;
+                        let slice = &bytes[cursor..cursor + len];
+                        cursor += len;
+                        if field == target {
+                            return slice;
+                        }
+                    }
+                    other => panic!("unexpected wire type {other}"),
+                }
+            }
+            panic!("missing message field {target}")
+        }
+
+        fn varint_field(bytes: &[u8], target: u64) -> u64 {
+            let mut cursor = 0;
+            while cursor < bytes.len() {
+                let tag = take_varint(bytes, &mut cursor);
+                let field = tag >> 3;
+                match tag & 7 {
+                    0 => {
+                        let value = take_varint(bytes, &mut cursor);
+                        if field == target {
+                            return value;
+                        }
+                    }
+                    2 => {
+                        let len = take_varint(bytes, &mut cursor) as usize;
+                        cursor += len;
+                    }
+                    other => panic!("unexpected wire type {other}"),
+                }
+            }
+            panic!("missing varint field {target}")
+        }
+
+        let flags_for = |suspend: bool| -> u64 {
+            let mut tables = IrTables::default();
+            let function_class =
+                KlibPublicIdSignature::classifier(crate::types::TypeName::from(if suspend {
+                    "kotlin/coroutines/SuspendFunction0"
+                } else {
+                    "kotlin/Function0"
+                }));
+            let body = FunctionBody::default();
+            let lambda = BodyLambda {
+                parameter_names: Vec::new(),
+                id: 0,
+                name: "<anonymous>".to_string(),
+                parameters: Vec::new(),
+                result: Ty::Unit,
+                statements: Vec::new(),
+                overridden: function_class.member_function("invoke", "invoke(){}"),
+                reflection_target: None,
+                origin: Some("LAMBDA"),
+                suspend,
+            };
+            let root = symbol(tables.local_signature(), FUNCTION_SYMBOL);
+            let mut encoder = BodyEncoder::new(&mut tables, root, &[], &[]);
+            let encoded = encoder.local_function(&body, &lambda).into_bytes();
+            let function_base = message_field(&encoded, 1);
+            let decl_base = message_field(function_base, 1);
+            varint_field(decl_base, 4)
+        };
+
+        let is_suspend = crate::metadata::function_flags::IS_SUSPEND;
+        assert_eq!(flags_for(false) & is_suspend, 0);
+        assert_ne!(flags_for(true) & is_suspend, 0);
     }
 }

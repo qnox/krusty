@@ -127,6 +127,9 @@ pub struct InliningContext<'a> {
     pub enum_entries: &'a mut dyn crate::jvm::reified_arguments::EnumEntriesReads,
     /// The caller method's scope numbering, under `-Xuse-inline-scopes-numbers`.
     pub scopes: Option<&'a mut InlineScopes>,
+    /// Keep spliced `InlineMarker.finallyStart`/`finallyEnd` markers when inlining into an `inline`
+    /// caller, so a downstream inliner can copy those `finally` blocks ahead of non-local returns.
+    pub keep_finally_markers: bool,
 }
 
 /// Rewrite `callee` into the code that replaces a call to it: kotlinc's `MethodInliner.doInline`
@@ -152,6 +155,7 @@ pub fn inline(
         objects,
         enum_entries,
         mut scopes,
+        keep_finally_markers,
     } = call;
     let mut node = callee.clone();
     reified::specialize(&mut node, reified_arguments, enum_entries)?;
@@ -185,9 +189,11 @@ pub fn inline(
     node.nodes.push(Node::Label(end));
     finally_blocks::inline_finally_blocks(&mut node, lambda_blocks)?;
     returns::process_returns(&mut node, end);
-    // The declaration retains finally markers for an inliner; the finished caller never executes
-    // them as ordinary runtime calls.
-    finally_markers::remove(&mut node)?;
+    // The declaration retains finally markers for an inliner; an `inline` caller keeps spliced
+    // markers for its own downstream callers, while a non-inline caller never executes them.
+    if !keep_finally_markers {
+        finally_markers::remove(&mut node)?;
+    }
     if let Some(markers) = numbered_markers {
         inline_scopes::map_call_site_lines(&mut node, &markers, |line| lines.map(line));
     }
