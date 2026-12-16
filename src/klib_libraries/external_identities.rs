@@ -443,7 +443,7 @@ impl ExternalIdentities {
             default_parameters: body.parameter_defaults.unwrap_or_default(),
             composable_parameters,
             synthetic_parameters,
-            target_scheme,
+            target_scheme: None,
         });
         self.by_signature.borrow_mut().insert(key, identity);
     }
