@@ -521,12 +521,8 @@ diagnostics/functions/tailRecursion/thisReferences.kt
 diagnostics/functions/tailRecursion/whenWithIs.kt
 directInvokeOptimization/boundInnerContructorRef.kt
 directInvokeOptimization/capturingLambda.kt
-directInvokeOptimization/kt53202.kt
-directInvokeOptimization/kt53202_funLiteral.kt
 directInvokeOptimization/kt53202_returns.kt
-directInvokeOptimization/nestedLambdas.kt
 directInvokeOptimization/simpleAnonymousFun.kt
-directInvokeOptimization/simpleLambda.kt
 directInvokeOptimization/unboundInnerContructorRef.kt
 directInvokeOptimization/unboundMemberRef.kt
 elvis/genericElvisWithNullLHS.kt

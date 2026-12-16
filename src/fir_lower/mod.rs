@@ -1039,12 +1039,13 @@ impl<'a> BodyLowering<'a> {
                     kind: crate::fir::SyntheticOriginKind::GeneratedControlFlow,
                 });
         }
-        // A statement whose root is an expression that ends an inlined call (`d.code;`) keeps that
-        // provenance: the JVM still forgets the caller's line after the discarded root.
+        // A statement whose root is an expression that ends an inlined call (`d.code;`) or a
+        // directly invoked lambda/reference keeps that provenance.
         if !matches!(
             self.ir.fir_origins.get(&root),
             Some(IrNodeOrigin::Synthetic {
-                kind: crate::fir::SyntheticOriginKind::InlinedCall,
+                kind: crate::fir::SyntheticOriginKind::InlinedCall
+                    | crate::fir::SyntheticOriginKind::DirectInvokeBlock,
                 ..
             })
         ) {
@@ -1184,7 +1185,15 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     // value that region returns, keep their own ends for SMAP and do not replace the call.
     // `suspendCoroutineUninterceptedOrReturn` is an inline call too, whose block is its body.
     let is_inline_call = |expression| {
-        ir.inline_regions.contains(&expression) || ir.is_unintercepted_suspension(expression)
+        ir.inline_regions.contains(&expression)
+            || ir.is_unintercepted_suspension(expression)
+            || matches!(
+                ir.fir_origins.get(&expression),
+                Some(crate::ir::IrNodeOrigin::Synthetic {
+                    kind: crate::fir::SyntheticOriginKind::DirectInvokeBlock,
+                    ..
+                })
+            )
     };
     let mut inline_call_end = is_inline_call(value);
     let mut returned = value;
