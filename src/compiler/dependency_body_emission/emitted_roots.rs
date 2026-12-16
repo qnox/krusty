@@ -254,18 +254,25 @@ pub(super) fn declarations(
             continue;
         }
         // A private member of a materialized class has no provider declaration; the member calling it
-        // authenticates its class, and it is emitted as that member is.
-        if let Some(class) = member_class
-            .clone()
-            .filter(|_| {
-                platform
-                    .external_callable_by_dependency(&identity)
-                    .is_none()
-                    && !externals.contains_key(&identity)
+        // authenticates its class, and it is emitted as that member is. So has an internal member,
+        // or a member of an internal class, which a body of its library calls from any class or
+        // from a top-level function.
+        let unprovided = platform
+            .external_callable_by_dependency(&identity)
+            .is_none()
+            && !externals.contains_key(&identity);
+        if let Some(class) = unprovided
+            .then(|| match member_class.clone() {
+                Some(caller) => private_member_class(platform, bodies, &identity, caller.clone())
+                    .map(|declaring| (Some(caller), declaring)),
+                None => unpublished_member_class(platform, bodies, &identity)
+                    .map(|declaring| (None, declaring)),
             })
-            .and_then(|caller| {
-                let declaring = private_member_class(platform, bodies, &identity, caller.clone())?;
-                if declaring.classifier != caller.classifier
+            .flatten()
+            .map(|(caller, declaring)| {
+                if caller
+                    .as_ref()
+                    .is_none_or(|caller| declaring.classifier != caller.classifier)
                     && !state
                         .private_member_classes
                         .iter()
@@ -273,7 +280,7 @@ pub(super) fn declarations(
                 {
                     state.private_member_classes.push(declaring.clone());
                 }
-                Some(declaring)
+                declaring
             })
         {
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
@@ -933,6 +940,42 @@ fn declaring_class<'b>(
     Some((class, crate::klib_lowering::object_classifier(signature)?))
 }
 
+/// The contract of the class declaring `identity`, an internal member or a member of an internal
+/// class that its library's metadata does not publish, which any body of the library calls, from a
+/// top-level function as well as from a class.
+fn unpublished_member_class(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Option<crate::libraries::KlibBodyClassContract> {
+    if is_private_member(bodies, identity) {
+        return None;
+    }
+    let (_, declaring) = declaring_class(bodies, identity)?;
+    unpublished_class_contract(platform, bodies, identity, declaring)
+}
+
+/// Whether the serialized member `identity` is declared private, so only its class calls it.
+fn is_private_member(bodies: &KlibDeclarationBodies, identity: &KlibDependencyCallable) -> bool {
+    bodies.function(identity).is_some_and(|(_, function)| {
+        crate::metadata::semantic::declaration_visibility(function.base.flags)
+            == crate::types::Visibility::Private
+    })
+}
+
+/// The authenticated contract of `declaring` when `identity` is a direct member of it that no
+/// provider records.
+fn unpublished_class_contract(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+    declaring: crate::types::TypeName,
+) -> Option<crate::libraries::KlibBodyClassContract> {
+    platform
+        .klib_body_class_contract(declaring)
+        .filter(|class| crate::klib_lowering::is_private_class_member(bodies, identity, class))
+}
+
 /// The materialized class declaring `identity`, a private member called from a member of `caller`.
 /// Kotlin makes a private member visible anywhere inside its declaring class, and a private member
 /// of a companion object anywhere inside the class containing that companion, so the caller may be
@@ -949,16 +992,8 @@ fn private_member_class(
     let (class, declaring) = declaring_class(bodies, identity)?;
     // An internal member, or a member of an internal class, is called by any body of its library,
     // not only inside its declaring class.
-    let private = bodies.function(identity).is_some_and(|(_, function)| {
-        crate::metadata::semantic::declaration_visibility(function.base.flags)
-            == crate::types::Visibility::Private
-    });
-    if !private {
-        return platform
-            .klib_body_class_contract(declaring)
-            .filter(|class| {
-                crate::klib_lowering::is_private_class_member(bodies, identity, class)
-            });
+    if !is_private_member(bodies, identity) {
+        return unpublished_class_contract(platform, bodies, identity, declaring);
     }
     let scope = if crate::metadata::semantic::class_is_companion(class.base.flags) {
         declaring.nested_owner()?
