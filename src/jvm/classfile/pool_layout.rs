@@ -179,11 +179,18 @@ impl<'a> Layout<'a> {
                     method
                 }),
                 Holder::Class
+                | Holder::EarlyClass
                 | Holder::AttributeName
                 | Holder::CodeAttribute(_)
                 | Holder::Parameter(_) => None,
             };
+            let early_class = matches!(slot.holder, Holder::EarlyClass);
             for &index in named.from(read, slot.index) {
+                // Class-header operands and their dependencies precede rewritten code and
+                // do not belong to the first method, even if its coarse range includes them.
+                if early_class {
+                    owner[index] = None;
+                }
                 kept[index] = true;
                 if let Some(method) = rewritten {
                     owner_reach[index] |= owner[index] == Some(method);
@@ -215,13 +222,7 @@ impl<'a> Layout<'a> {
         }
         let orphaned: Vec<bool> = (0..count)
             .map(|index| {
-                owner[index].is_some()
-                    && kept[index]
-                    && !owner_reach[index]
-                    && !leading[index]
-                    // A class signature is visited with the class header by ASM. It may fall into
-                    // the first method's coarse pool range, but that method never owns it.
-                    && !read.early_class_entries.contains(&(index as u16))
+                owner[index].is_some() && kept[index] && !owner_reach[index] && !leading[index]
             })
             .collect();
         let anchored = orphan_anchors(
@@ -372,7 +373,7 @@ fn method_code_starts(read: &ClassSlots) -> HashMap<usize, usize> {
             Holder::CodeAttribute(method) => {
                 attribute.entry(method).or_insert(position);
             }
-            Holder::Class | Holder::AttributeName | Holder::Parameter(_) => {}
+            Holder::Class | Holder::EarlyClass | Holder::AttributeName | Holder::Parameter(_) => {}
         }
     }
     for (method, position) in attribute {
