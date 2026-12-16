@@ -311,14 +311,12 @@ impl FileLowering<'_> {
 
     /// The descriptor of the class a `typeOf` type names. A mapped collection interface is the
     /// runtime's marker for it whatever this file implements, since the question is which class
-    /// the type names and not which objects a check would accept. Only a marker that is that
-    /// exact interface will do: `MutableIterator` and `ListIterator` have none of their own (an
-    /// `is` check of either tests the `Iterator` marker), and naming `Iterator` for them would make
-    /// two types of different classes equal and print alike.
+    /// the type names and not which objects a check would accept. Each mapped interface has a
+    /// marker of its own, so two types of different classes never compare equal or print alike.
     fn type_of_classifier(&mut self, name: TypeName, ty: Ty) -> Result<DataId, Unsupported> {
         let marker = match self.classifiers.classifier(name).and_then(|fact| fact.role) {
             Some(krusty::types::ClassifierRole::MappedCollection(collection)) => Some(
-                super::classifier_shapes::exact_collection_descriptor(collection).ok_or_else(
+                super::classifier_shapes::mapped_collection_descriptor(collection).ok_or_else(
                     || declined!("`typeOf` of `{ty:?}`, whose class has no runtime descriptor"),
                 )?,
             ),

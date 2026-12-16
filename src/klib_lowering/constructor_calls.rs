@@ -11,9 +11,10 @@ use crate::libraries::{
     ExternalCallableKind, KlibBodyCallable, KlibBodyClassParameters, KlibDependencyCallable,
     ParamFlags,
 };
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
-    KlibIrArguments, KlibIrExprId, KlibIrFunction, KlibIrMemberAccess, KlibIrNullability,
-    KlibIrType,
+    KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrFunction,
+    KlibIrMemberAccess, KlibIrNullability, KlibIrStatement, KlibIrType,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::{Ty, TyKind, TypeName};
@@ -48,11 +49,30 @@ pub(super) fn require_constructor_kind(
     Ok(())
 }
 
+/// The constructor's initial delegation and the statements it runs afterwards.
+pub(super) fn secondary_body<'a>(
+    arena: &'a KlibIrArena,
+    function: &'a KlibIrFunction,
+) -> Result<Option<(&'a KlibIrMemberAccess, &'a [KlibIrStatement])>, KlibBodyDeclineReason> {
+    let Some(KlibIrBody::Block(statements)) = &function.body else {
+        return Ok(None);
+    };
+    let Some((KlibIrStatement::Expression(delegate), statements)) = statements.split_first() else {
+        return Err(mismatch("a secondary constructor does not delegate"));
+    };
+    let KlibIrExprKind::DelegatingConstructorCall(access) = &arena.expr(*delegate).kind else {
+        return Err(mismatch(
+            "a secondary constructor does not delegate before its own statements",
+        ));
+    };
+    Ok(Some((access, statements)))
+}
+
 pub(super) fn authenticate(
     selected: KlibBodyCallable<'_>,
     bodies: &KlibDeclarationBodies,
 ) -> Result<ConstructorDeclaration, KlibBodyDeclineReason> {
-    let declaration = authenticate_declaration(selected)?;
+    let mut declaration = authenticate_declaration(selected)?;
     let header = class_headers::authenticate(selected, bodies)?;
     let function = header.function;
     require_constructor_kind(function)?;
@@ -99,21 +119,39 @@ pub(super) fn authenticate(
         ));
     }
     let defaults = declaration.defaults;
+    let compiled_parameters = header
+        .contract
+        .compiled_constructor_parameters(selected.signature());
+    if compiled_parameters.is_some_and(|parameters| parameters.len() != selected.params().len()) {
+        return Err(mismatch(
+            "the provider's compiled constructor parameter count disagrees with its declaration",
+        ));
+    }
     let mut symbols = HashSet::default();
     let mut varargs = VarargParameters::default();
+    // A call is checked against what the library's IR serializes, which a compiler plugin may have
+    // widened beyond the declared parameter types.
+    let mut serialized = Vec::with_capacity(function.regular_parameters.len());
     for (index, parameter) in function.regular_parameters.iter().enumerate() {
         let ty = semantic_type(header.arena, &header.types, parameter.ty)?;
+        let expected_type = match compiled_parameters {
+            Some(parameters) => {
+                parameters[index] == KlibIrSignatureType::read(header.arena, parameter.ty)
+            }
+            None => ty == selected.params()[index],
+        };
         if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
             || !symbols.insert(&parameter.base.symbol)
             || selected.parameter_identities()[index]
                 != ResolvedParameterIdentity::Source(parameter.name.as_str().into())
-            || ty != selected.params()[index]
+            || !expected_type
             || parameter.default_value.is_some() != defaults[index]
         {
             return Err(mismatch(
                 "a constructor value parameter disagrees with its declaration",
             ));
         }
+        serialized.push(ty);
         if let Some(element) = parameter.vararg_element_type {
             varargs.record(
                 index,
@@ -143,6 +181,7 @@ pub(super) fn authenticate(
             "a constructor result is not its declared class application",
         ));
     }
+    declaration.params = serialized;
     Ok(match outer {
         Some(outer) => declaration.with_outer_instance(outer),
         None => declaration,
@@ -404,6 +443,15 @@ impl ConstructorDeclaration {
     pub(super) fn with_enclosing_instance(mut self) -> Self {
         self.enclosing_instance = true;
         self
+    }
+
+    /// Another constructor of the same installed class, with its own value parameters.
+    pub(super) fn with_local_parameters(&self, params: Vec<Ty>, defaults: ParamFlags) -> Self {
+        Self {
+            params,
+            defaults,
+            ..self.clone()
+        }
     }
 
     /// The published declaration of an inner class, whose parameters do not list the outer
