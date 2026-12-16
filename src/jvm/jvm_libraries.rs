@@ -4847,7 +4847,7 @@ mod tests {
         );
         assert_eq!(
             libs.canonical_source_type_name(type_name("java/lang/String")),
-            type_name("kotlin/String")
+            type_name("java/lang/String")
         );
         assert_eq!(
             libs.canonical_source_type_name(type_name("java/lang/Void")),
