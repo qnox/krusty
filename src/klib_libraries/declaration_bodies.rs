@@ -1059,7 +1059,7 @@ impl KlibDeclarationBodies {
                 if matches!(declaration, KlibDeclarationSignature::FileLocal { .. })
                     && self
                         .module_local_function(module, &ir_signature(declaration))
-                        .is_some() =>
+                        .is_some_and(|(_, function)| !function.constructor) =>
             {
                 Some(KlibDependencyCallable {
                     module: module.to_owned(),
