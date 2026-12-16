@@ -1059,7 +1059,13 @@ impl KlibDeclarationBodies {
                 if matches!(declaration, KlibDeclarationSignature::FileLocal { .. })
                     && self
                         .module_local_function(module, &ir_signature(declaration))
-                        .is_some_and(|(_, function)| !function.constructor) =>
+                        .is_some_and(|(_, function)| {
+                            !function.constructor
+                                && (function.body.is_some()
+                                    || crate::metadata::semantic::declaration_modality(
+                                        function.base.flags,
+                                    ) == crate::metadata::semantic::KotlinModality::Abstract)
+                        }) =>
             {
                 Some(KlibDependencyCallable {
                     module: module.to_owned(),
