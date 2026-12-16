@@ -23,7 +23,7 @@ fn a_compiled_interface_publishes_composable_parameter_flags() {
         .expect("published Host interface");
     assert!(host.is_interface());
 
-    let composable = type_name("androidx/compose/runtime/Composable");
+    let composable = type_name(crate::libraries::COMPOSABLE_ANNOTATION);
     for (name, expected_annotations, expected_flags) in [
         ("install", &[composable][..], [true]),
         ("installPlain", &[][..], [false]),
