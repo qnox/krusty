@@ -662,3 +662,40 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
         [0, 1]
     );
 }
+
+/// A constructor the compiler plugin widened is called through the parameter types its library's
+/// IR serializes, not the declared ones its metadata lists.
+#[test]
+fn a_constructor_authenticates_with_its_widened_serialized_parameters() {
+    let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_compose/composable_constructor.klib");
+    let libraries =
+        KlibLibraries::open(&[crate::klib_libraries::KlibLibraryInput::dependency(library)])
+            .expect("the fixture opens");
+    let symbols = libraries.symbols(
+        SymbolNamespace::Package(type_name("fixture/compose")),
+        "Holder",
+    );
+    let class = symbols.classifier.as_ref().expect("Holder");
+    let [constructor] = class.constructors.as_slice() else {
+        panic!("one Holder constructor")
+    };
+    let realization = libraries
+        .external_callable(constructor.external_identity.unwrap())
+        .unwrap();
+    let selected = realization.klib_body_callable().unwrap();
+    let declaration =
+        super::super::constructor_calls::authenticate(selected, libraries.declaration_bodies())
+            .expect("the widened constructor authenticates");
+    let [content, label] = declaration.declared_parameters() else {
+        panic!("Holder takes content and a label")
+    };
+    assert_eq!(
+        content,
+        &Ty::fun(
+            vec![Ty::obj("androidx/compose/runtime/Composer"), Ty::Int],
+            Ty::Unit
+        )
+    );
+    assert_eq!(label, &Ty::String);
+}

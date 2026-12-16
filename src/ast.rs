@@ -472,6 +472,14 @@ pub struct DestructureEntry {
     pub name: String,
     /// Span of the written name, including a bare `_`.
     pub name_span: Span,
+    /// Span where this entry starts (`val`/`var` keyword when present, else `name_span`).
+    pub entry_span: Span,
+    /// Span of the explicit `= property` source name when present, else `name_span`.
+    pub property_span: Span,
+    /// 1-based source line of `entry_span`, attached after parsing.
+    pub entry_line: u32,
+    /// 1-based source line of `property_span`, attached after parsing.
+    pub property_line: u32,
     pub mutable: bool,
     pub ignored: bool,
 }
