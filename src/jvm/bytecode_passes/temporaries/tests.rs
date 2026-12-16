@@ -528,6 +528,30 @@ fn an_expression_null_check_keeps_its_value_on_the_stack() {
 }
 
 #[test]
+fn a_non_null_cast_check_keeps_its_value_on_the_stack_before_the_checkcast() {
+    let message_check = || intrinsic("checkNotNull", "(Ljava/lang/Object;Ljava/lang/String;)V");
+    let code = Code::new(&[
+        aload(0),
+        astore(1),
+        aload(1),
+        string(),
+        message_check(),
+        aload(1),
+        cast(),
+        op(ARETURN),
+    ]);
+    let expected = code.insns(&[
+        aload(0),
+        op(DUP),
+        string(),
+        message_check(),
+        cast(),
+        op(ARETURN),
+    ]);
+    assert_eq!(code.run(), Some(expected));
+}
+
+#[test]
 fn expression_null_check_identity_includes_its_descriptor() {
     let check = |owner: &str, desc: &str| Insn::Method {
         op: 0xb8,
