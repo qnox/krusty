@@ -14,10 +14,7 @@ use krusty_plugin_api::ir::{
 use krusty_plugin_api::ModuleIrPlugin;
 use krusty_plugin_host::{Host, HostError, HostRuntime, SessionRequest};
 
-#[path = "../../crates/krusty-plugin-host/tests/support/power_assert.rs"]
-mod power_assert_support;
-#[path = "../../crates/krusty-plugin-host/tests/support/mod.rs"]
-mod support;
+use super::{power_assert_support, support};
 use support::{kotlinc, runtime, start};
 
 const CALLS: &str = concat!(

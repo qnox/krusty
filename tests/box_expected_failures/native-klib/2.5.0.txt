@@ -42,7 +42,6 @@ casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/reifiedIsWithMutable.kt
 casts/mutableCollections/reifiedSafeAsWithMutable.kt
 casts/mutableCollections/safeAsWithMutable.kt
-casts/mutableCollections/weirdMutableCasts.kt
 classDelegation/multipleModules.kt
 classes/kt2566_2.kt
 collections/clashWithInternalMapMethod.kt
@@ -62,7 +61,6 @@ compileKotlinAgainstKotlin/privateSuperType2.kt
 compileKotlinAgainstKotlin/privateSuperTypeDefaults.kt
 compileKotlinAgainstKotlin/privateSuperTypeDefaults2.kt
 compileKotlinAgainstKotlin/secondaryConstructors.kt
-contracts/referenceToGenericInDeserializedContract.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
 coroutines/asyncIteratorToList_1_3.kt
 coroutines/asyncIterator_1_3.kt
@@ -79,8 +77,6 @@ coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
-coroutines/featureIntersection/safeCallOnTwoReceivers.kt
-coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
@@ -94,7 +90,6 @@ coroutines/intrinsicSemantics/intercepted.kt
 coroutines/intrinsicSemantics/releaseIntercepted.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/kt21080.kt
-coroutines/kt28844.kt
 coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/nestedTryCatch.kt
@@ -104,7 +99,6 @@ coroutines/suspendFunctionAsCoroutine/superCall.kt
 coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
-coroutines/suspensionInsideSafeCallWithElvis.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/tryCatch.kt
 coroutines/tailCallOptimizations/unit/functionReference.kt
@@ -137,8 +131,6 @@ inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
-inlineClasses/boxReturnValueOnOverride/kt31585.kt
-inlineClasses/boxReturnValueOnOverride/kt31585Generic.kt
 inlineClasses/boxReturnValueOnOverride/kt35234.kt
 inlineClasses/boxReturnValueOnOverride/kt35234Generic.kt
 inlineClasses/boxReturnValueOnOverride/kt35234a.kt
@@ -147,8 +139,6 @@ inlineClasses/dnnInValue.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
-inlineClasses/interfaceDelegation/kt38337.kt
-inlineClasses/interfaceDelegation/kt38337Generic.kt
 inlineEvaluationOrder/inlineFunctionAsParameterOfQualifiedCall.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt

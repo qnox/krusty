@@ -631,12 +631,11 @@ impl ParcelRuntime {
             ParcelValue::Parcelable(name) if !name.matches(super::PARCELABLE) => ir.add_expr(
                 IrExpr::type_op(IrTypeOp::Cast, arg, Ty::obj(super::PARCELABLE)),
             ),
-            // A `Serializable` class is passed as a `Serializable`, which boxes a value class.
-            ParcelValue::Serializable(_) => ir.add_expr(IrExpr::type_op(
-                IrTypeOp::ImplicitCoercion,
-                arg,
-                Ty::obj(SERIALIZABLE),
-            )),
+            // A `Serializable` subtype is passed as a `Serializable`, boxing a value class and
+            // keeping Parcelize's explicit cast.
+            ParcelValue::Serializable(name) if !name.matches(SERIALIZABLE) => {
+                ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, arg, Ty::obj(SERIALIZABLE)))
+            }
             _ => arg,
         };
         let member = value

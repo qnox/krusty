@@ -10,7 +10,6 @@ assert/jvmNestedClass.kt
 boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf_before.kt
 boxingOptimization/safeCallToPrimitiveEquality3.kt
-builtinFunctions/removeAt.kt
 callableReference/kt39612.kt
 capturedVarsOptimization/capturedValInLambdaInitializedOutside.kt
 capturedVarsOptimization/returnValueOfArrayConstructor.kt
@@ -73,8 +72,6 @@ localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
 mapGetOrDefault.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
-optimizedDelegatedProperties/definedInSources.kt
-optimizedDelegatedProperties/withNonNullMetadataParameter.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt

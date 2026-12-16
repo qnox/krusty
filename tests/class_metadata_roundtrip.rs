@@ -46,7 +46,7 @@ fn class_info_within(
         fields: Vec::new(),
         methods: Vec::new(),
         deprecation: None,
-        meta: decode_metadata_within(&raw, internal, enclosing)
+        meta: decode_metadata_within(&raw, type_name(internal), enclosing)
             .expect("round-trip metadata decodes"),
         signature: None,
         class_type_nullability: None,

@@ -378,7 +378,7 @@ impl<'a> OpenedKlibLibraries<'a> {
         let weight = super::resident_budget::retained_bytes(
             self.records
                 .iter()
-                .map(|record| record.archive.frozen_bytes())
+                .map(|record| record.archive.semantic_bytes())
                 .sum(),
         );
         let parts = super::shared_libraries::SharedLibraries::process().get_or_build(
@@ -434,7 +434,7 @@ impl<'a> OpenedKlibLibraries<'a> {
                 Some(published) => std::sync::Arc::new(sign_archive(record, published.clone())?),
                 None => super::shared_signed::SharedSignedArchives::process().get_or_sign(
                     record_key(record)?,
-                    super::resident_budget::retained_bytes(record.archive.frozen_bytes()),
+                    super::resident_budget::retained_bytes(record.archive.semantic_bytes()),
                     || sign_archive(record, Default::default()),
                 )?,
             };
