@@ -11,15 +11,19 @@ mod encoder;
 mod function;
 mod types;
 
+pub(crate) use encoder::{EncodedModule, ModuleIrEncoder};
+pub(crate) use function::{external_callable_identity, Layout};
+pub(crate) use types::{classifier_type_name, package_type_name, ty_from_identity};
+
 use crate::diag::{DiagSink, Span};
 use crate::fir::SourceFileId;
 use crate::frontend::StreamingSourceSetAnalysis;
 
 /// What the plugin IR cannot spell yet, and where.
 pub(crate) struct Refusal {
-    source: SourceFileId,
-    span: Span,
-    what: String,
+    pub(crate) source: SourceFileId,
+    pub(crate) span: Span,
+    pub(crate) what: String,
 }
 
 /// The [`ModuleIr`](krusty_plugin_api::ir::ModuleIr) of an analyzed source set whose inputs are at

@@ -785,6 +785,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WasmSafeCallAlsoReboxesPrimitive => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: include_str!("kotlinc_defects/wasmSafeCallAlsoReboxesPrimitive.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("[false, true, false, true]".to_string()),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         // kotlinc-native's atomicfu transform fails on `size` as the JVM's does, but with the
         // plugin's internal error and no diagnostic, which a Native reference outcome does not
         // record as a rejection; the JVM pins the fixed outcome.
@@ -993,6 +1003,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
         | Quirk::StableDelegateCastReceiversAreInlined
+        | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
         | Quirk::NanOperandFoldedToConstant => None,
     }
 }

@@ -659,6 +659,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Kotlin 2.5 writes the parameters of a callable reference's adapter into a KLIB with the
+    /// `ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE` origin; through 2.4 they are ordinary `DEFINED`
+    /// value parameters.
+    KlibReferenceAdapterParametersHaveAdapterOrigin {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
     /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
     JvmCallableReferenceAdapterReturnHasSourceLine {
@@ -968,6 +977,17 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native],
+    }
+    /// When a nullable primitive safe call passes its smart-cast value through an inline scope
+    /// function whose result returns the receiver (`value?.also {}`), kotlinc-wasm unboxes and
+    /// re-boxes the returned integer (`returned === original` is `false`). kotlinc on the JVM
+    /// and kotlinc-native preserve the original guarded box (`true`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Wasm.
+    WasmSafeCallAlsoReboxesPrimitive {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
     }
     /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
     /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower

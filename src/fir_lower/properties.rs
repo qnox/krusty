@@ -680,7 +680,7 @@ fn materialize_member_extension_property(
             )?,
             is_var: mutable,
             is_abstract,
-            modifiers: member_property_modifiers(property.flags, interface),
+            modifiers: member_property_modifiers(property.flags, property.visibility, interface),
             delegate_field: None,
             getter,
             setter,
@@ -705,7 +705,7 @@ fn materialize_member_extension_property(
             receiver,
             ty: property.ty,
             context_parameters,
-            dispatched: member_property_modifiers(property.flags, interface)
+            dispatched: member_property_modifiers(property.flags, property.visibility, interface)
                 .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
         },
     );
@@ -1029,7 +1029,7 @@ pub(super) fn record_companion_block_property(
             has_constant,
             visibility: property.visibility,
             setter_visibility: setter_visibility(index, property.declaration, property.visibility),
-            modifiers: member_property_modifiers(property.flags, false),
+            modifiers: member_property_modifiers(property.flags, property.visibility, false),
             storage,
             getter,
             setter,
@@ -1402,9 +1402,12 @@ fn materialize_member_property(
     let storage_differs = property
         .storage_ty
         .is_some_and(|storage| storage != property.ty);
-    let dispatches =
-        member_property_modifiers(property.flags, class_flags.has(DeclarationFlags::INTERFACE))
-            .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
+    let dispatches = member_property_modifiers(
+        property.flags,
+        property.visibility,
+        class_flags.has(DeclarationFlags::INTERFACE),
+    )
+    .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
     if let Some(field) = backing_field.filter(|_| getter.is_none() && storage_differs && dispatches)
     {
         let receiver = ir.add_expr(IrExpr::GetValue(0));
@@ -1548,9 +1551,12 @@ fn materialize_member_property(
         attach_accessor_type_parameters(ir, function, &type_params);
     }
     let property_index = ir.classes[class_id as usize].properties.len() as u32;
-    let dispatched =
-        member_property_modifiers(property.flags, class_flags.has(DeclarationFlags::INTERFACE))
-            .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
+    let dispatched = member_property_modifiers(
+        property.flags,
+        property.visibility,
+        class_flags.has(DeclarationFlags::INTERFACE),
+    )
+    .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: if property.flags.has(DeclarationFlags::CAPTURE_STORAGE) {
             crate::ir::IrPropertyOrigin::CaptureStorage
@@ -1582,6 +1588,7 @@ fn materialize_member_property(
         dispatched,
         modifiers: member_property_modifiers(
             property.flags,
+            property.visibility,
             class_flags.has(DeclarationFlags::INTERFACE),
         ),
         delegate_field: None,
@@ -1814,9 +1821,10 @@ fn add_abstract_accessor_function(
 /// What Kotlin metadata records about how a member property is declared.
 pub(super) fn member_property_modifiers(
     flags: crate::fir::DeclarationFlags,
+    visibility: crate::types::Visibility,
     in_interface: bool,
 ) -> crate::ir::IrPropertyModifiers {
-    crate::ir::IrPropertyModifiers::from_declaration_flags(flags, in_interface)
+    crate::ir::IrPropertyModifiers::from_declaration_flags(flags, visibility, in_interface)
 }
 
 /// The setter declaration source wrote for `declaration`, if any.

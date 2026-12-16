@@ -219,7 +219,7 @@ impl Linker<'_, '_> {
             self.initialized_functions.insert(function);
             // A declared host import has no executable body at this boundary. Code owned by
             // the dependency keeps its own file initializer before it calls the import.
-            if ir.host_imports.contains_key(&function) {
+            if ir.host_imports.contains_key(&function) || ir.js_externals.contains_key(&function) {
                 continue;
             }
             let Some(file) = self.sources.bodies.top_level_file(&identity) else {

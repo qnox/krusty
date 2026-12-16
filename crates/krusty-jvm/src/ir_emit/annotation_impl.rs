@@ -656,13 +656,18 @@ fn emit_annotation_tostring(
     declared: &[Ty],
     plan: &AnnotationInstancePlan<'_>,
 ) {
+    const APPEND_CHUNK: usize = 23;
+    const BUILDER_SLOT: u16 = 1;
     cw.reserve_method_pool("toString", "()Ljava/lang/String;", None, &[]);
-    let mut cb = CodeBuilder::new(1);
+    let total_parts = plan.members.len() * 2 + 1;
+    let chunked = total_parts >= APPEND_CHUNK;
+    let max_locals = if chunked { 2 } else { 1 };
+    let mut cb = CodeBuilder::new(max_locals);
     // A MEMBERLESS annotation renders to a constant, so kotlinc emits no `StringBuilder` at all.
     if plan.members.is_empty() {
         cb.push_string(&format!("{})", plan.prefix), cw);
         cb.areturn();
-        finish_annotation_tostring(cw, fq, &mut cb);
+        finish_annotation_tostring(cw, fq, &mut cb, 1);
         return;
     }
     let sb = "java/lang/StringBuilder";
@@ -671,6 +676,9 @@ fn emit_annotation_tostring(
     cb.dup();
     let sb_init = cw.methodref(sb, "<init>", "()V");
     cb.invokespecial(sb_init, 0, 0);
+    if chunked {
+        cb.astore(BUILDER_SLOT);
+    }
     // Each `append` is interned where its call is emitted, after the operand it takes: kotlinc
     // interns an instruction's constants in instruction order.
     let append_str = |cw: &mut ClassWriter| {
@@ -680,10 +688,18 @@ fn emit_annotation_tostring(
             "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
         )
     };
-    let append_lit = |cb: &mut CodeBuilder, cw: &mut ClassWriter, s: &str| {
-        cb.push_string(s, cw);
-        cb.invokevirtual(append_str(cw), 1, 1);
+    let begin_append = |cb: &mut CodeBuilder, part_index: usize| {
+        if chunked && part_index.is_multiple_of(APPEND_CHUNK) {
+            cb.aload(BUILDER_SLOT);
+        }
     };
+    let end_append = |cb: &mut CodeBuilder, part_index: &mut usize| {
+        *part_index += 1;
+        if chunked && ((*part_index).is_multiple_of(APPEND_CHUNK) || *part_index == total_parts) {
+            cb.pop();
+        }
+    };
+    let mut part_index = 0usize;
     for (i, (member, jt)) in plan.members.iter().zip(stored).enumerate() {
         let name = member.name;
         // Adjacent literals are ONE `ldc`: the class prefix runs into the first member's name
@@ -691,11 +707,15 @@ fn emit_annotation_tostring(
         // constant that way, so emitting `"@Mk("` and `"v="` as two appends diverged on every
         // annotation that is instantiated.
         let label = plan.label(i);
+        begin_append(&mut cb, part_index);
         if i == 0 {
-            append_lit(&mut cb, cw, &format!("{}{label}", plan.prefix));
+            cb.push_string(&format!("{}{label}", plan.prefix), cw);
         } else {
-            append_lit(&mut cb, cw, &label);
+            cb.push_string(&label, cw);
         }
+        cb.invokevirtual(append_str(cw), 1, 1);
+        end_append(&mut cb, &mut part_index);
+        begin_append(&mut cb, part_index);
         let fref = cw.fieldref(fq, name, &type_descriptor(*jt));
         match (unsigned_member_impl(declared[i], *jt), *jt) {
             (Some((owner, carrier)), _) => {
@@ -778,20 +798,31 @@ fn emit_annotation_tostring(
                 cb.invokevirtual(ap, 1, 1);
             }
         }
+        end_append(&mut cb, &mut part_index);
     }
     // The closing paren is a CHAR append, not a one-character String: kotlinc emits
     // `bipush 41; append(C)`.
+    begin_append(&mut cb, part_index);
     cb.push_int(b')' as i32, cw);
     let append_char = cw.methodref(sb, "append", "(C)Ljava/lang/StringBuilder;");
     cb.invokevirtual(append_char, 1, 1);
+    end_append(&mut cb, &mut part_index);
+    if chunked {
+        cb.aload(BUILDER_SLOT);
+    }
     let to_str = cw.methodref(sb, "toString", "()Ljava/lang/String;");
     cb.invokevirtual(to_str, 0, 1);
     cb.areturn();
-    finish_annotation_tostring(cw, fq, &mut cb);
+    finish_annotation_tostring(cw, fq, &mut cb, max_locals);
 }
 
-fn finish_annotation_tostring(cw: &mut ClassWriter, fq: &str, code: &mut CodeBuilder) {
-    finish_code::<0x0011>(cw, "toString", "()Ljava/lang/String;", code, 1);
+fn finish_annotation_tostring(
+    cw: &mut ClassWriter,
+    fq: &str,
+    code: &mut CodeBuilder,
+    max_locals: u16,
+) {
+    finish_code::<0x0011>(cw, "toString", "()Ljava/lang/String;", code, max_locals);
     cw.set_method_debug(
         "toString",
         "()Ljava/lang/String;",

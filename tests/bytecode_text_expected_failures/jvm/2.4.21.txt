@@ -61,7 +61,6 @@ inlineClasses/passInlineClassesWithSpreadOperatorToVarargs.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
 inlineClasses/toStringOfReferenceInlineClassValue.kt
 innerClasses/kt27936.kt
-interfaces/addedInterfaceBridge.kt
 interfaces/noPrivateMemberInJavaInterface.kt
 intrinsics/javaObjectType.kt
 intrinsics/javaPrimitiveType.kt

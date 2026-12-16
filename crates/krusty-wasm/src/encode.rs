@@ -65,6 +65,8 @@ pub(super) enum HeapType {
     Eq,
     /// `func`: every function reference.
     Func,
+    /// `extern`: an opaque host value.
+    Extern,
 }
 
 impl HeapType {
@@ -74,6 +76,7 @@ impl HeapType {
             Self::None => out.push(0x71),
             Self::Eq => out.push(0x6d),
             Self::Func => out.push(0x70),
+            Self::Extern => out.push(0x6f),
         }
     }
 }

@@ -372,6 +372,7 @@ fn annotation_implementation(
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,
+        has_unimplemented_abstract_members: false,
         is_open: false,
         superclass: type_name("kotlin/Any"),
         super_arg_prelude: Vec::new(),

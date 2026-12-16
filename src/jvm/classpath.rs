@@ -65,6 +65,7 @@ pub use call_metadata::MetadataCallFacts;
 
 use self::ct_sym_index::cached_ct_sym_index;
 use self::jimage_catalog::{cached_jimage_index, JimageIndex};
+pub(in crate::jvm) use self::metadata_alignment::default_bridge_mask_count;
 use self::metadata_alignment::{aligned_meta_callable, aligned_meta_index};
 use self::metadata_indexes::{
     build_entry_ext, build_entry_package_types, build_entry_types, complete_entry_package_types,
@@ -1912,6 +1913,7 @@ impl Classpath {
                 jvm_name,
                 desc_params,
                 desc_ret,
+                metadata_alignment::DescriptorShape::Direct,
                 value_underlying,
                 &|name| {
                     self.find_name(name)
@@ -1921,49 +1923,6 @@ impl Classpath {
             .map(|(_, idx)| meta.fn_at(idx))
             .and_then(|f| f.generic_sig.clone())
         })
-    }
-
-    /// The descriptor-aligned source call facts for top-level/static `internal.fn_name`: kept source
-    /// arity, named/default call shape, receiver-lambda annotations, materialization flags, and return
-    /// metadata. Everything is projected from ONE `@Metadata` callable, so overloads cannot drift across
-    /// parallel lookups.
-    pub fn metadata_call_facts(
-        &self,
-        internal: &str,
-        fn_name: &str,
-        desc_params: &[Ty],
-        desc_ret: &Ty,
-        extension: bool,
-        value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    ) -> MetadataCallFacts {
-        self.metadata_call_facts_name(
-            type_name(internal),
-            fn_name,
-            desc_params,
-            desc_ret,
-            extension,
-            value_underlying,
-        )
-    }
-
-    pub fn metadata_call_facts_name(
-        &self,
-        internal: TypeName,
-        fn_name: &str,
-        desc_params: &[Ty],
-        desc_ret: &Ty,
-        extension: bool,
-        value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    ) -> MetadataCallFacts {
-        call_metadata::for_callable(
-            self,
-            internal,
-            fn_name,
-            desc_params,
-            desc_ret,
-            extension,
-            value_underlying,
-        )
     }
 
     /// A facade class's lambda-return-overload Kotlin names, cached (part-merged for a multifile facade).

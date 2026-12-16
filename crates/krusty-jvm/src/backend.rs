@@ -193,6 +193,12 @@ pub(crate) fn run_backend_passes(
         crate::module_calls::facade_for(source, facades)
             .expect("a local classifier's declaring source has a file stem")
     });
+    crate::lambda_classes::realize_synthesized_lambdas(
+        ir,
+        lowered_expressions,
+        target.lambda_modes,
+    );
+    facts.lambda_methods.include_owned_methods(ir);
     // The JVM publishes members kotlinc's plugins generate only in IR (serialization's
     // `write$Self`); they join each class's record before any lowering rewrites one.
     krusty::metadata::class_declarations::add_target_generated_functions(ir);
@@ -366,6 +372,7 @@ fn run_backend_passes_after_plugins(
             classpath,
             module: classifiers.module(),
             abstract_overrides: &abstract_overrides,
+            module_name,
         },
     )?;
     // A mutable mapped delegation's forwarders, and so their bridges, follow the mapped Java class.
@@ -2443,7 +2450,13 @@ mod tests {
             ),
             (
                 "complete_enabled(",
-                &["src/plugins/mod.rs", "crates/krusty-jvm/src/backend.rs"],
+                &[
+                    "src/plugins/mod.rs",
+                    // A KLIB target has no JVM pass pipeline: its common preparation realizes the
+                    // plugins at the handoff.
+                    "src/compiler/backend_handoff.rs",
+                    "crates/krusty-jvm/src/backend.rs",
+                ],
             ),
             (
                 "derive_bridges(",

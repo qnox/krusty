@@ -713,6 +713,9 @@ const val STRING_EQ: Boolean = Bar.STRING_EQ
 const val STRING_NE: Boolean = Bar.STRING_NE
 const val STRING_EQ_FALSE: Boolean = Bar.STRING_EQ_FALSE
 const val STRING_JOINED_EQ: Boolean = Bar.STRING_JOINED_EQ
+const val PLAIN: String = Bar.PLAIN
+const val TEXT_CONST: String = Bar.TEXT
+const val JOINED_CONST: String = Bar.JOINED
 
 fun readRuntime(): Int = Bar.NOT_CONSTANT
 fun text(): String = Bar.TEXT

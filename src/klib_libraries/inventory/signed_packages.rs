@@ -6,6 +6,8 @@
 //! inputs of every compilation that includes the archive share one signing, and the inventory of
 //! an input set is the cheap merge of its archives' signed fragments.
 
+use std::sync::Arc;
+
 use crate::fx_hash::HashSet;
 use crate::libraries::{declared_type_alias, AliasExpansion};
 use crate::metadata::id_signature::KlibPublicIdSignature;
@@ -26,7 +28,7 @@ pub(in super::super) type DeclaredSignatures = HashSet<(Option<String>, KlibPubl
 /// visible to intrinsic facts, but is published only when the compiler owns it.
 #[derive(Clone)]
 pub(super) struct SignedPackageFunction {
-    pub(super) function: SignedFunction,
+    pub(super) function: Arc<SignedFunction>,
     pub(super) duplicate: bool,
 }
 
@@ -38,10 +40,10 @@ pub(in super::super) struct SignedPackage {
     pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
     pub(super) type_aliases: Vec<AliasExpansion>,
     /// Private externals and operations, which name nothing in their package.
-    pub(super) private_externals: Vec<SignedFunction>,
+    pub(super) private_externals: Vec<Arc<SignedFunction>>,
     pub(super) functions: Vec<SignedPackageFunction>,
-    pub(super) properties: Vec<SignedProperty>,
-    pub(super) classes: Vec<(TypeName, SignedClassifier)>,
+    pub(super) properties: Vec<Arc<SignedProperty>>,
+    pub(super) classes: Vec<(TypeName, Arc<SignedClassifier>)>,
 }
 
 /// The identity of the package with these segments.
@@ -116,7 +118,7 @@ fn sign_package(
         // A private function with a body is published only as the compiler operation its stdlib
         // spells it as; body linking reaches it by its file-local identity.
         if signed.declaration.is_external || signed.target_intrinsic.is_some() {
-            private_externals.push(signed);
+            private_externals.push(Arc::new(signed));
         }
     }
     let authority = AuthorityOf {
@@ -136,7 +138,7 @@ fn sign_package(
         )?;
         let duplicate = !declared.insert((module.clone(), function.signature.clone()));
         signed_functions.push(SignedPackageFunction {
-            function,
+            function: Arc::new(function),
             duplicate,
         });
     }
@@ -156,7 +158,7 @@ fn sign_package(
         )?;
         signed.compiler_builtin_owner = compiler_builtin_owner;
         if declared.insert((module.clone(), signed.signature.clone())) {
-            properties.push(signed);
+            properties.push(Arc::new(signed));
         }
     }
     let mut classes = sign_package_classes(
@@ -185,6 +187,10 @@ fn sign_package(
             authenticate_in_place(&segments, function, associated, &authority)?;
         }
     }
+    let classes = classes
+        .into_iter()
+        .map(|(classifier, signed)| (classifier, Arc::new(signed)))
+        .collect();
     Ok(SignedPackage {
         segments,
         internal_friend,
