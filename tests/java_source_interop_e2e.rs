@@ -715,6 +715,7 @@ const val STRING_EQ_FALSE: Boolean = Bar.STRING_EQ_FALSE
 const val STRING_JOINED_EQ: Boolean = Bar.STRING_JOINED_EQ
 const val PLAIN: String = Bar.PLAIN
 const val INFERRED = Bar.PLAIN
+const val INFERRED_TEXT = Bar.TEXT
 const val TEXT_CONST: String = Bar.TEXT
 const val JOINED_CONST: String = Bar.JOINED
 
