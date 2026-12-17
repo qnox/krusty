@@ -200,7 +200,7 @@ fn compile_2_5_0(common_body: &str) -> Result<Vec<(String, Vec<u8>)>, Vec<String
     let jdk = common::jdk_modules();
     let mut classes = Vec::new();
     common::on_compiler_thread(|| {
-        let cp = common::cached_classpath(&[libs.join("kotlin-stdlib.jar")], Some(jdk.as_path()));
+        let cp = common::fresh_classpath(&[libs.join("kotlin-stdlib.jar")], Some(jdk.as_path()));
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
                 .expect("JVM provider initialization")
