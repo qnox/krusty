@@ -486,6 +486,8 @@ package lib
 import fixture.structs.krusty_fixture_record
 import fixture.structs.krusty_record
 import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toLong
 import kotlinx.cinterop.reinterpret
 
 fun <T> identity(value: T): T = value
@@ -493,14 +495,15 @@ fun <T> identity(value: T): T = value
 fun viaList(): Int {
     val record = krusty_fixture_record()!!.pointed
     val held: List<krusty_record> = listOf(record)
-    return held[0].count
+    val same = held[0].ptr.toLong() == record.ptr.toLong()
+    return held[0].count + if (same) 1000 else 0
 }
 
 fun viaIdentity(): Int {
     val record = krusty_fixture_record()!!.pointed
     val back = identity(record)
     back.count = 91
-    return record.count
+    return record.count + if (back.ptr.toLong() == record.ptr.toLong()) 1000 else 0
 }
 
 fun viaReinterpret(): Int = krusty_fixture_record()!!.pointed.reinterpret<krusty_record>().count
@@ -519,8 +522,8 @@ import lib.viaList
 import lib.viaReinterpret
 
 fun box(): String {
-    if (viaList() != 40) return \"wrong list: ${viaList()}\"
-    if (viaIdentity() != 91) return \"wrong identity: ${viaIdentity()}\"
+    if (viaList() != 1040) return \"wrong list: ${viaList()}\"
+    if (viaIdentity() != 1091) return \"wrong identity: ${viaIdentity()}\"
     if (viaReinterpret() != 91) return \"wrong reinterpret: ${viaReinterpret()}\"
     return if (boxedIsAnObject()) \"OK\" else \"wrong is-check\"
 }
