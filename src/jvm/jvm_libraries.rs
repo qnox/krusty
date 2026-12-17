@@ -2094,20 +2094,19 @@ impl JvmLibraries {
                 );
             }
             // An explicit JVM spelling keeps the members its class declares, except where one overrides
-            // a member of a mapped supertype: `java.lang.String.charAt` is `kotlin.CharSequence.get`,
-            // which the mapped supertype already publishes, so the Java spelling is not a second member.
+            // a member of a mapped supertype: `java.lang.String.charAt` is `kotlin.CharSequence.get` and
+            // `length()` is `kotlin.CharSequence.length`, which the mapped supertype already publishes,
+            // so the Java spelling is not a second member.
             if super::jvm_class_map::is_explicit_jvm_spelling(internal_name) {
-                for supertype in supertypes.iter_ids() {
-                    let supertype_members = self.cp.builtin_members_name(supertype);
-                    if !supertype_members.is_empty() {
-                        retain_joined_mapped_members(
+                members.retain(|member| {
+                    !supertypes.iter_ids().any(|supertype| {
+                        super::mapped_builtin_declarations::realizes_member_of(
                             supertype,
-                            ci.this_class,
-                            &mut members,
-                            &supertype_members,
-                        );
-                    }
-                }
+                            member.physical_name.as_deref().unwrap_or(&member.name),
+                            &member.descriptor,
+                        )
+                    })
+                });
             }
             // A static Java declaration blocks an inherited instance property but does not itself
             // become one. Private instance declarations are normalized as private PropertyInfo

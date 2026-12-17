@@ -512,6 +512,22 @@ pub(super) fn physical_name_for_call(
         .map(|realization| realization.physical_name)
 }
 
+/// Whether the classfile method `physical_name descriptor` realizes a member of the Kotlin
+/// builtin `declaration_owner` (`java.lang.String.charAt` realizes `CharSequence.get`, `length()`
+/// realizes `CharSequence.length`). A Java class that declares it overrides that Kotlin member, so
+/// the supertype's member is the one source sees.
+pub(super) fn realizes_member_of(
+    declaration_owner: TypeName,
+    physical_name: &str,
+    descriptor: &str,
+) -> bool {
+    special_realizations().iter().any(|realization| {
+        realization.declaration_owner == declaration_owner
+            && realization.physical_name == physical_name
+            && realization.descriptor == descriptor
+    })
+}
+
 /// Kotlin source name for one exact JVM realization, as the classifier `published` sees it.
 /// Publishing `java.lang.Number.intValue` uses this so the member is `toInt` and the classfile
 /// spelling stays on `physical_name`. A JVM class mapped one way keeps its own names: a Java
