@@ -889,6 +889,14 @@ fn wasm_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn wasm_count_trailing_zero_bits_matches_the_jvm() {
+    expect_wasm_box(
+        include_str!("box_regressions/countTrailingZeroBits.kt"),
+        "countTrailingZeroBits",
+    );
+}
+
+#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),

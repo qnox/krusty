@@ -78,7 +78,7 @@ pub(super) struct SignedFunction {
     pub(super) file_local: Option<(u32, u32)>,
     /// The constant default of each value parameter, read from the library's IR; empty when the
     /// IR was not read or no default is a constant.
-    pub(super) defaults: Vec<Option<crate::libraries::DefaultValue>>,
+    pub(super) defaults: super::parameter_defaults::DeclaredDefaults,
     /// The parameters the function's compiled entry takes after its source parameters, which a
     /// compiler plugin appended before the library serialized it. `signature` is the identity of
     /// that compiled entry; empty for a function the plugin left as the source wrote it.
@@ -285,7 +285,7 @@ pub(super) fn sign_function(
         internal_friend,
         module: None,
         file_local: None,
-        defaults: Vec::new(),
+        defaults: Default::default(),
         synthetic_parameters,
         target_scheme,
         compiled_parameters,
