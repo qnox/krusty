@@ -57,6 +57,41 @@ pub(super) fn interface_holder_method(
     }))
 }
 
+/// Whether the interface `republisher`, a subinterface of `declaring`, keeps its own receiver-first
+/// holder static for the member `callable` of `declaring`: a compatibility-mode Kotlin interface
+/// writes one for every default it inherits, though its own class file declares no such method.
+pub(super) fn republishes_holder(
+    cp: &crate::jvm::classpath::Classpath,
+    declaring: TypeName,
+    republisher: TypeName,
+    callable: &LibraryCallable,
+) -> bool {
+    let Some(declared) = interface_holder_method(
+        cp,
+        declaring,
+        callable.physical_name(),
+        &callable.descriptor,
+    ) else {
+        return false;
+    };
+    let Some(original) = crate::jvm::names::descriptor_without_receiver(&declared.descriptor)
+    else {
+        return false;
+    };
+    let holder = crate::types::type_name_nested_child(republisher, "DefaultImpls");
+    cp.find_name(holder).is_some_and(|class| {
+        class.methods.iter().any(|method| {
+            method.is_static()
+                && method.name == callable.physical_name()
+                && crate::jvm::names::descriptor_prepends_classifier(
+                    &original,
+                    republisher,
+                    &method.descriptor,
+                )
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
