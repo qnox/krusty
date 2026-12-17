@@ -54,15 +54,6 @@ fn list_add_all_at_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> 
     }
 }
 
-/// The runtime's `list += elements`, read as [`add_all_grows_first`] says.
-fn list_add_all_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
-    if add_all_grows_first(profile) {
-        "kt_mutable_list_add_all"
-    } else {
-        "kt_mutable_list_add_all_reading_first"
-    }
-}
-
 /// Whether a type is one of the list shapes the runtime builds.
 ///
 /// `Iterable` is deliberately NOT one of them — a range is one, and answering a range's `size` out
@@ -940,30 +931,6 @@ impl BodyLowering<'_, '_, '_> {
             }
             CollectionAlgorithm::ToTypedArray if args.is_empty() => {
                 ("kt_iterable_to_typed_array", vec![any()], any(), args)
-            }
-            CollectionAlgorithm::PlusAssignElement
-                if args.len() == 1
-                    && is_list(self.file, receiver_ty)
-                    && !self.file.implements_collection_of(receiver_ty) =>
-            {
-                (
-                    "kt_mutable_list_plus_assign",
-                    vec![any(), any()],
-                    Ty::Unit,
-                    args,
-                )
-            }
-            CollectionAlgorithm::PlusAssignAll
-                if args.len() == 1
-                    && is_list(self.file, receiver_ty)
-                    && !self.file.implements_collection_of(receiver_ty) =>
-            {
-                (
-                    list_add_all_symbol(self.file.ir.reference),
-                    vec![any(), any()],
-                    Ty::Unit,
-                    args,
-                )
             }
             _ => return None,
         };
