@@ -646,21 +646,27 @@ fn a_serialized_eqeq_over_floating_operands_is_structural_equality() {
 
 #[test]
 fn negation_lowers_as_the_source_operator_does() {
-    let demo = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
-        let a = body.param(0);
-        let negated = body.builtin(not(), vec![a], None);
-        Some(vec![body.ret(negated)])
-    });
-    let lowered = lowered_f(&demo);
-    assert_eq!(
-        lowered,
-        source_body("fun f(a: Boolean): Boolean {\n return !a\n}\n", "f", 1)
-    );
-    assert_eq!(
-        lowered,
-        "scope {scope {return@Some(0) negation Eq(v0!: Boolean, Boolean(false)): Boolean: \
-         Nothing}: Nothing}"
-    );
+    // A source `!a` carries the `EXCL` origin in a library's IR; an unmarked `not` call is the same
+    // negation.
+    for origin in [None, Some("EXCL")] {
+        let demo = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
+            let a = body.param(0);
+            let negated = body.builtin(not(), vec![a], origin);
+            Some(vec![body.ret(negated)])
+        });
+        let lowered = lowered_f(&demo);
+        assert_eq!(
+            lowered,
+            source_body("fun f(a: Boolean): Boolean {\n return !a\n}\n", "f", 1),
+            "origin {origin:?}"
+        );
+        assert_eq!(
+            lowered,
+            "scope {scope {return@Some(0) negation Eq(v0!: Boolean, Boolean(false)): Boolean: \
+             Nothing}: Nothing}",
+            "origin {origin:?}"
+        );
+    }
 }
 
 #[test]
@@ -695,6 +701,31 @@ fn a_nullable_function_value_without_a_null_proof_is_not_invoked() {
         demo.declined("f", &[]),
         "the KLIB body of `demo.f` (it uses an invocation of a nullable function value)"
     );
+}
+
+#[test]
+fn a_branch_value_read_after_its_null_test_failed_narrows_as_source_does() {
+    for (origin, source) in [
+        (
+            "IF",
+            "fun f(a: String?): String {\n return if (a == null) \"x\" else a\n}\n",
+        ),
+        (
+            "WHEN",
+            "fun f(a: String?): String {\n return when {\n a == null -> \"x\"\n else -> a\n }\n}\n",
+        ),
+    ] {
+        let demo = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+            let checked = body.param(0);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let condition = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+            let absent = body.string("x");
+            let present = body.param(0);
+            let value = body.when_(origin, vec![(condition, absent)], present, T::String);
+            Some(vec![body.ret(value)])
+        });
+        assert_eq!(lowered_f(&demo), source_body(source, "f", 1), "{origin}");
+    }
 }
 
 #[test]
@@ -850,6 +881,41 @@ fn an_equality_the_checker_would_classify_otherwise_declines() {
         float_operator.declined("f", &[]),
         "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: \
          `ieee754equals` compares operands of another type than its own)"
+    );
+}
+
+#[test]
+fn an_ieee_equality_of_a_floating_point_and_a_nullable_one_compares_present_values_only() {
+    let lowered = |negated: bool| {
+        let demo = binary(&[T::Double, T::NullableDouble], move |body, a, b| {
+            let equal = body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"));
+            if negated {
+                body.builtin(not(), vec![equal], Some("EXCLEQ"))
+            } else {
+                equal
+            }
+        });
+        let mut unit = DependencyBodyUnit::default();
+        let f = demo.lower(&mut unit, "f", &["f"]).expect("lowers");
+        validated(unit.ir());
+        lowered_body(&unit, f)
+    };
+    // Both operands are evaluated once; two `null`s are equal, one `null` is not, and two values
+    // compare by IEEE 754.
+    let equal = "when[Eq(v2: Double, Null) -> Eq(v3: Double?, Null), else -> \
+                 when[Eq(v3: Double?, Null) -> Boolean(false), else -> \
+                 Eq.Ieee754(v2: Double, CastNonNull<Double>(v3: Double?): Double): Boolean]: \
+                 Boolean]: Boolean";
+    let block = |value: &str| {
+        format!(
+            "scope {{scope {{return@Some(0) {{temp v2: Double = v0!: Double; \
+             temp v3: Double? = v1!: Double? => {value}}}: Boolean: Nothing}}: Nothing}}"
+        )
+    };
+    assert_eq!(lowered(false), block(equal));
+    assert_eq!(
+        lowered(true),
+        block(&format!("negation Eq({equal}, Boolean(false))"))
     );
 }
 
