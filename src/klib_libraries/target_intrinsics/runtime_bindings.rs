@@ -48,16 +48,24 @@ pub(crate) fn runtime_entry_symbol<'a>(
 }
 
 /// The symbol the runtime calls back through, named by `@ExportForCppRuntime("name")` on a
-/// serialized function that has a body.
+/// serialized function that has a body, or the function's own name when the annotation names none.
 pub(crate) fn runtime_export_symbol<'a>(
     arena: &'a KlibIrArena,
     function: &'a KlibIrFunction,
 ) -> Option<&'a str> {
     function.body.as_ref()?;
-    ir_string_annotation(
+    // `@ExportForCppRuntime("symbol")` names its symbol; one with no name, as most of the standard
+    // library's, exports the function under its own name.
+    match super::ir_annotation_arguments::ir_string_annotation_arguments(
         arena,
         &function.base.annotations,
         &["kotlin", "native", "internal"],
         &["ExportForCppRuntime", "<init>"],
-    )
+    )?
+    .as_slice()
+    {
+        [Some(symbol)] => Some(symbol),
+        [None] | [] => Some(function.name.as_str()),
+        _ => None,
+    }
 }

@@ -394,6 +394,41 @@ pub(super) fn emit_program<B: Backend>(
         .last()
         .filter(|_| !last.symbols.runtime_export_roots().is_empty())
         .map(|(_, state, source)| anchor_of(state, source));
+    // First, so a class the runtime makes through an exported factory is laid out before any body
+    // that calls a member of it is lowered: a unit publishes the layouts it lays out only to the
+    // units after it. Its objects are published after the sources, so a
+    // declined program still emits nothing.
+    let mut runtime_export_artifacts = Vec::new();
+    if let Some(anchor) = runtime_export_anchor.filter(|_| !diags.has_errors()) {
+        let platform = last.symbols.semantic_platform();
+        let mut realizations = Vec::new();
+        for root in last.symbols.runtime_export_roots() {
+            let Some((_, realization)) = platform.external_callable_by_dependency(root) else {
+                diags.error(
+                    Span::new(0, 0),
+                    format!(
+                        "internal error: the provider cannot realize the runtime export {root:?}"
+                    ),
+                );
+                return;
+            };
+            realizations.push(realization);
+        }
+        dependency_body_emission::emit_dependency_roots(
+            dependency_body_emission::DependencyRoots {
+                uses: &[],
+                anchor,
+                runtime: &realizations.iter().collect::<Vec<_>>(),
+            },
+            &last.symbols,
+            backend,
+            target.state,
+            target.dependency_support,
+            diags,
+        )
+        .into_iter()
+        .for_each(|artifact| runtime_export_artifacts.push(artifact));
+    }
     let uses = checked
         .iter()
         .map(|(_, state, file)| dependency_body_emission::DependencyUse {
@@ -437,35 +472,10 @@ pub(super) fn emit_program<B: Backend>(
             .into_iter()
             .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
     }
-    if let Some(anchor) = runtime_export_anchor.filter(|_| !diags.has_errors()) {
-        let platform = last.symbols.semantic_platform();
-        let mut realizations = Vec::new();
-        for root in last.symbols.runtime_export_roots() {
-            let Some((_, realization)) = platform.external_callable_by_dependency(root) else {
-                diags.error(
-                    Span::new(0, 0),
-                    format!(
-                        "internal error: the provider cannot realize the runtime export {root:?}"
-                    ),
-                );
-                return;
-            };
-            realizations.push(realization);
-        }
-        dependency_body_emission::emit_dependency_roots(
-            dependency_body_emission::DependencyRoots {
-                uses: &[],
-                anchor,
-                runtime: &realizations.iter().collect::<Vec<_>>(),
-            },
-            &last.symbols,
-            backend,
-            target.state,
-            target.dependency_support,
-            diags,
-        )
-        .into_iter()
-        .for_each(|artifact| artifacts(ArtifactOrigin::DependencySupport, artifact));
+    if !diags.has_errors() {
+        runtime_export_artifacts
+            .into_iter()
+            .for_each(|artifact| artifacts(ArtifactOrigin::DependencySupport, artifact));
     }
     if let Some(anchor) = floating_text_anchor
         .filter(|_| !diags.has_errors() && backend.needs_library_floating_point_text(target.state))
