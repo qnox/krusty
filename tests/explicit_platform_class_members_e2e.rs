@@ -43,3 +43,47 @@ fn an_explicit_java_throwable_cannot_be_caught() {
     const SOURCE: &str = "fun use() {\n    try {\n    } catch (e: java.lang.Throwable) {\n    }\n}\n";
     common::assert_named_error_blocks_match_kotlinc(&[("CatchJavaThrowable.kt", SOURCE)]);
 }
+
+/// A written reference to a platform class that Kotlin maps to its own class is a warning at the
+/// reference, in a signature, a cast, a local, a type argument and a bound.
+#[test]
+fn explicit_platform_class_references_warn_like_kotlinc() {
+    const SOURCE: &str = r#"fun use(o: Any, n: java.lang.Number?, list: List<java.lang.String>) {
+    o as java.lang.String
+    val e: java.lang.Enum<*>? = null
+    val c: java.lang.CharSequence? = null
+    val t: java.lang.Throwable? = null
+    val cmp: java.lang.Comparable<String>? = null
+    val cl: java.lang.Cloneable? = null
+    val a: java.lang.annotation.Annotation? = null
+    val k: java.lang.Object? = null
+}
+
+class Holder<T : java.lang.Number>
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("PlatformClassReferences.kt", SOURCE)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+    let render = |diagnostics: &[common::CompilerError]| {
+        diagnostics
+            .iter()
+            .map(|diagnostic| {
+                format!(
+                    "{}:{}:{}: {}",
+                    diagnostic.file, diagnostic.line, diagnostic.column, diagnostic.message
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let krusty = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let expected = render(&common::compiler_warnings(&result.reference_stderr));
+    assert!(!expected.is_empty(), "kotlinc reported no warning");
+    assert_eq!(
+        render(&common::compiler_warnings(&krusty)),
+        expected,
+        "krusty's complete warnings against kotlinc\n{}",
+        result.reference_stderr
+    );
+}

@@ -705,6 +705,13 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
         internal
     }
 
+    /// The Kotlin class a platform class written explicitly is mapped to (`java.lang.String` →
+    /// `kotlin.String`); `None` when the platform does not map it. A reference that names the
+    /// platform class itself is not recommended in Kotlin.
+    fn mapped_kotlin_class(&self, _internal: TypeName) -> Option<TypeName> {
+        None
+    }
+
     /// A classpath `typealias`'s EXPANSION. `typealias Lens<S, A> = PLens<S, S, A, A>` maps two
     /// arguments onto four positions, so a use site must substitute rather than paste its arguments
     /// onto the target. `None` when the identity is not a published alias declaration.

@@ -3615,6 +3615,11 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         super::jvm_class_map::to_kotlin_source_type_name(internal)
     }
 
+    fn mapped_kotlin_class(&self, internal: TypeName) -> Option<TypeName> {
+        super::jvm_class_map::is_explicit_jvm_spelling(internal)
+            .then(|| super::jvm_class_map::to_kotlin_type_name(internal))
+    }
+
     fn is_default_library_owner(&self, internal: TypeName) -> bool {
         // One identity table owns every Kotlin builtin and its mapped JVM face. This capability used
         // to be inferred from three partial maps (Kotlin spelling, collection inverse, and a curated
