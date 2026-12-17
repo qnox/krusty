@@ -240,7 +240,6 @@ contextParameters/callableReferences/contextual/boundContextArguments.kt
 contextParameters/callableReferences/contextual/delegation/multipleBoundValues.kt
 contextParameters/callableReferences/contextual/equality.kt
 contextParameters/callableReferences/contextual/fakeOverride.kt
-contextParameters/callableReferences/contextual/funInterfaceEquality.kt
 contextParameters/callableReferences/contextual/jvmStaticObjectFunction.kt
 contextParameters/callableReferences/contextual/nullableContextArg.kt
 contextParameters/callableReferences/contextual/propertyEquality.kt
