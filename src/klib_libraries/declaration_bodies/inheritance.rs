@@ -327,6 +327,19 @@ impl KlibDeclarationBodies {
                     })
                     .cloned()
                     .collect::<Vec<_>>();
+                // Of several bodies, only interface defaults resolve to the most derived one; a
+                // body of a class among them stays ambiguous.
+                let all_interface_defaults = with_body.iter().all(|identity| {
+                    matches!(
+                        self.member_owner(identity),
+                        crate::klib_libraries::LocatedMember::One { class, .. }
+                            if crate::metadata::semantic::class_kind(class.base.flags)
+                                == crate::libraries::TypeKind::Interface
+                    )
+                });
+                if with_body.len() > 1 && !all_interface_defaults {
+                    continue;
+                }
                 let most_derived = self.without_overridden(with_body)?;
                 let [body] = most_derived.as_slice() else {
                     continue;
@@ -362,6 +375,10 @@ impl KlibDeclarationBodies {
         &self,
         declarations: Vec<KlibDependencyCallable>,
     ) -> Result<Vec<KlibDependencyCallable>, &'static str> {
+        // One declaration has no other to be overridden by.
+        if declarations.len() < 2 {
+            return Ok(declarations);
+        }
         let mut overridden = Vec::new();
         for identity in &declarations {
             let mut found = vec![identity.clone()];
