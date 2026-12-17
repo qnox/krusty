@@ -16,11 +16,7 @@ fn a_serialized_only_singleton_uses_its_declared_public_constructor() {
     let bodies = libraries.declaration_bodies();
     let classifier = type_name("fixture/compiledproperty/ComposableSingletons$SlotsKt");
     assert!(libraries.classifier(classifier).is_none());
-    // `$` is a character of this top-level class's name, not a nesting separator.
-    let signature = KlibPublicIdSignature::from_rendered(
-        "fixture.compiledproperty/ComposableSingletons$SlotsKt|null[0]",
-    )
-    .expect("the class's serialized signature");
+    let signature = KlibPublicIdSignature::classifier(classifier);
     let mut contract = serialized_class_contract::serialized_class_contract(
         bodies,
         "compiledProperty",

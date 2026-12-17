@@ -170,3 +170,38 @@ fn emit_two_modules(backend: &RecordingTarget) {
         ]
     );
 }
+
+/// A platform whose dependency has a declaration that did not decode.
+struct FailingDependency;
+
+impl crate::symbol_source::SymbolSource for FailingDependency {}
+
+impl crate::libraries::SemanticPlatform for FailingDependency {
+    fn dependency_decode_failure(&self) -> Option<String> {
+        Some("a dependency declaration failed to decode".to_owned())
+    }
+}
+
+#[test]
+fn a_session_module_reports_a_dependency_declaration_that_failed_to_decode() {
+    let backend = RecordingTarget {
+        emits_dependency_support: false,
+    };
+    let mut session = EmissionSession::new(&backend);
+    let mut diags = DiagSink::new();
+    let inputs =
+        [SourceInput::kotlin("package demo\nfun box(): String = \"OK\"").with_file_stem("App")];
+    let analysis = crate::frontend::analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::new(
+            CompilationTarget::Native,
+            Box::new(FailingDependency),
+        ),
+        &Session::new(crate::features::LangFeatures::new(), "app"),
+        &mut diags,
+    );
+    let emitted = session.emit_module(analysis, &["App".to_string()], &metadata(), &mut diags);
+    assert!(emitted.is_none());
+    let messages: Vec<&str> = diags.diags.iter().map(|d| d.msg.as_str()).collect();
+    assert_eq!(messages, ["a dependency declaration failed to decode"]);
+}

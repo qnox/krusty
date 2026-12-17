@@ -511,7 +511,7 @@ fn function_type_annotations_reach_the_published_dependency() {
             vec![type_name("fixture/Composable")],
             vec![
                 type_name("fixture/Marker"),
-                type_name("androidx/compose/runtime/Composable"),
+                type_name(crate::libraries::COMPOSABLE_ANNOTATION),
             ],
             vec![],
         ]
