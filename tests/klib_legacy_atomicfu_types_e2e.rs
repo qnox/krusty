@@ -146,6 +146,7 @@ fn a_legacy_atomicfu_loop_adapts_its_erased_values_to_their_uses() {
         field("_next$volatile", "CompareAndSet"),
         field("_prev$volatile", "CompareAndSet"),
         field("_prev$volatile", "Load"),
+        field("_prev$volatile", "CompareAndSet"),
     ];
     assert_eq!(compilation.atomic_fields(), expected);
 }

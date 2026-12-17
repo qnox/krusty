@@ -161,9 +161,21 @@ fn synthesize(
     let Some(start) = direct_supertype(class) else {
         return BridgeSelection::default();
     };
+    // A Java superclass's members are the mutable face's Java methods, their type-parameter slots
+    // references. A Kotlin superclass's are fake overrides mapped like any Kotlin declaration: a
+    // substituted `Int` parameter is `int`, and only a result a type parameter declares is boxed
+    // (kotlinc's `forceBoxedReturnType`).
+    let slots = if classpath
+        .find_name(class.superclass)
+        .is_some_and(|info| info.meta.class_kind.is_some())
+    {
+        SlotMapping::Kotlin
+    } else {
+        SlotMapping::JavaReferences
+    };
     let mut specifications = Vec::<BridgeMember>::new();
     for face in applied_builtin_faces(classpath, start) {
-        for member in builtin_bridge_members(classpath, face) {
+        for member in builtin_bridge_members(classpath, face, slots) {
             if !specifications.iter().any(|known| {
                 known.physical_name == member.physical_name && known.descriptor == member.descriptor
             }) {
@@ -177,26 +189,51 @@ fn synthesize(
 
     let mut found = Vec::new();
     let mut seen = HashSet::default();
-    for node in java_superclass_chain(classpath, start) {
+    let mut found_members = HashSet::default();
+    let chain = java_superclass_chain(classpath, start);
+    // After the superclass chain, the interface defaults it inherits without redeclaring
+    // (`java.util.Map.getOrDefault` under `kotlin.collections.AbstractMap`).
+    let defaults = interface_chain(classpath, &chain);
+    for (node, interface) in chain
+        .iter()
+        .map(|node| (node, false))
+        .chain(defaults.iter().map(|node| (node, true)))
+    {
         for method in &node.info.methods {
-            if !is_instance_api(method) {
+            if !is_instance_api(method) || (interface && method.is_abstract()) {
                 continue;
             }
             let key = (method.name.clone(), method.descriptor.clone());
             if !seen.insert(key) {
                 continue;
             }
+            // A Kotlin class declares a renamed member under its Kotlin JVM name (`removeAt`,
+            // `getSize`); its physical-name method is the final special bridge to it.
+            let kotlin_node = node.info.meta.class_kind.is_some();
             let Some(specification) = specifications.iter().find(|specification| {
-                specification.physical_name == method.name
-                    && specification.descriptor == method.descriptor
+                let name = if kotlin_node {
+                    specification.kotlin_jvm_name()
+                } else {
+                    specification.physical_name.clone()
+                };
+                name == method.name && specification.descriptor == method.descriptor
             }) else {
                 continue;
             };
+            if !found_members.insert((
+                specification.source_name.clone(),
+                specification.descriptor.clone(),
+                specification.kind,
+            )) {
+                continue;
+            }
             found.push(FoundMember {
                 specification: specification.clone(),
                 method: method.clone(),
                 class_bindings: node.bindings.clone(),
                 declared_parameter_names: declared_parameter_names(classpath, &node.info, method),
+                kotlin_declared: kotlin_node,
+                interface_default: interface,
             });
         }
     }
@@ -223,6 +260,18 @@ struct BridgeMember {
     result: Ty,
     generic_result: Ty,
     policy: Option<CollectionBridgePolicy>,
+    slots: SlotMapping,
+}
+
+impl BridgeMember {
+    /// The name a Kotlin declaration of the member has on the JVM: its getter for a property.
+    fn kotlin_jvm_name(&self) -> String {
+        if self.kind == MappedBuiltinMemberKind::Property {
+            property_getter_name(&self.source_name)
+        } else {
+            self.source_name.clone()
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -232,6 +281,10 @@ struct FoundMember {
     class_bindings: HashMap<String, Ty>,
     /// The declaration's parameter names, when the provider has them.
     declared_parameter_names: Option<Vec<String>>,
+    /// Declared by a Kotlin class under its Kotlin name, so not renamed there.
+    kotlin_declared: bool,
+    /// An interface default the superclass chain inherits; these follow the chain's members.
+    interface_default: bool,
 }
 
 /// Metadata owns the names of Kotlin parameters. Java names have already been normalized by the
@@ -268,6 +321,7 @@ fn declared_parameter_names(
 #[derive(Clone)]
 struct AppliedClass {
     info: Arc<ClassInfo>,
+    applied: Ty,
     bindings: HashMap<String, Ty>,
 }
 
@@ -392,11 +446,48 @@ fn java_superclass_chain(classpath: &Classpath, start: Ty) -> Vec<AppliedClass> 
                 .into_iter()
                 .find(|ty| ty.non_null().obj_internal() == Some(superclass))
         });
-        chain.push(AppliedClass { info, bindings });
+        chain.push(AppliedClass {
+            info,
+            applied,
+            bindings,
+        });
         let Some(next) = next else { break };
         applied = next;
     }
     chain
+}
+
+/// Every interface the superclass chain implements, breadth first in declaration order.
+fn interface_chain(classpath: &Classpath, chain: &[AppliedClass]) -> Vec<AppliedClass> {
+    let mut interfaces = Vec::new();
+    let mut seen = HashSet::default();
+    let mut pending: VecDeque<Ty> = chain
+        .iter()
+        .flat_map(|node| {
+            applied_supertypes(&node.info, node.applied)
+                .into_iter()
+                .filter(|ty| ty.non_null().obj_internal() != node.info.super_class)
+        })
+        .collect();
+    while let Some(applied) = pending.pop_front() {
+        let Some(owner) = applied.non_null().obj_internal() else {
+            continue;
+        };
+        if !seen.insert(owner) {
+            continue;
+        }
+        let Some(info) = classpath.find_name(owner) else {
+            continue;
+        };
+        pending.extend(applied_supertypes(&info, applied));
+        let bindings = class_bindings(&info, applied);
+        interfaces.push(AppliedClass {
+            info,
+            applied,
+            bindings,
+        });
+    }
+    interfaces
 }
 
 fn class_bindings(info: &ClassInfo, applied: Ty) -> HashMap<String, Ty> {
@@ -431,7 +522,18 @@ fn applied_supertypes(info: &ClassInfo, applied: Ty) -> Vec<Ty> {
         .collect()
 }
 
-fn builtin_bridge_members(classpath: &Classpath, start: Ty) -> Vec<BridgeMember> {
+/// How a builtin member's type-parameter slots map onto the inherited JVM member.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotMapping {
+    JavaReferences,
+    Kotlin,
+}
+
+fn builtin_bridge_members(
+    classpath: &Classpath,
+    start: Ty,
+    slots: SlotMapping,
+) -> Vec<BridgeMember> {
     let mut members = Vec::new();
     let mut pending = VecDeque::from([start]);
     let mut seen_classes = HashSet::default();
@@ -485,7 +587,10 @@ fn builtin_bridge_members(classpath: &Classpath, start: Ty) -> Vec<BridgeMember>
                     .generic_sig
                     .params
                     .iter()
-                    .map(|ty| specialize_generic_slot(*ty, &bindings))
+                    .map(|ty| match slots {
+                        SlotMapping::JavaReferences => specialize_generic_slot(*ty, &bindings),
+                        SlotMapping::Kotlin => ty_subst(*ty, &bindings),
+                    })
                     .collect(),
                 generic_parameters: declaration
                     .generic_sig
@@ -497,6 +602,7 @@ fn builtin_bridge_members(classpath: &Classpath, start: Ty) -> Vec<BridgeMember>
                 result: specialize_generic_slot(declaration.generic_sig.ret, &bindings),
                 generic_result: ty_subst(declaration.generic_sig.ret, &bindings),
                 policy,
+                slots,
             });
         }
         pending.extend(
@@ -531,7 +637,9 @@ fn specialized_slot_accepts_null(declared: Ty, bindings: &HashMap<String, Ty>) -
             && substituted.upper_bound_admits_null())
 }
 
-/// kotlinc groups overloads of one Kotlin name together, then emits renamed physical members last.
+/// kotlinc groups overloads of one Kotlin name together, then emits the members a Java class
+/// realizes under a renamed physical name, then the interface defaults no superclass member's name
+/// already grouped (`getOrDefault` after `keys`, while `remove(K, V)` joins `remove(K)`).
 fn order_members(found: Vec<FoundMember>) -> Vec<FoundMember> {
     let mut grouped = Vec::new();
     let mut used = vec![false; found.len()];
@@ -540,20 +648,29 @@ fn order_members(found: Vec<FoundMember>) -> Vec<FoundMember> {
             continue;
         }
         used[index] = true;
-        grouped.push(found[index].clone());
+        let default_group = found[index].interface_default;
+        grouped.push((default_group, found[index].clone()));
         let name = &found[index].specification.source_name;
         for later in index + 1..found.len() {
             if !used[later] && found[later].specification.source_name == *name {
                 used[later] = true;
-                grouped.push(found[later].clone());
+                grouped.push((default_group, found[later].clone()));
             }
         }
     }
-    let (mut direct, renamed): (Vec<_>, Vec<_>) = grouped
-        .into_iter()
-        .partition(|member| member.specification.physical_name == member.specification.source_name);
-    direct.extend(renamed);
-    direct
+    // Stable: each rank keeps the grouped order.
+    grouped.sort_by_key(|(default_group, member)| {
+        if *default_group {
+            2
+        } else if member.kotlin_declared
+            || member.specification.physical_name == member.specification.source_name
+        {
+            0
+        } else {
+            1
+        }
+    });
+    grouped.into_iter().map(|(_, member)| member).collect()
 }
 
 fn member_bridges(
@@ -564,13 +681,9 @@ fn member_bridges(
     member: FoundMember,
 ) -> BridgeSelection {
     let specification = &member.specification;
-    let specialized_name = if specification.kind == MappedBuiltinMemberKind::Property {
-        property_getter_name(&specification.source_name)
-    } else {
-        specification.source_name.clone()
-    };
+    let specialized_name = specification.kotlin_jvm_name();
     let Some((substituted_parameters, substituted_result)) =
-        substituted_java_method(&member.method, &member.class_bindings)
+        substituted_java_method(&member.method, &member.class_bindings, specification.slots)
     else {
         return BridgeSelection::default();
     };
@@ -659,11 +772,17 @@ fn member_bridges(
     let mut bridges = vec![InheritedCollectionBridge {
         name: specialized_name.clone(),
         parameters: specification.parameters.clone(),
-        parameter_names: member.declared_parameter_names.clone().unwrap_or_else(|| {
-            (0..specification.parameters.len())
-                .map(crate::parameter_names::inherited_collection_specialized_local)
-                .collect()
-        }),
+        // A Java method has no parameter names to keep (kotlinc's generated `p0`); a Kotlin fake
+        // override, or an interface default the builtin declares, keeps the builtin's.
+        parameter_names: match (&member.declared_parameter_names, specification.slots) {
+            (Some(names), _) => names.clone(),
+            (None, SlotMapping::JavaReferences) if !member.interface_default => {
+                (0..specification.parameters.len())
+                    .map(crate::parameter_names::inherited_collection_specialized_local)
+                    .collect()
+            }
+            (None, _) => specification.parameter_names.clone(),
+        },
         result: specialized_result,
         // The entry is the fake override itself, signed at its specialized types with each
         // class type parameter erased (`contains(Ljava/util/Map$Entry<LZ;LZ;>;)Z`;
@@ -683,7 +802,7 @@ fn member_bridges(
             } else {
                 InheritedCollectionBridgeBody::SuperDelegate {
                     owner: class.superclass,
-                    name: specification.physical_name.clone(),
+                    name: member.method.name.clone(),
                     descriptor: member.method.descriptor.clone(),
                     delegate_result: super_result,
                     signature,
@@ -723,6 +842,29 @@ fn member_bridges(
         access: InheritedCollectionBridgeAccess::Final,
         signature: physical_signature,
     }));
+    // A Kotlin superclass's renamed member keeps its erased slot, which an ordinary bridge to the
+    // specialization overrides (`Object removeAt(int)` beside `abstract String removeAt(int)`).
+    if member.method.name == specialized_name
+        && specialized_name != specification.physical_name
+        && member.method.descriptor != specialized_descriptor
+    {
+        let Some((parameters, result)) =
+            krusty::jvm::jvm_libraries::parse_method_desc(&member.method.descriptor)
+        else {
+            return BridgeSelection::default();
+        };
+        bridges.push(checked_bridge(CheckedBridgeInput {
+            specification,
+            name: specialized_name.clone(),
+            parameters,
+            result,
+            delegate_name: &specialized_name,
+            delegate_descriptor: &specialized_descriptor,
+            delegate_result: specialized_result,
+            access: InheritedCollectionBridgeAccess::Synthetic,
+            signature: None,
+        }));
+    }
     if let Some(ordinary) = &replaced_ordinary {
         if ordinary.descriptor != specialized_descriptor {
             bridges.push(checked_bridge(CheckedBridgeInput {
@@ -750,6 +892,7 @@ fn member_bridges(
 fn substituted_java_method(
     method: &MethodSig,
     bindings: &HashMap<String, Ty>,
+    slots: SlotMapping,
 ) -> Option<(Vec<Ty>, Ty)> {
     let Some(raw_signature) = method.signature.as_deref() else {
         return krusty::jvm::jvm_libraries::parse_method_desc(&method.descriptor);
@@ -758,7 +901,10 @@ fn substituted_java_method(
     let parameters = signature
         .params
         .iter()
-        .map(|ty| specialize_generic_slot(*ty, bindings))
+        .map(|ty| match slots {
+            SlotMapping::JavaReferences => specialize_generic_slot(*ty, bindings),
+            SlotMapping::Kotlin => ty_subst(*ty, bindings),
+        })
         .collect();
     let result = specialize_generic_slot(signature.ret, bindings);
     Some((parameters, result))

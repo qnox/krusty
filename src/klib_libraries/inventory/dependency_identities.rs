@@ -11,7 +11,7 @@ use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::types::TypeName;
 
-use super::PackageInventory;
+use super::merged::MergedPackage;
 
 /// Where one published function or property is stored, in the inventory's own keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,6 +33,11 @@ pub(super) enum FunctionStore {
     Shared(Store),
     /// The `index`th private top-level external.
     PrivateExternal {
+        index: usize,
+    },
+    /// The `index`th `external` function private to `classifier`.
+    PrivateMember {
+        classifier: TypeName,
         index: usize,
     },
 }
@@ -72,7 +77,7 @@ pub(super) struct DependencyIdentities {
 }
 
 impl DependencyIdentities {
-    pub(super) fn of(inventory: &PackageInventory) -> Self {
+    pub(super) fn of(inventory: &MergedPackage) -> Self {
         let mut index = Self::default();
         let mut function = |module: &Option<String>, signature: &KlibPublicIdSignature, at| {
             if let Some(module) = module {
@@ -80,43 +85,50 @@ impl DependencyIdentities {
             }
         };
         for (&package, functions) in &inventory.functions {
-            for (index, signed) in functions.iter().enumerate() {
+            for (index, loaded) in functions.iter().enumerate() {
                 function(
-                    &signed.module,
-                    &signed.signature,
+                    &loaded.module,
+                    &loaded.signature,
                     FunctionStore::Shared(Store::Package { package, index }),
                 );
             }
         }
-        for (index, (_, signed)) in inventory.private_externals.iter().enumerate() {
+        for (index, (_, loaded)) in inventory.private_externals.iter().enumerate() {
             function(
-                &signed.module,
-                &signed.signature,
+                &loaded.module,
+                &loaded.signature,
                 FunctionStore::PrivateExternal { index },
             );
         }
         for (&classifier, extensions) in &inventory.companion_functions {
             for (index, extension) in extensions.iter().enumerate() {
                 function(
-                    &extension.signed.module,
-                    &extension.signed.signature,
+                    &extension.loaded.module,
+                    &extension.loaded.signature,
                     FunctionStore::Shared(Store::Companion { classifier, index }),
                 );
             }
         }
         for (&classifier, class) in &inventory.classifiers {
-            for (index, signed) in class.functions.iter().enumerate() {
+            for (index, loaded) in class.functions.iter().enumerate() {
                 function(
-                    &signed.module,
-                    &signed.signature,
+                    &loaded.module,
+                    &loaded.signature,
                     FunctionStore::Shared(Store::Member { classifier, index }),
                 );
             }
-            for (index, signed) in class.associated_functions.iter().enumerate() {
+            for (index, loaded) in class.associated_functions.iter().enumerate() {
                 function(
-                    &signed.module,
-                    &signed.signature,
+                    &loaded.module,
+                    &loaded.signature,
                     FunctionStore::Shared(Store::Associated { classifier, index }),
+                );
+            }
+            for (index, loaded) in class.private_externals.iter().enumerate() {
+                function(
+                    &loaded.module,
+                    &loaded.signature,
+                    FunctionStore::PrivateMember { classifier, index },
                 );
             }
         }
@@ -134,36 +146,36 @@ impl DependencyIdentities {
                 }
             };
         for (&package, properties) in &inventory.properties {
-            for (index, signed) in properties.iter().enumerate() {
+            for (index, loaded) in properties.iter().enumerate() {
                 property(
-                    &signed.module,
-                    [Some(&signed.getter), signed.setter.as_ref()],
+                    &loaded.module,
+                    [Some(&loaded.getter), loaded.setter.as_ref()],
                     Store::Package { package, index },
                 );
             }
         }
         for (&classifier, extensions) in &inventory.companion_properties {
             for (index, extension) in extensions.iter().enumerate() {
-                let signed = &extension.signed;
+                let loaded = &extension.loaded;
                 property(
-                    &signed.module,
-                    [Some(&signed.getter), signed.setter.as_ref()],
+                    &loaded.module,
+                    [Some(&loaded.getter), loaded.setter.as_ref()],
                     Store::Companion { classifier, index },
                 );
             }
         }
         for (&classifier, class) in &inventory.classifiers {
-            for (index, signed) in class.properties.iter().enumerate() {
+            for (index, loaded) in class.properties.iter().enumerate() {
                 property(
-                    &signed.module,
-                    [Some(&signed.getter), signed.setter.as_ref()],
+                    &loaded.module,
+                    [Some(&loaded.getter), loaded.setter.as_ref()],
                     Store::Member { classifier, index },
                 );
             }
-            for (index, signed) in class.associated_properties.iter().enumerate() {
+            for (index, loaded) in class.associated_properties.iter().enumerate() {
                 property(
-                    &signed.module,
-                    [Some(&signed.getter), signed.setter.as_ref()],
+                    &loaded.module,
+                    [Some(&loaded.getter), loaded.setter.as_ref()],
                     Store::Associated { classifier, index },
                 );
             }
@@ -180,6 +192,7 @@ impl DependencyIdentities {
             let signatures = class
                 .functions
                 .iter()
+                .chain(&class.private_externals)
                 .map(|function| &function.signature)
                 .chain(
                     class
