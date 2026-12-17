@@ -670,6 +670,7 @@ impl Checker<'_> {
         // Unlike a while body, a do-while block and its condition share one lexical scope:
         // `do { val x = ... } while (x)` is legal Kotlin. Keep that scope alive through
         // condition checking instead of rebuilding declarations from typed syntax.
+        let mut exit_narrowings = None;
         let (_, writes) = self.try_body_written_bindings(|checker| {
             let do_scope = scope.child(ScopeKind::Block);
             let body_shape = checker.file.expr(body).clone();
@@ -690,6 +691,10 @@ impl Checker<'_> {
             }
             let ct = checker.expr(&do_scope, cond);
             checker.expect_assignable(Ty::Boolean, ct, checker.span(cond), "do-while condition");
+            // The loop is left only when the condition is false, on the value it just read, so
+            // `do { p = next() } while (p == null)` leaves `p` non-null. Read it in the scope the
+            // condition was checked in: a do-while body's declarations are visible to it.
+            exit_narrowings = Some(checker.condition_narrowings(&do_scope, cond, false));
             checker.loop_depth -= 1;
             if label.is_some() {
                 checker.loop_labels.pop();
@@ -704,6 +709,15 @@ impl Checker<'_> {
                 entry_reads: &entry_reads,
             }),
         );
+        // A `break` that targets this loop leaves before the condition is evaluated, so the
+        // condition is not known to be false there.
+        if !body_breaks_this_loop(self.file, body, label.as_deref()) {
+            if let Some((casts, declined)) = exit_narrowings {
+                let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::Or, .. });
+                self.apply_narrowings(scope, &casts, &declined, compound);
+                self.apply_condition_exclusions(scope, cond, false);
+            }
+        }
     }
 
     pub(super) fn check_loop_body(
