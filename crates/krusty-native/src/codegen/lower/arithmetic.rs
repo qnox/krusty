@@ -67,9 +67,22 @@ impl BodyLowering<'_, '_, '_> {
             let condition = comparison(op, true).expect("equality");
             return Ok(Some(self.builder.ins().icmp(condition, left, right)));
         }
+        // kotlinc-native asks a non-nullable left operand for its `equals` without testing it
+        // ([`krusty::kotlin_version::Quirk::NativeEqualityReceiverIsNotChecked`]).
+        let receiver_unchecked = self.file.ir.equality_receiver_is_unchecked.native
+            && self.checked_type(lhs).is_some_and(|ty| {
+                !ty.admits_null()
+                    && !ty.non_null().is_ty_param()
+                    && self.carrier(ty) == Carrier::Ref
+            });
+        let function = if receiver_unchecked {
+            "kt_equals_of_receiver"
+        } else {
+            "kt_equals"
+        };
         let equal = self
-            .runtime_call("kt_equals", &[any(), any()], Ty::Boolean, &[left, right])?
-            .expect("`kt_equals` returns a Boolean");
+            .runtime_call(function, &[any(), any()], Ty::Boolean, &[left, right])?
+            .expect("the equality function returns a Boolean");
         Ok(Some(if op == IrBinOp::Ne {
             let one = self.builder.ins().iconst(types::I8, 1);
             self.builder.ins().bxor(equal, one)

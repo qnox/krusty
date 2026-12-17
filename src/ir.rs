@@ -1518,6 +1518,11 @@ pub struct IrFile {
     /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
     /// compilation; the KLIB backends realize it and never ask the profile.
     pub null_receiver_is_unchecked: IrKlibChecks<bool>,
+    /// Where `==` asks a non-nullable left operand for its `equals` without testing it, as
+    /// kotlinc-native does ([`crate::kotlin_version::Quirk::NativeEqualityReceiverIsNotChecked`]),
+    /// instead of comparing `null` safely as the JVM does. Recorded with
+    /// [`Self::null_receiver_is_unchecked`].
+    pub equality_receiver_is_unchecked: IrKlibChecks<bool>,
     /// Checked file-level annotation applications. These are declaration metadata, not syntax;
     /// backend plugins consume their folded values without retaining or reopening the source AST.
     pub file_annotations: DeclarationAnnotations,

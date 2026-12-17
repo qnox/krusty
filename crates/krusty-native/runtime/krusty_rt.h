@@ -822,6 +822,7 @@ KRef kt_any_to_string(KRef self);
 /* `a.equals(b)` and `a.hashCode()` through the receiver's vtable; null-safe in Kotlin's sense
    (`null` equals only `null`, and hashes to 0). */
 kt_boolean kt_equals(KRef a, KRef b);
+kt_boolean kt_equals_of_receiver(KRef a, KRef b);
 kt_int kt_hash_code(KRef value);
 
 /* `obj is type`: false for null, else true when `type` is on the object's superclass chain. */

@@ -11,23 +11,8 @@ fn expect_method_matches(name: &str, src: &str, class: &str, method: &str) {
     }
 }
 
-const INTERSECT: &str = "\
-class In<in K>\n\
-fun <E> intersect(vararg x: In<E>): E = null as E\n\
-fun witness(n: Int, s: String) { }\n\
-fun check() {\n\
-    val a = intersect(In<Int>(), In<String>())\n\
-    witness(a, a)\n\
-}\n\
-fun box(): String {\n\
-    val a = intersect(In<Int>(), In<String>())\n\
-    val b = intersect(In<Int>(), *arrayOf(In<String>()))\n\
-    val c = intersect(x = arrayOf(In<Int>(), In<String>()))\n\
-    val d = intersect(x = *arrayOf(In<Int>(), In<String>()))\n\
-    val e = intersect(In<Int>(), *arrayOf(In<String>()), In<Long>())\n\
-    val f = intersect(*arrayOf(In<Int>()), In<String>(), *arrayOf(In<Long>()))\n\
-    return if (a == null && a == b && b == c && c == d && d == e && e == f) \"OK\" else \"NOT_OK\"\n\
-}\n";
+const INTERSECT: &str =
+    include_str!("box_regressions/incompatibleUpperBoundsReturnANullIntersection.kt");
 
 #[test]
 fn incompatible_upper_bounds_return_a_null_intersection() {

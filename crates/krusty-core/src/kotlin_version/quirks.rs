@@ -1092,6 +1092,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// Kotlin/Native compiles `a == b` for a non-nullable `a` as a call of `a.equals(b)` that
+    /// tests nothing, so a `null` an unchecked cast let into that type (an unchecked generic
+    /// result, a type variable inferred as an intersection of incompatible bounds) is read through
+    /// address zero and the program dies of `SIGSEGV`. The JVM compares `null` safely.
+    NativeEqualityReceiverIsNotChecked {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// Kotlin/Native's function reference `equals` compares the referenced declaration and then
     /// asks the bound receiver, even for the reference itself: a receiver whose `equals` answers
     /// `false` makes `r == r` false. The JVM's answers identity first. A library quirk, which only
