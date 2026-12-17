@@ -284,6 +284,11 @@ Blessing requires the exact value `1` and is refused under CI and on a partial r
 is replaced atomically. Review and commit the platform/version diff. The failure lists only shrink;
 the long-term goal is zero expected failures on every platform.
 
+When a try fails only because listed rows now pass ("expected fail, got pass", or "expected different
+bytes, got byte-identical; remove it from the list"), pipe the failed job's log to
+`scripts/prune-stale-outcome-rows.py`. It deletes exactly the rows the log names, never adds one, and
+ignores the opposite drift (a listed pass that fails, a new divergence), which needs a fix.
+
 ### Upstream case selection
 
 Each lane runs the `codegen/box` cases that kotlinc's own pinned test generators select for its
