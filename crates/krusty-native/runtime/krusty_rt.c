@@ -640,7 +640,7 @@ static kt_int kt_render_char(kt_char unit, char *buffer);
    set; otherwise the unit begins the character there and `*split` is clear. An index outside the
    text raises Kotlin's `IndexOutOfBoundsException` and answers -1, which is the caller's signal to
    return rather than slice: `kt_throw` comes back. */
-static kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
+kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
     *split = 0;
     /* Before the walk, which would otherwise take a negative index for one that falls inside the
        first character. */
@@ -652,25 +652,70 @@ static kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
     const char *bytes = kt_text_of(self, &byte_length);
     kt_int unit = 0;
     kt_int at = 0;
+    uint64_t *cursor = NULL;
+    if (self != NULL && self->header.type == &kt_type_string) {
+        /* All-ASCII text, which the cached length tells apart (see `kt_string_length`), has one
+           byte per unit: the offset is the index itself. */
+        kt_int units = kt_string_length(self);
+        if (units == byte_length) {
+            if (index > units) {
+                kt_text_index_out_of_bounds(self, index, units);
+                return -1;
+            }
+            return index;
+        }
+        /* Other text resumes from the place the last lookup stopped when that lies at or before
+           `index`, as `kt_string_get` does, so ascending lookups walk the text once in total. */
+        cursor = &((KString *)self)->cursor;
+        uint64_t resumed = __atomic_load_n(cursor, __ATOMIC_RELAXED);
+        if ((kt_int)(uint32_t)resumed <= index) {
+            unit = (kt_int)(uint32_t)resumed;
+            at = (kt_int)(resumed >> 32);
+        }
+    }
     while (at < byte_length) {
         if (unit == index) {
-            return at;
+            break;
         }
         unsigned char lead = (unsigned char)bytes[at];
         kt_int width = lead < 0x80u ? 1 : lead < 0xE0u ? 2 : lead < 0xF0u ? 3 : 4;
         kt_int units = width == 4 ? 2 : 1;
         if (index < unit + units) {
             *split = 1;
-            return at;
+            break;
         }
         unit += units;
         at += width;
     }
-    if (unit == index) {
+    if (at < byte_length || unit == index) {
+        if (cursor != NULL) {
+            __atomic_store_n(cursor, ((uint64_t)(uint32_t)at << 32) | (uint32_t)unit,
+                             __ATOMIC_RELAXED);
+        }
         return at;
     }
     kt_text_index_out_of_bounds(self, index, unit);
     return -1;
+}
+
+/* A walk over `self` positioned at UTF-16 unit `index`, which must lie within the text. The
+   position costs `kt_string_offset`, so an all-ASCII string is entered in constant time. */
+KUnits kt_units_from(KRef self, kt_int index) {
+    KUnits units = kt_units_of(self);
+    kt_boolean split = 0;
+    kt_int at = kt_string_offset(self, index, &split);
+    if (at < 0) {
+        return units;
+    }
+    if (split) {
+        kt_int width = 0;
+        uint32_t rest = kt_code_point_at(units.bytes, at, &width) - 0x10000u;
+        units.at = at + width;
+        units.pending = 0xDC00u + (rest & 0x3FFu);
+    } else {
+        units.at = at;
+    }
+    return units;
 }
 
 /* The text between two bounds `kt_string_offset` found. Bounds on character boundaries are a plain

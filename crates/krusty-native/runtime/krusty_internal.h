@@ -184,6 +184,8 @@ typedef struct KUnits {
 KUnits kt_units_of(KRef self);
 /* The next unit, or zero when the text is exhausted. */
 kt_boolean kt_units_next(KUnits *units, kt_char *out);
+kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split);
+KUnits kt_units_from(KRef self, kt_int index);
 
 /* Whether a value is one of the runtime's ranges or progressions, and whether one is empty in the
    direction it walks. Defined with the ranges in `krusty_rt.c`. */
