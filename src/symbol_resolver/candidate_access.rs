@@ -197,7 +197,7 @@ impl SymbolResolver<'_> {
     }
 
     /// Whether `receiver.name` denotes a zero-argument member function. A use of that name as a
-    /// value is `FUNCTION_EXPECTED` (`function invocation 'name()' expected`), not an unresolved
+    /// value is `FUNCTION_CALL_EXPECTED` (`function invocation 'name()' expected`), not an unresolved
     /// reference. A property of the same name is selected before this probe.
     pub(crate) fn has_zero_argument_member_function(&self, receiver: Ty, name: &str) -> bool {
         self.receiver_callables(receiver, name)

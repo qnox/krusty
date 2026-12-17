@@ -9,7 +9,7 @@ use crate::kotlin_version::{KotlinVersion, Quirk, ReferenceProfile};
 use crate::symbol_source::SymbolSource;
 use crate::types::{TyKind, TyParamName};
 
-/// `FUNCTION_EXPECTED` when `name` is a zero-argument member function used as a value.
+/// `FUNCTION_CALL_EXPECTED` when `name` is a zero-argument member function used as a value.
 /// A property of the same name is selected before this probe.
 pub(crate) fn function_expected_message(
     resolver: &crate::symbol_resolver::SymbolResolver<'_>,

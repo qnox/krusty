@@ -199,10 +199,10 @@ pub fn upper_bound_violated(
     }
 }
 
-/// `FUNCTION_EXPECTED`: a zero-argument function used where a value is required.
+/// `FUNCTION_CALL_EXPECTED`: a zero-argument function used where a value is required.
 pub fn function_invocation_expected(name: &str) -> NamedMessage {
     NamedMessage {
-        name: names::FUNCTION_EXPECTED,
+        name: names::FUNCTION_CALL_EXPECTED,
         message: format!("Function invocation '{name}()' expected."),
     }
 }
