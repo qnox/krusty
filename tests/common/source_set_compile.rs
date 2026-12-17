@@ -136,7 +136,7 @@ pub(crate) fn compile_inputs(
     let _pg = super::ProfGuard::new("krusty");
     let mut diags = DiagSink::new();
     let outputs = super::on_compiler_thread(|| {
-        let cp = super::cached_classpath(cp_jars, jdk_modules);
+        let cp = super::fresh_classpath(cp_jars, jdk_modules);
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
                 .expect("JVM provider initialization")
@@ -197,7 +197,7 @@ pub fn source_set_diagnostics(sources: &[(&str, &str)], common: usize) -> Vec<St
     let jdk = super::jdk_modules();
     let mut diags = DiagSink::new();
     super::on_compiler_thread(|| {
-        let cp = super::cached_classpath(&[super::stdlib_jar()], Some(jdk.as_path()));
+        let cp = super::fresh_classpath(&[super::stdlib_jar()], Some(jdk.as_path()));
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
         );
