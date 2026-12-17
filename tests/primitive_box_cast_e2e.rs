@@ -76,7 +76,11 @@ fun box(): String {\n\
 }\n";
     assert_eq!(
         common::checker_diags_with_stdlib(SRC).expect("Kotlin stdlib fixture"),
-        [] as [String; 0],
+        // One `PLATFORM_CLASS_MAPPED_TO_KOTLIN` for each written `Object`, as kotlinc warns.
+        [
+            "this class is not recommended for use in Kotlin. Use 'kotlin.Any' instead.";
+            4
+        ],
     );
     common::expect_box_ok_with_stdlib(SRC, "PlatformObject");
 }
