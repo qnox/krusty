@@ -957,14 +957,9 @@ fn property_bridges(
         {
             continue;
         }
-        // Same as a renamed function: the superclass owns the final special getter, and this
-        // class keeps only an erased bridge whose descriptor is not that final method.
-        let getter_special = matches!(
-            edge.overridden,
-            krusty::fir::ResolvedPropertyOverrideTarget::External(_)
-        ) && bridge_getter != source_getter
-            && !overridden_getter_internal
-            && !edge.has_kotlin_superclass_override;
+        // A Kotlin superclass that already overrides the getter owns its final special bridge;
+        // this class keeps only an erased bridge whose descriptor is not that final method, which
+        // the inherited-bridge pass decides.
         let bridge_descriptor = method_descriptor(
             &declared_receiver.into_iter().collect::<Vec<_>>(),
             bridge_erasure(getter_results.declared),
