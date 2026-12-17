@@ -286,8 +286,13 @@ const FLOATING_POINT_TEMPLATE_TEXT: &str =
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
-/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`.
-const WHILE_BREAK_FALSE_EDGE: &str = "fun afterBreak(x: Any): String {\n\
+/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`. The
+/// `do`/`while` form `afterDoBreak` pins that the defect belongs to `while` alone.
+const WHILE_BREAK_FALSE_EDGE: &str = "fun afterDoBreak(x: Any): String {\n\
+    do { break } while (x !is String)\n\
+    return (x as? String) ?: \"kept\"\n\
+}\n\
+fun afterBreak(x: Any): String {\n\
     while (x !is String) break\n\
     return (x as? String) ?: \"kept\"\n\
 }\n\
@@ -321,7 +326,7 @@ fun box(): String {\n\
     if (afterJoin(1) != \"kept\") return \"join\"\n\
     if (afterInner(1) != \"kept\") return \"inner\"\n\
     if (afterClosure(1) != \"kept\") return \"closure\"\n\
-    return afterBreak(1)\n\
+    return afterBreak(1) + \"/\" + afterDoBreak(1)\n\
 }\n";
 
 /// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
@@ -933,8 +938,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: WHILE_BREAK_FALSE_EDGE,
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("1".to_string()),
-            fixed: Outcome::Answer("kept".to_string()),
+            with_defect: Outcome::Answer("1/kept".to_string()),
+            fixed: Outcome::Answer("kept/kept".to_string()),
             wasm: None,
             otherwise: &[],
         }),
