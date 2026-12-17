@@ -966,7 +966,10 @@ fun box(): String = try {
 
 #[test]
 fn kotlinc_reads_krusty_written_throwing_expression_bodies_as_it_writes_them() {
-    assert_kotlinc_dump(THROWING_EXPRESSION_BODIES, "krusty-throwing-expression-bodies-dump");
+    assert_kotlinc_dump(
+        THROWING_EXPRESSION_BODIES,
+        "krusty-throwing-expression-bodies-dump",
+    );
 }
 
 #[test]
