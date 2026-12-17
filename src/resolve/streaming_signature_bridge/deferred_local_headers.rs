@@ -274,13 +274,42 @@ pub(super) fn unowned_spelling_roles(
     spelling_roles_matching(headers, |role| !graph.declaration_type_site_is_bound(role))
 }
 
-pub(super) fn unselected_spelling_roles(
+fn unselected_spelling_roles(
     headers: &crate::fir::StreamedHeaderModule,
     selected: &super::selected_type_facts::SelectedTypeFacts,
 ) -> HashMap<DeclarationId, HashSet<crate::fir::HeaderTypeId>> {
     spelling_roles_matching(headers, |role| {
         !selected.has_complete_declaration_spelling(&headers.syntax, role)
     })
+}
+
+/// Assemble the Pass-1 deferred-spelling role map, ensuring every body-local declaration whose
+/// semantic header remains deferred according to `declaration_has_deferred_local_header` stays in
+/// `deferred_local_headers` and receives a deferred spelling contract. Pass 2 checks that same
+/// predicate and requires `declaration_spellings_deferred` when binding its written types, even
+/// when Pass 1 already selected those explicit roles during outer expression-body extraction.
+pub(super) fn collect_deferred_spelling_roles(
+    headers: &crate::fir::StreamedHeaderModule,
+    index: &crate::fir::ResolvedModuleIndex,
+    selected_types: &super::selected_type_facts::SelectedTypeFacts,
+    mut deferred_spelling_roles: HashMap<DeclarationId, HashSet<crate::fir::HeaderTypeId>>,
+    deferred_local_headers: &mut HashSet<DeclarationId>,
+) -> HashMap<DeclarationId, HashSet<crate::fir::HeaderTypeId>> {
+    for stub in &headers.stubs {
+        if index.declaration_has_deferred_local_header(stub.id, stub.kind, stub.flags) {
+            deferred_local_headers.insert(stub.id);
+        }
+    }
+    for (declaration, roles) in unselected_spelling_roles(headers, selected_types) {
+        deferred_spelling_roles
+            .entry(declaration)
+            .or_default()
+            .extend(roles);
+    }
+    for &declaration in deferred_local_headers.iter() {
+        deferred_spelling_roles.entry(declaration).or_default();
+    }
+    deferred_spelling_roles
 }
 
 /// Whether this declaration belongs to the atomic primary-vararg constructor/property relation.

@@ -342,9 +342,11 @@ impl BodyLowering<'_> {
                 }
                 // A named function, or a lambda without a checked nameless root context, must
                 // retain its source spelling. Never invent one when that provenance is absent.
-                Some(crate::ir::IrEnclosure::Function(_) | crate::ir::IrEnclosure::Lambda(_)) => {
-                    return None
-                }
+                Some(
+                    crate::ir::IrEnclosure::Function(_)
+                    | crate::ir::IrEnclosure::VersionWrapper { .. }
+                    | crate::ir::IrEnclosure::Lambda(_),
+                ) => return None,
             },
         };
         let caller_declaration = crate::fir::DeclarationId::from_raw(self.body.owner().raw());
