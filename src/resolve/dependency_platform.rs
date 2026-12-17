@@ -359,6 +359,16 @@ impl SymbolSource for DependencyPlatform {
         self.platform.external_callable(identity)
     }
 
+    fn republishes_holder(
+        &self,
+        declaring: TypeName,
+        republisher: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> bool {
+        self.platform
+            .republishes_holder(declaring, republisher, identity)
+    }
+
     fn klib_body_class_contract(
         &self,
         classifier: TypeName,
