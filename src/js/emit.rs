@@ -1362,6 +1362,7 @@ mod tests {
             is_sealed: false,
             sealed_subclasses: Default::default(),
             is_abstract: false,
+            has_unimplemented_abstract_members: false,
             is_open: true,
             superclass: "Base".into(),
             super_arg_prelude: Vec::new(),

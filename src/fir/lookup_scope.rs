@@ -83,6 +83,9 @@ pub struct HeaderFileScope {
     /// Whether this file enables companion extensions, so signature solving names a written
     /// `companion fun/val C.name` through `C` only where it is on.
     pub companion_extensions: bool,
+    /// Whether this file smart-casts a final value class's underlying property declared in
+    /// another module (`AllowSmartCastsOnValueClassUnderlyingProperties`).
+    pub smart_cast_value_class_components: bool,
 }
 
 #[derive(Default)]
@@ -153,6 +156,7 @@ impl HeaderScopeArena {
                 .language
                 .dnn_type_for_unbounded_reified_type_parameters,
             companion_extensions: file.language.companion_extensions,
+            smart_cast_value_class_components: file.language.smart_cast_value_class_components,
         });
     }
 

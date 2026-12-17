@@ -659,6 +659,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Kotlin 2.5 writes the parameters of a callable reference's adapter into a KLIB with the
+    /// `ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE` origin; through 2.4 they are ordinary `DEFINED`
+    /// value parameters.
+    KlibReferenceAdapterParametersHaveAdapterOrigin {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
     /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
     JvmCallableReferenceAdapterReturnHasSourceLine {

@@ -87,7 +87,7 @@ impl JvmSignatureFormatter<'_> {
 
 /// Whether an argument for a parameter declared with `variance` leaves its type written raw:
 /// kotlinc's `hasNothingInNonContravariantPosition`.
-pub(super) fn makes_raw(variance: TypeVariance, argument: Ty) -> bool {
+pub(crate) fn makes_raw(variance: TypeVariance, argument: Ty) -> bool {
     let argument = match argument.kind() {
         TyKind::StarProjection(_) => return false,
         TyKind::RawProjection(_) => return true,

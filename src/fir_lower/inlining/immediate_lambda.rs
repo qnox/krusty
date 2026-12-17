@@ -9,7 +9,7 @@ pub(in super::super) fn splice_immediate_lambda(
     lowering: &mut BodyLowering<'_>,
     invocation: ExprId,
     origin: OriginId,
-) -> Result<(), FirLoweringFailure> {
+) -> Result<bool, FirLoweringFailure> {
     let IrExpr::InvokeFunction { func, .. } = lowering.ir.expr(invocation) else {
         return Err(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin });
     };
@@ -38,22 +38,23 @@ pub(in super::super) fn splice_immediate_lambda(
                 let Some((implementation, ..)) =
                     super::super::source_calls::inline_argument_template(lowering.ir, *func)
                 else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 implementation
             }
-            _ => return Ok(()),
+            _ => return Ok(false),
         },
     };
     if lowering.ir.suspend_funs.contains(&implementation) {
-        return Ok(());
+        return Ok(false);
     }
     let spliceable =
         lambda_splice_contract::preflight(lowering.ir, invocation, lowering.next_temporary);
     if spliceable.is_none() && literal.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     spliceable.ok_or(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin })?;
+    let first_expanded = lowering.ir.exprs.len();
     lowering
         .splice_inline_lambda(
             invocation,
@@ -65,8 +66,9 @@ pub(in super::super) fn splice_immediate_lambda(
             },
         )
         .ok_or(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin })?;
+    lowering.settle_inline_expansion_positions(first_expanded);
     if literal.is_some() {
         lowering.ir.flatten_inlined_immediate_lambda(implementation);
     }
-    Ok(())
+    Ok(true)
 }

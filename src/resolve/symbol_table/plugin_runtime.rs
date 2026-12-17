@@ -8,7 +8,7 @@
 //! error.
 
 use crate::fir::ExternalCallableId;
-use crate::libraries::{Callables, FnKind, PropKind};
+use crate::libraries::{Callables, FnKind, FunctionInfo, PropKind};
 use crate::plugins::runtime_declarations::{
     BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeRequirement,
 };
@@ -118,10 +118,20 @@ fn declared_overloads(
         .map(|candidate| Declared {
             deprecated_hidden: candidate.flags.deprecated_hidden,
             params: candidate.callable.params.clone(),
-            ret: candidate.callable.ret,
+            ret: declared_result(candidate),
             identity: candidate.callable.external_identity,
         })
         .collect()
+}
+
+/// The result a function declares: the one its generic signature records, which every provider
+/// normalizes over the declaration's own type parameters (`fun <T> remember(...): T` is `T`). A
+/// provider's call-site `ret` may be its target's erasure of it, which a requirement never spells.
+fn declared_result(candidate: &FunctionInfo) -> Ty {
+    candidate
+        .generic_sig
+        .as_ref()
+        .map_or(candidate.callable.ret, |signature| signature.ret)
 }
 
 /// Whether two declarations name the same type; type-use annotations do not distinguish types.
@@ -298,6 +308,37 @@ mod tests {
             declared.queries.get(),
             1,
             "selecting never queries the provider"
+        );
+    }
+
+    #[test]
+    fn a_generic_result_is_selected_by_the_declared_signature_not_a_targets_erasure() {
+        use crate::libraries::GenericSig;
+        let owner = type_name("example/Runtime");
+        let variable = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let (mut declared, mut runtime) = runtime(owner);
+        runtime.name = "run";
+        runtime.params = vec![variable];
+        runtime.ret = variable;
+        let Callables::Functions(functions) = &mut declared.symbols.callables else {
+            unreachable!()
+        };
+        let candidate = &mut functions.overloads[0];
+        // A JVM provider reports the call-site result erased; a KLIB reports the variable.
+        candidate.callable.params = vec![variable];
+        candidate.callable.ret = Ty::obj("kotlin/Any");
+        candidate.generic_sig = Some(GenericSig {
+            formals: Vec::new(),
+            formal_bounds: Vec::new(),
+            receiver: None,
+            params: vec![variable],
+            ret: variable,
+            return_policy: Default::default(),
+        });
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(7)
         );
     }
 

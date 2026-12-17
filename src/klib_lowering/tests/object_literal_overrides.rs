@@ -215,6 +215,71 @@ fn edge(
     matched[0]
 }
 
+#[test]
+fn diamond_supertype_object_records_single_override() {
+    let source = r#"
+        package fixture
+        interface Tag<T> {
+            fun tag(): T
+        }
+        open class BaseHolder : Tag<String> {
+            override fun tag(): String = "base"
+        }
+        interface Marker : Tag<String>
+        inline fun make(extra: String): BaseHolder =
+            object : BaseHolder(), Marker {
+                override fun tag(): String = "diamond:" + extra
+            }
+    "#;
+    let Some((directory, libraries)) =
+        super::same_library_class::produce_library("diamond-supertype-object", source)
+    else {
+        return;
+    };
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), "make");
+    let [function] = symbols.callables.functions() else {
+        panic!("one inline producer")
+    };
+    let selected = libraries
+        .external_callable(function.callable.external_identity.unwrap())
+        .unwrap();
+    let hierarchy = checked_template_facts(&libraries, &selected);
+    let mut ir = IrFile::default();
+    lower_inline_template(
+        &mut ir,
+        &selected,
+        libraries.inline_declaration_bodies(),
+        TemplateCallees {
+            declarations: libraries.declaration_bodies(),
+            references: libraries.reference_bindings(),
+            source: &libraries,
+            dependency_facts: &hierarchy,
+            compiler_implemented: &|_| false,
+        },
+    )
+    .expect("a klib declaration")
+    .expect("the diamond-supertype template lowers");
+    validated(&ir);
+
+    let class = ir
+        .classes
+        .iter()
+        .find(|class| class.is_anonymous_object)
+        .expect("the template builds an anonymous object");
+    let tag_id = member(&libraries, "fixture/Tag", "tag");
+    let functions = ir
+        .function_overrides
+        .get(&class.fq_name_id())
+        .expect("the object publishes its function overrides");
+    assert!(
+        functions
+            .iter()
+            .any(|edge| edge.overridden == ResolvedFunctionOverrideTarget::External(tag_id)),
+        "expected Tag.tag override edge in {functions:?}"
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 fn external_calls(ir: &IrFile, expression: ExprId) -> Vec<ExternalCallableId> {
     let mut found = Vec::new();
     let mut pending = vec![expression];

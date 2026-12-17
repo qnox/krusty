@@ -117,7 +117,7 @@ impl BodyFirChecker<'_> {
             .iter()
             .copied()
             .map(|parameter| {
-                ResolvedTy::new(parameter).map_err(|error| {
+                ResolvedTy::new(parameter.approximate_lambda_captures()).map_err(|error| {
                     self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                 })
             })

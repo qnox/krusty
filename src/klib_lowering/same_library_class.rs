@@ -99,7 +99,7 @@ pub(super) struct LocalInitialize<'a> {
     pub(super) steps: Vec<InitializationStep<'a>>,
     pub(super) outer: Option<OuterInstance<'a>>,
     /// The arguments the constructor passes its superclass's constructor.
-    pub(super) superclass_arguments: Vec<KlibIrExprId>,
+    pub(super) superclass_arguments: Vec<Option<KlibIrExprId>>,
 }
 
 /// The field frame of one member of a file-local class.
@@ -392,8 +392,11 @@ fn supertype_application(
         if view.non_null().kotlin_class_internal() != Some(owner) {
             return Err(mismatch("an applied supertype names another classifier"));
         }
-        if found.replace(view.non_null()).is_some() {
-            return Err(mismatch("an object repeats one overridden supertype"));
+        let view = view.non_null();
+        match found {
+            None => found = Some(view),
+            Some(existing) if existing == view => {}
+            Some(_) => return Err(mismatch("an object repeats one overridden supertype")),
         }
     }
     found.ok_or_else(|| mismatch("an override's declaring type is not a supertype of the object"))
@@ -462,6 +465,7 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) superclass: Option<LocalSuperclass<'a>>,
     pub(super) open: bool,
     pub(super) is_abstract: bool,
+    pub(super) is_sealed: bool,
     /// How Kotlin names a top-level class private to its file: in its file's package, by its
     /// declared name. Any other file-local class has no name of its own here.
     pub(super) naming: Option<crate::ir::IrLocalClassNameProvenance>,
@@ -475,7 +479,7 @@ pub(super) struct PreparedLocalClass<'a> {
 /// argument it passes for each of its parameters.
 pub(super) struct LocalSuperclass<'a> {
     pub(super) constructor: SuperclassConstructor<'a>,
-    pub(super) arguments: Vec<KlibIrExprId>,
+    pub(super) arguments: Vec<Option<KlibIrExprId>>,
 }
 
 /// The constructor a same-library class's constructor delegates to.
@@ -661,9 +665,8 @@ impl DeclaredClassModel<'_> {
 
     fn local_header(&self, name: TypeName) -> Option<(&KlibIrArena, &KlibIrClass)> {
         self.bodies
-            .module_local_classes(self.module)
-            .find(|(_, class)| {
-                classifier_name(self.module, &class.base.symbol.signature) == Some(name)
+            .module_local_class_where(self.module, |signature| {
+                classifier_name(self.module, signature) == Some(name)
             })
     }
 
@@ -910,6 +913,7 @@ pub(super) struct PreparedLocalInterface<'a> {
     /// The declared bounds of each interface type parameter, in its order.
     pub(super) class_type_parameter_bounds: Vec<Vec<Ty>>,
     pub(super) members: Vec<PreparedMember<'a>>,
+    pub(super) is_sealed: bool,
 }
 
 /// The file-local interface `signature` of the body module. One already installed for this
@@ -948,9 +952,6 @@ fn prepare_interface<'a>(
 ) -> Result<PreparedLocalInterface<'a>, KlibBodyDeclineReason> {
     let resolve = |signature: &KlibIrSignature| classifier(source.bodies, source.module, signature);
     let classifier_name = resolve(&class.base.symbol.signature)?.ok_or_else(non_public_type)?;
-    if !class.sealed_subclasses.is_empty() {
-        return Err(unsupported("a non-public sealed interface"));
-    }
     let ClassFormals {
         types,
         formals,
@@ -1022,6 +1023,7 @@ fn prepare_interface<'a>(
         class_type_parameters,
         class_type_parameter_bounds: bounds,
         members,
+        is_sealed: declaration_modality(class.base.flags) == KotlinModality::Sealed,
     })
 }
 
@@ -1199,9 +1201,6 @@ fn prepare_class<'a>(
         outer,
     } = declaration;
     let naming = file_private_naming(source.bodies, &key);
-    if !class.sealed_subclasses.is_empty() {
-        return Err(unsupported("a non-public sealed class"));
-    }
     if class
         .members
         .iter()
@@ -1421,6 +1420,7 @@ fn prepare_class<'a>(
         superclass,
         open: declaration_modality(class.base.flags) != KotlinModality::Final,
         is_abstract: declaration_modality(class.base.flags).is_abstract(),
+        is_sealed: declaration_modality(class.base.flags) == KotlinModality::Sealed,
         naming,
         object,
         instance_annotations,
@@ -1524,14 +1524,6 @@ fn local_superclass<'a>(
             ))
         }
     };
-    let arguments = arguments
-        .into_iter()
-        .map(|argument| {
-            argument.ok_or(unsupported(
-                "a superclass delegation leaving a parameter to its default",
-            ))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(LocalSuperclass {
         constructor,
         arguments,
@@ -2395,6 +2387,7 @@ pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
     class.explicit_param_stores = true;
     class.is_open = prepared.open;
     class.is_abstract = prepared.is_abstract;
+    class.is_sealed = prepared.is_sealed;
     if let Some(outer) = &prepared.outer {
         class.is_inner_class = true;
         class.constructor_prefix_count = 1;
@@ -2410,6 +2403,7 @@ pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
 pub(super) fn installed_interface(prepared: &PreparedLocalInterface<'_>) -> IrClass {
     let mut class = IrClass::synthetic(prepared.classifier);
     class.is_interface = true;
+    class.is_sealed = prepared.is_sealed;
     class.has_primary_ctor = false;
     class.supertypes = prepared.supertypes.clone();
     for interface in &prepared.interfaces {
@@ -2426,4 +2420,47 @@ pub(super) fn installed_interface(prepared: &PreparedLocalInterface<'_>) -> IrCl
             .extend(bounds.iter().map(|bound| (identity.clone(), *bound)));
     }
     class
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::type_name;
+
+    #[test]
+    fn supertype_application_allows_matching_diamond_and_rejects_conflict() {
+        let iface = type_name("fixture/Tag");
+        let left = type_name("fixture/Left");
+        let right_same = type_name("fixture/RightSame");
+        let right_conflict = type_name("fixture/RightConflict");
+        let tag_string = Ty::obj_args_name(iface, &[Ty::String]);
+        let tag_int = Ty::obj_args_name(iface, &[Ty::Int]);
+        let lookup = |candidate: Ty, owner: TypeName| {
+            if owner != iface {
+                return None;
+            }
+            match candidate.kotlin_class_internal() {
+                Some(name) if name == left || name == right_same => Some(tag_string),
+                Some(name) if name == right_conflict => Some(tag_int),
+                _ => None,
+            }
+        };
+
+        assert_eq!(
+            supertype_application(
+                &[Ty::obj_name(left), Ty::obj_name(right_same)],
+                iface,
+                &lookup
+            ),
+            Ok(tag_string),
+        );
+        assert_eq!(
+            supertype_application(
+                &[Ty::obj_name(left), Ty::obj_name(right_conflict)],
+                iface,
+                &lookup
+            ),
+            Err(mismatch("an object repeats one overridden supertype")),
+        );
+    }
 }
