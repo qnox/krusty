@@ -45,6 +45,12 @@ impl SemanticPlatform for KlibLibraries {
         ))
     }
 
+    fn dependency_decode_failure(&self) -> Option<String> {
+        self.bodies
+            .decode_failure()
+            .or_else(|| self.inline_bodies.decode_failure())
+    }
+
     fn dependency_access_policy(&self) -> &dyn DependencyAccessPolicy {
         self
     }
