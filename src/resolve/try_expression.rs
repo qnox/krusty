@@ -263,13 +263,10 @@ impl Checker<'_> {
         } else if !c.ty.nullable() && catch_is_throwable {
             resolved_catch
         } else {
-            self.diags.error(
-                c.param_span,
-                format!(
-                    "throwable type mismatch: actual type is '{}'.",
-                    resolved_catch.source_name()
-                ),
-            );
+            let message =
+                crate::diagnostic_wording::throwable_type_mismatch(&resolved_catch.source_name());
+            self.diags
+                .error_named(c.param_span, message.name, message.message);
             Ty::Error
         }
     }
