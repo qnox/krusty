@@ -20,7 +20,7 @@ fun box(): String {
     if (text.indexOf('d', 3) != 8) return "fail indexOf char d: ${text.indexOf('d', 3)}"
     if (text.indexOf(text[3], 0) != 3) return "fail low surrogate: ${text.indexOf(text[3], 0)}"
     if (text.lastIndexOf('б') != 5) return "fail lastIndexOf"
-    if (text.substring(3, 6) != text[3] + "cб") return "fail substring split pair"
+    if (text.substring(3, 6) != text.substring(3, 4) + "cб") return "fail substring split pair"
     if (text.substring(5) != "б😀d") return "fail substring tail"
     if ("hello".indexOf("lo", 1) != 3 || "hello".indexOf('z') != -1 || "hello".lastIndexOf('l') != 3) {
         return "fail ascii search"
