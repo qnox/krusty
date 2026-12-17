@@ -23,7 +23,7 @@ mod libraries;
 mod reachability;
 mod relocate;
 
-pub use elf::runtime_symbols;
+pub use elf::{runtime_symbols, runtime_weak_symbols};
 pub use libraries::{Export, ExportKind, ImportLibrary};
 
 use super::prebuilt;
@@ -756,6 +756,29 @@ mod tests {
             assert!(names.contains("_start"), "{target}: {names:?}");
             assert!(names.contains("kt_process_start"), "{target}: {names:?}");
             assert!(!names.contains("kt_program_entry"), "{target}: {names:?}");
+        }
+    }
+
+    /// The weak names are the runtime's overridable defaults, read out of its objects: the setters
+    /// the library exports for `GCInfoBuilder` are among them, and neither a strong definition of
+    /// the runtime nor a name it only references is.
+    #[test]
+    fn the_runtime_weak_symbols_are_its_overridable_definitions() {
+        for target in NativeTarget::ALL.iter().copied() {
+            if !runtime_for(target) {
+                assert!(runtime_weak_symbols(target).expect("no runtime").is_empty());
+                continue;
+            }
+            let weak =
+                runtime_weak_symbols(target).unwrap_or_else(|error| panic!("{target}: {error}"));
+            assert!(
+                weak.contains("Kotlin_Internal_GC_GCInfoBuilder_setEpoch"),
+                "{target}: {weak:?}"
+            );
+            assert!(!weak.contains("_start"), "{target}: {weak:?}");
+            assert!(!weak.contains("kt_program_entry"), "{target}: {weak:?}");
+            let defined = runtime_symbols(target).expect("the runtime's symbols");
+            assert!(weak.is_subset(&defined), "{target}: {weak:?}");
         }
     }
 
