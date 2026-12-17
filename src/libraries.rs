@@ -2,6 +2,7 @@
 
 mod annotation_application;
 mod annotation_argument_provenance;
+pub mod applier_target;
 mod array_factories;
 pub(crate) mod builtin_declaration;
 pub mod builtin_member_realization;
@@ -39,6 +40,7 @@ pub(crate) mod intrinsic_const_numeric;
 pub(crate) mod intrinsic_const_string;
 mod klib_body_accessor;
 mod klib_body_class;
+mod klib_compiled_function;
 mod linear_memory;
 mod member_flags;
 mod member_handle;
@@ -76,7 +78,7 @@ pub use call_realization::{
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
-pub use call_sig::{map_call_sig_args, required_arity};
+pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
 pub use callable_scope_rung::CallableScopeRung;
 pub use class_identity::{KlibClassIdentity, KlibEnumMemberSignatures};
 pub(crate) use classifier_application::{
@@ -112,6 +114,7 @@ pub use dependency_callable_signature::DependencyCallableSignature;
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
 pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
+pub use klib_compiled_function::KlibCompiledFunctionParameters;
 pub use krusty_core::enhanced_nullability::{EnhancedResult, TypeEnhancement};
 pub use param_flags::ParamFlags;
 pub use physical_parameter_plan::PhysicalParameterSlot;
@@ -155,7 +158,8 @@ pub use inline_body::{
 #[cfg(test)]
 pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
-    KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField,
+    CompiledConstructorEntry, KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage,
+    KlibStoredField,
 };
 pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
@@ -517,6 +521,13 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
     }
 
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {
+        None
+    }
+
+    /// The first serialized declaration of a dependency that failed to decode when a compilation
+    /// asked for it. A dependency decodes a declaration the first time one is needed, so this is
+    /// only complete once the compilation has asked for everything it needs.
+    fn dependency_decode_failure(&self) -> Option<String> {
         None
     }
 

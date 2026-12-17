@@ -889,6 +889,14 @@ fn wasm_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn wasm_count_trailing_zero_bits_matches_the_jvm() {
+    expect_wasm_box(
+        include_str!("box_regressions/countTrailingZeroBits.kt"),
+        "countTrailingZeroBits",
+    );
+}
+
+#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),
@@ -1130,6 +1138,26 @@ fun box(): String {{
 "#
     );
     expect_wasm_box(&program, "AnnotationFloatPayloads");
+}
+
+#[test]
+fn wasm_library_annotation_class_instance_check_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
+    let stem = "dependencyAnnotationInstanceCheck";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{stem} {}",
+            target.name()
+        );
+    }
 }
 
 #[test]
@@ -2687,6 +2715,13 @@ fn the_kotlinc_wasm_programs_answer_for_an_owned_regression() {
 #[test]
 fn the_kotlinc_wasm_js_program_drives_a_compose_composition() {
     super::box_klib_bytes::assert_reference_composes(TestTarget::WasmJs);
+}
+
+/// kotlinc-wasm-js runs the shared Compose `else if` chain regression, the reference result that krusty's own
+/// box lane for the same program is compared against.
+#[test]
+fn the_kotlinc_wasm_js_program_runs_the_compose_else_if_chain_regression() {
+    super::box_klib_bytes::assert_reference_composes_else_if_chain(TestTarget::WasmJs);
 }
 
 #[test]

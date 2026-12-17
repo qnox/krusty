@@ -32,7 +32,7 @@ mod unchecked_array_elements;
 mod wasm_imports;
 mod wasm_operations;
 
-pub(crate) use ir_annotation_arguments::ir_string_annotation;
+pub(crate) use ir_annotation_arguments::{ir_string_annotation, names_annotation};
 pub(crate) use wasm_imports::wasm_import;
 use wasm_operations::authenticate_ir;
 pub(super) use wasm_operations::is_wasm_operation;
@@ -395,6 +395,26 @@ fn ir_unit(arena: &KlibIrArena, id: crate::metadata::klib_ir::tree::KlibIrTypeId
         && signature.declaration().segments() == ["Unit"]
 }
 
+/// Whether `constructor` is an annotation constructor that an intrinsic authentication
+/// ([`authenticate_atomic_field`], [`atomic_array_elements::authenticate`], [`authenticate_ir`])
+/// reads: each of them recognizes its declarations by one of these annotations, so a function
+/// carrying none is no intrinsic and needs no look at its IR. A new authentication that reads
+/// another annotation lists it here.
+pub(crate) fn is_intrinsic_annotation(constructor: &KlibIrSignature) -> bool {
+    [
+        (
+            &["kotlin", "wasm", "internal"][..],
+            &["WasmOp", "<init>"][..],
+        ),
+        (
+            &["kotlin", "native", "internal"],
+            &["TypedIntrinsic", "<init>"],
+        ),
+    ]
+    .into_iter()
+    .any(|(package, declaration)| names_annotation(constructor, package, declaration))
+}
+
 /// The packages whose `WasmOp` declarations the Wasm stdlib realizes as one instruction: the
 /// instruction wrappers of `kotlin.wasm.internal` and the public and `@PublishedApi` declarations
 /// of `kotlin` (bit counts, unsigned arithmetic and conversions). Primitive members are the
@@ -733,6 +753,7 @@ fn native_continuation(
                             receiver: false,
                             context_count: 0,
                             suspend: false,
+                            ..
                         },
                     } if internal == "kotlin/coroutines/Continuation"
                         && matches!(args.as_slice(), [argument] if names_formal(argument))
@@ -781,6 +802,7 @@ fn is_nullable_any(ty: &KotlinType) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..
             },
         } if internal == "kotlin/Any" && args.is_empty()
     )
@@ -859,6 +881,7 @@ fn wasm_intercepted_continuation(
                     receiver: false,
                     context_count: 0,
                     suspend: false,
+                    ..
                 },
             } if internal == "kotlin/coroutines/Continuation"
                 && matches!(
@@ -1554,6 +1577,7 @@ fn exact_type(ty: &KotlinType, classifier: &str) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..
             },
         } if internal == classifier && args.is_empty()
     )
@@ -2592,6 +2616,7 @@ mod tests {
             name: "T".to_owned(),
             id: element,
             nullable: false,
+            type_annotations: Box::default(),
         };
         let generic = |name: &str, annotation: AnnotationApplication| {
             let mut copy = declaration(
@@ -2652,6 +2677,7 @@ mod tests {
             name: "T".to_owned(),
             id: element,
             nullable: true,
+            type_annotations: Box::default(),
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());
         let mut bounded = generic("wasm_array_copy", excluded.clone());
@@ -2683,12 +2709,14 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..KotlinFunctionTypeShape::default()
             },
         };
         let formal = KotlinType::Param {
             name: "T".to_owned(),
             id: result,
             nullable: false,
+            type_annotations: Box::default(),
         };
         let generic = |name: &str, annotation: AnnotationApplication| {
             let mut intercepted = declaration(name, &["kotlin/Int"], "kotlin/Int", annotation);
@@ -2743,6 +2771,7 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..KotlinFunctionTypeShape::default()
             },
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());

@@ -70,6 +70,9 @@ pub(super) struct ArchivePackageInput {
     pub(super) module: Option<String>,
     pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
     pub(super) native_interop_library: bool,
+    /// The serialized IR functions of the fragment's library, which pair a function with its
+    /// compiled entry.
+    pub(super) compiled: super::compiled_entries::CompiledEntries,
 }
 
 impl<T> CompanionExtension<T> {
@@ -178,6 +181,7 @@ impl PackageInventory {
                         module,
                         intrinsic_platform: None,
                         native_interop_library: false,
+                        compiled: Default::default(),
                     },
                 )
                 .collect(),
@@ -314,7 +318,9 @@ impl PackageInventory {
         platform: Option<TargetIntrinsicPlatform>,
         trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
     ) {
-        for (arena, function) in trees.all_functions() {
+        for (arena, function) in
+            trees.functions_annotated(super::target_intrinsics::is_intrinsic_annotation)
+        {
             self.intrinsics
                 .insert_ir(module, platform, trees, arena, function);
         }
@@ -601,6 +607,16 @@ impl PackageInventory {
                         function,
                     )
                 }
+                PublishedFunction::PrivateMember { classifier, index } => {
+                    let signed = &self.classifiers[&classifier];
+                    (
+                        crate::libraries::CallablePlacement::Member {
+                            owner: classifier,
+                            owner_is_interface: signed.shape.is_interface(),
+                        },
+                        &signed.private_externals[index],
+                    )
+                }
                 PublishedFunction::Shared(Store::Companion { classifier, index }) => {
                     let extension = &self.companion_functions[&classifier][index];
                     (extension.placement(classifier), &extension.signed)
@@ -640,19 +656,7 @@ impl PackageInventory {
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
         let class = self.classifiers.get(&classifier)?;
-        Some(crate::libraries::KlibBodyClassContract {
-            module: class.module.clone()?,
-            signature: class.signature.clone(),
-            classifier,
-            parameters: class.type_parameters.klib_body_parameters(),
-            kind: class.shape.kind,
-            modality: class.modality,
-            is_value: class.is_value,
-            is_inner: class.shape.outer_instance.is_some(),
-            is_expect: class.expect,
-            is_external: class.is_external,
-            primary_constructor: class.primary_constructor.clone(),
-        })
+        Some(class.body_contract(classifier, class.module.clone()?))
     }
 
     /// The actual declaration container, joined by exact callable identity, not a classifier
@@ -924,7 +928,7 @@ fn companion_receiver(
 fn function_defaults(
     defaults: &ParameterDefaults,
     function: &SignedFunction,
-) -> Vec<Option<crate::libraries::DefaultValue>> {
+) -> super::parameter_defaults::DeclaredDefaults {
     let signature = KlibIrSignature::Public(function.signature.clone());
     defaults.of(function.module.as_deref(), &signature)
 }
