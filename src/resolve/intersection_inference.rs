@@ -867,6 +867,30 @@ impl Checker<'_> {
                 &mut bindings,
             );
         }
+        // A formal only reachable through another formal's bound (`E : Id<T>` binds `T` once `E`
+        // is `Holder<String>`) is not named by any parameter type, so unification above leaves it
+        // open; the declared bounds carry it.
+        if signature
+            .formals
+            .iter()
+            .any(|formal| !bindings.contains_key(formal.as_str()))
+        {
+            let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+                &source,
+                signature,
+                selected
+                    .member
+                    .params
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(parameter, actual)| (parameter, actual, true)),
+                None,
+            );
+            for (formal, actual) in inferred {
+                bindings.entry(formal).or_insert(actual);
+            }
+        }
         let lower_inputs = self.selected_argument_lower_inputs(call, signature, parameter_indices);
         let mut intersection_bindings = self.intersection_bindings_from_lower_inputs(&lower_inputs);
         ret = self.commit_selected_call_intersections(
@@ -1386,6 +1410,43 @@ mod tests {
         assert_eq!(
             complete.materialized_arguments().collect::<Vec<_>>(),
             [(0, Ty::String), (1, Ty::Int)]
+        );
+    }
+
+    #[test]
+    fn resolved_member_generic_call_binds_formal_reachable_only_through_a_bound() {
+        let source = "\
+class Col<T>
+class Id<T : Any>
+class Holder {
+    fun <T : Any> reference(column: Col<T>, onDelete: Int? = null): Col<T> = column
+    fun <T : Any, E : Id<T>> reference(column: Col<E>, onDelete: Int? = null): String = \"\"
+    fun <T : Any, E : Id<T>> optional(column: Col<E>): String = reference(column, 1)
+}
+";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    crate::ast::Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), crate::ast::Expr::Name(name) if name == "reference")
+                )
+                .then_some(crate::ast::ExprId(index as u32))
+            })
+            .expect("reference call");
+        assert!(
+            info.selected_generic_calls
+                .get(&call)
+                .and_then(|selected| selected.committed_arguments())
+                .is_some(),
+            "both formals of the selected overload must be bound"
         );
     }
 }
