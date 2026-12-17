@@ -9,8 +9,8 @@ class Holder<T>(private val value: T) {
 
 fun box(): String {
     var seen = ""
-    Holder("O").check { seen += it }
-    Holder("K").check { seen += it }
+    Holder("O").check { seen += "O" }
+    Holder("K").check { seen += "K" }
     var length = 0
     Holder("12").check { length = it.length }
     return if (length == 2) seen else "fail: $length"

@@ -169,20 +169,6 @@ impl Emitter<'_> {
     fn append(&mut self, concat: u32, expression: u32, code: &mut CodeBuilder) {
         let ty = self.value_ty(expression);
         let semantic = self.ir.logical_type(expression).unwrap_or(ty);
-        // A variable read keeps its declared type where it is appended: a lambda parameter whose
-        // implementation takes the erased `Object` is cast back to the declared `String` and
-        // appended as one (kotlinc's `checkcast String; append(String)`), unlike a generic call's
-        // result, which is appended as the erased value it is.
-        let ty = if matches!(self.ir.expr(expression), IrExpr::GetValue(_))
-            && jvm_is_erased_top(ir_ty_to_jvm(&ty))
-            && !jvm_is_erased_top(ir_ty_to_jvm(&semantic))
-            && !self.is_value_class_ty(&semantic)
-            && ir_ty_to_jvm(&semantic).is_reference()
-        {
-            semantic
-        } else {
-            ty
-        };
         if ty == Ty::Unit {
             let unit = Ty::obj("kotlin/Unit");
             self.emit_value_as(expression, unit, code);
