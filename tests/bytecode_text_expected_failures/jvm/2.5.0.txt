@@ -55,7 +55,6 @@ inlineClasses/assertionsForExposedBoxedParametersOfNullableUnderlyingTypes.kt
 inlineClasses/boxingForNonLocalAndLabeledReturnsOfInlineClasses.kt
 inlineClasses/equalsIsCalledByInlineClass.kt
 inlineClasses/noManglingForFunctionsWithJvmName.kt
-inlineClasses/passInlineClassesWithSpreadOperatorToVarargs.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
 inlineClasses/toStringOfReferenceInlineClassValue.kt
 innerClasses/kt27936.kt
@@ -87,6 +86,5 @@ suspendCoroutineUninterceptedOrReturn.kt
 temporaryVals/safeCallElvisSafeCallElvisSomething.kt
 toArray/noAccessorForToArray.kt
 typeAnnotationsOfLocalFunctions.kt
-unsignedTypes/whenByUnsigned.kt
 varargs/doNotCopyImmediatelyCreatedArrays.kt
 when/whenNull.kt

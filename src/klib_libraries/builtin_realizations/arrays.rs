@@ -33,7 +33,7 @@ fn is_size_constructor(member: &LibraryMember, owner: TypeName) -> bool {
         && !member.is_infix()
 }
 
-/// A compiler-provided specialized array of a signed primitive (`IntArray`, ...): a final,
+/// A compiler-provided specialized array of a loaded primitive (`IntArray`, ...): a final,
 /// non-generic, top-level class. An unsigned array is a value class over one of these, and its
 /// constructor is that class's ordinary constructor.
 fn is_primitive_array_class(owner: TypeName, shape: &LibraryType) -> bool {
@@ -204,7 +204,7 @@ mod tests {
         let mut constructor = original.clone();
         realize_array_constructor(int_array, true, &nested, &mut constructor);
         assert_eq!(constructor.semantic_role, None);
-        // An unsigned array is a value class over a signed one; its constructor is its own.
+        // An unsigned array is a value class over a loaded one; its constructor is its own.
         let unsigned = Ty::array(Ty::UInt).obj_internal().unwrap();
         let (shape, mut constructor) = primitive(unsigned);
         realize_array_constructor(unsigned, true, &shape, &mut constructor);

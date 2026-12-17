@@ -1,10 +1,10 @@
-//! Memoized `(namespace, name)` lookups over the signed inventory.
+//! Memoized `(namespace, name)` lookups over the loaded inventory.
 
 use crate::fx_hash::HashMap;
 
 use super::builtin_realizations;
 use super::classifier_records::{associated_callables, classifier_record};
-use super::declaration_signatures::{SignedFunction, SignedProperty};
+use super::declaration_signatures::{LoadedFunction, LoadedProperty};
 use super::external_identities::ExternalIdentities;
 use super::inventory::PackageInventory;
 use crate::fir::ExternalCallableId;
@@ -85,7 +85,10 @@ pub(super) fn declared_symbols(
     name: &str,
 ) -> ResolvedSymbols {
     // A probe never interns its leaf: only an already-interned identity can name a published
-    // classifier.
+    // classifier, and a package interns its declarations' identities when it is loaded.
+    if let SymbolNamespace::Package(package) = namespace {
+        inventory.load_package(package);
+    }
     let declared_identity = namespace.existing_classifier(name);
     let alias = declared_identity.and_then(|identity| inventory.type_alias(identity));
     let declared = declared_identity.filter(|identity| inventory.classifier(*identity).is_some());
@@ -123,10 +126,10 @@ pub(super) fn declared_symbols(
         SymbolNamespace::Package(package) => (
             inventory
                 .functions(package, name)
-                .map(|signed| {
+                .map(|loaded| {
                     published_function(
                         identities,
-                        signed,
+                        loaded,
                         CallablePlacement::Package(package),
                         &Default::default(),
                     )
@@ -134,10 +137,10 @@ pub(super) fn declared_symbols(
                 .collect(),
             inventory
                 .properties(package, name)
-                .map(|signed| {
+                .map(|loaded| {
                     published_property(
                         identities,
-                        signed,
+                        loaded,
                         CallablePlacement::Package(package),
                         &Default::default(),
                     )
@@ -183,7 +186,7 @@ fn package_companion_extensions(
         .map(|(classifier, extension)| {
             published_function(
                 identities,
-                &extension.signed,
+                &extension.loaded,
                 extension.placement(classifier),
                 &Default::default(),
             )
@@ -194,7 +197,7 @@ fn package_companion_extensions(
         .map(|(classifier, extension)| {
             published_property(
                 identities,
-                &extension.signed,
+                &extension.loaded,
                 extension.placement(classifier),
                 &Default::default(),
             )
@@ -246,21 +249,21 @@ fn realization_kind(placement: CallablePlacement, extension: bool) -> ExternalCa
     }
 }
 
-/// Normalize one signed function at `placement` and give it its declaration's identity.
+/// Normalize one loaded function at `placement` and give it its declaration's identity.
 pub(super) fn published_function(
     identities: &ExternalIdentities,
-    signed: &SignedFunction,
+    loaded: &LoadedFunction,
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) -> FunctionInfo {
     let mut function = declared_function(
         placement,
-        &signed.declaration,
-        &signed.parameters,
-        &signed.type_parameters,
+        &loaded.declaration,
+        &loaded.parameters,
+        &loaded.type_parameters,
         enclosing,
     );
-    function.default_values = signed.defaults.get();
+    function.default_values = loaded.defaults.get();
     // Over every logical parameter, context parameters first, as the callee's parameter index
     // counts them.
     let composable = crate::types::type_name(crate::libraries::COMPOSABLE_ANNOTATION);
@@ -284,8 +287,8 @@ pub(super) fn published_function(
     match placement {
         CallablePlacement::Package(package) => builtin_realizations::realize_package_function(
             package,
-            signed.compiler_builtin_owner,
-            &signed.signature,
+            loaded.compiler_builtin_owner,
+            &loaded.signature,
             &mut function,
         ),
         // Before the identity is assigned, so the realization every consumer of that identity
@@ -293,18 +296,18 @@ pub(super) fn published_function(
         CallablePlacement::Member { owner, .. } => {
             builtin_realizations::realize_member(
                 owner,
-                signed.compiler_builtin_owner,
+                loaded.compiler_builtin_owner,
                 &mut function,
             );
             crate::libraries::realize_class_is_instance(
                 owner,
-                signed.compiler_builtin_owner,
+                loaded.compiler_builtin_owner,
                 &mut function,
             );
         }
         CallablePlacement::Associated { .. } => {}
     }
-    if let Some(intrinsic) = &signed.target_intrinsic {
+    if let Some(intrinsic) = &loaded.target_intrinsic {
         function.callable.compiler_intrinsic = Some(intrinsic.operation);
         if matches!(placement, CallablePlacement::Member { .. }) {
             function.callable.member_realization =
@@ -312,28 +315,28 @@ pub(super) fn published_function(
         }
     }
     let kind = realization_kind(placement, function.kind == FnKind::Extension);
-    identities.assign_function(signed, kind, enclosing, &mut function);
+    identities.assign_function(loaded, kind, enclosing, &mut function);
     function
 }
 
-/// Normalize one signed property at `placement` and give it and its accessors their
+/// Normalize one loaded property at `placement` and give it and its accessors their
 /// declarations' identities.
 pub(super) fn published_property(
     identities: &ExternalIdentities,
-    signed: &SignedProperty,
+    loaded: &LoadedProperty,
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) -> PropertyInfo {
     // Each accessor keeps the name its library declares it under.
     let accessors = PropertyAccessorNames {
-        getter: signed.getter.name(),
-        setter: signed.setter.as_ref().map(|setter| setter.name()),
+        getter: loaded.getter.name(),
+        setter: loaded.setter.as_ref().map(|setter| setter.name()),
     };
     let mut property = declared_property(
         placement,
-        &signed.declaration,
-        &signed.parameters,
-        &signed.type_parameters,
+        &loaded.declaration,
+        &loaded.parameters,
+        &loaded.type_parameters,
         accessors,
         enclosing,
     );
@@ -351,27 +354,27 @@ pub(super) fn published_property(
     if let CallablePlacement::Member { owner, .. } = placement {
         builtin_realizations::realize_throwable_property(
             owner,
-            signed.compiler_builtin_owner,
+            loaded.compiler_builtin_owner,
             &mut property,
         );
         builtin_realizations::realize_result_failure_property(
             owner,
-            signed.compiler_builtin_owner,
+            loaded.compiler_builtin_owner,
             &mut property,
         );
         crate::libraries::realize_class_name_property(
             owner,
-            signed.compiler_builtin_owner,
+            loaded.compiler_builtin_owner,
             &mut property,
         );
     }
     property.deprecated_hidden = identities.api_version().withholds_declaration(
         false,
-        signed.declaration.hidden_since,
-        signed.declaration.since_kotlin,
+        loaded.declaration.hidden_since,
+        loaded.declaration.since_kotlin,
     );
     let kind = realization_kind(placement, property.receiver.is_some());
-    identities.assign_property(signed, kind, enclosing, &mut property);
+    identities.assign_property(loaded, kind, enclosing, &mut property);
     property
 }
 

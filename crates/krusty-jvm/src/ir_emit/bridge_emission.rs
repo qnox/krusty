@@ -6,11 +6,11 @@
 //! boxing and carrier decisions stay in one JVM-owned place.
 
 use super::{
-    box_prim_free, discard, emit_num_conv, emit_return, emit_value_class_box_adapter,
+    box_prim_free, emit_num_conv, emit_return, emit_value_class_box_adapter,
     emit_value_class_unbox_adapter, finish_code, finish_code_sig, ir_ty_to_jvm, jvm_declared_ty,
     jvm_function_params, jvm_tys, jvm_value_ty, load, local_variable_desc, method_descriptor,
-    slot_words, throw_assertion_error, type_descriptor, unbox_prim_from, verif_for_jvm_free,
-    ClassWriter, CodeBuilder, EmitEnv, EmitRun, JvmSignatureFormatter, VerifType,
+    slot_words, type_descriptor, unbox_prim_from, verif_for_jvm_free, ClassWriter, CodeBuilder,
+    EmitEnv, EmitRun, JvmSignatureFormatter, VerifType,
 };
 use krusty::ir::IrFile;
 use krusty::types::Ty;
@@ -134,12 +134,11 @@ pub(super) fn emit_barrier_outcome(
     }
 }
 
-/// Where a bridge's code starts once its parameter checks are done, and where it returns when it
-/// does (a `Nothing` member's bridge throws instead).
+/// Where a bridge's code starts once its parameter checks are done, and where it returns.
 #[derive(Clone, Copy)]
 struct BridgeCodeOffsets {
     body: u16,
-    ret: Option<u16>,
+    ret: u16,
 }
 
 /// An interface entry is kotlinc's generated forwarder of its member: it enters on the member's
@@ -180,10 +179,8 @@ fn attach_interface_entry_debug_tables(
     // The return's line is an entry of its own only below the entry line; on that same line the
     // method's one entry at its start already covers it.
     let end = ir.function_position(member).end_line;
-    if let (Some(line), Some(pc), Some(end)) =
-        (line, offsets.ret, end.filter(|&end| Some(end) != entry))
-    {
-        cw.set_method_lines(&bridge.name, descriptor, &[line, (pc, end)]);
+    if let (Some(line), Some(end)) = (line, end.filter(|&end| Some(end) != entry)) {
+        cw.set_method_lines(&bridge.name, descriptor, &[line, (offsets.ret, end)]);
     }
 }
 
@@ -683,10 +680,6 @@ fn emit_bridge(
         emit_interface_entry_checks(ir, b, &ep, cw, &mut code);
     }
     let body_pc = u16::try_from(code.bytes.len()).expect("parameter checks fit a method");
-    let diverging = BridgeCodeOffsets {
-        body: body_pc,
-        ret: None,
-    };
     if let Some(barrier) = &b.barrier_plan {
         for checked in &barrier.parameters {
             let parameter = checked.parameter;
@@ -809,60 +802,6 @@ fn emit_bridge(
     // A supertype that spells a value class unboxed takes its carrier out of the result even when
     // the override returns `Nothing`: kotlinc casts the `Void` and unboxes it like any other.
     let unboxes_result = return_unboxing.is_some() && tr.is_reference();
-    if !unboxes_result
-        && cr.is_reference()
-        && krusty::jvm::names::instanceof_internal_name(cr) == "java/lang/Void"
-        && !er.is_reference()
-    {
-        // A `Nothing` override may have a `java/lang/Void` descriptor while the value-class
-        // supertype bridge returns the unboxed primitive. The target must diverge; if it ever
-        // falls through, discard the null-only Void result and throw to keep the bridge verifiable.
-        code.pop();
-        throw_assertion_error(cw, &mut code);
-        finish_bridge(
-            cw,
-            &erased_desc,
-            &mut code,
-            1 + pw,
-            BridgeMethodHeader {
-                bridge: b,
-                packs_arguments,
-                erased_copy: realization == BridgeRealization::ErasedCopy,
-                entry,
-                signature: signature.as_deref(),
-                owner_is_interface: c.is_interface,
-            },
-        );
-        attach_bridge_debug_tables(ir, c, cw, b, packs_arguments, &erased_desc, diverging);
-        return;
-    }
-    if b.concrete_ret == Ty::Nothing && !unboxes_result && !er.is_reference() {
-        // Kotlin `Nothing` methods must not fall through. If the concrete descriptor still leaves a
-        // physical carrier value, discard it before throwing so the assertion path starts with a clean
-        // stack for every bridge return representation.
-        if cr == Ty::Nothing {
-            code.pop();
-        } else {
-            discard(cr, &mut code);
-        }
-        throw_assertion_error(cw, &mut code);
-        finish_bridge(
-            cw,
-            &erased_desc,
-            &mut code,
-            1 + pw,
-            BridgeMethodHeader {
-                bridge: b,
-                packs_arguments,
-                erased_copy: realization == BridgeRealization::ErasedCopy,
-                entry,
-                signature: signature.as_deref(),
-                owner_is_interface: c.is_interface,
-            },
-        );
-        attach_bridge_debug_tables(ir, c, cw, b, packs_arguments, &erased_desc, diverging);
-        return;
-    }
     if let Some(crate::bridge_adaptations::BridgeResultAdapter::Box(plan)) = result_adapter {
         emit_value_class_box_adapter(cw, &mut code, plan.owner, cr, plan.null_preserving);
     } else if let Some(plan) = return_unboxing.filter(|_| unboxes_result) {
@@ -899,7 +838,13 @@ fn emit_bridge(
             code.invokevirtual(unbox, 0, slot_words(er) as i32);
         }
     } else if cr != er {
-        if er.is_reference() && cr.is_jvm_scalar() {
+        // A `Nothing` target method has JVM return type `Ljava/lang/Void;`, which behaves as a
+        // reference carrier in bridge return adaptation (unboxed for primitives, cast for non-`Object`
+        // references, popped before `return` for `Unit`).
+        let cr_is_ref = cr.is_reference() || cr == Ty::Nothing;
+        if er == Ty::Unit && cr_is_ref {
+            code.pop();
+        } else if er.is_reference() && cr.is_jvm_scalar() {
             box_prim_free(cw, &mut code, cr);
         } else if er.is_jvm_scalar() && cr.is_jvm_scalar() {
             emit_num_conv(cr, er, &mut code);
@@ -909,7 +854,7 @@ fn emit_bridge(
             // `kotlin/Unit` singleton the erased bridge must return.
             let f = cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(f, 1);
-        } else if er.is_jvm_scalar() && cr.is_reference() {
+        } else if er.is_jvm_scalar() && cr_is_ref {
             // The delegated override hands back the ERASED generic REFERENCE while the
             // supertype this bridge serves declares the PRIMITIVE — `interface C { val size: Int }`
             // over `open class A<T> { var size: T }`, where the concrete `getSize()` is
@@ -931,7 +876,7 @@ fn emit_bridge(
             unbox_prim_from(cw, &mut code, cr, er);
         } else if er.is_reference()
             && (!er.is_array() || !cr.is_array())
-            && cr.is_reference()
+            && cr_is_ref
             && !krusty::jvm::names::same_type_descriptor(cr, er)
             && krusty::jvm::names::instanceof_internal_name(er) != "java/lang/Object"
         {
@@ -939,16 +884,16 @@ fn emit_bridge(
             // `StackValue.coerce` casts between two different reference types unless the target is
             // `Object`: it does not consult the class hierarchy. So a `String` override bridged to
             // a `CharSequence` declaration is cast, as is the erased `Object` of a generic getter
-            // bridged to a narrower declaration and `Nothing?`'s `Void` bridged to a box. A bridge
-            // returning `Object` or an array (`Array<String>` over `Array<out Any>`) takes the
-            // result as it is.
+            // bridged to a narrower declaration and `Nothing`/`Nothing?`'s `Void` bridged to a
+            // narrower class/interface/array. A bridge returning `Object` or an array
+            // (`Array<String>` over `Array<out Any>`) takes the result as it is.
             let ci = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(er));
             code.checkcast(ci);
         }
     }
     let offsets = BridgeCodeOffsets {
         body: body_pc,
-        ret: Some(u16::try_from(code.bytes.len()).expect("a bridge fits a method")),
+        ret: u16::try_from(code.bytes.len()).expect("a bridge fits a method"),
     };
     emit_return(er, &mut code);
     finish_bridge(

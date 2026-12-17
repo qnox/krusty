@@ -304,6 +304,24 @@ impl CallArgKind {
         matches!(self, Self::LambdaLiteral(_))
     }
 
+    /// This argument with `instantiate` applied to a lambda literal's inputs. A lambda takes the
+    /// inputs it does not write from the parameter, so they name the callee's own formals; once
+    /// inference binds those formals, the parameter's inputs and the lambda's must agree again.
+    pub(crate) fn with_lambda_inputs_instantiated(&self, instantiate: impl Fn(Ty) -> Ty) -> Self {
+        let Self::LambdaLiteral(ty) = self else {
+            return self.clone();
+        };
+        let TyKind::Fun(signature) = ty.kind() else {
+            return self.clone();
+        };
+        let inputs = signature
+            .params
+            .iter()
+            .map(|input| instantiate(*input))
+            .collect();
+        Self::LambdaLiteral(signature.with_components(inputs, signature.ret))
+    }
+
     /// This argument as overload applicability sees it before any lambda body is analyzed: a
     /// checked lambda literal keeps its inputs, and its result becomes an open probe.
     pub(crate) fn with_postponed_lambda_result(&self) -> Self {
