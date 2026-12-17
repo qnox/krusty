@@ -221,8 +221,21 @@ impl<'s> Linker<'_, 's> {
                 }
                 self.functions.insert(identity, function);
             }
-            ir.classes[class_id as usize].methods.push(function);
-            ir.note_class_method(class_id, function);
+            // An inline member is expanded into every call and never dispatched, as one of a
+            // class the library publishes is, so the class carries no method for it.
+            if super::inline_functions::declares_inline(member.function) {
+                super::inline_functions::declare(
+                    ir,
+                    function,
+                    member.function,
+                    &member.header,
+                    None,
+                    &mut |name| self.is_interface(name),
+                )?;
+            } else {
+                ir.classes[class_id as usize].methods.push(function);
+                ir.note_class_method(class_id, function);
+            }
             self.local_functions.insert(
                 super::super::same_library_class::LocalIdentity {
                     module: prepared.key.module.clone(),

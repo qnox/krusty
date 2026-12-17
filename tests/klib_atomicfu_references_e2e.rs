@@ -31,6 +31,8 @@ const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependenc
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
 const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
+const PRIVATE_CLASS_INLINE: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyPrivateClassInlineMember.kt");
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 const GENERIC_RECEIVER: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyGenericReceiver.kt");
@@ -120,6 +122,17 @@ fn a_dependency_asserts_its_reference_atomic_read_non_null() {
 #[test]
 fn a_dependency_asserts_its_reference_atomic_read_non_null_in_a_lambda_it_passes() {
     atomicfu_consumer_runs(NOT_NULL, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A private inline member of an open class is expanded at its calls, not dispatched.
+#[test]
+fn a_dependency_private_class_inline_member_updates_its_atomic() {
+    atomicfu_consumer_runs(PRIVATE_CLASS_INLINE, &[]);
+}
+
+#[test]
+fn a_dependency_private_class_inline_member_call_updates_its_atomic() {
+    atomicfu_consumer_runs(PRIVATE_CLASS_INLINE, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// A member of a generic class is called on a reference atomic's read, which the field intrinsic
