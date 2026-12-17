@@ -76,6 +76,7 @@ pub(super) fn emit_inherited_default_surface(
             (&semantic_params, semantic_ret),
             (&param_tys, physical_ret),
             default.suspend,
+            default.vararg,
         )
         .map(|signature| signature.render(None));
         assert_eq!(

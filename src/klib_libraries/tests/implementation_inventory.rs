@@ -1103,7 +1103,7 @@ pub(super) fn fixture_class(functions: Vec<KotlinFunction>) -> KotlinClass {
 }
 
 #[test]
-fn prepared_inline_filter_keeps_an_associated_member_signature() {
+fn an_associated_member_is_signed_as_declared_inline() {
     let module = "prepared-associated";
     let mut associated = function("materialize", None, Vec::new());
     associated.is_static = true;
@@ -1133,10 +1133,7 @@ fn prepared_inline_filter_keeps_an_associated_member_signature() {
     let [associated] = classifier.associated_functions.as_slice() else {
         panic!("one associated member must be signed")
     };
-    assert!(inventory
-        .inline_body_selection()
-        .of_module(module)
-        .contains(&associated.signature));
+    assert!(associated.declaration.is_inline);
 }
 
 #[test]
