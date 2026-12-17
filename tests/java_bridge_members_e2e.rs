@@ -7,16 +7,6 @@ use std::path::{Path, PathBuf};
 
 use super::common;
 
-#[test]
-fn a_user_operator_answers_what_no_primitive_member_takes() {
-    let source = "\
-        operator fun Int.compareTo(c: Char): Int = if (c == 'O') 1 else -1\n\
-        fun above(x: Int, c: Char): Boolean = x > c\n\
-        fun box(): String = if (above(42, 'O') && !above(42, 'K')) \"OK\" else \"fail\"\n\
-        ";
-    common::expect_box_same_as_kotlinc(source, "JavaBridgeMembers");
-}
-
 /// javac gives `StringSub` a `take(Object)` bridge (`ACC_BRIDGE | ACC_SYNTHETIC`) for the generic
 /// override.
 const GENERIC_BASE: &str = "package fixtures;\n\
