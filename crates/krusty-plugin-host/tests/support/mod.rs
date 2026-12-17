@@ -54,7 +54,10 @@ pub fn kotlinc(
     arguments: &[&std::ffi::OsStr],
 ) {
     let compiler = std::env::join_paths(&runtime.compiler_classpath).unwrap();
+    // One short-lived compile per JVM: the C1 compiler and the serial collector cost far less CPU
+    // than the defaults here, which is what limits how many of these tests run side by side.
     let output = std::process::Command::new(&runtime.java)
+        .args(["-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC"])
         .arg("-cp")
         .arg(&compiler)
         .arg("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")

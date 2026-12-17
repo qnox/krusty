@@ -5,6 +5,7 @@ use crate::metadata::decode::{
     ParsedTypeArgument, ParsedTypeNode, ParsedTypeParam, ParsedValueParam, ParsedVariance, QName,
 };
 use crate::metadata::semantic as metadata;
+use crate::types::{type_name, wk};
 
 fn semantic_error(detail: impl Into<String>) -> PackageFragmentDecodeError {
     PackageFragmentDecodeError {
@@ -576,6 +577,20 @@ impl SemanticTables<'_> {
         let node = parse_type_node(body)
             .ok_or_else(|| semantic_error(format!("invalid semantic type in {context}")))?;
         let edges = self.validate_type_edges(body, type_parameters, depth, context)?;
+        let classifier_count = usize::from(node.class_id.is_some())
+            + usize::from(node.type_alias_id.is_some())
+            + usize::from(node.type_parameter_id.is_some())
+            + usize::from(node.type_parameter_name_id.is_some());
+        if classifier_count != 1 {
+            return Err(semantic_error(format!(
+                "{context} type has {classifier_count} classifier identities"
+            )));
+        }
+        if let Some(id) = node.flexible_type_capabilities_id {
+            if semantic_string(self.strings, id, context)? == "kotlin.DynamicType" {
+                return self.dynamic_type(&node, &edges, context);
+            }
+        }
         let shape = self.function_type_shape(&node, context)?;
         let mut arguments = Vec::with_capacity(node.arguments.len());
         for argument in node.arguments {
@@ -591,15 +606,6 @@ impl SemanticTables<'_> {
                 ParsedTypeArgument::Star => metadata::KotlinType::Star,
             };
             arguments.push(argument);
-        }
-        let classifier_count = usize::from(node.class_id.is_some())
-            + usize::from(node.type_alias_id.is_some())
-            + usize::from(node.type_parameter_id.is_some())
-            + usize::from(node.type_parameter_name_id.is_some());
-        if classifier_count != 1 {
-            return Err(semantic_error(format!(
-                "{context} type has {classifier_count} classifier identities"
-            )));
         }
         let nullable = node.nullable
             || edges
@@ -656,6 +662,35 @@ impl SemanticTables<'_> {
             id: metadata::KotlinTypeParameterId(id),
             nullable,
         })
+    }
+
+    fn dynamic_type(
+        &self,
+        lower: &ParsedTypeNode<'_>,
+        edges: &DecodedTypeEdges,
+        context: &str,
+    ) -> Result<metadata::KotlinType, PackageFragmentDecodeError> {
+        let lower_name = lower
+            .class_id
+            .map(|id| semantic_qname(self.strings, self.qnames, id, context))
+            .transpose()?;
+        let valid_lower = lower_name.as_deref().map(type_name) == Some(wk::nothing())
+            && !lower.nullable
+            && !lower.definitely_non_null
+            && !lower.suspend
+            && lower.arguments.is_empty()
+            && edges.outer.is_none();
+        let valid_upper = matches!(
+            &edges.flexible_upper,
+            Some(metadata::KotlinType::Class { internal, args, nullable: true, shape })
+                if type_name(internal) == wk::any() && args.is_empty() && !shape.suspend
+        );
+        if !valid_lower || !valid_upper {
+            return Err(semantic_error(format!(
+                "dynamic type in {context} requires kotlin.Nothing and kotlin.Any? bounds"
+            )));
+        }
+        Ok(metadata::KotlinType::Dynamic)
     }
 
     fn function_type_shape(
@@ -742,7 +777,7 @@ impl SemanticTables<'_> {
                 metadata::KotlinType::OutProjection(inner) => {
                     metadata::KotlinType::OutProjection(inner)
                 }
-                metadata::KotlinType::Star => metadata::KotlinType::Star,
+                metadata::KotlinType::Dynamic | metadata::KotlinType::Star => ty,
             })
         } else {
             Ok(ty)
