@@ -58,3 +58,22 @@ fn type_and_inference_errors_match_kotlinc_exactly() {
     ];
     assert_error_parity(&cases);
 }
+
+/// A type parameter annotated `@OnlyInputTypes` must be solved to a type one input already has:
+/// stdlib's `Iterable<T>.contains(T)` rejects a mismatched element instead of widening to `Any?`.
+#[test]
+fn only_input_types_errors_match_kotlinc_exactly() {
+    let cases = [
+        "fun f(l: List<Int>) = l.contains(\"a\")",
+        "class Inv<T>\nfun f(l: List<Inv<Int>>, x: Inv<Number>) = l.contains(x)",
+        "class Inv<T>\nfun f(l: List<Inv<Number>>, x: Inv<Number>) = l.contains(x)",
+        "class Out<out T>\nfun f(l: List<Out<Int>>, x: Out<Number>) = l.contains(x)",
+        "fun f(l: List<Int>, x: Any) = l.contains(x)",
+        "fun f(l: List<String?>) = l.contains(null)",
+        "fun f(a: java.util.ArrayList<String>) { a.contains(1) }",
+        "import java.util.concurrent.*\nval concurrent: ConcurrentMap<String, Int> = null!!\nval concurrentHash: ConcurrentHashMap<String, Int> = null!!\nfun foo() {\n    concurrent.remove(\"\", 1)\n    concurrent.remove(\"\", \"\")\n    concurrentHash.remove(\"\", 1)\n    concurrentHash.remove(\"\", \"\")\n    concurrent.remove(null, 1)\n    concurrent.remove(null, null)\n    concurrentHash.remove(null, 1)\n    concurrentHash.remove(null, null)\n}",
+        "@Suppress(\"INVISIBLE_MEMBER\", \"INVISIBLE_REFERENCE\")\nfun <@kotlin.internal.OnlyInputTypes T> Iterable<T>.contains1(element: T): Boolean = true\nclass Inv<T>\nfun f(l: List<Inv<Int>>, y: Inv<Number>) { l.contains1(y) }",
+        "@Suppress(\"INVISIBLE_MEMBER\", \"INVISIBLE_REFERENCE\")\nfun <@kotlin.internal.OnlyInputTypes T> same(a: T, b: T) {}\nopen class A\nclass B : A()\nclass C : A()\nfun f(b: B, c: C) { same(b, c) }",
+    ];
+    assert_error_parity(&cases);
+}

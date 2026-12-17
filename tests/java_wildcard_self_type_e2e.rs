@@ -99,3 +99,68 @@ fun box(): String {
 fn a_non_null_java_capture_keeps_its_projection_between_calls() {
     common::expect_box_same_as_kotlinc(CLASS_WILDCARD_CHAIN, "ClassWildcardChain");
 }
+
+#[test]
+fn java_wildcard_collection_map_in_secondary_constructor_compiles_and_runs_like_kotlinc() {
+    const JAVA_FAILURE: &str = "import java.util.List;\n\
+        public interface JavaFailure {\n\
+        \x20   String getMessage();\n\
+        \x20   List<? extends JavaFailure> getCauses();\n\
+        }\n";
+    const JAVA_IMPL: &str = "import java.util.Collections;\n\
+        import java.util.List;\n\
+        public final class JavaFailureImpl implements JavaFailure {\n\
+        \x20   private final String message;\n\
+        \x20   private final List<JavaFailure> causes;\n\
+        \x20   public JavaFailureImpl(String message, List<JavaFailure> causes) {\n\
+        \x20       this.message = message;\n\
+        \x20       this.causes = causes;\n\
+        \x20   }\n\
+        \x20   @Override public String getMessage() { return message; }\n\
+        \x20   @Override public List<? extends JavaFailure> getCauses() {\n\
+        \x20       return causes == null ? Collections.emptyList() : causes;\n\
+        \x20   }\n\
+        }\n";
+    const KT_WRAP: &str = "data class Wrap(val message: String, val causes: List<Wrap>) {\n\
+        \x20   constructor(failure: JavaFailure) : this(\n\
+        \x20       failure.message,\n\
+        \x20       failure.causes.map { Wrap(it) },\n\
+        \x20   )\n\
+        }\n\
+        fun box(): String {\n\
+        \x20   val leaf: JavaFailure = JavaFailureImpl(\"leaf\", java.util.Collections.emptyList())\n\
+        \x20   val root = JavaFailureImpl(\"root\", java.util.Collections.singletonList(leaf))\n\
+        \x20   val wrapped = Wrap(root)\n\
+        \x20   return if (wrapped == Wrap(\"root\", listOf(Wrap(\"leaf\", emptyList())))) \"OK\" else \"FAIL: $wrapped\"\n\
+        }\n";
+
+    let (library, _) = common::javac_compile(
+        &[
+            ("JavaFailure.java".to_string(), JAVA_FAILURE.to_string()),
+            ("JavaFailureImpl.java".to_string(), JAVA_IMPL.to_string()),
+        ],
+        &[],
+    )
+    .expect("javac must compile the wildcard list fixture");
+    let cp = vec![library, common::stdlib_jar()];
+    let diagnostics = common::compiler_diagnostics(&[("Wrap.kt", KT_WRAP)], &cp);
+    assert_eq!(
+        (
+            diagnostics.reference_code,
+            diagnostics.reference_stderr.as_str()
+        ),
+        (0, "")
+    );
+    assert_eq!(
+        (diagnostics.krusty_code, diagnostics.krusty_stderr.as_str()),
+        (0, "")
+    );
+    let mut run_cp = cp;
+    let jdk = common::jdk_modules();
+    run_cp.push(jdk.clone());
+    assert_eq!(
+        common::compile_and_run_box(KT_WRAP, "Wrap", &run_cp, Some(jdk.as_path()))
+            .expect("Wrap must compile and run"),
+        "OK"
+    );
+}

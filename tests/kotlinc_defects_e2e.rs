@@ -1003,6 +1003,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
         | Quirk::StableDelegateCastReceiversAreInlined
+        | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
         | Quirk::NanOperandFoldedToConstant => None,
     }
 }

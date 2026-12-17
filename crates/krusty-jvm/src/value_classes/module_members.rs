@@ -171,7 +171,7 @@ pub(crate) fn forwarded_member_types(
         }
         krusty::fir::InheritedDefaultBody::DependencyInterfaceMethod(declaration)
         | krusty::fir::InheritedDefaultBody::DependencyHolder(declaration) => callables
-            .callable(*declaration)
+            .callable_declaration(*declaration)
             .expect("an inherited dependency default has frozen backend facts"),
         krusty::fir::InheritedDefaultBody::JavaDefaultMethod => {
             unreachable!("a Java default method has no Kotlin forwarder")

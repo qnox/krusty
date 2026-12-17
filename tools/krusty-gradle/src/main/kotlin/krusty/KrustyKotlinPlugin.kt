@@ -21,7 +21,6 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
-import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
@@ -313,9 +312,7 @@ private fun replaceKotlinJvmCompiles(
             )
             libraries.from(kotlinTask.libraries)
             friendPaths.from(kotlinTask.friendPaths)
-            this.classpathFingerprint.set(
-                classpathFingerprint.flatMap { it.fingerprint }.filter { it.asFile.isFile },
-            )
+            this.classpathFingerprint.from(classpathFingerprint.flatMap { it.fingerprint })
             val jvmCompilation = compilation
             if (jvmCompilation != null) {
                 val fragments = project.provider { fragmentStructure(jvmCompilation, project.projectDir) }
@@ -473,10 +470,9 @@ abstract class KrustyCompilation : DefaultTask() {
     abstract val friendPaths: ConfigurableFileCollection
 
     /** `krusty classpath-fingerprint` of [libraries] and [friendPaths]. */
-    @get:InputFile
-    @get:Optional
+    @get:InputFiles
     @get:PathSensitive(PathSensitivity.NONE)
-    abstract val classpathFingerprint: RegularFileProperty
+    abstract val classpathFingerprint: ConfigurableFileCollection
 
     @get:Input
     abstract val compilerArguments: ListProperty<String>
@@ -641,7 +637,7 @@ abstract class KrustyCompileTask @Inject constructor(
         destination.mkdirs()
         handoff.get().asFile.writeText("")
 
-        classpathFingerprintFailure(classpathFingerprint.get().asFile)?.let { reason ->
+        classpathFingerprintFailure(classpathFingerprint.singleFile)?.let { reason ->
             handOff(internalErrorHandoff("$FINGERPRINT_FAILURE\n$reason"))
             return
         }

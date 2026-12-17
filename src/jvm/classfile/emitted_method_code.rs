@@ -10,9 +10,18 @@ use std::sync::Arc;
 
 use super::bytecode_analysis::{entry_locals, VerificationType};
 use super::{ClassWriter, Const};
-use crate::jvm::bytecode_passes::{descriptors, local_slots};
+use crate::jvm::bytecode_passes::{
+    coroutines::{
+        markers::{is_restore_stack_in_try_catch_marker, is_save_stack_before_try_marker},
+        process_uninitialized_stores,
+    },
+    descriptors,
+    fix_stack::fix_stack,
+    insn_list::EditableMethod,
+    local_slots,
+};
 use crate::jvm::classreader::{ExcEntry, MethodCode, MethodLocal, C};
-use crate::jvm::method_node::MethodNode;
+use crate::jvm::method_node::{dead_line_resumes, split_dead_lines, MethodNode};
 use crate::jvm::source_map::DependencyMap;
 
 /// The one method a writer holds, with its body.
@@ -54,6 +63,15 @@ impl ClassWriter {
             Some(text) => Some(Arc::new(DependencyMap::parse(&text)?)),
             None => None,
         };
+        // The builder's facts describe its own bytes: once a pass rewrote them they no longer hold.
+        let builder = method
+            .rewrite_source
+            .as_ref()
+            .map(|source| &source.builder)
+            .filter(|builder| builder.bytes == method.code.as_deref().unwrap_or_default());
+        let (lines, dead_lines) = split_dead_lines(&method.lnt, |index| {
+            builder.and_then(|builder| builder.revived_dead_line_pc(index))
+        });
         let body = MethodCode {
             max_stack: method.max_stack,
             max_locals: method.max_locals,
@@ -71,16 +89,15 @@ impl ClassWriter {
                 })
                 .collect(),
             locals,
-            lines: method.lnt.clone(),
+            lines,
             source_file: self.source_file.clone(),
             defining_class: self.internal_name.clone(),
             dependency_source_map,
             bootstrap_methods: self.bootstrap_methods.clone(),
-            jump_labels_after_line: method
-                .rewrite_source
-                .as_ref()
-                .map(|source| source.builder.jump_labels_after_line())
+            jumps_after_line: builder
+                .map(|builder| builder.jumps_after_line())
                 .unwrap_or_default(),
+            dead_lines,
         };
         Some(EmittedMethod {
             name: self.cp.utf8_at(method.name)?.to_string(),
@@ -114,13 +131,24 @@ impl ClassWriter {
         let access = self.methods.first()?.access;
         let mut node =
             MethodNode::read(access, &emitted.name, &emitted.descriptor, &emitted.body).ok()?;
+        let mut changed = false;
+        if node.nodes.iter().any(|entry| {
+            is_save_stack_before_try_marker(entry) || is_restore_stack_in_try_catch_marker(entry)
+        }) {
+            let mut editable = EditableMethod::new(node);
+            fix_stack(&mut editable, &self.internal_name).ok()?;
+            process_uninitialized_stores(&mut editable).ok()?;
+            node = editable.finish();
+            changed = true;
+        }
         let receiver = u16::from(access & 0x0008 == 0);
         let parameters = descriptors::argument_types(&emitted.descriptor)?
             .into_iter()
             .map(|argument| descriptors::size(argument) as u16)
             .sum::<u16>()
             + receiver;
-        if !local_slots::compact(&mut node, &(0..parameters).collect()) {
+        changed |= local_slots::compact(&mut node, &(0..parameters).collect());
+        if !changed {
             return Some(emitted);
         }
         let body = self.reassemble_inline_method(&node, &emitted.body, None)?;
@@ -173,13 +201,24 @@ impl ClassWriter {
         } else {
             None
         };
-        let jump_labels_after_line = node
-            .jump_targets_after_line()
+        let jumps_after_line: Vec<(u16, u16)> = node
+            .jumps_after_line()
             .into_iter()
-            .filter_map(|label| assembled.offset_of(label))
+            .filter_map(|(ordinal, label)| {
+                Some((
+                    *assembled.insn_offsets.get(ordinal)?,
+                    assembled.offset_of(label)?,
+                ))
+            })
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
+        // A line number whose label no node places was written at offset 0: a dead line, which
+        // stands ahead of the instruction that follows it in the node.
+        let resumes = dead_line_resumes(node, &assembled);
+        let (lines, dead_lines) = split_dead_lines(&assembled.line_numbers, |index| {
+            resumes.get(index).copied().flatten()
+        });
         Some(MethodCode {
             max_stack: assembled.max_stack,
             max_locals: assembled.max_locals,
@@ -207,12 +246,13 @@ impl ClassWriter {
                     descriptor: local.desc,
                 })
                 .collect(),
-            lines: assembled.line_numbers,
+            lines,
             source_file: origin.source_file.clone(),
             defining_class: origin.defining_class.clone(),
             dependency_source_map: origin.dependency_source_map.clone(),
             bootstrap_methods: self.bootstrap_methods.clone(),
-            jump_labels_after_line,
+            jumps_after_line,
+            dead_lines,
         })
     }
 }
@@ -235,5 +275,63 @@ fn pool_entry(entry: &Const) -> C {
         Const::MethodHandle(kind, member) => C::MethodHandle(*kind, *member),
         Const::MethodType(desc) => C::MethodType(*desc),
         Const::InvokeDynamic(bootstrap, member) => C::InvokeDynamic(*bootstrap, *member),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jvm::classfile::{CodeBuilder, ACC_PUBLIC, ACC_STATIC};
+    use crate::jvm::method_node::{Insn, Node};
+
+    /// A dead line at offset 0 is not counted as one by the table split, yet it is still an
+    /// unplaced line of the node: the resume offsets must stay keyed by table entry, or a later
+    /// dead line takes the earlier line's offset.
+    #[test]
+    fn a_reassembled_body_keeps_each_dead_lines_resume_offset() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.nop();
+        code.nop();
+        code.nop();
+        code.ret_void();
+        code.link();
+        writer.add_method(ACC_PUBLIC | ACC_STATIC, "f", "()V", &code);
+        let emitted = writer.sole_emitted_method().expect("emitted method");
+        let mut node = MethodNode::read(
+            ACC_PUBLIC | ACC_STATIC,
+            &emitted.name,
+            &emitted.descriptor,
+            &emitted.body,
+        )
+        .expect("node");
+        let first_dead = node.new_label();
+        let live = node.new_label();
+        let second_dead = node.new_label();
+        let nop = || Node::Insn(Insn::Op(0x00));
+        node.nodes = vec![
+            Node::Line {
+                line: 5,
+                start: first_dead,
+            },
+            nop(),
+            Node::Label(live),
+            Node::Line {
+                line: 7,
+                start: live,
+            },
+            nop(),
+            Node::Line {
+                line: 6,
+                start: second_dead,
+            },
+            nop(),
+            Node::Insn(Insn::Op(0xb1)),
+        ];
+        let body = writer
+            .reassemble_inline_method(&node, &emitted.body, None)
+            .expect("reassembled body");
+        assert_eq!(body.lines, vec![(0, 5), (1, 7)]);
+        assert_eq!(body.dead_lines, vec![(2, 6, Some(2))]);
     }
 }

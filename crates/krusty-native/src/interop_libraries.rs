@@ -8,7 +8,7 @@
 //! library links no C library.
 
 use super::cinterop::link_facts;
-use super::linker::{ImportLibrary, ProgramLinkError};
+use super::linker::{runtime_weak_symbols, ImportLibrary, ProgramLinkError};
 use super::platform_libraries::{self, PlatformLibraries, PlatformLibraryMismatch};
 use crate::NativeTarget;
 use krusty::klib_libraries::{
@@ -78,7 +78,11 @@ impl NativeKlibInputs {
         let libraries = opened
             .linking_signatures(link)
             .into_libraries()
-            .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
+            .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?
+            .with_runtime_exports(
+                runtime_weak_symbols(target)
+                    .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?,
+            );
         Ok(Self {
             libraries,
             imports,
@@ -106,8 +110,8 @@ impl NativeKlibInputs {
         let substituted = inputs
             .iter()
             .map(|input| {
-                let manifest = krusty::klib::KlibArchive::open(input.path())
-                    .and_then(|archive| archive.manifest())
+                let manifest = input
+                    .manifest()
                     .map_err(|error| klib_error(KlibLibrariesOpenError::Archive(error)))?;
                 let replacement = manifest
                     .unique_name()

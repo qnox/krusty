@@ -22,6 +22,7 @@ const HEADERS: &[(&str, &str)] = &[
     ("defcode.h", include_str!("testdata/defcode.h")),
     ("enumconstants.h", include_str!("testdata/enumconstants.h")),
     ("floatmacros.h", include_str!("testdata/floatmacros.h")),
+    ("exclusions.h", include_str!("testdata/exclusions.h")),
     ("layouts.h", include_str!("testdata/layouts.h")),
     ("types.h", include_str!("testdata/types.h")),
 ];
@@ -172,5 +173,14 @@ fn an_enumerator_a_macro_also_names_is_the_macros_property() {
         "enumconstants",
         include_str!("testdata/enumconstants.def"),
         include_str!("testdata/enumconstants.expected"),
+    );
+}
+
+#[test]
+fn exclusions_and_properties_that_share_a_class_name() {
+    assert_matches_reference(
+        "exclusions",
+        include_str!("testdata/exclusions.def"),
+        include_str!("testdata/exclusions.expected"),
     );
 }

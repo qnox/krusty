@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::dead_lines::place_dead_lines;
 use super::nodes::{Insn, LabelId, LocalVariable, MethodNode, Node, TryCatchBlock};
 use super::pool::{ConstantPoolView, SourcePool};
 use crate::jvm::bytecode::{instruction_len, CodegenMarker, CODEGEN_MARKER_OP};
@@ -83,8 +84,10 @@ pub struct CodeAttribute<'a> {
     pub lines: &'a [(u16, u16)],
     pub locals: &'a [MethodLocal],
     /// Offsets whose jump targets stand after the offset's line numbers (see
-    /// [`MethodCode::jump_labels_after_line`]).
-    pub jump_labels_after_line: &'a [u16],
+    /// [`MethodCode::jumps_after_line`]).
+    pub jumps_after_line: &'a [(u16, u16)],
+    /// The body's dead lines (see [`MethodCode::dead_lines`]).
+    pub dead_lines: &'a [super::DeadLineEntry],
 }
 
 impl<'a> From<&'a MethodCode> for CodeAttribute<'a> {
@@ -96,7 +99,8 @@ impl<'a> From<&'a MethodCode> for CodeAttribute<'a> {
             handlers: &body.handlers,
             lines: &body.lines,
             locals: &body.locals,
-            jump_labels_after_line: &body.jump_labels_after_line,
+            jumps_after_line: &body.jumps_after_line,
+            dead_lines: &body.dead_lines,
         }
     }
 }
@@ -211,23 +215,37 @@ impl MethodNode {
             lines_at.entry(start as usize).or_default().push(line);
         }
 
-        // Where the offset's jump targets stand behind its line numbers, each such offset gets a
-        // label of its own after them, and the jumps name that one.
+        // Where a jump's target stands behind the target offset's line numbers, that offset gets a
+        // label of its own after them, and only the jumps recorded for it name that one.
         let after_line: BTreeMap<usize, LabelId> = body
-            .jump_labels_after_line
+            .jumps_after_line
             .iter()
-            .map(|&pc| usize::from(pc))
-            .filter(|pc| labels.contains_key(pc) && lines_at.contains_key(pc))
+            .map(|&(_, target)| usize::from(target))
+            .filter(|target| labels.contains_key(target) && lines_at.contains_key(target))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .enumerate()
-            .map(|(extra, pc)| (pc, LabelId((labels.len() + extra) as u32)))
+            .map(|(extra, target)| (target, LabelId((labels.len() + extra) as u32)))
             .collect();
-        let jump_label = |offset: isize| {
-            after_line
-                .get(&(offset as usize))
-                .copied()
-                .unwrap_or_else(|| label(offset))
+        let after_line = &after_line;
+        // The recorded jumps by the instruction they stand in and the target offset they name.
+        let behind: BTreeSet<(usize, usize)> = body
+            .jumps_after_line
+            .iter()
+            .map(|&(at, target)| {
+                let insn = starts.partition_point(|&start| start <= usize::from(at));
+                (
+                    starts.get(insn.wrapping_sub(1)).copied().unwrap_or(0),
+                    usize::from(target),
+                )
+            })
+            .collect();
+        let behind = &behind;
+        let jump_label = |pc: usize| {
+            move |offset: isize| match after_line.get(&(offset as usize)) {
+                Some(&label) if behind.contains(&(pc, offset as usize)) => label,
+                _ => label(offset),
+            }
         };
 
         let mut pool = SourcePool { pool, at: 0 };
@@ -243,7 +261,7 @@ impl MethodNode {
                     nodes.push(Node::Label(behind));
                 }
             }
-            nodes.push(Node::Insn(decode(code, pc, &pool, &jump_label)?));
+            nodes.push(Node::Insn(decode(code, pc, &pool, &jump_label(pc))?));
         }
         if let Some(&id) = labels.get(&end) {
             nodes.push(Node::Label(id));
@@ -277,7 +295,7 @@ impl MethodNode {
             })
             .collect();
 
-        Ok(MethodNode {
+        let mut node = MethodNode {
             access,
             name: name.to_string(),
             desc: desc.to_string(),
@@ -286,10 +304,13 @@ impl MethodNode {
             local_variables,
             inline_local_ranges: Vec::new(),
             marker_ends: Vec::new(),
+            dead_arrival_labels: Vec::new(),
             max_stack: body.max_stack,
             max_locals: body.max_locals,
             label_count: (labels.len() + after_line.len()) as u32,
-        })
+        };
+        place_dead_lines(&mut node, body.dead_lines, &starts);
+        Ok(node)
     }
 }
 
