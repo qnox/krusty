@@ -1,12 +1,12 @@
 //! The package index of one archive, shared by every compilation whose inputs include that
 //! archive.
 //!
-//! Decoding an archive's package fragments and signing their declarations reads only that archive
-//! and the role its input assembly gave it, so the signing of a package belongs to the archive's
+//! Decoding an archive's package fragments and loading their declarations reads only that archive
+//! and the role its input assembly gave it, so the loading of a package belongs to the archive's
 //! generation and role, not to one input set. A compilation whose inputs add one case-local KLIB
-//! to the platform stdlib therefore reuses the stdlib's signing for every package it has already
+//! to the platform stdlib therefore reuses the stdlib's loading for every package it has already
 //! needed, and merges it with the new archive's. The key is the exact generation of the archive
-//! (content fingerprint, canonical path, module) with the role facts that shape signing.
+//! (content fingerprint, canonical path, module) with the role facts that shape loading.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -19,14 +19,14 @@ use crate::weighted_lru::WeightedLru;
 /// wait on the slot instead of each listing it.
 type IndexSlot = Arc<OnceLock<Arc<ArchiveIndex>>>;
 
-pub(super) struct SharedSignedArchives {
+pub(super) struct SharedArchiveIndexes {
     indexed: Mutex<WeightedLru<RecordKey, IndexSlot>>,
 }
 
-impl SharedSignedArchives {
+impl SharedArchiveIndexes {
     /// The indexes every compilation in this process shares.
     pub(super) fn process() -> &'static Self {
-        static PROCESS: OnceLock<SharedSignedArchives> = OnceLock::new();
+        static PROCESS: OnceLock<SharedArchiveIndexes> = OnceLock::new();
         PROCESS.get_or_init(|| Self {
             indexed: Mutex::new(WeightedLru::new(cache_budget())),
         })
@@ -63,7 +63,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    use super::SharedSignedArchives;
+    use super::SharedArchiveIndexes;
     use crate::klib_libraries::inventory::ArchiveIndex;
     use crate::klib_libraries::shared_libraries::RecordKey;
     use crate::libraries::{DependencyBodyProviderRole, DependencyBodyProviderSnapshot};
@@ -92,8 +92,8 @@ mod tests {
         ArchiveIndex::empty()
     }
 
-    fn store() -> SharedSignedArchives {
-        SharedSignedArchives {
+    fn store() -> SharedArchiveIndexes {
+        SharedArchiveIndexes {
             indexed: std::sync::Mutex::new(crate::weighted_lru::WeightedLru::new(4)),
         }
     }
