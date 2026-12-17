@@ -50,9 +50,13 @@ impl KlibDeclarationBodies {
                 let implemented = several
                     .iter()
                     .filter(|identity| self.function_has_body(identity) == Some(true))
+                    .cloned()
                     .collect::<Vec<_>>();
+                let Ok(implemented) = self.without_overridden(implemented) else {
+                    return KlibCalleeOrigin::Ambiguous;
+                };
                 match (implemented.as_slice(), class) {
-                    ([one], _) => KlibCalleeOrigin::Exact((*one).clone()),
+                    ([one], _) => KlibCalleeOrigin::Exact(one.clone()),
                     ([], Some(class)) => self.most_specific(body_module, class, several),
                     _ => KlibCalleeOrigin::Ambiguous,
                 }
@@ -306,32 +310,7 @@ impl KlibDeclarationBodies {
                     })
                     .cloned()
                     .collect::<Vec<_>>();
-                // A default that overrides another default is the one the class inherits:
-                // `ContinuationInterceptor.get` over `CoroutineContext.Element.get`.
-                let all_interface_defaults = with_body.iter().all(|identity| {
-                    matches!(
-                        self.member_owner(identity),
-                        crate::klib_libraries::LocatedMember::One { class, .. }
-                            if crate::metadata::semantic::class_kind(class.base.flags)
-                                == crate::libraries::TypeKind::Interface
-                    )
-                });
-                let mut most_derived = Vec::new();
-                for body in with_body
-                    .iter()
-                    .filter(|_| with_body.len() == 1 || all_interface_defaults)
-                {
-                    let mut overridden_by_another = false;
-                    for other in with_body.iter().filter(|other| *other != body) {
-                        if self.overridden_declaration_closure(other)?.contains(body) {
-                            overridden_by_another = true;
-                            break;
-                        }
-                    }
-                    if !overridden_by_another {
-                        most_derived.push(body.clone());
-                    }
-                }
+                let most_derived = self.without_overridden(with_body)?;
                 let [body] = most_derived.as_slice() else {
                     continue;
                 };
@@ -359,35 +338,28 @@ impl KlibDeclarationBodies {
         Ok(found)
     }
 
-    /// Every declaration `identity` overrides, directly or through the declarations those override.
-    fn overridden_declaration_closure(
+    /// `declarations` without those another of them overrides, directly or through the
+    /// declarations it overrides in turn: the default `ContinuationInterceptor.get` that
+    /// overrides `CoroutineContext.Element.get` is the one a class inheriting both implements.
+    fn without_overridden(
         &self,
-        identity: &KlibDependencyCallable,
+        declarations: Vec<KlibDependencyCallable>,
     ) -> Result<Vec<KlibDependencyCallable>, &'static str> {
-        let mut found: Vec<KlibDependencyCallable> = Vec::new();
-        let mut pending = vec![identity.clone()];
-        while let Some(current) = pending.pop() {
-            let Some((_, function)) = member_keys::member_function(self, &current) else {
+        let mut overridden = Vec::new();
+        for identity in &declarations {
+            let Some((_, function)) = self.function(identity) else {
                 continue;
             };
             for symbol in &function.overridden {
-                let overridden = match member_signature(&symbol.signature) {
-                    Some(overridden) => {
-                        self.overridden_declarations(&current.module, &overridden)?
-                    }
-                    None => member_keys::member_identity(self, &current.module, &symbol.signature)?
-                        .into_iter()
-                        .collect(),
-                };
-                for overridden in overridden {
-                    if !found.contains(&overridden) {
-                        found.push(overridden.clone());
-                        pending.push(overridden);
-                    }
-                }
+                let declaration = member_signature(&symbol.signature)
+                    .ok_or("an override names a declaration that is not a member")?;
+                overridden.extend(self.overridden_closure(&identity.module, &declaration)?);
             }
         }
-        Ok(found)
+        Ok(declarations
+            .into_iter()
+            .filter(|identity| !overridden.contains(identity))
+            .collect())
     }
 
     /// The class the supertype `supertype` of a class serialized in `arena` names, unless an
