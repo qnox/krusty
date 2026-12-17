@@ -51,7 +51,8 @@ impl Flow {
 /// publishes the projection itself (`W`), which the intersection records as its approximation. An
 /// undeclared bound adds nothing.
 fn out_upper_of(upper: Ty, formal_bound: Ty) -> Ty {
-    if formal_bound == Ty::nullable(Ty::obj("kotlin/Any")) || formal_bound.mentions_capture() {
+    let trivial = Ty::obj("kotlin/Any");
+    if formal_bound.non_null() == trivial || formal_bound.mentions_capture() {
         return upper;
     }
     let bounds = match formal_bound.kind() {
@@ -59,12 +60,11 @@ fn out_upper_of(upper: Ty, formal_bound: Ty) -> Ty {
         _ => vec![formal_bound],
     };
     // `Any` (the declared `T : Any`) is a supertype of every non-null projection: it adds nothing.
-    let trivial = Ty::obj("kotlin/Any");
     let parts = std::iter::once(upper)
         .chain(
             bounds
                 .into_iter()
-                .filter(|bound| !(*bound == trivial && !upper.is_nullable())),
+                .filter(|bound| !(bound.non_null() == trivial && !upper.is_nullable())),
         )
         .collect::<Vec<_>>();
     if let [only] = parts.as_slice() {
