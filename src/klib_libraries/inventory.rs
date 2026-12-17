@@ -318,7 +318,9 @@ impl PackageInventory {
         platform: Option<TargetIntrinsicPlatform>,
         trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
     ) {
-        for (arena, function) in trees.all_functions() {
+        for (arena, function) in
+            trees.functions_annotated(super::target_intrinsics::is_intrinsic_annotation)
+        {
             self.intrinsics
                 .insert_ir(module, platform, trees, arena, function);
         }
@@ -916,7 +918,7 @@ fn companion_receiver(
 fn function_defaults(
     defaults: &ParameterDefaults,
     function: &SignedFunction,
-) -> Vec<Option<crate::libraries::DefaultValue>> {
+) -> super::parameter_defaults::DeclaredDefaults {
     let signature = KlibIrSignature::Public(function.signature.clone());
     defaults.of(function.module.as_deref(), &signature)
 }

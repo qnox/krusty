@@ -519,8 +519,8 @@ fn compiler_diagnostics_with_args(
     result
 }
 
-/// The default `krusty` CLI compile, inside this process. Classpath indexes stay in
-/// [`common::cached_classpath`], and the rendered streams match the CLI: located diagnostics on
+/// The default `krusty` CLI compile, inside this process. A compile builds a classpath of its own with
+/// [`common::fresh_classpath`], and the rendered streams match the CLI: located diagnostics on
 /// stderr, `ok: emitted …` on stdout, and a non-zero status when the compile has errors.
 fn krusty_cli_diagnostics_in_process(
     source_paths: &[PathBuf],
@@ -586,7 +586,7 @@ fn krusty_cli_diagnostics_in_process(
         .collect::<Vec<_>>();
     let outputs = common::on_compiler_thread(|| {
         let cp = if friend_paths.is_empty() {
-            common::cached_classpath(&jars, jdk_arg)
+            common::fresh_classpath(&jars, jdk_arg)
         } else {
             let mut paths = jars.clone();
             paths.extend(jdk_arg.map(std::path::Path::to_path_buf));
@@ -949,7 +949,7 @@ pub fn front_end_diagnostics_inputs(
 ) -> Vec<String> {
     let mut diagnostics = krusty::diag::DiagSink::new();
     common::on_compiler_thread(|| {
-        let cp = common::cached_classpath(cp_jars, jdk_modules);
+        let cp = common::fresh_classpath(cp_jars, jdk_modules);
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
         );
@@ -984,7 +984,7 @@ pub fn front_end_named_input_result(
     let source = input.text;
     let mut diagnostics = krusty::diag::DiagSink::new();
     common::on_compiler_thread(|| {
-        let cp = common::cached_classpath(cp_jars, jdk_modules);
+        let cp = common::fresh_classpath(cp_jars, jdk_modules);
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
         );
