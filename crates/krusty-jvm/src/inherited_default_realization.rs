@@ -34,7 +34,8 @@ pub(crate) fn inherited_member_jvm_name(
 ) -> String {
     let physical_name = match &default.body {
         krusty::fir::InheritedDefaultBody::DependencyInterfaceMethod(declaration)
-        | krusty::fir::InheritedDefaultBody::DependencyHolder(declaration) => callables
+        | krusty::fir::InheritedDefaultBody::DependencyHolder(declaration)
+        | krusty::fir::InheritedDefaultBody::DependencyRepublishedHolder(declaration) => callables
             .callable_declaration(*declaration)
             .expect("an inherited dependency default has frozen backend facts")
             .physical_name
@@ -107,7 +108,8 @@ pub(crate) fn forwarder_realization<'a>(
                     .expect("a dependency holder default has frozen nonvirtual facts"),
             ))
         }
-        (InheritedDefaultBody::Module, JvmDefaultMode::Disable) => {
+        (InheritedDefaultBody::DependencyRepublishedHolder(_), _)
+        | (InheritedDefaultBody::Module, JvmDefaultMode::Disable) => {
             Some(ForwarderRealization::DispatchHolder)
         }
         (InheritedDefaultBody::Module, JvmDefaultMode::Enable)
