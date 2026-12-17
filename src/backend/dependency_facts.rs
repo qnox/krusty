@@ -1221,7 +1221,8 @@ impl CheckedBackendCallables {
                 }
                 for default in &members.inherited_defaults {
                     if let InheritedDefaultBody::DependencyInterfaceMethod(identity)
-                    | InheritedDefaultBody::DependencyHolder(identity) = default.body
+                    | InheritedDefaultBody::DependencyHolder(identity)
+                    | InheritedDefaultBody::DependencyRepublishedHolder(identity) = default.body
                     {
                         identities.push(identity);
                     }

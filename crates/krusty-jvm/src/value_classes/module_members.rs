@@ -170,7 +170,8 @@ pub(crate) fn forwarded_member_types(
             };
         }
         krusty::fir::InheritedDefaultBody::DependencyInterfaceMethod(declaration)
-        | krusty::fir::InheritedDefaultBody::DependencyHolder(declaration) => callables
+        | krusty::fir::InheritedDefaultBody::DependencyHolder(declaration)
+        | krusty::fir::InheritedDefaultBody::DependencyRepublishedHolder(declaration) => callables
             .callable_declaration(*declaration)
             .expect("an inherited dependency default has frozen backend facts"),
         krusty::fir::InheritedDefaultBody::JavaDefaultMethod => {
