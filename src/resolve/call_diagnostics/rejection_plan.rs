@@ -277,6 +277,20 @@ pub(super) struct RejectedArgumentInput {
 }
 
 impl MappedRejectionCandidate<'_> {
+    /// The type a whole array must have to fill a `vararg` whose declared array type is
+    /// `declared`: its elements may be any subtype of the declared element.
+    fn spread_array_expectation(declared: Ty) -> Ty {
+        let is_reference_array = declared
+            .nominal_classifier()
+            .is_some_and(|classifier| classifier == crate::types::TypeName::from("kotlin/Array"));
+        match declared.array_read_elem() {
+            Some(element) if is_reference_array => {
+                Ty::obj_args("kotlin/Array", &[Ty::out_projection(element)])
+            }
+            _ => declared,
+        }
+    }
+
     pub(super) fn argument_input(
         &self,
         checker: &Checker<'_>,
@@ -299,6 +313,10 @@ impl MappedRejectionCandidate<'_> {
             && !whole_arrays[source]
         {
             declared.array_read_elem().unwrap_or(declared)
+        } else if shape.call_sig.vararg_index == Some(parameter) {
+            // A whole array passed for a `vararg` is accepted as `Array<out T>`, which is how
+            // kotlinc words the expectation.
+            Self::spread_array_expectation(declared)
         } else {
             declared
         };

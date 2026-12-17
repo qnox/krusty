@@ -27,6 +27,11 @@ impl<'a> CallCaptures<'a> {
         }
     }
 
+    /// Number later captures after those a type already carries.
+    pub(in crate::resolve) fn skip_identities(&self, taken: u32) {
+        self.next.set(self.next.get().max(taken));
+    }
+
     pub(in crate::resolve) fn published_result(&self, ty: Ty) -> Ty {
         if self.next.get() == 0 {
             return ty;

@@ -190,7 +190,21 @@ impl Checker<'_> {
         if expected.mentions_pending() || actual.mentions_pending() {
             return None;
         }
-        let context = [expected, actual];
+        // A value whose type has projections is captured where it is compared with a type that
+        // already mentions captures, so the two differ by identity as kotlinc reports them.
+        let actual = if expected.mentions_capture() && !actual.mentions_capture() {
+            let mut known = Vec::new();
+            expected.captures_in_order(&mut known);
+            let highest = known.iter().map(|(id, _)| id.0).max().unwrap_or(0);
+            let source = self.fed_source();
+            let captures = super::receiver_capture::projection_capture::CallCaptures::new(&source);
+            captures.skip_identities(highest);
+            captures.operand(actual)
+        } else {
+            actual
+        };
+        // The written value comes first in the message, so its captures are numbered first.
+        let context = [actual, expected];
         let actual_name = match actual.kind() {
             TyKind::Null => "Nothing?".to_string(),
             _ => self.diagnostic_type_name(actual, &context),
