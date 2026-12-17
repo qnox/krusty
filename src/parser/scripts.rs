@@ -253,6 +253,7 @@ fn script_result_property(initializer: ExprId, span: Span) -> PropDecl {
         init: Some(initializer),
         is_lateinit: false,
         lateinit_span: None,
+        const_span: None,
         is_external: false,
         is_expect: false,
         is_actual: false,

@@ -38,12 +38,9 @@ struct ClassSite<'a> {
 impl ClassSite<'_> {
     /// The class identity the signature mangler writes, after authenticating the file scope
     /// retained beside a serialized private classifier.
-    fn classifier_signature<'a>(
-        &'a self,
-        signature: &'a KlibIrSignature,
-    ) -> Option<&'a KlibPublicIdSignature> {
+    fn classifier_signature(&self, signature: &KlibIrSignature) -> Option<KlibPublicIdSignature> {
         match signature {
-            KlibIrSignature::Public(public) => Some(public),
+            KlibIrSignature::Public(public) => Some(public.clone()),
             local @ KlibIrSignature::FileLocal { .. }
                 if self.trees.local_class(local).is_some() =>
             {
@@ -234,13 +231,13 @@ impl KlibDeclarationBodies {
                 else {
                     continue;
                 };
-                let declared = self.declaring_class_of(body_module, supertype_signature)?;
+                let declared = self.declaring_class_of(body_module, &supertype_signature)?;
                 let applied = declared
                     .map_or_else(applied_member::Application::default, |declared| {
                         application.of_supertype(site, supertype, declared)
                     });
                 pending.extend(
-                    as_member_of(&member, supertype_signature)
+                    as_member_of(&member, &supertype_signature)
                         .map(|inherited| (inherited, applied.clone())),
                 );
                 // A fake override's id hashes the parameters as the inheriting class applies the
@@ -558,7 +555,7 @@ impl KlibDeclarationBodies {
         };
         // A member function names its class through its own identity; an accessor through its
         // property's.
-        let owner = match member {
+        let owner = match &member {
             KlibDeclarationSignature::Public(function) => function,
             KlibDeclarationSignature::Accessor(accessor) => accessor.property(),
             KlibDeclarationSignature::FileLocal { .. } => return Ok(None),
@@ -578,6 +575,19 @@ impl KlibDeclarationBodies {
                     member.clone(),
                 )
             }))
+    }
+
+    /// The public identity the class private to its file `signature` of `body_module` has.
+    fn module_file_private_class_identity(
+        &self,
+        body_module: &str,
+        signature: &KlibIrSignature,
+    ) -> Option<KlibPublicIdSignature> {
+        let library = &self.libraries[*self.modules.get(body_module)?];
+        match library.file_private_identity(signature)? {
+            KlibDeclarationSignature::Public(public) => Some(public.clone()),
+            _ => None,
+        }
     }
 
     /// Whether a class private to its file in `body_module` itself declares a function whose

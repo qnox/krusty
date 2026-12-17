@@ -129,8 +129,10 @@ probe:   0.5 a::one"
 [ -z "$(test_binary_resident_mib "$fixture/never-run")" ] \
     || fail "an executable nothing runs reported resident memory"
 if [ -d /proc/self ]; then
-    cp "$(command -v sleep)" "$fixture/resident-probe"
-    "$fixture/resident-probe" 30 &
+    # bash is one program whatever its name, unlike a multicall coreutils `sleep`; the trailing `:`
+    # keeps it from exec-ing the sleep, so the process keeps the copied executable.
+    cp "$(command -v bash)" "$fixture/resident-probe"
+    "$fixture/resident-probe" -c 'sleep 30; :' &
     probe_pid=$!
     sleep 1
     resident=$(test_binary_resident_mib "$fixture/resident-probe")
