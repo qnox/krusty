@@ -863,11 +863,15 @@ pub(super) fn realize(
             if !reified_class
                 && (delegate_source.is_some()
                     || inline_default.is_some()
-                    || (inline_scoped && !fused_in_inline)
                     || runtime_reified
                     || inline_anonymous
+                    || (inline_scoped
+                        && !fused_in_inline
+                        && (in_crossinline_literals.contains(&fid)
+                            || ir.specialized_functions.contains_key(&fid)))
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
+                        && !inline_scoped
                         && !target.suspend
                         && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
@@ -892,9 +896,7 @@ pub(super) fn realize(
                 ir,
                 fid,
                 every_emitted_root,
-                inline_scope
-                    .filter(|_| reified_class || fused_in_inline)
-                    .map(|scope| scope.node),
+                inline_scope.map(|scope| scope.node),
                 true,
                 None,
             ) {
@@ -911,7 +913,7 @@ pub(super) fn realize(
                         lambda_origin,
                         sam_reference,
                         sam: Some(target),
-                        scope: inline_scope.filter(|_| reified_class || fused_in_inline),
+                        scope: inline_scope,
                         ..ClassRole::default()
                     },
                 ),
