@@ -398,7 +398,12 @@ impl Checker<'_> {
                             .is_some_and(|element| {
                                 self.lambda_awaits_unshaped_analysis(argument, element)
                             });
-                        if unshaped_lambda {
+                        // A lambda that writes every parameter type has its function shape in its
+                        // own syntax: `Pair(1, { it: Int -> it.toString() })` is `(Int) -> String`
+                        // evidence for the constructor's variables, as it is for a function call.
+                        let explicit_lambda = matches!(expression, Expr::Lambda { .. })
+                            && !self.lambda_parameters_are_contextual(argument);
+                        if unshaped_lambda || explicit_lambda {
                             let natural = self.check_unshaped_argument(
                                 scope,
                                 argument,
