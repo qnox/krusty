@@ -203,19 +203,28 @@ pub(super) fn finalize_inherited_bridges(
                     })
             })
             .collect::<Vec<_>>();
+        // A superclass already made the erased descriptor final (`final Set keySet()`): this class
+        // keeps only its final method at the narrower result, with no ordinary erased bridge.
+        let collapse_erased = class
+            .bridges
+            .iter()
+            .zip(clear_special.iter().copied())
+            .map(|(bridge, clear)| {
+                !clear
+                    && narrower_renamed_special(bridge)
+                    && inherited_special.contains(&(
+                        bridge.name.clone(),
+                        method_descriptor(&bridge.erased_params, bridge.erased_ret),
+                    ))
+            })
+            .collect::<Vec<_>>();
         let keep = class
             .bridges
             .iter()
             .zip(meta.iter().copied())
             .zip(clear_special.iter().copied())
             .map(|((bridge, bridge_meta), clear)| {
-                if !clear
-                    && (inherited_special.contains(&published_special_signature(bridge))
-                        || inherited_special.contains(&(
-                            bridge.name.clone(),
-                            method_descriptor(&bridge.erased_params, bridge.erased_ret),
-                        )))
-                {
+                if !clear && inherited_special.contains(&published_special_signature(bridge)) {
                     return false;
                 }
                 if bridge_meta.declared_here {
@@ -226,13 +235,20 @@ pub(super) fn finalize_inherited_bridges(
                 !inherited_bridges.contains(&sig)
             })
             .collect::<Vec<_>>();
-        retain_masks.push((keep, clear_special));
+        retain_masks.push((keep, clear_special, collapse_erased));
     }
 
-    for (class, (keep, clear_special)) in ir.classes.iter_mut().zip(retain_masks) {
-        for (bridge, clear) in class.bridges.iter_mut().zip(clear_special) {
+    for (class, (keep, clear_special, collapse_erased)) in ir.classes.iter_mut().zip(retain_masks) {
+        for ((bridge, clear), collapse) in class
+            .bridges
+            .iter_mut()
+            .zip(clear_special)
+            .zip(collapse_erased)
+        {
             if clear {
                 bridge.special = false;
+            } else if collapse {
+                bridge.erased_ret = bridge.concrete_ret;
             }
         }
         let mut keep = keep.into_iter();

@@ -312,3 +312,19 @@ fun box(): String {
 fn a_narrowed_override_of_a_materialized_member_loads_like_kotlinc() {
     common::expect_box_same_as_kotlinc(NARROWED_KEYS, "abstract_builtin_narrowed_keys");
 }
+
+/// Where the superclass's final `keySet(): Set` already covers the erased descriptor, kotlinc keeps
+/// the subclass's own final `keySet(): HashSet` and writes no ordinary erased bridge beside it.
+#[test]
+fn a_narrowed_override_keeps_its_final_bridge_over_the_inherited_erased_one_like_kotlinc() {
+    common::assert_classes_identical_to_kotlinc(
+        "AbstractNarrowedKeysClasses",
+        "abstract class Dict : Map<String, Int>
+
+abstract class Index : Dict() {
+    override val keys: HashSet<String> get() = hashSetOf()
+}
+",
+        &["Dict", "Index"],
+    );
+}
