@@ -2543,15 +2543,15 @@ mod tests {
         }
     }
 
-    /// A module serializing one top-level property `group` whose single accessor, signed as the
-    /// getter of `signed_group`, stands in the `setter` slot when `in_setter_slot`.
+    /// A module serializing one top-level property `group` whose single accessor, loaded as the
+    /// getter of `loaded_group`, stands in the `setter` slot when `in_setter_slot`.
     fn top_level_property(
         group: &KlibPublicIdSignature,
-        signed_group: &KlibPublicIdSignature,
+        loaded_group: &KlibPublicIdSignature,
         in_setter_slot: bool,
     ) -> (KlibDeclarationBodies, KlibDependencyCallable) {
         let accessor = crate::metadata::id_signature::KlibAccessorIdSignature::new(
-            signed_group.clone(),
+            loaded_group.clone(),
             "<get-lastIndex>".to_owned(),
             1,
             0,
@@ -2625,7 +2625,7 @@ mod tests {
                 .map(|found| found.is_some()),
             refused
         );
-        // An accessor signed for another property group grants no authority over this one.
+        // An accessor loaded for another property group grants no authority over this one.
         let (bodies, identity) = top_level_property(&group, &other, false);
         assert_eq!(
             bodies
