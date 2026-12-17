@@ -95,7 +95,7 @@ fn compile_with_class_lambdas(
     let stems = vec![stem.to_string()];
     let inputs = vec![SourceInput::kotlin(src).with_file_stem(stem)];
     let outputs = common::on_compiler_thread(|| {
-        let classpath = common::cached_classpath(cp_jars, Some(jdk.as_path()));
+        let classpath = common::fresh_classpath(cp_jars, Some(jdk.as_path()));
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
