@@ -1181,6 +1181,9 @@ pub struct IrClass {
     /// before this class's own parameters (an inner `U` is id 1 when outer `T` is id 0).
     pub captured_type_params: Vec<String>,
     pub supertypes: Vec<Ty>,
+    /// How many of the interfaces among [`Self::supertypes`] the declaration lists before its
+    /// superclass. kotlinc orders inherited fake overrides by supertype declaration order.
+    pub interfaces_before_superclass: u32,
     /// Instance fields. The first `ctor_param_count` are the primary-constructor parameters (stored
     /// directly from args, in order); any after them are class-body properties initialized by `init_body`.
     /// The properties this class declares — the DECLARATION, alongside the backing `fields` that store
