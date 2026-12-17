@@ -55,8 +55,8 @@ fn an_inline_member_of_an_open_class_leaving_defaults_expands_from_serialized_in
 }
 
 #[test]
-fn an_inline_member_forwarding_lambdas_to_an_open_class_member_expands_from_serialized_inline_calls()
-{
+fn an_inline_member_forwarding_lambdas_to_an_open_class_member_expands_from_serialized_inline_calls(
+) {
     library_inline_returns_run(FORWARDING_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
 }
 
