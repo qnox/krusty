@@ -2008,3 +2008,32 @@ fn kotlinc_native_compares_the_contexts_of_a_fused_conversion() {
         assert_eq!(outcome, case.fixed, "kotlinc on Native");
     }
 }
+
+/// krusty reports kotlinc-native's failure on a primitive bound after an interface bound as one
+/// error, and compiles the program once the defect is fixed.
+#[test]
+fn krusty_reports_native_primitive_bound_failure_with_and_without_the_fix() {
+    let source = include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt");
+    let compilation = common::FragmentCompilation::Together;
+    let Some((default, diagnostics)) =
+        krusty_native_outcome_and_diagnostics(source, compilation, &[])
+    else {
+        return;
+    };
+    assert_eq!(default, Outcome::Rejected);
+    assert_eq!(
+        diagnostics,
+        "<work>/box.kt:1:1: error: backend Internal error: kotlinc-native fails lowering a call \
+         of a function whose type parameter has a primitive class bound after an interface \
+         bound\n// A type parameter bounded by an interface first and by a primitive class \
+         second. kotlinc-native\n^\n"
+    );
+    assert_eq!(
+        krusty_native_outcome(
+            source,
+            compilation,
+            &[QuirkKind::Defect.fix_argument().expect("a defect flag")]
+        ),
+        Some(Outcome::Answer("OK".to_string()))
+    );
+}
