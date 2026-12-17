@@ -59,6 +59,10 @@ pub(super) struct LoadedClassifier {
     pub(super) private_constructors: Vec<LoadedConstructor>,
     /// Instance members and member extensions.
     pub(super) functions: Vec<LoadedFunction>,
+    /// The `external` functions private to the class, which its library's own bodies call by their
+    /// serialized identity (a private member the runtime implements). They name nothing in source:
+    /// only an exact dependency-identity join finds one.
+    pub(super) private_externals: Vec<LoadedFunction>,
     pub(super) properties: Vec<LoadedProperty>,
     /// Type aliases declared in this classifier's namespace.
     pub(super) type_aliases: Vec<AliasExpansion>,
@@ -256,8 +260,13 @@ pub(super) fn load_package_classes(
         }
         let mut functions = Vec::new();
         let mut associated_functions = Vec::new();
+        let mut private_externals = Vec::new();
         for declaration in std::mem::take(&mut class.functions) {
-            if declaration.visibility == Visibility::Private {
+            // A private member is no candidate of its class: only its library's own bodies call
+            // one. An external one has no body to lower, so it is retained for the exact
+            // dependency-identity join that finds its realization.
+            let private = declaration.visibility == Visibility::Private;
+            if private && !declaration.is_external {
                 continue;
             }
             let path = format!("{local}.{}", declaration.name);
@@ -271,6 +280,10 @@ pub(super) fn load_package_classes(
             loaded.compiler_builtin_owner = compiler_builtin_owner;
             loaded.module = module.map(str::to_owned);
             if !declared.insert((module.map(str::to_owned), loaded.signature.clone())) {
+                continue;
+            }
+            if private {
+                private_externals.push(loaded);
                 continue;
             }
             if loaded.declaration.is_static {
@@ -331,6 +344,7 @@ pub(super) fn load_package_classes(
                 constructors,
                 private_constructors,
                 functions,
+                private_externals,
                 properties,
                 type_aliases,
                 associated_functions,
