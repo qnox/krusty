@@ -9617,6 +9617,7 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(callable) = local_function {
                     let mut sig = callable.signature;
+                    let mut inferred_type_arguments = None;
                     // Lexical member callables (notably methods on an enum-entry subclass) own the
                     // same generic specialization step as local functions. The origin changes only
                     // receiver realization; it must not leave `T` unsubstituted before argument
@@ -9679,6 +9680,13 @@ impl<'a> Checker<'a> {
                             .collect();
                         sig.ret =
                             crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, &bindings);
+                        inferred_type_arguments = Some(
+                            generic
+                                .formals
+                                .iter()
+                                .map(|formal| bindings.get(formal.as_str()).copied())
+                                .collect::<Vec<_>>(),
+                        );
                     }
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
                         let arg_tys =
@@ -9697,7 +9705,21 @@ impl<'a> Checker<'a> {
                         {
                             self.mark_implicit_receiver_selection(call, dispatch_receiver);
                         }
-                        let ret = sig.ret;
+                        // The lexical member is a selected generic call like any other module
+                        // member: its checked type arguments are committed once, here.
+                        let call_sig = sig.call_sig();
+                        let explicit_type_args = self.resolved_explicit_type_args(scope, call);
+                        let ret = self.commit_module_member_generic_call(
+                            call,
+                            intersection_inference::ModuleMemberGenericCall {
+                                signature: sig.generic_sig.as_ref(),
+                                inferred_arguments: inferred_type_arguments,
+                                explicit_type_args: &explicit_type_args,
+                                logical_arg_tys: &arg_tys,
+                                call_sig: &call_sig,
+                            },
+                            sig.ret,
+                        );
                         self.resolved_calls.insert(
                             call,
                             ResolvedCall::Member(

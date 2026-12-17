@@ -100,3 +100,46 @@ pub(super) fn score(
         bindings,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::{Expr, ExprId};
+    use crate::diag::DiagSink;
+    use crate::types::Ty;
+
+    #[test]
+    fn lexical_member_generic_call_records_selected_type_arguments() {
+        let source = "\
+enum class Mode {
+    FAST {
+        fun <T> wrap(x: T): T = x
+        override fun run(): String = wrap(\"ok\")
+    };
+    abstract fun run(): String
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "wrap")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("wrap call");
+        assert_eq!(
+            info.selected_generic_calls
+                .get(&call)
+                .map(|selected| selected.arguments()),
+            Some([Some(Ty::String)].as_slice())
+        );
+    }
+}
