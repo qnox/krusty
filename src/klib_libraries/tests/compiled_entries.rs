@@ -99,7 +99,7 @@ fn mismatched_compiled_entry_is_a_provider_error() {
         .expect("the only serialized Plain cannot authenticate the metadata declaration");
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration Plain in package `fixture.compose`: no unclaimed IR function of its declaration shape matches its compiled signature"
+        "cannot load KLIB declaration Plain in package `fixture.compose`: no unclaimed IR function of its declaration shape matches its compiled signature"
     );
 }
 
