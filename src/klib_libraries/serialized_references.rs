@@ -207,7 +207,7 @@ fn hierarchy_binding(
                 owner: declaring_owner,
                 ..
             },
-            signed,
+            loaded,
         )) = libraries.inventory.dependency_function(identity)
         else {
             continue;
@@ -215,7 +215,7 @@ fn hierarchy_binding(
         if owner == declaring_owner {
             continue;
         }
-        let declaration = &signed.declaration;
+        let declaration = &loaded.declaration;
         let result = realization
             .callable
             .generic_sig
