@@ -231,7 +231,7 @@ fn compile(sources: &[(&str, &str)], files: Files) -> Compiled {
     let session = session(files);
     let mut diags = DiagSink::new();
     let classes = common::on_compiler_thread(|| {
-        let cp = common::cached_classpath(&[common::stdlib_jar()], Some(jdk.as_path()));
+        let cp = common::fresh_classpath(&[common::stdlib_jar()], Some(jdk.as_path()));
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
                 .expect("JVM provider initialization")

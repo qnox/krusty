@@ -21,7 +21,7 @@ use crate::ir::{
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{
-    KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess,
+    KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::{EqualityMode, Ty, TyKind};
@@ -673,11 +673,20 @@ impl BodyLowering<'_> {
             Some("NOT_IN") => {
                 let expression = self.arena.expr(operand);
                 // A `!in` negates the `contains` call the membership is.
-                let negates_membership = matches!(
-                    &expression.kind,
-                    KlibIrExprKind::Call { access, .. }
-                        if access.origin.as_deref() == Some("NOT_IN")
-                );
+                // A prepared body has an inline `contains` already inlined: the membership is then
+                // the value of the inline-arguments block that holds the inlined call.
+                let negates_membership = match &expression.kind {
+                    KlibIrExprKind::Call { access, .. } => {
+                        access.origin.as_deref() == Some("NOT_IN")
+                    }
+                    KlibIrExprKind::Block {
+                        origin, statements, ..
+                    } => {
+                        origin.as_deref() == Some("INLINE_ARGS_CONTAINER")
+                            && matches!(statements.last(), Some(KlibIrStatement::Expression(_)))
+                    }
+                    _ => false,
+                };
                 if !negates_membership {
                     return Err(mismatch("a `!in` negates no membership call"));
                 }
@@ -757,6 +766,7 @@ impl BodyLowering<'_> {
             args,
             params,
             ret: signature.ret,
+            owner: None,
         });
         if suspend {
             self.ir.suspend_calls.insert(invocation, signature.ret);
@@ -1849,7 +1859,12 @@ impl BodyLowering<'_> {
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver
     /// `lowered` applies to it through its hierarchy.
     fn class_arguments(&self, lowered: ExprId, declared: Ty) -> Lowered<Ty> {
-        let actual = self.lowered_type(lowered);
+        self.dispatch_class_application(self.lowered_type(lowered), declared)
+    }
+
+    /// The class `declared` names, applied to the type arguments the dispatch receiver
+    /// `actual` applies to it through its hierarchy.
+    pub(super) fn dispatch_class_application(&self, actual: Ty, declared: Ty) -> Lowered<Ty> {
         let owner = declared
             .kotlin_class_internal()
             .ok_or_else(|| mismatch("a generic member's receiver is not a class"))?;

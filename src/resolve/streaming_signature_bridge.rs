@@ -80,6 +80,7 @@ use declaration_spellings::finalized_compact_declared_spellings;
 pub(super) use header_projection::*;
 use header_star_bounds::{compact_header_star_bounds, compact_header_value_parameter_star_bounds};
 
+use crate::symbol_resolver::MappedTopLevelSelection;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use local_signatures::publish_checked_local_signatures;
 #[cfg(test)]
@@ -90,7 +91,6 @@ pub(crate) use local_signatures::{
     publish_checked_default_local_signatures, publish_checked_inline_local_signatures,
     publish_checked_local_signatures_in_pass_two_root,
 };
-use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
 
 pub(super) struct ProductionSignatureSemantics<'a> {
@@ -1459,16 +1459,10 @@ impl ProductionSignatureSemantics<'_> {
                 crate::symbol_resolver::CallArgKind::Typed(Ty::Error)
             }
             crate::fir::SigCallArgumentProbe::Typed(argument) => Self::call_argument_kind(argument),
-            crate::fir::SigCallArgumentProbe::PostponedLambda {
-                parameter_count,
-                implicit_it,
-                ..
-            } => {
-                let probe = if *implicit_it {
-                    Ty::Error
-                } else {
-                    Ty::fun(vec![Ty::Error; *parameter_count as usize], Ty::Error)
-                };
+            crate::fir::SigCallArgumentProbe::PostponedLambda { .. } => {
+                let probe = argument
+                    .postponed_lambda_parameter_types()
+                    .map_or(Ty::Error, |params| Ty::fun(params, Ty::Error));
                 crate::symbol_resolver::CallArgKind::LambdaLiteral(probe)
             }
             crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. } => {
@@ -4350,21 +4344,13 @@ pub(crate) fn finalized_streamed_signature_index(
     // Every spelling fact below was selected by explicit compact resolution or by the solver.
     // Assemble the stable sidecars only after those operations and all header publication finish;
     // this phase performs no resolver call and no source-spelling lookup.
-    let mut deferred_spelling_roles = unowned_spelling_roles;
-    for (declaration, roles) in
-        deferred_local_headers::unselected_spelling_roles(headers, &semantics.selected_types)
-    {
-        deferred_spelling_roles
-            .entry(declaration)
-            .or_default()
-            .extend(roles);
-    }
-    for &declaration in &deferred_local_headers {
-        // An aggregate header can defer even after every explicit graph role was selected, such
-        // as when its inferred result is unavailable. An empty role set preserves those selected
-        // spelling facts until the aggregate signature exists.
-        deferred_spelling_roles.entry(declaration).or_default();
-    }
+    let deferred_spelling_roles = deferred_local_headers::collect_deferred_spelling_roles(
+        headers,
+        &index,
+        &semantics.selected_types,
+        unowned_spelling_roles,
+        &mut deferred_local_headers,
+    );
     let (
         declared_spellings,
         deferred_declared_spellings,

@@ -48,7 +48,24 @@ impl BodyLowering<'_> {
         // A member takes its dispatch receiver apart from its parameters, in the wrapper's first
         // slot; a top-level function or extension declares every wrapper parameter itself.
         let (receiver_slot, declared_receiver, extension_receiver) = if member {
-            (1, header.params().first().copied(), None)
+            let mut receiver = header.params().first().copied();
+            if let (Some(actual), Some(selected)) = (receiver, declared.receiver) {
+                if reference.receiver.is_some()
+                    && kind_matches
+                    && actual.kotlin_class_internal() != selected.kotlin_class_internal()
+                {
+                    // The wrapper captures its original receiver. Apply the selected inherited
+                    // declaration at that receiver to check the forwarding call's exact types.
+                    receiver = Some(self.dispatch_class_application(actual, selected).map_err(
+                        |_| {
+                            KlibBodyDeclineReason::UnsupportedOperation(
+                                "an adapted, generic or receiver-bearing declaration reference",
+                            )
+                        },
+                    )?);
+                }
+            }
+            (1, receiver, None)
         } else {
             (0, None, reference.receiver.as_ref().map(|_| 0))
         };
@@ -59,7 +76,7 @@ impl BodyLowering<'_> {
             if declared.class_type_parameters.is_empty() {
                 (declared.params.clone(), declared.ret, declared.receiver)
             } else {
-                let Some(applied) = header.params().first().copied().filter(|_| member) else {
+                let Some(applied) = declared_receiver else {
                     return unsupported(
                         "an adapted, generic or receiver-bearing declaration reference",
                     );
