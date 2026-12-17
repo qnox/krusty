@@ -1226,6 +1226,15 @@ fn expect_wasm_box(src: &str, stem: &str) {
     }
 }
 
+/// An intersection of unrelated types has no value but `null`, and is carried as a reference.
+#[test]
+fn wasm_a_null_intersection_of_unrelated_types_is_carried() {
+    expect_wasm_box(
+        include_str!("box_regressions/incompatibleUpperBoundsReturnANullIntersection.kt"),
+        "incompatibleUpperBoundsReturnANullIntersection",
+    );
+}
+
 /// `Array<out T>.sorted()` called on an `Array<String>`: the receiver's projection is captured once.
 #[test]
 fn wasm_an_array_receiver_projection_is_captured_for_sorted() {
