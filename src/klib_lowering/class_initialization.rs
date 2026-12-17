@@ -21,6 +21,7 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{class_kind, KotlinModality};
 use crate::types::Ty;
 
+#[derive(Clone)]
 pub(super) enum InitializationStep<'a> {
     Field { index: u32, value: KlibIrExprId },
     Block(&'a [KlibIrStatement]),
