@@ -255,6 +255,19 @@ impl Body<'_> {
             self.code.local_set(local);
             saved.push(local);
         }
+        // A nullable conversion of a function value stays null: only a present function is
+        // wrapped, as the interface's own `null` is the conversion's answer for no function.
+        let wraps_nullable = sam
+            .is_some_and(|target| target.nullable && target.wraps_function_value)
+            && matches!(captured_types.as_slice(), [ValType::Ref { .. }]);
+        if wraps_nullable {
+            self.code
+                .local_get(saved[0])
+                .ref_is_null()
+                .if_(BlockType::Value(REFERENCE))
+                .ref_null(HeapType::None)
+                .else_();
+        }
         self.code.global_get(table);
         match equality {
             FunctionEquality::Identity => {
@@ -300,6 +313,9 @@ impl Body<'_> {
             self.code.local_get(local);
         }
         self.code.struct_new(structure);
+        if wraps_nullable {
+            self.code.end();
+        }
         Ok(FunctionValueClass {
             class,
             entry: invoke,
