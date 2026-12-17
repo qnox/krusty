@@ -75,7 +75,7 @@ pub(super) struct SignedFunction {
     pub(super) file_local: Option<(u32, u32)>,
     /// The constant default of each value parameter, read from the library's IR; empty when the
     /// IR was not read or no default is a constant.
-    pub(super) defaults: Vec<Option<crate::libraries::DefaultValue>>,
+    pub(super) defaults: super::parameter_defaults::DeclaredDefaults,
 }
 
 /// A property joined with the identities its library serialized it and its accessors under, and
@@ -222,7 +222,7 @@ pub(super) fn sign_function(
         internal_friend,
         module: None,
         file_local: None,
-        defaults: Vec::new(),
+        defaults: Default::default(),
     })
 }
 
