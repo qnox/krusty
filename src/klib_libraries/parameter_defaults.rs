@@ -34,6 +34,14 @@ impl DefaultSelection {
             .insert((module.to_owned(), signature.clone()));
     }
 
+    /// Add what `other` selects.
+    #[cfg(test)]
+    pub(super) fn absorb(&mut self, other: DefaultSelection) {
+        self.defaulted.extend(other.defaulted);
+        self.authoritative_functions
+            .extend(other.authoritative_functions);
+    }
+
     fn selects(&self, module: &str, signature: &KlibIrSignature) -> bool {
         matches!(
             signature,
@@ -140,35 +148,37 @@ pub(super) struct ParameterDefaults {
 }
 
 impl ParameterDefaults {
-    /// Record that `module` declares each function `trees` declares, and that the defaults of
-    /// those `selection` selects are read from `trees`.
-    pub(super) fn add_library(
+    /// Record that `module` declares `signature` when `trees` declares it, and that its defaults
+    /// are read from `trees` when `selection` selects it.
+    pub(super) fn add_function(
         &mut self,
         module: &str,
         trees: &Arc<KlibIrModuleTrees>,
+        signature: &KlibIrSignature,
         selection: &DefaultSelection,
         compiler_builtin_owner: bool,
     ) {
-        for signature in trees.function_signatures() {
-            let defaults = if selection.selects(module, signature) {
-                DeclaredDefaults {
-                    source: Some(Arc::new(DefaultsSource {
-                        trees: Arc::clone(trees),
-                        signature: signature.clone(),
-                        read: OnceLock::new(),
-                    })),
-                }
-            } else {
-                DeclaredDefaults::default()
-            };
-            self.record_selected(
-                module,
-                signature.clone(),
-                defaults,
-                selection,
-                compiler_builtin_owner,
-            );
+        if !trees.declares_function(signature) {
+            return;
         }
+        let defaults = if selection.selects(module, signature) {
+            DeclaredDefaults {
+                source: Some(Arc::new(DefaultsSource {
+                    trees: Arc::clone(trees),
+                    signature: signature.clone(),
+                    read: OnceLock::new(),
+                })),
+            }
+        } else {
+            DeclaredDefaults::default()
+        };
+        self.record_selected(
+            module,
+            signature.clone(),
+            defaults,
+            selection,
+            compiler_builtin_owner,
+        );
     }
 
     fn record_selected(
@@ -754,7 +764,7 @@ mod tests {
         let mut selection = DefaultSelection::default();
         selection.insert(Some("fixture"), public);
         let mut defaults = ParameterDefaults::default();
-        defaults.add_library("fixture", &trees, &selection, false);
+        defaults.add_function("fixture", &trees, &signature, &selection, false);
         let declared = defaults.of(Some("fixture"), &signature);
         assert_eq!(trees.decoded_tree_count(), 0, "recording reads no IR");
         let _ = declared.get();
