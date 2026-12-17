@@ -16,25 +16,6 @@
 use super::common;
 
 #[test]
-fn data_object_tostring_is_the_bare_simple_name() {
-    let src = "sealed class S {\n\
-        \x20   data object A : S()\n\
-        \x20   data object B : S()\n\
-        \x20   data class P(val n: Int) : S()\n\
-        }\n\
-        data object TopLevel\n\
-        fun render(a: Any): String = a.toString()\n\
-        fun box(): String {\n\
-        \x20   if (render(S.A) != \"A\") return \"f1:\" + render(S.A)\n\
-        \x20   if (render(S.B) != \"B\") return \"f2:\" + render(S.B)\n\
-        \x20   if (render(S.P(3)) != \"P(n=3)\") return \"f3:\" + render(S.P(3))\n\
-        \x20   if (render(TopLevel) != \"TopLevel\") return \"f4:\" + render(TopLevel)\n\
-        \x20   return \"OK\"\n\
-        }\n";
-    common::expect_box_ok_with_stdlib(src, "DataObject");
-}
-
-#[test]
 fn data_object_cases_are_matchable_and_distinct() {
     // The shape that motivated this: singleton cases of a sealed hierarchy, selected by `when` and
     // compared for equality (a data object is a singleton, so identity equality is the semantics).

@@ -317,3 +317,53 @@ fn narrow_extreme_constant_bounds_keep_inclusive_loops() {
     assert!(has_const("byteDown", -128));
     assert!(!has_const("byteDown", -129));
 }
+
+#[test]
+fn stepped_narrow_bounds_keep_operand_type_in_header_temporaries() {
+    let source = "val maxUb = UByte.MAX_VALUE\n\
+        fun ubyteStepped(): UInt {\n\
+            var s = 0u\n\
+            for (i in (maxUb - 5u).toUByte()..maxUb step 3) { s += i }\n\
+            return s\n\
+        }\n\
+        fun mixedIntLong(a: Int, b: Long): Long {\n\
+            var s = 0L\n\
+            for (i in (a + 1)..b step 3L) { s += i }\n\
+            return s\n\
+        }\n";
+    let realized =
+        crate::fir_lower::single_source_lowering::lower_and_realize_counted_loops_with_jvm_stdlib(
+            source,
+            "SteppedNarrowTemporaries",
+            crate::backend::counted_loops::CountedLoopPolicy {
+                style: crate::backend::counted_loops::CounterLoopStyle::JavaLike,
+                inlining: crate::backend::counted_loops::HeaderInlining::Kotlinc,
+                until_steps: crate::backend::counted_loops::UntilSteps::Built,
+            },
+        );
+    let temporary_types = |name: &str| -> Vec<Ty> {
+        let root = realized
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .and_then(|f| f.body)
+            .expect("function body");
+        let mut stack = vec![root];
+        let mut types = Vec::new();
+        while let Some(id) = stack.pop() {
+            if let IrExpr::Variable {
+                named: false, ty, ..
+            } = realized.expr(id)
+            {
+                types.push(*ty);
+            }
+            crate::ir::for_each_child(&realized.exprs, id, &mut |child| stack.push(child));
+        }
+        types
+    };
+    let ubyte_temps = temporary_types("ubyteStepped");
+    assert_eq!(ubyte_temps.iter().filter(|&&ty| ty == Ty::UByte).count(), 2);
+    assert!(ubyte_temps.contains(&Ty::UInt));
+    let mixed_temps = temporary_types("mixedIntLong");
+    assert_eq!(mixed_temps.iter().filter(|&&ty| ty == Ty::Int).count(), 1);
+}

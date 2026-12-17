@@ -659,6 +659,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Kotlin 2.5 writes the parameters of a callable reference's adapter into a KLIB with the
+    /// `ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE` origin; through 2.4 they are ordinary `DEFINED`
+    /// value parameters.
+    KlibReferenceAdapterParametersHaveAdapterOrigin {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
     /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
     JvmCallableReferenceAdapterReturnHasSourceLine {
@@ -1072,6 +1081,16 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
+    }
+    /// A copy of an inline function's anonymous object that renames its own outer instance
+    /// (`this$0$inline_fun`) numbers the new field after how many fields share the base name, so
+    /// beside a declared field of the numbered name it declares one name twice and the JVM refuses
+    /// the class (`ClassFormatError`). Fixed, the copy skips every name the class holds.
+    InlineObjectRenamedFieldRepeatsADeclaredName {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
     }
     /// Kotlin/Native's function reference `equals` compares the referenced declaration and then
     /// asks the bound receiver, even for the reference itself: a receiver whose `equals` answers

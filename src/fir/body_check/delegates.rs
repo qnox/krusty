@@ -82,24 +82,25 @@ impl BodyFirChecker<'_> {
         let declaration = self.allocate_local_delegated_property();
         let mut initializer = self.expression(delegate)?;
         let storage_ty = if let Some(provide) = self.info.delegate_provide(delegate) {
+            let delegate_origin = self.expression_origin(delegate)?;
             let provide = self.delegate_call_target(delegate, delegate_ty, provide)?;
             let reference = self.local_property_reference(
-                origin,
+                delegate_origin,
                 declaration,
                 (name, property_ty),
                 (mutable, ordinal),
             );
-            let owner = self.synthetic_null(origin);
+            let owner = self.synthetic_null(delegate_origin);
             let result = provide.result;
             let kind = self.delegate_convention_call(
-                origin,
+                delegate_origin,
                 span,
                 &provide,
                 initializer,
                 vec![owner, reference],
             )?;
             initializer = self.body.add_expr(FirExpr {
-                origin,
+                origin: delegate_origin,
                 ty: result,
                 kind,
             });
@@ -110,6 +111,7 @@ impl BodyFirChecker<'_> {
         let storage = LocalBinding {
             value: self.allocate_local(),
             ty: storage_ty,
+            declared_ty: storage_ty,
             mutable: false,
             lateinit: false,
         };
@@ -148,10 +150,17 @@ impl BodyFirChecker<'_> {
                 accessor_sites: accessor_sites.into_boxed_slice(),
                 line: self
                     .file
-                    .stmt_lines
-                    .get(statement.0 as usize)
+                    .expr_lines
+                    .get(delegate.0 as usize)
                     .copied()
-                    .unwrap_or(0),
+                    .filter(|&line| line != 0)
+                    .unwrap_or_else(|| {
+                        self.file
+                            .stmt_lines
+                            .get(statement.0 as usize)
+                            .copied()
+                            .unwrap_or(0)
+                    }),
             });
         if let Some(scope) = self.scopes.last_mut() {
             scope.remove(name);
@@ -505,7 +514,7 @@ impl BodyFirChecker<'_> {
     fn synthetic_null(&mut self, cause: OriginId) -> FirExprId {
         let origin = self
             .origins
-            .synthetic(cause, SyntheticOriginKind::GeneratedAccessor);
+            .synthetic(cause, SyntheticOriginKind::DelegateNullThisRef);
         self.body.add_expr(FirExpr {
             origin,
             ty: ResolvedTy::new(Ty::Null).expect("Null is publishable FIR"),
@@ -850,6 +859,15 @@ fn selected_delegate_call(
             declared_params,
             declared_ret,
             ret,
+            bindings,
+            generic_sig,
+            reified_type_parameter_ordinals,
+            inline,
+            inline_body_plan,
+            suspend,
+            callable_declared_ret,
+            overridden_declarations,
+            overridden_results,
             ..
         } => {
             let parameters = params
@@ -872,16 +890,19 @@ fn selected_delegate_call(
                 let callable = index
                     .callable_for_declaration(*declaration)
                     .ok_or_else(|| failure(BodyCheckFailureKind::MissingStableCallTarget))?;
-                let substitutions = delegate_substitutions(
-                    index,
-                    &module_type_parameter(index, *declaration),
-                    span,
-                    convention_bindings(
-                        std::iter::once((*declared_receiver, *applied_receiver))
-                            .chain(declared_params.iter().copied().zip(params.iter().copied()))
-                            .chain(std::iter::once((*declared_ret, *ret))),
-                    ),
-                )?;
+                let module_param = module_type_parameter(index, *declaration);
+                let mut combined_bindings = convention_bindings(
+                    std::iter::once((*declared_receiver, *applied_receiver))
+                        .chain(declared_params.iter().copied().zip(params.iter().copied()))
+                        .chain(std::iter::once((*declared_ret, *ret))),
+                );
+                for (&name, &ty) in bindings {
+                    if module_param(name).is_some() {
+                        combined_bindings.entry(name).or_insert(ty);
+                    }
+                }
+                let substitutions =
+                    delegate_substitutions(index, &module_param, span, combined_bindings)?;
                 return Ok(FirDelegateCall {
                     target: callable.id.into(),
                     substitutions,
@@ -896,6 +917,32 @@ fn selected_delegate_call(
             }
             let declaration = external_identity
                 .ok_or_else(|| failure(BodyCheckFailureKind::MissingStableCallTarget))?;
+            let substitutions = match generic_sig.as_deref() {
+                Some(generic) => {
+                    let own_bindings: crate::symbol_resolver::GSigBinds = bindings
+                        .iter()
+                        .filter(|(name, _)| generic.formals.contains(name))
+                        .map(|(&name, &ty)| (name, ty))
+                        .collect();
+                    delegate_substitutions(
+                        index,
+                        &external_type_parameter(
+                            declaration,
+                            generic,
+                            reified_type_parameter_ordinals,
+                        ),
+                        span,
+                        own_bindings,
+                    )?
+                }
+                None => Box::new([]),
+            };
+            let published_overridden_results = overridden_results
+                .iter()
+                .copied()
+                .map(resolved)
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice();
             Ok(FirDelegateCall {
                 target: FirCallTarget::External {
                     declaration,
@@ -906,18 +953,23 @@ fn selected_delegate_call(
                     declaring_receiver: None,
                     parameters: parameters.clone(),
                     result: resolved(*ret)?,
-                    declared_result: None,
-                    overridden_results: Box::new([]),
+                    declared_result: callable_declared_ret.map(resolved).transpose()?,
+                    overridden_results: published_overridden_results,
                     semantic_role: None,
                     intrinsic_const: false,
                     numeric_unary: None,
-                    overridden_declarations: Box::new([]),
-                    suspend: false,
-                    inline: crate::libraries::InlineKind::None,
-                    inline_plan: None,
+                    overridden_declarations: overridden_declarations.clone(),
+                    suspend: *suspend,
+                    inline: *inline,
+                    inline_plan: super::inline_body_plan::publish(
+                        inline_body_plan.as_deref(),
+                        None,
+                        generic_sig.as_deref(),
+                    )
+                    .map_err(|_| failure(BodyCheckFailureKind::UnsupportedCallShape))?,
                     extension_receiver_parameter: None,
                 },
-                substitutions: Box::new([]),
+                substitutions,
                 parameters,
                 declared_parameters,
                 result: resolved(*ret)?,

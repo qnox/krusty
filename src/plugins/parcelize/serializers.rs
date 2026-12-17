@@ -249,6 +249,17 @@ impl ParcelMember {
         }
     }
 
+    /// The result `Parcel`'s reader for the member declares: `readParcelable` returns its own
+    /// `<T : Parcelable?>`, every other reader its member's type.
+    fn read_result(self) -> Ty {
+        match self {
+            Self::Parcelable => {
+                Ty::platform_nullable(Ty::ty_param("T", Ty::nullable(Ty::obj(PARCELABLE))))
+            }
+            _ => self.declared(),
+        }
+    }
+
     /// The parameters `Parcel`'s writer for the member declares.
     fn write_params(self) -> Vec<Ty> {
         match self {
@@ -391,13 +402,14 @@ impl ParcelRuntime {
     ) -> Result<Self, String> {
         let parcel = RuntimeDeclaration::Member(type_name(super::PARCEL));
         let creator = RuntimeDeclaration::Member(super::creator_interface());
-        // The interface's `T`, as its Java members are normalized: erased to its bound.
-        let element = Ty::platform_nullable(Ty::obj("kotlin/Any"));
+        // The interface's `T`: `createFromParcel` returns it and `newArray` returns an array of it.
+        let created = Ty::platform_nullable(Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any"))));
+        let element = Ty::ty_param("T", Ty::platform_nullable(Ty::obj("kotlin/Any")));
         let create_from_parcel = runtime.function(&RuntimeFunction {
             declaration: creator,
             name: "createFromParcel",
             params: vec![Ty::platform_nullable(Ty::obj(super::PARCEL))],
-            ret: element,
+            ret: created,
             appended: Vec::new(),
         })?;
         let new_array = runtime.function(&RuntimeFunction {
@@ -426,7 +438,7 @@ impl ParcelRuntime {
                 declaration: parcel,
                 name: value.read_name(),
                 params: value.read_params(),
-                ret: value.declared(),
+                ret: value.read_result(),
                 appended: Vec::new(),
             })?;
             bound.writers.push((value, writer));
@@ -619,12 +631,11 @@ impl ParcelRuntime {
             ParcelValue::Parcelable(name) if !name.matches(super::PARCELABLE) => ir.add_expr(
                 IrExpr::type_op(IrTypeOp::Cast, arg, Ty::obj(super::PARCELABLE)),
             ),
-            // A `Serializable` class is passed as a `Serializable`, which boxes a value class.
-            ParcelValue::Serializable(_) => ir.add_expr(IrExpr::type_op(
-                IrTypeOp::ImplicitCoercion,
-                arg,
-                Ty::obj(SERIALIZABLE),
-            )),
+            // A `Serializable` subtype is passed as a `Serializable`, boxing a value class and
+            // keeping Parcelize's explicit cast.
+            ParcelValue::Serializable(name) if !name.matches(SERIALIZABLE) => {
+                ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, arg, Ty::obj(SERIALIZABLE)))
+            }
             _ => arg,
         };
         let member = value

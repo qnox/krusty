@@ -2248,6 +2248,11 @@ impl BodyLowering<'_> {
                         {
                             inline_lambdas[parameter] = Some(value);
                         }
+                        if let IrExpr::Lambda { impl_fn, .. } = *self.ir.expr(value) {
+                            if preserve {
+                                self.ir.facts_mut(impl_fn).inlined_by_callee = true;
+                            }
+                        }
                         let value = if preserve || self.ir.is_delegated_property_operand(value) {
                             value
                         } else if direct
@@ -2431,97 +2436,7 @@ pub(crate) fn inline_argument_template(
     }
 }
 
-/// Move a lambda's independently numbered value-producing body into its enclosing callable.
-/// Captures and lambda parameters map to already-evaluated outer slots; lambda-local slots are
-/// packed above the enclosing body's current temporary high-water mark. Nested lambda bodies retain
-/// their own numbering, while their capture operands are remapped with the surrounding expression.
-pub(super) fn rehome_inline_body_values(
-    ir: &mut crate::ir::IrFile,
-    root: ExprId,
-    formal_slots: &[u32],
-    local_base: u32,
-) -> Option<u32> {
-    fn mapped(index: u32, formal_slots: &[u32], local_base: u32) -> Option<(u32, u32)> {
-        if let Some(slot) = formal_slots.get(index as usize) {
-            return Some((*slot, 0));
-        }
-        let local = index.checked_sub(formal_slots.len() as u32)?;
-        Some((local_base.checked_add(local)?, local.checked_add(1)?))
-    }
-
-    fn visit(
-        ir: &mut crate::ir::IrFile,
-        expression: ExprId,
-        formal_slots: &[u32],
-        local_base: u32,
-        local_count: &mut u32,
-        visited: &mut crate::fx_hash::HashSet<ExprId>,
-    ) -> Option<()> {
-        if !visited.insert(expression) {
-            return Some(());
-        }
-        match &mut ir.exprs[expression as usize] {
-            IrExpr::GetValue(index) => {
-                let (mapped, count) = mapped(*index, formal_slots, local_base)?;
-                *index = mapped;
-                *local_count = (*local_count).max(count);
-            }
-            IrExpr::SetValue { var, .. } | IrExpr::Variable { index: var, .. } => {
-                let (mapped, count) = mapped(*var, formal_slots, local_base)?;
-                *var = mapped;
-                *local_count = (*local_count).max(count);
-            }
-            IrExpr::Try { catches, .. } => {
-                for catch in catches {
-                    let (mapped, count) = mapped(catch.var, formal_slots, local_base)?;
-                    catch.var = mapped;
-                    *local_count = (*local_count).max(count);
-                }
-            }
-            IrExpr::Checked(checked_op) => {
-                if let crate::ir::IrCheckedOperation::RangeLoop { variable, .. } = &mut **checked_op
-                {
-                    let (mapped, count) = mapped(*variable, formal_slots, local_base)?;
-                    *variable = mapped;
-                    *local_count = (*local_count).max(count);
-                }
-            }
-            IrExpr::When {
-                origin: crate::ir::IrWhenOrigin::SafeCallGuard { guarded_local },
-                ..
-            } => {
-                let (mapped, count) = mapped(*guarded_local, formal_slots, local_base)?;
-                *guarded_local = mapped;
-                *local_count = (*local_count).max(count);
-            }
-            _ => {}
-        }
-        if let IrExpr::Lambda { captures, .. } = &ir.exprs[expression as usize] {
-            let captures = captures.clone();
-            for capture in captures {
-                visit(ir, capture, formal_slots, local_base, local_count, visited)?;
-            }
-            return Some(());
-        }
-        let mut children = Vec::new();
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| children.push(child));
-        for child in children {
-            visit(ir, child, formal_slots, local_base, local_count, visited)?;
-        }
-        Some(())
-    }
-
-    let mut local_count = 0;
-    visit(
-        ir,
-        root,
-        formal_slots,
-        local_base,
-        &mut local_count,
-        &mut crate::fx_hash::HashSet::default(),
-    )?;
-    Some(local_count)
-}
+pub(super) use crate::inline_expansion::rehome_inline_body_values;
 
 /// The line a spliced block body starts on: the first statement's line, or the start of the first
 /// expression it reaches. An implicit coercion writes no line before its operand, so the body
@@ -2597,6 +2512,230 @@ pub(crate) fn lower_plugin_external_call(
 ) -> Option<ExprId> {
     with_plugin_lowering(index, templates, ir, owner, |lowering| {
         lowering.external_call(request)
+    })
+}
+
+/// Lowers a plugin-introduced unary builtin (`Boolean.not`, unary +/-, `inv`) through
+/// [`BodyLowering::lower_unary_op`] and records its `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_unary(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    operation: crate::fir::FirUnaryOperation,
+    operand: (ExprId, Ty),
+    result: Ty,
+) -> ExprId {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        if let Some(constant) =
+            super::constant_evaluation::fold_ir_unary(lowering.ir, operation, operand, result)
+        {
+            let expr = lowering.ir.add_expr(IrExpr::Const(constant));
+            lowering.ir.set_logical_type(expr, result);
+            return expr;
+        }
+        let (operand_id, operand_ty) = operand;
+        let (operand_id, effective_ty) = if matches!(
+            operation,
+            crate::fir::FirUnaryOperation::Identity | crate::fir::FirUnaryOperation::Negate
+        ) && operand_ty != result
+        {
+            let widened = lowering.lower_numeric_conversion(operand_id, result);
+            lowering.ir.set_logical_type(widened, result);
+            (widened, result)
+        } else {
+            (operand_id, operand_ty)
+        };
+        let expr = lowering.lower_unary_op(operation, operand_id, result);
+        lowering.ir.set_logical_type(expr, result);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::Unary(operation),
+                result,
+                operands: vec![effective_ty],
+            },
+        );
+        expr
+    })
+}
+
+/// Checked operands and operation metadata for a plugin-introduced primitive binary operator.
+pub(crate) struct PluginBinaryRequest {
+    pub(crate) operation: crate::fir::FirBinaryOperation,
+    pub(crate) zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
+    pub(crate) lhs: (ExprId, Ty, Ty),
+    pub(crate) rhs: (ExprId, Ty, Ty),
+    pub(crate) result: Ty,
+}
+
+/// Lowers a plugin-introduced primitive binary builtin (arithmetic, bitwise, or shift) through
+/// [`BodyLowering::lower_binary_op`] with operand widening and records `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_binary(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    request: PluginBinaryRequest,
+) -> ExprId {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        if let Some(constant) = super::constant_evaluation::fold_ir_binary(
+            lowering.ir,
+            request.operation,
+            request.lhs,
+            request.rhs,
+            request.result,
+        ) {
+            let expr = lowering.ir.add_expr(IrExpr::Const(constant));
+            lowering.ir.set_logical_type(expr, request.result);
+            return expr;
+        }
+        let widen = |lowering: &mut BodyLowering<'_>, (id, actual, target): (ExprId, Ty, Ty)| {
+            if actual == target {
+                return id;
+            }
+            let converted = lowering.lower_numeric_conversion(id, target);
+            lowering.ir.set_logical_type(converted, target);
+            converted
+        };
+        let (_, _, lhs_target) = request.lhs;
+        let (_, _, rhs_target) = request.rhs;
+        let lhs_id = widen(lowering, request.lhs);
+        let rhs_id = widen(lowering, request.rhs);
+        let expr = lowering.lower_binary_op(
+            request.operation,
+            lhs_id,
+            rhs_id,
+            request.result,
+            request.zero_divisor,
+        );
+        lowering.ir.set_logical_type(expr, request.result);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::Binary(request.operation),
+                result: request.result,
+                operands: vec![lhs_target, rhs_target],
+            },
+        );
+        expr
+    })
+}
+
+/// Lowers a plugin-introduced `String.plus` / `String?.plus` call as a checked
+/// [`IrExpr::StringConcat`] template node without inserting a `builtin_calls` provenance entry.
+pub(crate) fn lower_plugin_string_plus(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    lhs: (ExprId, Ty),
+    rhs: (ExprId, Ty),
+) -> ExprId {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        if let Some(constant) = super::constant_evaluation::fold_ir_binary(
+            lowering.ir,
+            crate::fir::FirBinaryOperation::Add,
+            (lhs.0, lhs.1, lhs.1),
+            (rhs.0, rhs.1, rhs.1),
+            Ty::String,
+        ) {
+            let expr = lowering.ir.add_expr(IrExpr::Const(constant));
+            lowering.ir.set_logical_type(expr, Ty::String);
+            return expr;
+        }
+        let (lhs_id, lhs_ty) = lhs;
+        let (rhs_id, rhs_ty) = rhs;
+        lowering.ir.set_logical_type(lhs_id, lhs_ty);
+        lowering.ir.set_logical_type(rhs_id, rhs_ty);
+        let expr = lowering.ir.add_expr(IrExpr::StringConcat(
+            vec![lhs_id, rhs_id],
+            crate::ir::IrConcatForm::Template,
+        ));
+        lowering.ir.set_logical_type(expr, Ty::String);
+        expr
+    })
+}
+
+/// Lowers a plugin-introduced numeric conversion (`toInt`, `toLong`, etc.) through
+/// [`BodyLowering::lower_numeric_conversion`] and records its `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_numeric_conversion(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    operand: (ExprId, Ty),
+    to: Ty,
+) -> ExprId {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        let (operand_id, operand_ty) = operand;
+        let expr = lowering.lower_numeric_conversion(operand_id, to);
+        lowering.ir.set_logical_type(expr, to);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::NumericConversion,
+                result: to,
+                operands: vec![operand_ty],
+            },
+        );
+        expr
+    })
+}
+
+/// Lowers a plugin-introduced primitive `compareTo` call through [`BodyLowering::intrinsic_call`]
+/// with operand widening through [`BodyLowering::lower_numeric_conversion`], recording its
+/// `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_primitive_compare(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    operand_ty: Ty,
+    lhs: (ExprId, Ty),
+    rhs: (ExprId, Ty),
+) -> Option<ExprId> {
+    let resolved_operand = ResolvedTy::new(operand_ty).ok()?;
+    let resolved_int = ResolvedTy::new(Ty::Int).ok()?;
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        let widen = |lowering: &mut BodyLowering<'_>, (value, from): (ExprId, Ty)| {
+            if from == operand_ty {
+                return value;
+            }
+            let widened = lowering.lower_numeric_conversion(value, operand_ty);
+            lowering.ir.set_logical_type(widened, operand_ty);
+            widened
+        };
+        let lhs = widen(lowering, lhs);
+        let rhs = widen(lowering, rhs);
+        let fir_intrinsic = crate::fir::FirIntrinsic::PrimitiveCompare {
+            operand: resolved_operand,
+            direct_relational: false,
+        };
+        let args = [IrCheckedArgument::Expression {
+            parameter: 0,
+            value: rhs,
+            context: Default::default(),
+        }];
+        let expr = lowering.intrinsic_call(IntrinsicCall {
+            operation: super::checked::lower_fir_intrinsic(&fir_intrinsic),
+            receiver_ty: Some(resolved_operand),
+            parameters: &[resolved_operand],
+            result: resolved_int,
+            dispatch_receiver: Some(lhs),
+            extension_receiver: None,
+            arguments: &args,
+        })?;
+        lowering.ir.set_logical_type(expr, Ty::Int);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::Intrinsic,
+                result: Ty::Int,
+                operands: Vec::new(),
+            },
+        );
+        Some(expr)
     })
 }
 
