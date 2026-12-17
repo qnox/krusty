@@ -1063,7 +1063,6 @@ regressions/FunctionArgumentParameterVariance.kt
 regressions/FunctionValueInapplicableTypesYieldsToReceiverMember.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
 regressions/InlineObjectInSuspendLambda.kt
-regressions/IntersectionUpperBoundPublication.kt
 regressions/LambdaResultIntersectionArgument.kt
 regressions/LocalIntersectionArgument.kt
 regressions/LocalIntersectionListOf.kt
@@ -1141,7 +1140,6 @@ regressions/kt2470.kt
 regressions/kt344.kt
 regressions/kt47279.kt
 regressions/kt789.kt
-regressions/lambdaTailGuardIntersectionPublishesAny.kt
 regressions/lambdaTailSmartCastPublishedType.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/libraryObjectValues.kt
@@ -1234,7 +1232,6 @@ safeCall/parenthesizedSafeCallsAndOperators.kt
 safeCall/primitive.kt
 safeCall/safeCallOnLong.kt
 safeCall/safeCallWithElvisFolding.kt
-sam/approximation/approxToIntermediateType.kt
 sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt

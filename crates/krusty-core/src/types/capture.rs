@@ -58,7 +58,18 @@ fn out_upper_of(upper: Ty, formal_bound: Ty) -> Ty {
         TyKind::Intersection(parts) => parts.as_slice().to_vec(),
         _ => vec![formal_bound],
     };
-    let parts = std::iter::once(upper).chain(bounds).collect::<Vec<_>>();
+    // `Any` (the declared `T : Any`) is a supertype of every non-null projection: it adds nothing.
+    let trivial = Ty::obj("kotlin/Any");
+    let parts = std::iter::once(upper)
+        .chain(
+            bounds
+                .into_iter()
+                .filter(|bound| !(*bound == trivial && !upper.is_nullable())),
+        )
+        .collect::<Vec<_>>();
+    if let [only] = parts.as_slice() {
+        return *only;
+    }
     Ty::intersection_approximated_to(&parts, Some(upper))
 }
 
@@ -612,5 +623,23 @@ mod tests {
             Ty::nullable(captured_star(1)).approximate_captures(),
             any_nullable()
         );
+    }
+    #[test]
+    fn an_out_capture_is_also_each_declared_bound_of_its_formal() {
+        let (w, x, z) = (Ty::obj("W"), Ty::obj("X"), Ty::obj("Z"));
+        let formal = Ty::intersection(&[x, z]);
+        let capture = Ty::captured(CaptureId(1), Ty::out_projection(w), formal);
+        let upper = capture.contributed_to_out_projection();
+        assert_eq!(upper, Ty::intersection_approximated_to(&[w, x, z], Some(w)));
+        assert_eq!(capture.approximate_captures(), upper);
+    }
+
+    #[test]
+    fn an_undeclared_or_trivial_formal_bound_adds_nothing_to_an_out_capture() {
+        let throwable = Ty::obj("kotlin/Throwable");
+        for formal in [any_nullable(), Ty::obj("kotlin/Any")] {
+            let capture = Ty::captured(CaptureId(1), Ty::out_projection(throwable), formal);
+            assert_eq!(capture.contributed_to_out_projection(), throwable);
+        }
     }
 }
