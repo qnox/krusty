@@ -417,7 +417,7 @@ fn an_unsignable_property_rejects_the_library_set() {
     assert_eq!(error.declaration(), "capacity");
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration capacity in package `p`: \
+        "cannot load KLIB declaration capacity in package `p`: \
          companion extension capacity extends a type that is not a class"
     );
 }
@@ -435,7 +435,7 @@ fn a_property_without_a_role_per_context_parameter_is_rejected() {
     .expect("a property with inconsistent context parameters cannot be published");
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration contextual in package `p`: \
+        "cannot load KLIB declaration contextual in package `p`: \
          property contextual declares 1 context parameters with 1 types, 0 roles and 0 names"
     );
 }
@@ -452,7 +452,7 @@ fn a_const_property_without_its_value_is_rejected() {
     .expect("a const property without its value cannot be published");
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration LIMIT in package `p`: \
+        "cannot load KLIB declaration LIMIT in package `p`: \
          const property LIMIT has no compile-time value"
     );
 }
