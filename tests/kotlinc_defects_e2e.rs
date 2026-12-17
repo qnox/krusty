@@ -890,6 +890,20 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::InlineObjectRenamedFieldRepeatsADeclaredName => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/inlineObjectOuterInstanceNameTaken.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "ERROR:ClassFormatError:Duplicate field name \"this$0$inline_fun$1\" with \
+                 signature \"LA;\" in class file A$go$$inlined$wrap$1"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NullablePrimitiveUnboxTraps => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: NULL_ARRAY_ELEMENT_UNBOX,
