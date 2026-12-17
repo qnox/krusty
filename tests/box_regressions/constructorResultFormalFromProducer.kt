@@ -37,8 +37,8 @@ fun box(): String {
     val mapped = Mapped(listOf("O"), identityFunction())
     val first: String = mapped.first()
     // A producer's result must not fix a variable that a postponed lambda also constrains:
-    // `R` is the join of the lambda's `String` and the producer's `Int`, never just `Int`.
-    val both = Both("s", 1, { x: String -> x }, identityFunction())
+    // `R` is the join of the lambda's `Any` and the producer's `Int`, never just `Int`.
+    val both = Both("s", 1, { x: String -> x as Any }, identityFunction())
     if (both.second() != 1) return "both"
     return first + "K"
 }
