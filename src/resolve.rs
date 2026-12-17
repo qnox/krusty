@@ -264,7 +264,7 @@ mod expression_qualifier_tree;
 mod expression_qualifiers;
 mod extension_reference_selection;
 mod misfit_callable_references;
-use misfit_callable_references::{MisfitReference, ReferenceCandidateLevels};
+use misfit_callable_references::{BoundMisfit, MisfitReference, ReferenceCandidateLevels};
 mod nested_type_aliases;
 use explicit_receiver_levels::{FunctionValueLevel, ScopeLevelSearch};
 mod expected_expression;
@@ -42243,35 +42243,13 @@ impl<'a> Checker<'a> {
                     member_candidates.as_ref().is_some_and(|candidates| candidates.extension_property.is_some()),
                     member_candidates.as_ref().map_or(0, |candidates| candidates.overloads.len()),
                 );
+                let mut misfit_constructor = None;
                 if let Some(candidates) = member_candidates.as_ref() {
                     if let Some(owner) = rty.kotlin_class_internal() {
-                        let nested = {
-                            let source = self.fed_source();
-                            crate::symbol_resolver::inherited_nested_classifier_name(
-                                &name,
-                                vec![owner],
-                                |current| {
-                                    crate::symbol_resolver::direct_supertypes(
-                                        &source,
-                                        Ty::obj_name(current),
-                                    )
-                                    .into_iter()
-                                    .filter_map(Ty::kotlin_class_internal)
-                                    .collect()
-                                },
-                                |candidate| source.classifier(candidate).is_some(),
-                            )
-                        };
+                        let nested = self.inherited_nested_classifier(owner, &name);
                         match nested {
                             InheritedNestedClassifier::Found(internal) => {
-                                let bound_outer_matches = self
-                                    .fed_source()
-                                    .classifier(internal)
-                                    .and_then(|classifier| classifier.outer_instance)
-                                    .is_some_and(|outer| {
-                                        self.receiver_is_assignable(rty, Ty::obj_name(outer))
-                                    });
-                                if bound_outer_matches {
+                                if self.bound_receiver_is_outer_of(rty, internal) {
                                     if let Some(ty) = self.constructor_reference(
                                         scope,
                                         e,
@@ -42281,21 +42259,7 @@ impl<'a> Checker<'a> {
                                     ) {
                                         return self.set(e, ty);
                                     }
-                                    // No constructor adapts to the expected function shape: the
-                                    // reference keeps its natural type and the enclosing check
-                                    // reports the mismatch.
-                                    if expected.is_some_and(|ty| ty.non_null().is_fun()) {
-                                        if let Some(ty) = self.constructor_reference(
-                                            scope,
-                                            e,
-                                            None,
-                                            Ty::obj_name(internal),
-                                            ConstructorReferenceOuter::Expression(r),
-                                        ) {
-                                            self.misfit_callable_references.insert(e);
-                                            return self.set(e, ty);
-                                        }
-                                    }
+                                    misfit_constructor = Some(internal);
                                 }
                             }
                             InheritedNestedClassifier::Ambiguous => {
@@ -42383,54 +42347,21 @@ impl<'a> Checker<'a> {
                 ) {
                     return self.set(e, ty);
                 }
-                // Every candidate rejects the expected function shape: the reference is still
-                // resolved without it, and the enclosing check reports the mismatch.
-                if let Some(levels) = expected_function
-                    .and(Some(&extension_candidates))
-                    .and_then(ReferenceCandidateLevels::of)
-                {
-                    match self.report_misfit_callable_reference(e, &name, &levels) {
-                        MisfitReference::Reported => return self.set(e, Ty::Error),
-                        MisfitReference::Natural => {
-                            if let Some(ty) = member_candidates
-                                .as_ref()
-                                .and_then(|candidates| {
-                                    self.select_bound_callable_ref(candidates, None)
-                                })
-                                .and_then(|selection| {
-                                    self.record_bound_callable_ref(
-                                        e,
-                                        CallableReferenceBinding::Bound,
-                                        rty,
-                                        selection,
-                                        None,
-                                    )
-                                })
-                            {
-                                self.misfit_callable_references.insert(e);
-                                return self.set(e, ty);
-                            }
-                            let natural = self.select_extension_callable_ref(
-                                &extension_candidates,
-                                extension_receiver,
-                                None,
-                                CallableReferenceBinding::Bound,
-                            );
-                            if let Some(ty) = self.record_extension_callable_ref_selection(
-                                e,
-                                ReferenceReceiver::Expression {
-                                    ty: extension_receiver,
-                                    expression: r,
-                                },
-                                &name,
-                                None,
-                                natural,
-                            ) {
-                                self.misfit_callable_references.insert(e);
-                                return self.set(e, ty);
-                            }
-                        }
-                    }
+                if let Some(ty) = self.recover_bound_misfit_reference(
+                    scope,
+                    e,
+                    BoundMisfit {
+                        receiver: r,
+                        receiver_ty: rty,
+                        name: &name,
+                        expects_function: expected_function.is_some(),
+                        member_candidates: member_candidates.as_ref(),
+                        extension_candidates: &extension_candidates,
+                        extension_receiver,
+                        constructor: misfit_constructor,
+                    },
+                ) {
+                    return self.set(e, ty);
                 }
                 // No member, extension, or nested-classifier rung applied. When NOTHING by this
                 // name exists on the receiver type, kotlinc reports the name itself as

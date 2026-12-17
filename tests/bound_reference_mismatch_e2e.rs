@@ -27,3 +27,18 @@ fun alias(owner: Owner): Any {
 "#;
     common::assert_errors_match_kotlinc(&[("Main.kt", source)], &[]);
 }
+
+#[test]
+fn an_applicable_member_is_chosen_before_the_constructor_of_the_same_name() {
+    const SRC: &str = r#"
+class Owner {
+    inner class Inner(val s: String)
+    fun Inner(i: Int, j: Int): Int = i + j
+}
+fun box(): String {
+    val f: (Int, Int) -> Int = Owner()::Inner
+    return if (f(1, 2) == 3) "OK" else "wrong member"
+}
+"#;
+    assert_eq!(common::expect_box_run_with_stdlib(SRC, "Main"), "OK");
+}
