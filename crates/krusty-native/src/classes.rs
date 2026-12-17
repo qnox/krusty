@@ -133,7 +133,7 @@ pub(super) fn value_field(ir: &IrFile, class: ClassId) -> Result<u32, Unsupporte
         // records its fields, not a property per field, so the declaration's one field is the exact
         // storage the carrier stands for. A declared value class always records its coordinate.
         return match declaration.fields.len() {
-            1 if !declaration.is_value => Ok(0),
+            1 if is_carried_without_coordinate(declaration) => Ok(0),
             _ => Err(format!(
                 "a value class whose property has no recorded field (`{name}`)"
             )),
@@ -151,6 +151,16 @@ pub(super) fn value_field(ir: &IrFile, class: ClassId) -> Result<u32, Unsupporte
         .ok_or_else(|| format!("a value class whose property field is absent (`{name}`)"))
 }
 
+/// A class the target carries as a value without declaring one and whose library records no
+/// property coordinate for its field: its declared field is stored at its own physical type.
+fn is_carried_without_coordinate(declaration: &IrClass) -> bool {
+    !declaration.is_value
+        && declaration
+            .properties
+            .iter()
+            .all(|property| property.backing_field.is_none())
+}
+
 /// The type a field is STORED at. A value class's box holds its value at the underlying type its
 /// checked declaration states, which a generic one's IR field does not spell: `value class W<T :
 /// Int>(val v: T)` holds an `Int` in a field the IR types `T`. Every other field is stored at its
@@ -162,8 +172,8 @@ pub(super) fn field_storage_ty(
     index: u32,
 ) -> Result<Ty, Unsupported> {
     let declaration = &ir.classes[class as usize];
-    if declaration.is_value
-        && values.is_value_class(declaration.fq_name)
+    if values.is_value_class(declaration.fq_name)
+        && !is_carried_without_coordinate(declaration)
         && value_field(ir, class)? == index
     {
         return values.underlying(declaration.fq_name).ok_or_else(|| {
