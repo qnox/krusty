@@ -593,6 +593,12 @@ impl BodyLowering<'_> {
             (false, _) => IrBinOp::Eq,
             (true, _) => IrBinOp::Ne,
         };
+        if let BuiltinOperator::Ieee754Equals { operand } = operator {
+            if mode == EqualityMode::Structural && self.is_nullable_floating_pair(lhs, rhs, operand)
+            {
+                return Ok(self.nullable_ieee_equality(op, lhs, rhs, operand.non_null()));
+            }
+        }
         match (operator, mode) {
             (BuiltinOperator::Identical, _) => {
                 Ok(self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs)))
@@ -636,6 +642,96 @@ impl BodyLowering<'_> {
                 unreachable!("only an equality operator is lowered as an equality")
             }
         }
+    }
+
+    /// Whether `lhs` and `rhs` are each the floating-point type `operand` or its nullable form,
+    /// at least one of them nullable: the operands `ieee754equals(Float?, Float?)` compares when
+    /// the checker does not derive an IEEE mode for them.
+    fn is_nullable_floating_pair(&self, lhs: ExprId, rhs: ExprId, operand: Ty) -> bool {
+        let floating = operand.non_null();
+        let (left, right) = (self.lowered_type(lhs), self.lowered_type(rhs));
+        matches!(floating, Ty::Float | Ty::Double)
+            && left.non_null() == floating
+            && right.non_null() == floating
+            && (left.is_nullable() || right.is_nullable())
+    }
+
+    /// `ieee754equals(lhs, rhs)` where an operand may be `null`, as kotlinc defines it: two `null`s
+    /// are equal, one `null` is unequal to a value, and two values compare by IEEE 754. Each
+    /// operand is evaluated once, in order, into a temporary.
+    fn nullable_ieee_equality(
+        &mut self,
+        op: IrBinOp,
+        lhs: ExprId,
+        rhs: ExprId,
+        floating: Ty,
+    ) -> ExprId {
+        let mut declarations = Vec::new();
+        let mut slots = Vec::new();
+        for operand in [lhs, rhs] {
+            let ty = self.lowered_type(operand);
+            let slot = self.locals.anonymous_slot();
+            declarations.push(self.ir.add_expr(IrExpr::Variable {
+                index: slot,
+                ty,
+                init: Some(operand),
+                named: false,
+            }));
+            slots.push((slot, ty));
+        }
+        let is_null = |this: &mut Self, (slot, ty): (u32, Ty)| {
+            let read = this.ir.add_expr(IrExpr::GetValue(slot));
+            this.ir.set_logical_type(read, ty);
+            let null = this.ir.add_expr(IrExpr::Const(IrConst::Null));
+            this.ir
+                .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, read, null))
+        };
+        let present = |this: &mut Self, (slot, ty): (u32, Ty)| {
+            let read = this.ir.add_expr(IrExpr::GetValue(slot));
+            this.ir.set_logical_type(read, ty);
+            if !ty.is_nullable() {
+                return read;
+            }
+            let value = this.ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::CastNonNull,
+                read,
+                floating,
+            ));
+            this.typed(value, floating)
+        };
+        let left_absent = is_null(self, slots[0]);
+        let right_absent_then = is_null(self, slots[1]);
+        let right_absent_else = is_null(self, slots[1]);
+        let left_value = present(self, slots[0]);
+        let right_value = present(self, slots[1]);
+        let compared = self.ir.add_expr(IrExpr::Equality {
+            op: IrBinOp::Eq,
+            mode: EqualityMode::Ieee754,
+            lhs: left_value,
+            rhs: right_value,
+        });
+        let compared = self.typed(compared, Ty::Boolean);
+        let unequal = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        let both_present = self.ir.add_expr(IrExpr::When {
+            branches: vec![(Some(right_absent_else), unequal), (None, compared)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
+        });
+        let both_present = self.typed(both_present, Ty::Boolean);
+        let result = self.ir.add_expr(IrExpr::When {
+            branches: vec![(Some(left_absent), right_absent_then), (None, both_present)],
+            origin: crate::ir::IrWhenOrigin::Synthesized,
+        });
+        let result = self.typed(result, Ty::Boolean);
+        let result = if matches!(op, IrBinOp::Ne) {
+            self.ir.add_negation(result)
+        } else {
+            result
+        };
+        let block = self.ir.add_expr(IrExpr::Block {
+            stmts: declarations,
+            value: Some(result),
+        });
+        self.typed(block, Ty::Boolean)
     }
 
     /// `!` on a `Boolean`, which a KLIB serializes with the `EXCL` origin or none. A KLIB serializes a source `!=` or `!==` as the negation of the
