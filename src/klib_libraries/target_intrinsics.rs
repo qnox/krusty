@@ -765,6 +765,7 @@ fn native_continuation(
                             receiver: false,
                             context_count: 0,
                             suspend: false,
+                            ..
                         },
                     } if internal == "kotlin/coroutines/Continuation"
                         && matches!(args.as_slice(), [argument] if names_formal(argument))
@@ -813,6 +814,7 @@ fn is_nullable_any(ty: &KotlinType) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..
             },
         } if internal == "kotlin/Any" && args.is_empty()
     )
@@ -891,6 +893,7 @@ fn wasm_intercepted_continuation(
                     receiver: false,
                     context_count: 0,
                     suspend: false,
+                    ..
                 },
             } if internal == "kotlin/coroutines/Continuation"
                 && matches!(
@@ -1586,6 +1589,7 @@ fn exact_type(ty: &KotlinType, classifier: &str) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..
             },
         } if internal == classifier && args.is_empty()
     )
@@ -2624,6 +2628,7 @@ mod tests {
             name: "T".to_owned(),
             id: element,
             nullable: false,
+            type_annotations: Box::default(),
         };
         let generic = |name: &str, annotation: AnnotationApplication| {
             let mut copy = declaration(
@@ -2684,6 +2689,7 @@ mod tests {
             name: "T".to_owned(),
             id: element,
             nullable: true,
+            type_annotations: Box::default(),
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());
         let mut bounded = generic("wasm_array_copy", excluded.clone());
@@ -2715,12 +2721,14 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..KotlinFunctionTypeShape::default()
             },
         };
         let formal = KotlinType::Param {
             name: "T".to_owned(),
             id: result,
             nullable: false,
+            type_annotations: Box::default(),
         };
         let generic = |name: &str, annotation: AnnotationApplication| {
             let mut intercepted = declaration(name, &["kotlin/Int"], "kotlin/Int", annotation);
@@ -2775,6 +2783,7 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..KotlinFunctionTypeShape::default()
             },
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());

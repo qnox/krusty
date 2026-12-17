@@ -648,7 +648,7 @@ fn stock_only_declarations(
     Ok(declarations)
 }
 
-fn shared_trees_error(
+pub(super) fn shared_trees_error(
     library: &Path,
     error: super::shared_trees::SharedTreesError,
 ) -> KlibLibrariesOpenError {

@@ -1056,6 +1056,7 @@ fn an_interop_direct_c_declaration_is_an_exact_bodyless_operation() {
         module: Some(module.to_owned()),
         intrinsic_platform: None,
         native_interop_library: true,
+        compiled: Default::default(),
     }])
     .expect("the exact interop declaration is signable");
     let libraries = libraries(inventory, Vec::new());

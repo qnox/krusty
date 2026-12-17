@@ -141,6 +141,46 @@ impl Host {
     }
 }
 
+/// The browser supplies the module bytes and receives decoded stdout.
+pub(super) fn browser_loader(js: &JsFunctions) -> String {
+    let globals = js.module_binding("$krustyGlobals");
+    format!(
+        "export async function run(bytes, write) {{
+\
+         let memory;
+let exports;
+const console = Object.create(globalThis.console);
+console.log = (...values) => write(values.map(String).join(' ') + '\\n');
+{CAPTURE_STACK}
+{}{}\
+         const decoder = new TextDecoder();
+\
+         const imports = {{ krusty: {{ write: (pointer, length) => {{
+\
+           const bytes = new Uint8Array(memory.buffer, pointer, length);
+\
+           write(decoder.decode(bytes, {{ stream: true }}));
+\
+         }}, captureStack }}, {} }};
+\
+         const {{ instance }} = await WebAssembly.instantiate(bytes, imports);
+\
+         exports = instance.exports;
+\
+         memory = exports.memory;
+\
+         exports._start();
+\
+         write(decoder.decode());
+\
+         }}
+",
+        js.loader_globals(&globals),
+        js.loader_imports("exports", &globals),
+        if js.is_empty() { "" } else { "js_code" },
+    )
+}
+
 // The Error belongs to the constructor's call stack. The Kotlin library prints Throwable's own
 // header, so transfer only the frames. UTF-16 code units preserve the host's text as a Kotlin String.
 const CAPTURE_STACK: &str = r#"
