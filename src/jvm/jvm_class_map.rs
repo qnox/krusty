@@ -425,6 +425,10 @@ enum BuiltinScopeProvenance {
     /// stays an ordinary Java class with every member it declares (`kotlin.Any` has no `getClass`,
     /// `(x as java.lang.Object).getClass()` does).
     KotlinDeclarationOnKotlinSpelling,
+    /// The Kotlin spelling's scope joins the JVM class's members (minus the hidden ones), while the
+    /// JVM class named explicitly stays an ordinary Java class with every member it declares
+    /// (`kotlin.Enum` has no `declaringClass`, `(x as java.lang.Enum<*>).declaringClass` does).
+    JoinedWithJvmOnKotlinSpelling,
 }
 
 /// One Kotlin-to-JVM erasure identity group.
@@ -512,7 +516,7 @@ const ERASURE_GROUPS: &[ErasureGroup] = &[
     ErasureGroup::mapped(
         &["kotlin/String"],
         "java/lang/String",
-        BuiltinScopeProvenance::KotlinDeclaration,
+        BuiltinScopeProvenance::KotlinDeclarationOnKotlinSpelling,
     )
     .java_serializable(),
     ErasureGroup::mapped(
@@ -534,7 +538,7 @@ const ERASURE_GROUPS: &[ErasureGroup] = &[
     ErasureGroup::mapped(
         &["kotlin/Number"],
         "java/lang/Number",
-        BuiltinScopeProvenance::JoinedWithJvm,
+        BuiltinScopeProvenance::JoinedWithJvmOnKotlinSpelling,
     )
     .java_serializable(),
     ErasureGroup::mapped(
@@ -545,7 +549,7 @@ const ERASURE_GROUPS: &[ErasureGroup] = &[
     ErasureGroup::mapped(
         &["kotlin/Enum"],
         "java/lang/Enum",
-        BuiltinScopeProvenance::JoinedWithJvm,
+        BuiltinScopeProvenance::JoinedWithJvmOnKotlinSpelling,
     )
     .java_serializable(),
     ErasureGroup::mapped(
@@ -781,6 +785,12 @@ fn builtin_ids() -> &'static BuiltinIds {
             }
             if *scope == BuiltinScopeProvenance::KotlinDeclarationOnKotlinSpelling {
                 authoritative_kotlin_spellings.extend(kotlin_names.iter().map(|name| tn(name)));
+            }
+            if matches!(
+                scope,
+                BuiltinScopeProvenance::KotlinDeclarationOnKotlinSpelling
+                    | BuiltinScopeProvenance::JoinedWithJvmOnKotlinSpelling
+            ) {
                 explicit_jvm_spellings.insert(jvm_id);
             }
             if *java_serializable {
@@ -1095,10 +1105,16 @@ pub(super) fn to_kotlin_type_name(internal: TypeName) -> TypeName {
         .unwrap_or(internal)
 }
 
+/// Whether `internal` is a JVM class that a Kotlin type reference names as the ordinary Java class
+/// rather than as the Kotlin builtin it realizes: `java.lang.Object` written out declares `getClass`
+/// and `wait` and `java.lang.Enum` declares `getDeclaringClass`, which `kotlin.Any` and `kotlin.Enum`
+/// do not. Such a class keeps its own member names too (`java.lang.Number.intValue`).
+pub(super) fn is_explicit_jvm_spelling(internal: TypeName) -> bool {
+    builtin_ids().explicit_jvm_spellings.contains(&internal)
+}
+
 /// The classifier a Kotlin type reference denotes when it names `internal` from a classpath or an
-/// alias target. Like [`to_kotlin_type_name`], except that a group whose Kotlin declaration owns
-/// only the Kotlin spelling's scope keeps an explicit JVM spelling as the ordinary Java class:
-/// `java.lang.Object` written out declares `getClass` and `wait`, `kotlin.Any` does not.
+/// alias target; see [`is_explicit_jvm_spelling`] for the classes that keep their JVM spelling.
 pub(super) fn to_kotlin_source_type_name(internal: TypeName) -> TypeName {
     if builtin_ids().explicit_jvm_spellings.contains(&internal) {
         internal
@@ -1172,12 +1188,16 @@ mod tests {
     }
 
     /// An explicit JVM spelling denotes the Kotlin declaration only where that declaration owns
-    /// the JVM class's scope too; `java/lang/Object` stays the Java class beside `kotlin/Any`.
+    /// the JVM class's scope too; `java/lang/Object`, `java/lang/String`, `java/lang/Enum` and
+    /// `java/lang/Number` stay the Java classes beside their Kotlin builtins.
     #[test]
     fn explicit_jvm_spelling_follows_scope_provenance() {
         let source = [
             "java/lang/Object",
             "java/lang/String",
+            "java/lang/Enum",
+            "java/lang/Number",
+            "java/lang/CharSequence",
             "java/util/List",
             "java/util/Map",
             "java/util/Collection",
@@ -1188,7 +1208,10 @@ mod tests {
             source,
             [
                 "java/lang/Object",
-                "kotlin/String",
+                "java/lang/String",
+                "java/lang/Enum",
+                "java/lang/Number",
+                "kotlin/CharSequence",
                 "kotlin/collections/List",
                 "kotlin/collections/Map",
                 "kotlin/collections/Collection",

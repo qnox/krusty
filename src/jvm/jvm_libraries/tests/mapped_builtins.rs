@@ -14,7 +14,7 @@ fn mapped_number_members_publish_only_their_kotlin_names() {
         crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
     ));
     let classifier = libraries
-        .classifier_record(type_name("java/lang/Number"))
+        .classifier_record(type_name("kotlin/Number"))
         .expect("Number classifier");
     assert!(classifier.members.iter().any(
         |member| member.name == "toInt" && member.physical_name.as_deref() == Some("intValue")
@@ -25,6 +25,33 @@ fn mapped_number_members_publish_only_their_kotlin_names() {
             .iter()
             .all(|member| member.name != "intValue"),
         "provider boundary must not leak the physical Java spelling"
+    );
+}
+
+#[test]
+fn an_explicit_java_number_keeps_its_jdk_member_names() {
+    let (Some(stdlib), Some(jdk)) = (
+        crate::toolchain::stdlib_jar(),
+        crate::toolchain::jdk_modules(),
+    ) else {
+        return;
+    };
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
+    let classifier = libraries
+        .classifier_record(type_name("java/lang/Number"))
+        .expect("java.lang.Number classifier");
+    assert!(classifier
+        .members
+        .iter()
+        .any(|member| member.name == "intValue" && member.physical_name.is_none()));
+    assert!(
+        classifier
+            .members
+            .iter()
+            .all(|member| member.name != "toInt"),
+        "the Java class does not declare Kotlin's `toInt`"
     );
 }
 
