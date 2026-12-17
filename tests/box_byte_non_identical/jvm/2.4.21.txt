@@ -70,7 +70,6 @@ boxingOptimization/kt5844.kt
 boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
 boxingOptimization/unsignedArrayForEach.kt
-bridges/delegationComplex.kt
 bridges/delegationComplexWithList.kt
 bridges/fakeOverride/abstractFakeOverride.kt
 bridges/fakeOverride/fakeOverrideMisleadingImplementation.kt
@@ -82,7 +81,6 @@ bridges/kt46389.kt
 bridges/kt74377.kt
 bridges/methodWithDefaultParameter.kt
 bridges/special.kt
-bridges/substitutionInSuperClass/delegation.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
 callableReference/adaptedReferences/contextPropertyWithSam.kt
 callableReference/adaptedReferences/contextTypeWithSam.kt
@@ -156,13 +154,8 @@ casts/mutableCollections/reifiedSafeAsWithMutable.kt
 casts/mutableCollections/safeAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 casts/unitAsSafeAny.kt
-classDelegation/generic.kt
-classDelegation/method.kt
 classLiteral/bound/sideEffect.kt
 classes/comanionObjectFieldVsClassField.kt
-classes/delegationGenericArg.kt
-classes/delegationGenericArgUpperBound.kt
-classes/delegationGenericLongArg.kt
 classes/inheritSetAndHashSet.kt
 classes/kt1120.kt
 classes/kt1157.kt
