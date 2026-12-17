@@ -96,23 +96,40 @@ impl KlibDeclarationBodies {
         declaration: &KlibDeclarationSignature,
     ) -> Result<Vec<KlibDependencyCallable>, &'static str> {
         let mut found = self.overridden_declarations(body_module, declaration)?;
+        self.extend_overridden_closure(&mut found)?;
+        Ok(found)
+    }
+
+    /// Append to `found` every declaration those in it override, directly or in turn.
+    fn extend_overridden_closure(
+        &self,
+        found: &mut Vec<KlibDependencyCallable>,
+    ) -> Result<(), &'static str> {
         let mut next = 0;
         while let Some(identity) = found.get(next).cloned() {
             next += 1;
-            let Some((_, function)) = self.function(&identity) else {
+            let Some((_, function)) = member_keys::member_function(self, &identity) else {
                 continue;
             };
             for symbol in &function.overridden {
-                let overridden = member_signature(&symbol.signature)
-                    .ok_or("an override names a declaration that is not a member")?;
-                for overridden in self.overridden_declarations(&identity.module, &overridden)? {
+                let overridden = match member_signature(&symbol.signature) {
+                    Some(overridden) => {
+                        self.overridden_declarations(&identity.module, &overridden)?
+                    }
+                    None => {
+                        member_keys::member_identity(self, &identity.module, &symbol.signature)?
+                            .into_iter()
+                            .collect()
+                    }
+                };
+                for overridden in overridden {
                     if !found.contains(&overridden) {
                         found.push(overridden);
                     }
                 }
             }
         }
-        Ok(found)
+        Ok(())
     }
 
     /// Every serialized declaration the fake override `declaration` inherits, through each
@@ -347,14 +364,9 @@ impl KlibDeclarationBodies {
     ) -> Result<Vec<KlibDependencyCallable>, &'static str> {
         let mut overridden = Vec::new();
         for identity in &declarations {
-            let Some((_, function)) = self.function(identity) else {
-                continue;
-            };
-            for symbol in &function.overridden {
-                let declaration = member_signature(&symbol.signature)
-                    .ok_or("an override names a declaration that is not a member")?;
-                overridden.extend(self.overridden_closure(&identity.module, &declaration)?);
-            }
+            let mut found = vec![identity.clone()];
+            self.extend_overridden_closure(&mut found)?;
+            overridden.extend(found.into_iter().skip(1));
         }
         Ok(declarations
             .into_iter()
