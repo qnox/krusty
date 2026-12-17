@@ -397,6 +397,10 @@ impl Checker<'_> {
         let selected = match mapped.as_slice() {
             [] => return None,
             [_] => 0,
+            // `+EagerLambdaAnalysis` analyzes a lambda before the candidates are compared, so
+            // several applicable candidates leave it unshaped here; eager analysis narrows the
+            // family from the lambda's own result.
+            _ if self.file.language.eager_lambda_analysis => return None,
             _ => {
                 let arg_tys = partial
                     .iter()
