@@ -82,3 +82,12 @@ fn function_expected_diagnostics_match_kotlinc() {
         ]
     );
 }
+
+/// A zero-argument member function used as a value is `FUNCTION_CALL_EXPECTED`, not
+/// `FUNCTION_EXPECTED`, which is the invocation of a value that is not a function.
+#[test]
+fn a_member_function_used_as_a_value_is_function_call_expected() {
+    const SOURCE: &str = "class Holder {\n    fun size(): Int = 1\n}\n\
+                          fun use(holder: Holder) {\n    holder.size\n    (holder as Any as java.lang.CharSequence).length\n}\n";
+    common::assert_named_error_blocks_match_kotlinc(&[("FunctionCallExpected.kt", SOURCE)]);
+}
