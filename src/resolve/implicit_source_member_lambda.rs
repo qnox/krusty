@@ -64,3 +64,52 @@ impl Checker<'_> {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::{Expr, ExprId};
+    use crate::diag::DiagSink;
+    use crate::types::Ty;
+
+    #[test]
+    fn implicit_source_member_postponed_call_completes_outer_and_inner_formals() {
+        let source = "\
+class Boxed<E> {
+    fun resolve(value: E) {}
+}
+class Host {
+    fun <T> first(block: Boxed<T>.() -> Unit): Boxed<T> = Boxed()
+    fun <U> second(value: Boxed<U>): U? = null
+    fun test() {
+        second(first { resolve(\"\") })
+    }
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        for target_name in ["first", "second"] {
+            let call = file
+                .expr_arena
+                .iter()
+                .enumerate()
+                .find_map(|(index, expr)| {
+                    matches!(
+                        expr,
+                        Expr::Call { callee, .. }
+                            if matches!(file.expr(*callee), Expr::Name(name) if name == target_name)
+                    )
+                    .then_some(ExprId(index as u32))
+                })
+                .unwrap_or_else(|| panic!("missing call to {target_name}"));
+            assert_eq!(
+                info.selected_generic_calls
+                    .get(&call)
+                    .map(|selected| selected.arguments()),
+                Some([Some(Ty::String)].as_slice()),
+                "wrong bindings for {target_name}"
+            );
+        }
+    }
+}
