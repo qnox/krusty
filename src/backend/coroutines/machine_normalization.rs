@@ -8,9 +8,9 @@ use crate::types::Ty;
 use super::control_flow::stmt_diverges;
 use super::statement_normalization::demote_block_value_to_statement;
 use super::{
-    desugar_value_try, desugar_value_when, function_value_types, hoist_suspensions,
-    normalize_statement_try_results, splice_return_blocks, CoroutineRepresentation,
-    SuspensionTyping,
+    desugar_suspending_handlers, desugar_value_try, desugar_value_when, function_value_types,
+    hoist_suspensions, normalize_statement_try_results, splice_return_blocks,
+    CoroutineRepresentation, SuspensionTyping,
 };
 
 /// Continuation fields already have a physical storage default. A field holding a generic
@@ -105,6 +105,13 @@ pub(super) fn normalize(
         &function_result,
     );
     normalize_statement_try_results(ir, body, true);
+    desugar_suspending_handlers(
+        ir,
+        &representation,
+        body,
+        suspend_functions,
+        &function_result,
+    );
 }
 
 /// A body's terminal `when` or `try` that always returns or throws completes the function by

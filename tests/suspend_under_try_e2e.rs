@@ -265,4 +265,64 @@ fun box(): String {\n\
 #[test]
 fn suspensions_in_catch_finally_and_nested_ranges_resume_once() {
     common::expect_box_ok_with_stdlib(RESUMES, "SuspendUnderTryRanges");
+    common::expect_native_box_as_kotlinc(RESUMES, "SuspendUnderTryRanges");
+}
+
+// A suspending `finally` of a `Unit` function that returns from its protected region, a second
+// `catch` clause that suspends, and a clause that does not match and lets the exception pass: each
+// resumes inside its handler once, and a returning region still runs its `finally` first.
+const HANDLER_SHAPES: &str = "import kotlin.coroutines.*\n\
+class Done : Continuation<Unit> {\n\
+  override val context: CoroutineContext = EmptyCoroutineContext\n\
+  override fun resumeWith(result: Result<Unit>) { result.getOrThrow() }\n\
+}\n\
+var parked: Continuation<Int>? = null\n\
+var log = \"\"\n\
+suspend fun step(): Int = suspendCoroutine { parked = it }\n\
+suspend fun leaves(early: Boolean) {\n\
+    try {\n\
+        if (early) return\n\
+        log += \"b\"\n\
+    } finally {\n\
+        log += \"f\"\n\
+        step()\n\
+        log += \"g\"\n\
+    }\n\
+    log += \"z\"\n\
+}\n\
+suspend fun clauses(kind: Int): Int {\n\
+    try {\n\
+        when (kind) {\n\
+            0 -> throw IllegalStateException()\n\
+            1 -> throw IllegalArgumentException()\n\
+            else -> throw UnsupportedOperationException()\n\
+        }\n\
+    } catch (e: IllegalStateException) {\n\
+        return step() + 10\n\
+    } catch (e: IllegalArgumentException) {\n\
+        val v = step()\n\
+        return v + 20\n\
+    }\n\
+}\n\
+fun start(block: suspend () -> Unit) { block.startCoroutine(Done()) }\n\
+fun resume(value: Int) { parked!!.resume(value) }\n\
+fun box(): String {\n\
+    var a = 0; var b = 0; var c = 0; var d = \"\"\n\
+    start { leaves(true) }\n\
+    resume(0)\n\
+    start { leaves(false) }\n\
+    resume(0)\n\
+    start { a = clauses(0) }\n\
+    resume(1)\n\
+    start { b = clauses(1) }\n\
+    resume(2)\n\
+    start { try { c = clauses(2) } catch (e: UnsupportedOperationException) { d = \"u\" } }\n\
+    val r = \"$a:$b:$c:$d:$log\"\n\
+    return if (r == \"11:22:0:u:fgbfgz\") \"OK\" else \"F:$r\"\n\
+}\n";
+
+#[test]
+fn suspending_handlers_of_every_shape_resume_inside_their_clause() {
+    common::expect_box_ok_with_stdlib(HANDLER_SHAPES, "SuspendingHandlerShapes");
+    common::expect_native_box_as_kotlinc(HANDLER_SHAPES, "SuspendingHandlerShapes");
 }
