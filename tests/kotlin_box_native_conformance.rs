@@ -554,6 +554,12 @@ fn native_a_hash_set_copies_the_collection_it_is_given() {
 }
 
 #[test]
+fn native_a_byte_array_decodes_to_a_string() {
+    let source = include_str!("box_regressions/byteArrayDecodeToString.kt");
+    expect_native_klib_box(source, "nativeByteArrayDecodeToString");
+}
+
+#[test]
 fn native_a_not_null_member_delegate_holds_what_was_written_to_it() {
     let source = include_str!("box_regressions/notNullDelegateMember.kt");
     expect_native_klib_box(source, "nativeNotNullDelegateMember");
