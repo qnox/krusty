@@ -187,7 +187,6 @@ compiler/testData/diagnostics/tests/constantEvaluator/constant/trim.kt
 compiler/testData/diagnostics/tests/constructorConsistency/twoSuperTypeCalls.kt
 compiler/testData/diagnostics/tests/contextParameters/ambiguityBetweenReceiverAndContext.kt
 compiler/testData/diagnostics/tests/contextParameters/contextLambda.kt
-compiler/testData/diagnostics/tests/contextParameters/contextParameterUsage.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/inFunctionalType.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/multipleContextsWithTheSameType.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/parameterModifiersOnContextParameter.kt
