@@ -50,6 +50,9 @@ pub enum MemberAccess {
     /// storage access, as `member_property_access` selects it. Every target dispatches a
     /// dispatched accessor through its own table, so the choice needs no per-target slot answer.
     Resolved,
+    /// As [`Self::Resolved`], for a target that has no accessor table: a property with a declared
+    /// accessor is reached by that accessor's name, any other by its storage.
+    ResolvedByAccessor,
 }
 
 pub fn realize(ir: &mut IrFile) -> Result<Vec<RealizedLocalPropertyAccess>, PropertyId> {
@@ -160,7 +163,7 @@ pub fn realize_with(
         // A resolved read of a `lateinit` static is guarded where it is read.
         let replacement = match replacement {
             IrExpr::GetStatic(index)
-                if members == MemberAccess::Resolved && ir.statics[index as usize].is_lateinit =>
+                if members != MemberAccess::Semantic && ir.statics[index as usize].is_lateinit =>
             {
                 let name = ir.statics[index as usize].name.clone();
                 let operand = ir.add_expr(IrExpr::GetStatic(index));
@@ -311,7 +314,7 @@ fn property_read(
                 return Err(target);
             }
             let receiver = dispatch_receiver.ok_or(target)?;
-            if context_arguments.is_empty() && members == MemberAccess::Resolved {
+            if context_arguments.is_empty() && members != MemberAccess::Semantic {
                 return resolved_member(
                     ir,
                     MemberTarget {
@@ -323,6 +326,7 @@ fn property_read(
                         target,
                     },
                     AccessorRole::Getter,
+                    members,
                     receiver,
                     None,
                 );
@@ -443,7 +447,7 @@ fn property_write(
                 return Err(target);
             }
             let receiver = dispatch_receiver.ok_or(target)?;
-            if context_arguments.is_empty() && members == MemberAccess::Resolved {
+            if context_arguments.is_empty() && members != MemberAccess::Semantic {
                 return resolved_member(
                     ir,
                     MemberTarget {
@@ -455,6 +459,7 @@ fn property_write(
                         target,
                     },
                     AccessorRole::Setter,
+                    members,
                     receiver,
                     Some(value),
                 );
@@ -564,6 +569,7 @@ fn resolved_member(
     ir: &IrFile,
     member: MemberTarget<'_>,
     role: AccessorRole,
+    members: MemberAccess,
     receiver: ExprId,
     value: Option<ExprId>,
 ) -> Result<IrExpr, PropertyId> {
@@ -575,8 +581,30 @@ fn resolved_member(
         ty,
         target,
     } = member;
-    let access =
-        member_property_access(ir, class, property as usize, role, |_| Some(())).ok_or(target)?;
+    let declared = ir.classes[class as usize]
+        .properties
+        .get(property as usize)
+        .ok_or(target)?;
+    let declared_accessor = match role {
+        AccessorRole::Getter => declared.getter,
+        AccessorRole::Setter => declared.setter,
+    };
+    let (access, name) = if members == MemberAccess::ResolvedByAccessor {
+        match (declared_accessor, declared.backing_field) {
+            (Some(accessor), _) => (
+                MemberPropertyAccess::Dispatch(()),
+                ir.functions[accessor as usize].name.as_str(),
+            ),
+            (None, Some(field)) => (MemberPropertyAccess::Field(field), name),
+            (None, None) => return Err(target),
+        }
+    } else {
+        (
+            member_property_access(ir, class, property as usize, role, |_| Some(()))
+                .ok_or(target)?,
+            name,
+        )
+    };
     Ok(match (access, value) {
         (MemberPropertyAccess::Dispatch(()), _) => {
             let virtual_target = match role {
