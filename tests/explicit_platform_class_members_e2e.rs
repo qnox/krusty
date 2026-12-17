@@ -26,8 +26,11 @@ fn explicit_platform_class_members_run() {
 /// The Kotlin-only members are absent from the explicit Java classes, exactly as kotlinc reports.
 #[test]
 fn kotlin_only_members_are_unresolved_on_explicit_platform_classes() {
-    const SOURCE: &str = r#"fun use(s: Any, n: Any) {
+    const SOURCE: &str = r#"fun use(c: Any, s: Any, n: Any) {
+    (c as java.lang.CharSequence)[0]
+    (c as java.lang.CharSequence).length
     (s as java.lang.String).charAt(0)
+    (s as java.lang.String).length()
     (n as java.lang.Number).toInt()
 }
 "#;
