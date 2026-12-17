@@ -714,6 +714,7 @@ const val STRING_NE: Boolean = Bar.STRING_NE
 const val STRING_EQ_FALSE: Boolean = Bar.STRING_EQ_FALSE
 const val STRING_JOINED_EQ: Boolean = Bar.STRING_JOINED_EQ
 const val PLAIN: String = Bar.PLAIN
+const val INFERRED = Bar.PLAIN
 const val TEXT_CONST: String = Bar.TEXT
 const val JOINED_CONST: String = Bar.JOINED
 
@@ -1401,6 +1402,60 @@ fun call(value: String?) {
     assert_eq!(
         diagnostics,
         ["argument type mismatch: actual type is 'String?', but 'String' was expected."]
+    );
+}
+
+#[test]
+fn java_constant_field_keeps_its_explicit_nullable_annotation() {
+    let java = [
+        (
+            "org/jetbrains/annotations/Nullable.java",
+            r#"
+package org.jetbrains.annotations;
+import java.lang.annotation.*;
+@Target(ElementType.FIELD)
+@Retention(RetentionPolicy.CLASS)
+public @interface Nullable {}
+"#,
+        ),
+        (
+            "Lib.java",
+            r#"
+import org.jetbrains.annotations.*;
+public class Lib {
+    @Nullable public static final String TEXT = "hello";
+    public static final String PLAIN = "plain";
+}
+"#,
+        ),
+    ];
+    let kotlin = "fun annotated(): String = Lib.TEXT\n\
+                  fun plain(): String = Lib.PLAIN\n";
+    let Some((javadir, _)) = compile_java(&java) else {
+        eprintln!("skipping: JDK unavailable");
+        return;
+    };
+    let result = common::compiler_diagnostics(
+        &[("Constants.kt", kotlin)],
+        &[common::stdlib_jar(), javadir.clone()],
+    );
+    cleanup(&javadir);
+    assert_eq!((result.krusty_code, result.reference_code), (1, 1));
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let reference = errors(&result.reference_stderr);
+    assert_eq!(
+        krusty, reference,
+        "krusty and kotlinc report the same errors"
+    );
+    assert_eq!(
+        krusty,
+        vec![ObservedError {
+            file: "Constants.kt".to_string(),
+            line: 1,
+            column: 27,
+            message: "return type mismatch: expected 'String', actual 'String?'.".to_string(),
+        }]
     );
 }
 
