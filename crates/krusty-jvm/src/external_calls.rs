@@ -1142,21 +1142,31 @@ fn realize_expressions(
                 dispatch_receiver: Some(receiver),
                 ..
             } => {
-                // The coercion to the receiver's declared `Int` hides the producer's own type.
+                // The coercions to the receiver's declared `Int` wrap the producer; any node of
+                // the chain may carry the platform or enhanced type.
                 let mut produced = *receiver;
-                while let IrExpr::TypeOp {
-                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                    arg,
-                    ..
-                } = &ir.exprs[produced as usize]
-                {
-                    produced = *arg;
+                loop {
+                    if ir
+                        .logical_type(produced)
+                        .is_some_and(|produced| produced.is_platform_nullable())
+                    {
+                        break true;
+                    }
+                    match &ir.exprs[produced as usize] {
+                        IrExpr::TypeOp {
+                            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                            arg,
+                            ..
+                        } => produced = *arg,
+                        _ => break false,
+                    }
                 }
-                ir.logical_type(produced)
-                    .is_some_and(|produced| produced.is_platform_nullable())
             }
             _ => false,
         };
+        if platform_receiver {
+            keep_receiver_boxed(ir, index);
+        }
         let IrExpr::Call {
             callee,
             dispatch_receiver,
@@ -2453,5 +2463,42 @@ mod tests {
         ));
         assert!(ir.inline_call_sites.contains(&inner));
         assert!(!ir.inline_call_sites.contains(&call));
+    }
+}
+
+/// A receiver whose own type is the platform or enhanced wrapper is called through that reference:
+/// the conversion to the declared scalar above it only casts to the wrapper, as it does for a
+/// platform `Int!`, and never unboxes a value `Object.hashCode` then boxes again.
+fn keep_receiver_boxed(ir: &mut IrFile, call: usize) {
+    let IrExpr::Call {
+        dispatch_receiver: Some(receiver),
+        ..
+    } = &ir.exprs[call]
+    else {
+        return;
+    };
+    let mut above = Vec::new();
+    let mut node = *receiver;
+    while !ir
+        .logical_type(node)
+        .is_some_and(|ty| ty.is_platform_nullable())
+    {
+        let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = &ir.exprs[node as usize]
+        else {
+            return;
+        };
+        above.push(node);
+        node = *arg;
+    }
+    for coercion in above {
+        if let IrExpr::TypeOp { type_operand, .. } = &mut ir.exprs[coercion as usize] {
+            if type_operand.is_jvm_scalar() {
+                *type_operand = krusty::types::Ty::platform_nullable(*type_operand);
+            }
+        }
     }
 }

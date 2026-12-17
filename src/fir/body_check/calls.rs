@@ -1646,7 +1646,12 @@ impl BodyFirChecker<'_> {
                     BodyCheckFailureKind::UnsupportedCallShape,
                 )
             })?;
-        let receiver = self.explicit_dispatch_receiver(receiver)?;
+        let source_receiver = receiver;
+        let receiver = self.explicit_dispatch_receiver(source_receiver)?;
+        if selected.member.semantic_role == Some(crate::types::SemanticCallRole::KotlinAnyHashCode)
+        {
+            self.keep_enhanced_scalar_receiver_boxed(source_receiver, receiver.value);
+        }
         self.selected_member_call_with_semantics(expression, arguments, &selected, receiver)
     }
 
