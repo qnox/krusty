@@ -140,3 +140,29 @@ fn a_renamed_member_and_an_inherited_default_get_their_bridges_like_kotlinc() {
         assert_eq!(block(&krusty), block(&reference), "JavaTotals `{member}`");
     }
 }
+
+/// A Kotlin class over a Java collection keeps its Java members' reference slots: `Child` takes
+/// `getOrDefault` from `java.util.HashMap` through `Parent`, so `Parent`'s final
+/// `getOrDefault(Object, Integer)` bridge is not written again, whatever language `Parent` is in.
+#[test]
+fn a_java_member_inherited_through_a_kotlin_class_keeps_its_reference_slots_like_kotlinc() {
+    let library = common::compile_libs_build(
+        "KotlinOverJavaMapLibrary",
+        &[(
+            "Lib.kt",
+            "package lib\n\nopen class Parent : java.util.HashMap<String, Int>()\n",
+        )],
+    )
+    .expect("krusty builds the dependency");
+    let reference = library
+        .reference_out()
+        .expect("reference kotlinc builds the dependency")
+        .to_path_buf();
+    common::assert_classes_identical_to_kotlinc_over_own_libraries(
+        "KotlinOverJavaMap",
+        "package app\n\nclass Child : lib.Parent()\n",
+        &["app/Child"],
+        &[reference],
+        &[library.krusty_out().to_path_buf()],
+    );
+}
