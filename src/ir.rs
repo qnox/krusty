@@ -1058,6 +1058,10 @@ pub struct IrCtorArg {
 pub enum IrEnclosure {
     /// A function body, or a local function's own function.
     Function(FunId),
+    /// The body of an `@IntroducedAt` overload of an inline function: its own method, named like
+    /// the function and taking the parameters the overload keeps. `wrapper` indexes the function's
+    /// [`FunctionFacts::version_wrappers`].
+    VersionWrapper { function: FunId, wrapper: u32 },
     /// A suspend lambda's body. Whether the lambda is a scope of its own is the backend's: one it
     /// realizes as a class of its own encloses what the body declares, and otherwise the body's
     /// declarations belong to the scope the lambda is written in (see

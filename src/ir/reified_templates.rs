@@ -44,7 +44,9 @@ impl IrFile {
         // than every function and class is a cycle in the recorded provenance.
         for _ in 0..=self.functions.len() + self.classes.len() {
             let next = match current {
-                IrEnclosure::Function(function) | IrEnclosure::Lambda(function) => {
+                IrEnclosure::Function(function)
+                | IrEnclosure::VersionWrapper { function, .. }
+                | IrEnclosure::Lambda(function) => {
                     if self.specialized_functions.contains_key(&function) {
                         return false;
                     }
