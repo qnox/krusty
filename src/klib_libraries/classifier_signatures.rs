@@ -1,5 +1,6 @@
 //! Exact public `IdSignature`s of the classes a KLIB provider publishes, and of their members.
 
+use super::compiled_entries::CompiledEntries;
 use crate::fx_hash::{HashMap, HashSet};
 
 use super::declaration_signatures::{
@@ -81,6 +82,17 @@ impl LoadedClassifier {
     }
 }
 
+/// The library a package fragment's classes are loaded for.
+#[derive(Clone, Copy)]
+pub(super) struct ClassOrigin<'a> {
+    /// The declaring KLIB module, when the fragment came from an archive.
+    pub(super) module: Option<&'a str>,
+    /// The KLIB is a C-interop library.
+    pub(super) native_interop_library: bool,
+    /// The library's serialized functions, which pair a member with its compiled entry.
+    pub(super) compiled: &'a CompiledEntries,
+}
+
 /// Load every class of one package fragment whose package has exactly these segments.
 ///
 /// A private class is visible only inside its own file, and so is everything nested in it. A
@@ -94,9 +106,13 @@ pub(super) fn load_package_classes(
     declared: &mut HashSet<(Option<String>, KlibPublicIdSignature)>,
     internal_friend: bool,
     compiler_builtin_owner: bool,
-    module: Option<&str>,
-    native_interop_library: bool,
+    origin: ClassOrigin<'_>,
 ) -> Result<Vec<(TypeName, LoadedClassifier)>, KlibLibraryError> {
+    let ClassOrigin {
+        module,
+        native_interop_library,
+        compiled,
+    } = origin;
     let prefix = if package.is_empty() {
         String::new()
     } else {
@@ -261,14 +277,19 @@ pub(super) fn load_package_classes(
         let mut functions = Vec::new();
         let mut associated_functions = Vec::new();
         let mut private_externals = Vec::new();
-        for declaration in std::mem::take(&mut class.functions) {
-            // A private member is no candidate of its class: only its library's own bodies call
-            // one. An external one has no body to lower, so it is retained for the exact
-            // dependency-identity join that finds its realization.
+        // A private member is no candidate of its class: only its library's own bodies call
+        // one. An external one has no body to lower, so it is retained for the exact
+        // dependency-identity join that finds its realization.
+        let retained_functions: Vec<_> = std::mem::take(&mut class.functions)
+            .into_iter()
+            .filter(|declaration| {
+                declaration.visibility != Visibility::Private || declaration.is_external
+            })
+            .collect();
+        let entries =
+            super::declaration_signatures::pair_functions(inside, &retained_functions, compiled)?;
+        for (declaration, entry) in retained_functions.into_iter().zip(entries) {
             let private = declaration.visibility == Visibility::Private;
-            if private && !declaration.is_external {
-                continue;
-            }
             let path = format!("{local}.{}", declaration.name);
             let mut loaded = load_function(
                 inside,
@@ -276,6 +297,7 @@ pub(super) fn load_package_classes(
                 declaration,
                 Some(type_parameters.identities()),
                 internal_friend,
+                entry,
             )?;
             loaded.compiler_builtin_owner = compiler_builtin_owner;
             loaded.module = module.map(str::to_owned);

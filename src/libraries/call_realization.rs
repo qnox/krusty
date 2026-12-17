@@ -555,6 +555,12 @@ pub struct ExternalCallableRealization {
     pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The parameters the declaration's compiled entry takes after its source parameters, which a
+    /// compiler plugin's transformation appended (Compose's composer, `$changed` and `$default`).
+    /// Each provider publishes them from the compiled declaration it reads: the JVM provider from
+    /// the classfile entry, a KLIB provider from the serialized IR function. Empty when the entry
+    /// takes none, so a consumer never reads them off a physical descriptor.
+    pub synthetic_parameters: Box<[Ty]>,
     /// The applier scheme a Compose compiler recorded on the compiled declaration
     /// (`@ComposableInferredTarget`'s scheme, or `@ComposableTarget`'s applier as a one-applier
     /// scheme), which a caller's applier inference reads. `None` when it recorded none.
