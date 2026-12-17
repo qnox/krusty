@@ -31,3 +31,54 @@ fun recorded() {
 fun narrow(): Int = hostNarrow().toInt()
 
 fun counted(): Int = hostCounter(40).total()
+
+external fun hostRun(task: () -> Unit)
+
+external fun hostMap(value: Int, transform: (Int) -> Int): Int
+
+external fun hostDescribe(flag: Boolean, name: String, render: (Boolean, String) -> String): String
+
+external fun hostMaybe(task: (() -> Unit)?)
+
+fun ran(): Int {
+    var total = 0
+    hostRun { total += 5 }
+    hostRun { total += 6 }
+    return total
+}
+
+fun mapped(): Int {
+    val offset = 100
+    return hostMap(4) { it * 2 + offset }
+}
+
+fun described(): String = hostDescribe(true, "kotlin") { flag, name -> "$name:$flag" }
+
+fun absent(): Boolean {
+    hostMaybe(null)
+    return true
+}
+
+external fun hostChar(code: Char): Char
+
+external fun hostLong(value: Long): Long
+
+external fun hostUnsigned(byte: UByte, short: UShort, int: UInt, long: ULong): UInt
+
+external fun hostWide(visit: (Char, Long, UInt, ULong) -> Long): ULong
+
+fun chars(): Char = hostChar('a')
+
+fun longs(): Long = hostLong(5_000_000_000L)
+
+fun unsigned(): UInt = hostUnsigned(250u, 65000u, 4_000_000_000u, 18_446_744_073_709_551_615uL)
+
+fun wide(): ULong = hostWide { c, l, u, ul -> if (c == 'B' && l == 1L && u == 4_000_000_000u && ul == 18_446_744_073_709_551_615uL) -1L else 0L }
+
+external fun hostNarrowCallback(visit: (Byte, Short) -> Int): Int
+
+fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + short }
+
+external fun hostFunctionResult(): () -> Int
+
+fun functionResult(): Int = hostFunctionResult()()

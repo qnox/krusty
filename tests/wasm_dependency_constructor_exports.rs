@@ -407,6 +407,72 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
     std::fs::remove_dir_all(work).expect("remove the iterator-loop fixture directory");
 }
 
+/// A Kotlin/Wasm library whose manifest lists no `depends` edge to the library that declares the
+/// signatures it references still links to that owner: kotlinc-wasm 2.5.0 compiled and ran this
+/// program, `tests/fixtures/klib_whole_program_link/README.md` records how, and printed `OK`.
+/// kotlinc cannot write the edge-less manifest, so the shared multimodule corpus cannot express
+/// it. The Native counterpart is `tests/klib_whole_program_link_e2e.rs`.
+#[test]
+fn wasm_links_an_exact_owner_its_producer_manifest_does_not_list() {
+    let source = include_str!("fixtures/klib_whole_program_link/Main.kt");
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_whole_program_link");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, "wholeProgramLink") {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let compilation_target = backend.compilation_target();
+    let libraries = krusty_wasm::open_program_libraries(
+        [KlibLibraryInput::platform_stdlib(
+            krusty::toolchain::kotlin_stdlib_klib(compilation_target)
+                .expect("the exact target stdlib"),
+            KlibStdlibSemantics::Wasm,
+        )],
+        [
+            KlibLibraryInput::dependency(fixtures.join("owner.klib")),
+            KlibLibraryInput::dependency(fixtures.join("caller.klib")),
+        ],
+        krusty::kotlin_version::ReferenceProfile::of_release(
+            krusty::kotlin_version::environment_release(),
+        ),
+    )
+    .expect("the edge-less caller and its owner open as one program");
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_program_consumer(libraries, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    let work = crate::common::scratch_dir().expect("allocate the whole-program fixture directory");
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let run = crate::common::run_freshly_written(
+        Command::new("node")
+            .arg("--no-warnings")
+            .arg(work.join("box.mjs")),
+    )
+    .expect("run the Wasm program with Node.js");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), b"OK\n");
+    std::fs::remove_dir_all(work).expect("remove the whole-program fixture directory");
+}
+
 /// Run the shared two-module program through the product producer, then compile its consumer
 /// against the library the exact official Wasm compiler produces and run it, on every target.
 fn run_against_official_producer(source: &str, name: &str) {
@@ -534,11 +600,21 @@ fn emit_dependency_consumer(
         KlibLibraryInput::dependency(library),
     ])
     .expect("the actual official producer artifact and target stdlib");
+    emit_program_consumer(libraries, inputs, stems, backend)
+}
+
+/// The consumer `inputs` analyzed and emitted against the already linked `libraries`.
+fn emit_program_consumer(
+    libraries: KlibLibraries,
+    inputs: &[krusty::source::SourceInput<'_>],
+    stems: &[String],
+    backend: &WasmBackend,
+) -> (Vec<krusty::compiler::Artifact>, DiagSink) {
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         inputs,
         krusty::frontend::PlatformProvider::new(
-            compilation_target,
+            backend.compilation_target(),
             Box::new(libraries.for_compilation()),
         ),
         &krusty::features::Session::new(krusty::features::LangFeatures::from_environment(), "box"),
