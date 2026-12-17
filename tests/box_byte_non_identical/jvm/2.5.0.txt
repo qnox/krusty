@@ -655,7 +655,6 @@ functions/kt1413.kt
 functions/kt2481.kt
 functions/kt47449.kt
 functions/kt47527.kt
-functions/kt58825_arrayOverloads.kt
 functions/localFunctions/callBetweenLocalFunctions.kt
 functions/localFunctions/kt2895.kt
 functions/localFunctions/localFunctionVsLocalVariable.kt
