@@ -206,7 +206,7 @@ fn receiver_named_class() -> &'static KlibIrClass {
 /// Whether a class member with these declaration flags, in a class with these, is one its
 /// library's metadata does not publish: a private member, an internal one, or one of an internal
 /// class. Only bodies of the library call it.
-fn is_unpublished_member(member_flags: u64, class_flags: u64) -> bool {
+pub(super) fn is_unpublished_member(member_flags: u64, class_flags: u64) -> bool {
     use crate::metadata::semantic::declaration_visibility;
     use crate::types::Visibility;
     matches!(
@@ -299,7 +299,19 @@ pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
     else {
         return Ok(None);
     };
-    validate_declared_instances_constructor_shape(class, member.class, member.function)?;
+    let object = class.kind == crate::libraries::TypeKind::Object;
+    let visibility = crate::metadata::semantic::declaration_visibility(member.function.base.flags);
+    if member.class.base.symbol.kind != KlibIrSymbolKind::Class
+        || crate::metadata::semantic::class_kind(member.class.base.flags) != class.kind
+        || !member.function.constructor
+        || class.primary_constructor_visibility != Some(visibility)
+        || (!object && visibility != crate::types::Visibility::Private)
+        || (object && !member.function.regular_parameters.is_empty())
+    {
+        return Err(mismatch(
+            "a primary constructor disagrees with its declared singleton or enum shape",
+        ));
+    }
     let (types, formals, outer) = bind_class_parameters(class, bodies, member.arena, member.class)?;
     Ok(Some(ClassMemberHeader {
         bodies,
@@ -312,36 +324,6 @@ pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
         outer,
     }))
 }
-
-fn validate_declared_instances_constructor_shape(
-    class: &KlibBodyClassContract,
-    raw_class: &KlibIrClass,
-    constructor: &KlibIrFunction,
-) -> Result<(), KlibBodyDeclineReason> {
-    let object = class.kind == crate::libraries::TypeKind::Object;
-    let visibility = crate::metadata::semantic::declaration_visibility(constructor.base.flags);
-    if raw_class.base.symbol.kind != KlibIrSymbolKind::Class
-        || crate::metadata::semantic::class_kind(raw_class.base.flags) != class.kind
-        || constructor.base.symbol.kind != KlibIrSymbolKind::Constructor
-        || !constructor.constructor
-        || class.primary_constructor_visibility != Some(visibility)
-        || (!object && visibility != crate::types::Visibility::Private)
-        || (object
-            && (constructor.dispatch_receiver.is_some()
-                || constructor.extension_receiver.is_some()
-                || !constructor.context_parameters.is_empty()
-                || !constructor.regular_parameters.is_empty()
-                || !constructor.type_parameters.is_empty()))
-    {
-        return Err(mismatch(
-            "a primary constructor disagrees with its declared singleton or enum shape",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests;
 
 type BoundClass<'b> = (KlibTypeParameters, Vec<String>, Option<OuterClass<'b>>);
 

@@ -5,6 +5,7 @@ use super::super::receiver_capture::projection_capture as projected;
 use super::callable_references::AppliedSourceAlias;
 use super::classifier_associated::ClassifierCallee;
 use super::constructor_results::selected_sam_constructor_result;
+use super::postponed_argument_mapping::CallExpectationMatch as Expectation;
 use super::top_level_call::SelectedTopLevelCall;
 use super::*;
 use crate::fir::SigCallArgumentProbe as Probe;
@@ -1867,15 +1868,17 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             return Ok(vec![None; arguments.len()].into_boxed_slice());
         }
         if qualified {
-            if let Ok(expectations) = self.qualified_package_call_argument_expectations(
-                scope,
-                spelling,
-                arguments,
-                type_arguments,
-                trailing_lambda,
-                refresh_typed_postponed,
-            ) {
-                return Ok(expectations);
+            if let Expectation::Matched(expectations) = self
+                .qualified_package_call_argument_expectations(
+                    scope,
+                    spelling,
+                    arguments,
+                    type_arguments,
+                    trailing_lambda,
+                    refresh_typed_postponed,
+                )
+            {
+                return expectations;
             }
         }
         // A SAM constructor's abstract method supplies its otherwise absent callable shape.
@@ -1959,7 +1962,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 value_parameters: mut specialized_parameters,
                 kinds,
                 slots,
-            } = Self::select_mapped_top_level_candidate(
+            } = Self::mapped_top_level_expectation(
                 resolver,
                 spelling,
                 &candidates,
@@ -1977,7 +1980,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 let beside_reference = arguments.iter().any(|argument| {
                     matches!(argument, Probe::PostponedCallableReference { .. })
                 });
-                if let Some(parameters) = crate::symbol_resolver::contextual_call_parameters::contextual_call_parameters(
+                if let Some(parameters) = resolver.contextual_call_parameters(
                     &selected,
                     &kinds,
                     &resolved_type_arguments,
@@ -2048,13 +2051,15 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 if let Some((owner, declared_name)) =
                     self.explicit_imported_classifier_callable(scope.source, spelling)
                 {
-                    if let Ok(expectations) = self.classifier_call_argument_expectations(
-                        ClassifierCallee(scope, owner, &declared_name),
-                        arguments,
-                        type_arguments,
-                        trailing_lambda,
-                        refresh_typed_postponed,
-                    ) {
+                    if let Expectation::Matched(Ok(expectations)) = self
+                        .classifier_call_argument_expectations(
+                            ClassifierCallee(scope, owner, &declared_name),
+                            arguments,
+                            type_arguments,
+                            trailing_lambda,
+                            refresh_typed_postponed,
+                        )
+                    {
                         return Ok(expectations);
                     }
                 }
@@ -2101,26 +2106,19 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     }
                 }
                 if let Some((qualifier, member)) = spelling.rsplit_once('.') {
-                    let classifier = self.qualified_classifier_or_source_alias(scope, qualifier);
-                    crate::trace_compiler!(
-                        "signature",
-                        "call expectation qualified classifier qualifier={qualifier} member={member} classifier={classifier:?}",
-                    );
-                    if let Some(classifier) = classifier {
-                        let expectations = self.classifier_call_argument_expectations(
-                            ClassifierCallee(scope, classifier, member),
-                            arguments,
-                            type_arguments,
-                            trailing_lambda,
-                            refresh_typed_postponed,
-                        );
-                        crate::trace_compiler!(
-                            "signature",
-                            "classifier call expectation qualifier={qualifier} member={member} selected={}",
-                            expectations.is_ok(),
-                        );
-                        if let Ok(expectations) = expectations {
-                            return Ok(expectations);
+                    if let Some(classifier) =
+                        self.qualified_classifier_or_source_alias(scope, qualifier)
+                    {
+                        if let Expectation::Matched(expectations) = self
+                            .classifier_call_argument_expectations(
+                                ClassifierCallee(scope, classifier, member),
+                                arguments,
+                                type_arguments,
+                                trailing_lambda,
+                                refresh_typed_postponed,
+                            )
+                        {
+                            return expectations;
                         }
                     }
                     let receiver = self.qualified_receiver_ty(scope, qualifier, origin, demand)?;
@@ -2138,13 +2136,15 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     );
                 }
                 for classifier in self.lexical_classifier_callable_owners(scope) {
-                    if let Ok(expectations) = self.classifier_call_argument_expectations(
-                        ClassifierCallee(scope, classifier, spelling),
-                        arguments,
-                        type_arguments,
-                        trailing_lambda,
-                        refresh_typed_postponed,
-                    ) {
+                    if let Expectation::Matched(Ok(expectations)) = self
+                        .classifier_call_argument_expectations(
+                            ClassifierCallee(scope, classifier, spelling),
+                            arguments,
+                            type_arguments,
+                            trailing_lambda,
+                            refresh_typed_postponed,
+                        )
+                    {
                         return Ok(expectations);
                     }
                 }

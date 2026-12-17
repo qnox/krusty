@@ -10,7 +10,16 @@ use std::sync::Arc;
 
 use super::bytecode_analysis::{entry_locals, VerificationType};
 use super::{ClassWriter, Const};
-use crate::jvm::bytecode_passes::{descriptors, local_slots};
+use crate::jvm::bytecode_passes::{
+    coroutines::{
+        markers::{is_restore_stack_in_try_catch_marker, is_save_stack_before_try_marker},
+        process_uninitialized_stores,
+    },
+    descriptors,
+    fix_stack::fix_stack,
+    insn_list::EditableMethod,
+    local_slots,
+};
 use crate::jvm::classreader::{ExcEntry, MethodCode, MethodLocal, C};
 use crate::jvm::method_node::{dead_line_resumes, split_dead_lines, MethodNode};
 use crate::jvm::source_map::DependencyMap;
@@ -122,13 +131,24 @@ impl ClassWriter {
         let access = self.methods.first()?.access;
         let mut node =
             MethodNode::read(access, &emitted.name, &emitted.descriptor, &emitted.body).ok()?;
+        let mut changed = false;
+        if node.nodes.iter().any(|entry| {
+            is_save_stack_before_try_marker(entry) || is_restore_stack_in_try_catch_marker(entry)
+        }) {
+            let mut editable = EditableMethod::new(node);
+            fix_stack(&mut editable, &self.internal_name).ok()?;
+            process_uninitialized_stores(&mut editable).ok()?;
+            node = editable.finish();
+            changed = true;
+        }
         let receiver = u16::from(access & 0x0008 == 0);
         let parameters = descriptors::argument_types(&emitted.descriptor)?
             .into_iter()
             .map(|argument| descriptors::size(argument) as u16)
             .sum::<u16>()
             + receiver;
-        if !local_slots::compact(&mut node, &(0..parameters).collect()) {
+        changed |= local_slots::compact(&mut node, &(0..parameters).collect());
+        if !changed {
             return Some(emitted);
         }
         let body = self.reassemble_inline_method(&node, &emitted.body, None)?;

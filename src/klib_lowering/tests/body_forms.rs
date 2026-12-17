@@ -1510,6 +1510,54 @@ fn an_implicit_cast_of_a_nullable_value_to_a_non_null_supertype() {
 }
 
 #[test]
+fn an_implicit_cast_of_a_primitive_to_another_primitive_checks_the_boxed_value() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    let cases: [(&'static [T], T, Ty); 2] = [
+        (&[T::Int], T::Double, Ty::Double),
+        (&[T::Double], T::Float, Ty::Float),
+    ];
+    for (params, to, target) in cases {
+        let demo = demo(&[("f", params, to)], move |_, body| {
+            let value = body.param(0);
+            let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, to);
+            Some(vec![body.ret(cast)])
+        });
+        let mut unit = DependencyBodyUnit::default();
+        demo.lower(&mut unit, "f", &[])
+            .expect("an implicit cast between primitives lowers as a checked cast");
+        let ir = unit.ir();
+        validated(ir);
+        let returned = ir
+            .exprs
+            .iter()
+            .find_map(|expr| match expr {
+                IrExpr::Return(Some(value)) => Some(*value),
+                _ => None,
+            })
+            .expect("the function returns the cast parameter");
+        let IrExpr::TypeOp {
+            op: IrTypeOp::Cast,
+            type_operand,
+            arg: boxed,
+            ..
+        } = ir.expr(returned)
+        else {
+            panic!("the result is a checked cast, not a conversion");
+        };
+        assert_eq!(*type_operand, target);
+        assert!(matches!(
+            ir.expr(*boxed),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                ..
+            }
+        ));
+        assert_eq!(ir.checked_type(returned), Some(target));
+    }
+}
+
+#[test]
 fn an_implicit_cast_of_null_to_a_nullable_type_adds_nothing() {
     let demo = demo(&[("f", &[], T::NullableString)], |_, body| {
         let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
@@ -1520,6 +1568,47 @@ fn an_implicit_cast_of_null_to_a_nullable_type_adds_nothing() {
         lowered_f(&demo),
         source_body("fun f(): String? {\n return null\n}\n", "f", 0)
     );
+}
+
+#[test]
+fn an_implicit_cast_of_a_reference_to_a_type_parameter_is_a_coercion() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    let demo = demo(&[("f", &[T::Any], T::P)], |_, body| {
+        let value = body.param(0);
+        let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, T::P);
+        Some(vec![body.ret(cast)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function(
+        demo.callable("f"),
+        &demo.bodies,
+        &KlibCalleeFacts::default(),
+    )
+    .expect("a reference smart-cast narrows to the function's type parameter");
+    let ir = unit.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns its narrowed parameter");
+    let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        type_operand,
+        ..
+    } = ir.expr(returned)
+    else {
+        panic!(
+            "expected a coercion to the type parameter, got {:?}",
+            ir.expr(returned)
+        );
+    };
+    assert!(type_operand.is_ty_param());
+    assert_eq!(ir.checked_type(returned), Some(*type_operand));
 }
 
 #[test]

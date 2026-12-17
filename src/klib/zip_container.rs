@@ -1,11 +1,12 @@
 //! The ZIP directory records and entry validation shared by on-disk and memory KLIBs.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::archive_host::{archive_host, ArchiveHost};
-use super::{reject_duplicate_entries, validate_entry_path, KlibError};
+use super::{reject_duplicate_entries, validate_entry_path, EntryRecord, KlibError};
 
 #[derive(Clone, Copy)]
 pub(super) struct ZipDirectoryLayout {
@@ -25,7 +26,7 @@ pub(super) fn zip_entries(
     path: &Path,
     archive: &mut zip::ZipArchive<impl Read + Seek>,
     directory: ZipDirectoryLayout,
-) -> Result<Vec<String>, KlibError> {
+) -> Result<(Vec<String>, BTreeMap<String, EntryRecord>), KlibError> {
     if archive.central_directory_start() != directory.start
         || archive.len() != usize::from(directory.entry_count)
     {
@@ -35,6 +36,7 @@ pub(super) fn zip_entries(
         });
     }
     let mut entries = Vec::new();
+    let mut records = BTreeMap::new();
     for index in 0..archive.len() {
         let file = archive
             .by_index(index)
@@ -60,6 +62,7 @@ pub(super) fn zip_entries(
         if name.ends_with('/') {
             continue;
         }
+        records.insert(name.to_string(), EntryRecord { size: file.size() });
         entries.push(name.to_string());
     }
     entries.sort();
@@ -69,7 +72,7 @@ pub(super) fn zip_entries(
             path: path.to_path_buf(),
         });
     }
-    Ok(entries)
+    Ok((entries, records))
 }
 
 pub(super) fn read_zip_entry(

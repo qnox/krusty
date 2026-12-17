@@ -860,6 +860,10 @@ mod tests {
         // analyze a source set against the provisioned stdlib KLIB.
         // `language_version` is the compilation's API level. A property's `@SinceKotlin` gate is
         // that fact, the same comparison the JVM provider uses, and it names no target.
+        // `plugins` is in budget for one question: whether a compiled function type's appended
+        // operands are the frame a bundled plugin adds to a type it marks (Compose's
+        // `@Composable`). That is a fact about the library's compiled shape, published as a
+        // declaration, not a plugin's state.
         let provider = [
             "contracts",
             "fir",
@@ -867,6 +871,7 @@ mod tests {
             "language_version",
             "libraries",
             "metadata",
+            "plugins",
             "symbol_source",
             "types",
         ];
@@ -897,7 +902,7 @@ mod tests {
                 assert_allowed_crate_modules_in_file(&path, &budget);
             } else if path == source_path("src/klib_libraries/shared_trees.rs")
                 || path == source_path("src/klib_libraries/shared_libraries.rs")
-                || path == source_path("src/klib_libraries/shared_signed.rs")
+                || path == source_path("src/klib_libraries/shared_archive_indexes.rs")
             {
                 // Decoded archive trees, signed archive fragments and the builds of whole input
                 // sets stay resident in the byte-bounded cache, and the prepared-inline selections

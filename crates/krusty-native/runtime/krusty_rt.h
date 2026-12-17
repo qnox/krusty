@@ -234,6 +234,10 @@ size_t kt_gc_global_roots(void);
 /* Every Kotlin reference is one of these. `NULL` is Kotlin's `null`. */
 typedef struct KObject KObject;
 typedef KObject *KRef;
+/* The weak-reference table: the runtime side of `getWeakReferenceImpl`, and the library's
+   exported factory it calls back. */
+KRef Konan_getWeakReferenceImpl(KRef referent);
+KRef makePermanentWeakReferenceImpl(KRef referent);
 
 /* A FUNCTION VALUE's `invoke` is no vtable slot: a call through a function type goes to a stub per
    physical operand count that the final link writes from the function every lambda, callable
@@ -353,6 +357,10 @@ void kt_array_copy_range(KRef source, kt_int from, KRef destination, kt_int to, 
    One function per array kind; `Kotlin_Array_fillImpl` is the reference array's. */
 void Kotlin_Array_fillImpl(KRef array, kt_int from, kt_int to, KRef value);
 void Kotlin_BooleanArray_fillImpl(KRef array, kt_int from, kt_int to, kt_boolean value);
+/* `ByteArray.decodeToString` over `start until start + size`: the bytes as a `String`, each maximal
+   ill-formed subpart written as U+FFFD. */
+KRef Kotlin_ByteArray_unsafeStringFromUtf8(KRef array, kt_int start, kt_int size);
+KRef Kotlin_ByteArray_unsafeStringFromUtf8OrThrow(KRef array, kt_int start, kt_int size);
 void Kotlin_ByteArray_fillImpl(KRef array, kt_int from, kt_int to, kt_byte value);
 void Kotlin_CharArray_fillImpl(KRef array, kt_int from, kt_int to, kt_char value);
 void Kotlin_ShortArray_fillImpl(KRef array, kt_int from, kt_int to, kt_short value);
@@ -474,6 +482,8 @@ extern const KType kt_type_kmutable_property2;
    has instances of its own; each lists its own bases. */
 extern const KType kt_type_iterator_interface;
 extern const KType kt_type_list_iterator_interface;
+extern const KType kt_type_mutable_iterator_interface;
+extern const KType kt_type_mutable_list_iterator_interface;
 extern const KType kt_type_iterable_interface;
 extern const KType kt_type_mutable_iterable_interface;
 extern const KType kt_type_collection_interface;
@@ -540,6 +550,8 @@ kt_boolean kt_collection_contains_all(KRef self, KRef elements);
    clears through to its map); a read-only list throws `UnsupportedOperationException`. */
 kt_boolean kt_mutable_collection_add(KRef self, KRef value);
 kt_boolean kt_mutable_collection_remove(KRef self, KRef value);
+kt_boolean kt_mutable_collection_remove_all(KRef self, KRef elements);
+kt_boolean kt_mutable_collection_retain_all(KRef self, KRef elements);
 void kt_mutable_collection_clear(KRef self);
 kt_boolean kt_mutable_collection_add_all(KRef self, KRef elements);
 kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements);
@@ -1124,6 +1136,8 @@ KRef kt_map_entries(KRef self);
 kt_boolean kt_set_contains(KRef self, KRef value);
 kt_boolean kt_set_add(KRef self, KRef value);
 kt_boolean kt_set_remove(KRef self, KRef value);
+kt_boolean kt_set_remove_all(KRef self, KRef elements);
+kt_boolean kt_set_retain_all(KRef self, KRef elements);
 
 /* An entry's halves, read from its map: `ConcurrentModificationException` once the map has changed
    structurally since the entry was handed out. */
@@ -1403,10 +1417,16 @@ kt_double Kotlin_math_Double_pow(kt_double x, kt_double y);
 kt_float Kotlin_math_Float_pow(kt_float x, kt_float y);
 kt_double Kotlin_math_atan(kt_double x);
 kt_double Kotlin_math_atan2(kt_double y, kt_double x);
+kt_double Kotlin_math_floor(kt_double x);
+kt_double Kotlin_math_ceil(kt_double x);
+kt_float Kotlin_math_floorf(kt_float x);
+kt_float Kotlin_math_ceilf(kt_float x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
 kt_int kt_count_leading_zero_bits_long(kt_long value);
+kt_int Kotlin_Int_countTrailingZeroBits(kt_int value);
+kt_int Kotlin_Long_countTrailingZeroBits(kt_long value);
 
 /* `compareTo` on scalars. Separate functions rather than an emitted `a < b ? -1 : ...` so neither
    operand is evaluated twice, and so the floating-point cases can implement Kotlin's TOTAL order
