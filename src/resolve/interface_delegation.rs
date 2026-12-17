@@ -678,7 +678,8 @@ fn delegated_property(
     candidates: Vec<&PropertyInfo>,
     inherited_class_candidates: Vec<&PropertyInfo>,
 ) -> Option<ResolvedDelegatedProperty> {
-    let (getter, setter) = effective_property(source, index, interface, candidates)?;
+    let (getter, setter) =
+        effective_property(source, index, interface, candidates.iter().copied())?;
     let (context_parameters, property_type) =
         applied_property_signature(source, index, interface, getter)?;
     if getter.context_param_names.len() != context_parameters.len()
@@ -717,6 +718,47 @@ fn delegated_property(
             .as_ref()
             .map(|setter| platform_member(setter)),
     }];
+    // The nearest declaration is not the only one the slot replaces: every interface declaration
+    // of the same slot that the forwarder's type is compatible with is overridden too, as an
+    // override view coalesces them (`List.size` and `Collection.size`).
+    for candidate in candidates {
+        let Some((_, applied_ty)) = applied_property_signature(source, index, interface, candidate)
+        else {
+            continue;
+        };
+        let Some(declared) = super::override_plans::property_declaration(index, candidate) else {
+            continue;
+        };
+        if overridden
+            .iter()
+            .any(|known| known.target == declared.target)
+            || !crate::symbol_resolver::resolution_subtype(source, property_type, applied_ty)
+        {
+            continue;
+        }
+        overridden.push(ResolvedDelegatedPropertyDeclaration {
+            target: declared.target,
+            owner: candidate.owner,
+            ty: ResolvedTy::new(declared.ty).ok()?,
+            applied_ty: ResolvedTy::new(applied_ty).ok()?,
+            receiver: declared.receiver.map(ResolvedTy::new).transpose().ok()?,
+            setter_value: super::override_plans::setter_value(candidate),
+            interface: candidate.getter.owner_is_interface,
+            depth: candidate.receiver_rank,
+            return_value_status: property_return_value_status(declared.target, candidate),
+            getter_has_body: !candidate.getter.is_abstract,
+            setter_has_body: candidate
+                .setter
+                .as_ref()
+                .is_some_and(|setter| !setter.is_abstract),
+            declaration_owner: classifier_owner(candidate.getter.declaration_owner),
+            getter_platform: platform_member(&candidate.getter),
+            setter_platform: candidate
+                .setter
+                .as_ref()
+                .map(|setter| platform_member(setter)),
+        });
+    }
     let inherited_class = inherited_class_candidates
         .into_iter()
         .filter_map(|candidate| {
