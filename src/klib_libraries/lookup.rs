@@ -260,7 +260,7 @@ pub(super) fn published_function(
         &signed.type_parameters,
         enclosing,
     );
-    function.default_values = signed.defaults.clone();
+    function.default_values = signed.defaults.get();
     // Over every logical parameter, context parameters first, as the callee's parameter index
     // counts them.
     let composable = crate::types::type_name(crate::libraries::COMPOSABLE_ANNOTATION);

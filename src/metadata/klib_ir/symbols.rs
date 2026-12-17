@@ -12,7 +12,7 @@
 //! join key. A type parameter of a public declaration, `Composite(Public, Local(<TP>, index))`, is
 //! that owner and index in every module. Other IR composites remain file-local.
 
-use super::wire::{message, unique_bytes, unique_varint};
+use super::wire::{message, unique_bytes, unique_varint, EntryTable};
 use super::KlibIrDecodeError;
 use crate::metadata::id_signature::{
     decode_public_id_signature, KlibAccessorIdSignature, KlibDeclarationSignature,
@@ -100,52 +100,92 @@ pub struct KlibFileLocalOrigin {
     pub id: i64,
 }
 
-/// One file's signature table, decoded on demand and memoized by slot.
-pub(super) struct SignatureTable<'a> {
-    file: u32,
-    entries: &'a [&'a [u8]],
-    strings: &'a [String],
+/// What a [`SignatureTable`] has learned so far, kept apart from the table's bytes so a module
+/// that decodes its trees one at a time can carry it from one decode to the next.
+#[derive(Default)]
+pub(super) struct SignatureState {
     decoded: Vec<Option<KlibIrSignature>>,
-    prepared_inline: bool,
     origins: std::collections::HashMap<KlibIrSignature, KlibFileLocalOrigin>,
     /// The public or accessor identity inside each file-local `Composite(File, Public)` or
     /// `Composite(File, Accessor)` signature decoded so far, by the file-local signature it
     /// decodes to.
     file_private: std::collections::HashMap<KlibIrSignature, KlibDeclarationSignature>,
-    /// The slot the next decoder-synthesized local declaration takes, counting down from the top
-    /// of the slot space so it never meets a serialized slot.
-    synthetic: u32,
+    /// How many decoder-synthesized local declarations took a slot, counting down from the top
+    /// of the slot space so none meets a serialized slot.
+    synthesized: u32,
+}
+
+/// One file's signature table, decoded on demand and memoized by slot.
+pub(super) struct SignatureTable<'a> {
+    file: u32,
+    entries: EntryTable<'a>,
+    strings: &'a [String],
+    prepared_inline: bool,
+    state: SignatureState,
 }
 
 impl<'a> SignatureTable<'a> {
-    pub(super) fn new(file: u32, entries: &'a [&'a [u8]], strings: &'a [String]) -> Self {
-        Self::with_component(file, entries, strings, false)
+    #[cfg(test)]
+    pub(super) fn new(
+        file: u32,
+        entries: impl Into<EntryTable<'a>>,
+        strings: &'a [String],
+    ) -> Self {
+        Self::with_component(
+            file,
+            entries.into(),
+            strings,
+            false,
+            SignatureState::default(),
+        )
     }
 
     /// A signature table from Kotlin's prepared-inline component.
+    #[cfg(test)]
     pub(super) fn prepared_inline(
         file: u32,
-        entries: &'a [&'a [u8]],
+        entries: impl Into<EntryTable<'a>>,
         strings: &'a [String],
     ) -> Self {
-        Self::with_component(file, entries, strings, true)
+        Self::with_component(
+            file,
+            entries.into(),
+            strings,
+            true,
+            SignatureState::default(),
+        )
+    }
+
+    /// The table of `file` over the state an earlier decode of it left.
+    pub(super) fn resume(
+        file: u32,
+        entries: EntryTable<'a>,
+        strings: &'a [String],
+        prepared_inline: bool,
+        state: SignatureState,
+    ) -> Self {
+        Self::with_component(file, entries, strings, prepared_inline, state)
+    }
+
+    /// What this table has learned, to resume from.
+    pub(super) fn into_state(self) -> SignatureState {
+        self.state
     }
 
     fn with_component(
         file: u32,
-        entries: &'a [&'a [u8]],
+        entries: EntryTable<'a>,
         strings: &'a [String],
         prepared_inline: bool,
+        mut state: SignatureState,
     ) -> Self {
+        state.decoded.resize(entries.len(), None);
         Self {
             file,
             entries,
             strings,
-            decoded: vec![None; entries.len()],
             prepared_inline,
-            origins: std::collections::HashMap::new(),
-            file_private: std::collections::HashMap::new(),
-            synthetic: u32::MAX,
+            state,
         }
     }
 
@@ -154,31 +194,62 @@ impl<'a> SignatureTable<'a> {
     /// serialized slot, so it never names a table entry, and no two synthesized declarations of
     /// one file share it.
     pub(super) fn synthetic_local(&mut self) -> KlibIrSignature {
-        let slot = self.synthetic;
+        let slot = u32::MAX - self.state.synthesized;
         assert!(
             slot as usize >= self.entries.len(),
             "synthesized local declarations exhausted the slots above the signature table"
         );
-        self.synthetic -= 1;
+        self.state.synthesized += 1;
         KlibIrSignature::FileLocal {
             file: self.file,
             slot,
         }
     }
 
+    /// What the file-local signature in `slot` records beside its table slot, decoding the slot
+    /// if nothing has.
+    pub(super) fn origin_of(
+        &mut self,
+        slot: u32,
+    ) -> Result<Option<KlibFileLocalOrigin>, KlibIrDecodeError> {
+        let local = self.local_signature(slot)?;
+        Ok(self.state.origins.get(&local).cloned())
+    }
+
+    /// The identity the file-private signature in `slot` scopes to its file, decoding the slot if
+    /// nothing has.
+    pub(super) fn file_private_identity_of(
+        &mut self,
+        slot: u32,
+    ) -> Result<Option<KlibDeclarationSignature>, KlibIrDecodeError> {
+        let local = self.local_signature(slot)?;
+        Ok(self.state.file_private.get(&local).cloned())
+    }
+
+    fn local_signature(&mut self, slot: u32) -> Result<KlibIrSignature, KlibIrDecodeError> {
+        let slot = self.slot(u64::from(slot), "file-local signature")?;
+        self.signature(slot)?;
+        Ok(KlibIrSignature::FileLocal {
+            file: self.file,
+            slot: u32::try_from(slot).expect("a table slot fits u32"),
+        })
+    }
+
     /// The origins of the file-local signatures decoded so far.
+    #[cfg(test)]
     pub(super) fn take_origins(
         &mut self,
     ) -> std::collections::HashMap<KlibIrSignature, KlibFileLocalOrigin> {
-        std::mem::take(&mut self.origins)
+        std::mem::take(&mut self.state.origins)
     }
 
     /// The public identities of the file-private signatures decoded so far
     /// ([`KlibIrModuleTrees::file_private_identity`](super::KlibIrModuleTrees)).
+    #[cfg(test)]
     pub(super) fn take_file_private_identities(
         &mut self,
     ) -> std::collections::HashMap<KlibIrSignature, KlibDeclarationSignature> {
-        std::mem::take(&mut self.file_private)
+        std::mem::take(&mut self.state.file_private)
     }
 
     pub(super) fn symbol(&mut self, code: u64) -> Result<KlibIrSymbol, KlibIrDecodeError> {
@@ -218,16 +289,16 @@ impl<'a> SignatureTable<'a> {
     }
 
     fn signature(&mut self, slot: usize) -> Result<KlibIrSignature, KlibIrDecodeError> {
-        if let Some(signature) = &self.decoded[slot] {
+        if let Some(signature) = &self.state.decoded[slot] {
             return Ok(signature.clone());
         }
         let signature = self.decode(slot)?;
-        self.decoded[slot] = Some(signature.clone());
+        self.state.decoded[slot] = Some(signature.clone());
         Ok(signature)
     }
 
     fn decode(&mut self, slot: usize) -> Result<KlibIrSignature, KlibIrDecodeError> {
-        let bytes = self.entries[slot];
+        let bytes = self.entries.get(slot).expect("the slot was range-checked");
         if let Some(public) = decode_public_id_signature(bytes, self.strings).map_err(|error| {
             KlibIrDecodeError::malformed(
                 ENTRY,
@@ -292,7 +363,7 @@ impl<'a> SignatureTable<'a> {
                 // A signature of a declaration the file serializes never contains itself.
                 if container != slot {
                     let container = self.signature(container)?;
-                    self.origins.insert(
+                    self.state.origins.insert(
                         local.clone(),
                         KlibFileLocalOrigin {
                             container,
@@ -303,7 +374,7 @@ impl<'a> SignatureTable<'a> {
             }
         }
         if let Some(public) = inner {
-            self.file_private.insert(local.clone(), public);
+            self.state.file_private.insert(local.clone(), public);
         }
         Ok(local)
     }
@@ -372,7 +443,11 @@ impl<'a> SignatureTable<'a> {
         let Some(owner) = self.direct_public_signature(container)? else {
             return Ok(None);
         };
-        let inner_fields = message(self.entries[inner], ENTRY, 0)?;
+        let inner_fields = message(
+            self.entries.get(inner).expect("the slot was range-checked"),
+            ENTRY,
+            0,
+        )?;
         // IdSignature.local_sig: LocalSignature { local_fq_name, local_hash, debug_info }.
         let Some(local) = unique_bytes(&inner_fields, 6, "local signature", ENTRY)? else {
             return Ok(None);
@@ -402,7 +477,11 @@ impl<'a> SignatureTable<'a> {
         &self,
         slot: usize,
     ) -> Result<Option<KlibPublicIdSignature>, KlibIrDecodeError> {
-        decode_public_id_signature(self.entries[slot], self.strings).map_err(|error| {
+        decode_public_id_signature(
+            self.entries.get(slot).expect("the slot was range-checked"),
+            self.strings,
+        )
+        .map_err(|error| {
             KlibIrDecodeError::malformed(
                 ENTRY,
                 error.offset(),
@@ -415,7 +494,11 @@ impl<'a> SignatureTable<'a> {
         if self.direct_public_signature(slot)?.is_some() {
             return Ok(false);
         }
-        let fields = message(self.entries[slot], ENTRY, 0)?;
+        let fields = message(
+            self.entries.get(slot).expect("the slot was range-checked"),
+            ENTRY,
+            0,
+        )?;
         Ok(unique_bytes(&fields, 7, "file signature", ENTRY)?.is_some())
     }
 }
