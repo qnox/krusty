@@ -494,13 +494,6 @@ fn superclass_delegation(
             semantic_type(header.arena, &header.types, argument)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let applied = |owner| {
-        if type_arguments.is_empty() {
-            Ty::obj_name(owner)
-        } else {
-            Ty::obj_args_name(owner, &type_arguments)
-        }
-    };
     let KlibIrSignature::Public(signature) = &access.symbol.signature else {
         return Ok(None);
     };
