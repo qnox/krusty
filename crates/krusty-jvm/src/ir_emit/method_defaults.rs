@@ -334,7 +334,7 @@ pub(super) fn emit_primitive_box_if_needed(
 /// Whether `expr` already ends in a value-class `box-impl` (or its null-safe wrapper).
 /// kotlinc treats boxing an unboxed value class into a reference supertype default slot as
 /// the coercion itself and emits no trailing `checkcast` before storing the slot.
-fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
+pub(super) fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
     match ir.expr(expr) {
         IrExpr::Call { callee, .. } => match callee.as_ref() {
             Callee::ValueClassAdapter {
