@@ -21,7 +21,6 @@ basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 binaryOp/eqNullableDoublesWithTP.kt
 binaryOp/kt44402.kt
-bridges/delegationComplexWithList.kt
 bridges/genericProperty.kt
 bridges/internalMethodOverrideInFriendModule.kt
 bridges/internalMethodOverrideMultipleInheritance.kt
