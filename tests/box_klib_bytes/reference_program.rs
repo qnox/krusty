@@ -83,6 +83,8 @@ struct LinkSettings {
     api_version: Option<String>,
     link_arguments: Vec<String>,
     directive_libraries: Vec<PathBuf>,
+    /// Native only: the program is referenced with kotlinc-native's optimized build.
+    optimized: bool,
 }
 
 fn link_settings(target: TestTarget, source: &str) -> Result<LinkSettings, String> {
@@ -108,6 +110,8 @@ fn link_settings(target: TestTarget, source: &str) -> Result<LinkSettings, Strin
             source,
             target.compilation_target(),
         )?,
+        optimized: target == TestTarget::Native
+            && krusty::conformance::native_reference_optimized(source),
     })
 }
 
@@ -138,6 +142,7 @@ fn fingerprint(
     }
     field(format!("{:?}", settings.arguments).as_bytes());
     field(format!("{:?}", settings.link_arguments).as_bytes());
+    field(&[u8::from(settings.optimized)]);
     for library in &settings.directive_libraries {
         field(library.to_string_lossy().as_bytes());
     }
@@ -281,8 +286,12 @@ fn native_program(
             .ok_or("unsupported Konan target")?
             .into(),
     ];
-    arguments
-        .extend(super::super::reference_recording_support::kotlin_native_program_arguments(&root));
+    arguments.extend(
+        super::super::reference_recording_support::kotlin_native_program_arguments_in(
+            &root,
+            settings.optimized,
+        ),
+    );
     arguments.extend(["-produce", "program", "-output"].map(OsString::from));
     arguments.push(work.join("program").into());
     for library in libraries {

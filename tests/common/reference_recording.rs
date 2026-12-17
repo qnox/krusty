@@ -233,6 +233,15 @@ pub(crate) fn kotlin_native_root() -> Option<PathBuf> {
 /// binaries use. Without the caches every program recompiles the reachable stdlib and the runtime
 /// bitcode through LLVM's optimization pipeline, about three quarters of each case's oracle time.
 pub(crate) fn kotlin_native_program_arguments(root: &Path) -> Vec<OsString> {
+    kotlin_native_program_arguments_in(root, false)
+}
+
+/// [`kotlin_native_program_arguments`], or the optimized build (`-opt`, no debug caches) of a
+/// program kotlinc-native's own testData ignores in a non-optimizing mode.
+pub(crate) fn kotlin_native_program_arguments_in(root: &Path, optimized: bool) -> Vec<OsString> {
+    if optimized {
+        return vec![OsString::from("-opt")];
+    }
     let caches = krusty::toolchain::kotlin_native_debug_static_caches(root)
         .expect("the kotlinc-native oracle runs on a Kotlin/Native host");
     assert!(
