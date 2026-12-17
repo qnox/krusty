@@ -3,35 +3,52 @@
 // `MutableList`-typed receiver may be either, and each takes `+=` through its own `add`/`addAll`.
 // MODULE: lib
 class Tracked : MutableList<Int> {
-    private val backing = ArrayList<Int>()
+    private var items = IntArray(16)
+    private var count = 0
     var adds = 0
-    override val size: Int get() = backing.size
-    override fun isEmpty(): Boolean = backing.isEmpty()
-    override fun contains(element: Int): Boolean = backing.contains(element)
-    override fun containsAll(elements: Collection<Int>): Boolean = backing.containsAll(elements)
-    override fun get(index: Int): Int = backing[index]
-    override fun indexOf(element: Int): Int = backing.indexOf(element)
-    override fun lastIndexOf(element: Int): Int = backing.lastIndexOf(element)
-    override fun iterator(): MutableIterator<Int> = backing.iterator()
-    override fun listIterator(): MutableListIterator<Int> = backing.listIterator()
-    override fun listIterator(index: Int): MutableListIterator<Int> = backing.listIterator(index)
-    override fun subList(fromIndex: Int, toIndex: Int): MutableList<Int> = backing.subList(fromIndex, toIndex)
+    override val size: Int get() = count
+    override fun isEmpty(): Boolean = count == 0
+    override fun contains(element: Int): Boolean = indexOf(element) >= 0
+    override fun containsAll(elements: Collection<Int>): Boolean = elements.all { contains(it) }
+    override fun get(index: Int): Int = items[index]
+    override fun indexOf(element: Int): Int {
+        for (index in 0 until count) if (items[index] == element) return index
+        return -1
+    }
+    override fun lastIndexOf(element: Int): Int {
+        for (index in count - 1 downTo 0) if (items[index] == element) return index
+        return -1
+    }
+    override fun iterator(): MutableIterator<Int> = throw UnsupportedOperationException()
+    override fun listIterator(): MutableListIterator<Int> = throw UnsupportedOperationException()
+    override fun listIterator(index: Int): MutableListIterator<Int> = throw UnsupportedOperationException()
+    override fun subList(fromIndex: Int, toIndex: Int): MutableList<Int> = throw UnsupportedOperationException()
     override fun add(element: Int): Boolean {
-        adds++
-        return backing.add(element)
+        add(count, element)
+        return true
     }
     override fun add(index: Int, element: Int) {
         adds++
-        backing.add(index, element)
+        if (count == items.size) items = items.copyOf(count * 2)
+        for (at in count downTo index + 1) items[at] = items[at - 1]
+        items[index] = element
+        count++
     }
-    override fun addAll(index: Int, elements: Collection<Int>): Boolean = backing.addAll(index, elements)
-    override fun addAll(elements: Collection<Int>): Boolean = backing.addAll(elements)
-    override fun clear() = backing.clear()
-    override fun remove(element: Int): Boolean = backing.remove(element)
-    override fun removeAll(elements: Collection<Int>): Boolean = backing.removeAll(elements)
-    override fun removeAt(index: Int): Int = backing.removeAt(index)
-    override fun retainAll(elements: Collection<Int>): Boolean = backing.retainAll(elements)
-    override fun set(index: Int, element: Int): Int = backing.set(index, element)
+    override fun addAll(index: Int, elements: Collection<Int>): Boolean = throw UnsupportedOperationException()
+    override fun addAll(elements: Collection<Int>): Boolean {
+        for (element in elements) items[count++] = element
+        return elements.isNotEmpty()
+    }
+    override fun clear() { count = 0 }
+    override fun remove(element: Int): Boolean = throw UnsupportedOperationException()
+    override fun removeAll(elements: Collection<Int>): Boolean = throw UnsupportedOperationException()
+    override fun removeAt(index: Int): Int = throw UnsupportedOperationException()
+    override fun retainAll(elements: Collection<Int>): Boolean = throw UnsupportedOperationException()
+    override fun set(index: Int, element: Int): Int {
+        val previous = items[index]
+        items[index] = element
+        return previous
+    }
 }
 
 fun tracked(vararg values: Int): MutableList<Int> {
