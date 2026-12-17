@@ -1171,6 +1171,47 @@ fn a_private_class_and_its_private_members_are_not_published() {
 }
 
 #[test]
+fn a_hidden_class_is_found_in_its_declaring_module_when_another_module_publishes_the_name() {
+    let mut published = in_memory_class(1);
+    published.functions.clear();
+    let mut hidden = in_memory_class(1);
+    hidden.visibility = Visibility::Private;
+    let inventory = inventory::PackageInventory::from_package_inputs(vec![
+        (
+            segments(&["p"]),
+            package_with_classes(vec![("p/Same", published)]),
+            false,
+            false,
+            Some("pub".to_string()),
+        ),
+        (
+            segments(&["p"]),
+            package_with_classes(vec![("p/Same", hidden)]),
+            false,
+            false,
+            Some("lib".to_string()),
+        ),
+    ])
+    .expect("a module's private class may share a name with another module's public one");
+    let function = inventory
+        .hidden_classifier(type_name("p/Same"))
+        .and_then(|hidden| hidden.functions.first())
+        .expect("the private class retains its member for exact joins")
+        .signature
+        .clone();
+    let identity = crate::libraries::KlibDependencyCallable {
+        module: "lib".to_owned(),
+        declaration: crate::libraries::KlibDeclarationSignature::Public(function),
+    };
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
+    let platform = &libraries as &dyn crate::libraries::SemanticPlatform;
+    let (_, realization) = platform
+        .external_callable_by_dependency(&identity)
+        .expect("the member joins through the class its module declares");
+    assert_eq!(realization.dependency_callable.as_ref(), Some(&identity));
+}
+
+#[test]
 fn a_member_of_a_class_nested_in_a_private_class_is_found_only_by_its_exact_identity() {
     let mut hidden = in_memory_class(1);
     hidden.visibility = Visibility::Private;

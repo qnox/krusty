@@ -530,7 +530,7 @@ impl MergedPackage {
                     (extension.placement(classifier), &extension.loaded)
                 }
                 PublishedFunction::Shared(Store::Member { classifier, index }) => {
-                    let loaded = self.identified_class(classifier);
+                    let loaded = self.identified_class(classifier, &identity.module);
                     (
                         crate::libraries::CallablePlacement::Member {
                             owner: classifier,
@@ -547,18 +547,26 @@ impl MergedPackage {
                         ),
                         access_owner: Some(classifier),
                     },
-                    &self.identified_class(classifier).associated_functions[index],
+                    &self
+                        .identified_class(classifier, &identity.module)
+                        .associated_functions[index],
                 ),
             },
         )
     }
 
-    /// The class of an exact dependency identity: a published class or a hidden one.
-    fn identified_class(&self, classifier: TypeName) -> &LoadedClassifier {
-        self.classifiers
-            .get(&classifier)
-            .or_else(|| self.hidden_classifiers.get(&classifier))
-            .expect("an identity indexes a class the inventory holds")
+    /// The class of an exact dependency identity: the published or the hidden class that
+    /// `module` declares. Two modules may declare a class of one qualified name, so the name
+    /// alone does not identify it.
+    fn identified_class(&self, classifier: TypeName, module: &str) -> &LoadedClassifier {
+        [
+            self.classifiers.get(&classifier),
+            self.hidden_classifiers.get(&classifier),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|class| class.module.as_deref() == Some(module))
+        .expect("an identity indexes a class its module declares")
     }
 
     fn dependency_identities(&self) -> &DependencyIdentities {
@@ -607,7 +615,7 @@ impl MergedPackage {
             // A file-private function is top-level; no class declares one.
             crate::libraries::KlibDeclarationSignature::FileLocal { .. } => None,
         }?;
-        Some((owner, self.identified_class(owner)))
+        Some((owner, self.identified_class(owner, &identity.module)))
     }
 
     /// The constructor serialized under exactly `identity`, with the class that declares it.
@@ -626,7 +634,7 @@ impl MergedPackage {
         let (classifier, position) = self
             .dependency_identities()
             .constructor(&identity.module, signature)?;
-        let loaded = self.identified_class(classifier);
+        let loaded = self.identified_class(classifier, &identity.module);
         Some((
             classifier,
             loaded,
@@ -643,7 +651,10 @@ impl MergedPackage {
         let classifier = self
             .dependency_identities()
             .enum_member(&identity.module, &identity.declaration)?;
-        Some((classifier, self.identified_class(classifier)))
+        Some((
+            classifier,
+            self.identified_class(classifier, &identity.module),
+        ))
     }
 
     /// The property whose getter or setter is serialized under exactly `identity`, at its
@@ -675,7 +686,7 @@ impl MergedPackage {
                     (extension.placement(classifier), &extension.loaded, None)
                 }
                 Store::Member { classifier, index } => {
-                    let loaded = self.identified_class(classifier);
+                    let loaded = self.identified_class(classifier, &identity.module);
                     (
                         crate::libraries::CallablePlacement::Member {
                             owner: classifier,
@@ -686,7 +697,7 @@ impl MergedPackage {
                     )
                 }
                 Store::Associated { classifier, index } => {
-                    let loaded = self.identified_class(classifier);
+                    let loaded = self.identified_class(classifier, &identity.module);
                     (
                         super::super::classifier_records::block_member_placement(classifier),
                         &loaded.associated_properties[index],
