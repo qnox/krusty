@@ -5,7 +5,7 @@
 //! target's source name is not one. The inventory below keeps the provider-owned module plus
 //! serialized declaration identity throughout and uses source rendering only in assertion output.
 
-use super::super::declaration_signatures::SignedFunction;
+use super::super::declaration_signatures::LoadedFunction;
 use super::super::inventory::{ArchivePackageInput, PackageInventory};
 use super::super::lookup::{published_function, published_property};
 use super::super::target_intrinsics::TargetIntrinsicPlatform;
@@ -87,11 +87,11 @@ fn has_operation(callable: &LibraryCallable) -> bool {
 
 fn normalized_function(
     libraries: &KlibLibraries,
-    signed: &SignedFunction,
+    loaded: &LoadedFunction,
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) -> FunctionInfo {
-    let mut function = published_function(&libraries.identities, signed, placement, enclosing);
+    let mut function = published_function(&libraries.identities, loaded, placement, enclosing);
     let realization = libraries
         .external_callable(
             function
@@ -112,11 +112,11 @@ fn normalized_function(
 
 fn normalized_property(
     libraries: &KlibLibraries,
-    signed: &super::super::declaration_signatures::SignedProperty,
+    loaded: &super::super::declaration_signatures::LoadedProperty,
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) -> PropertyInfo {
-    published_property(&libraries.identities, signed, placement, enclosing)
+    published_property(&libraries.identities, loaded, placement, enclosing)
 }
 
 fn record_callable(
@@ -181,28 +181,28 @@ fn record_callable(
 fn record_function(
     facts: &mut HashMap<KlibDependencyCallable, ImplementationFact>,
     libraries: &KlibLibraries,
-    signed: &SignedFunction,
+    loaded: &LoadedFunction,
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) {
-    let function = normalized_function(libraries, signed, placement, enclosing);
+    let function = normalized_function(libraries, loaded, placement, enclosing);
     record_callable(
         facts,
         libraries,
         &function.callable,
         placement,
-        signed.declaration.is_external,
+        loaded.declaration.is_external,
     );
 }
 
 fn record_property(
     facts: &mut HashMap<KlibDependencyCallable, ImplementationFact>,
     libraries: &KlibLibraries,
-    signed: &super::super::declaration_signatures::SignedProperty,
+    loaded: &super::super::declaration_signatures::LoadedProperty,
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) {
-    let property = normalized_property(libraries, signed, placement, enclosing);
+    let property = normalized_property(libraries, loaded, placement, enclosing);
     record_callable(facts, libraries, &property.getter, placement, false);
     if let Some(setter) = &property.setter {
         record_callable(facts, libraries, setter, placement, false);
@@ -214,41 +214,41 @@ pub(super) fn implementation_inventory(
 ) -> HashMap<KlibDependencyCallable, ImplementationFact> {
     let inventory = &libraries.inventory;
     let mut facts = HashMap::default();
-    for (package, signed) in inventory.all_functions() {
+    for (package, loaded) in inventory.all_functions() {
         record_function(
             &mut facts,
             libraries,
-            signed,
+            loaded,
             CallablePlacement::Package(package),
             &Default::default(),
         );
     }
-    for (package, signed) in inventory.all_properties() {
+    for (package, loaded) in inventory.all_properties() {
         record_property(
             &mut facts,
             libraries,
-            signed,
+            loaded,
             CallablePlacement::Package(package),
             &Default::default(),
         );
     }
-    for (classifier, signed) in inventory.all_classifiers() {
+    for (classifier, loaded) in inventory.all_classifiers() {
         let member = CallablePlacement::Member {
             owner: classifier,
-            owner_is_interface: signed.shape.is_interface(),
+            owner_is_interface: loaded.shape.is_interface(),
         };
-        let enclosing = signed.type_parameters.enclosing();
-        for function in &signed.functions {
+        let enclosing = loaded.type_parameters.enclosing();
+        for function in &loaded.functions {
             record_function(&mut facts, libraries, function, member, enclosing);
         }
-        for property in &signed.properties {
+        for property in &loaded.properties {
             record_property(&mut facts, libraries, property, member, enclosing);
         }
-        for constructor in &signed.constructors {
+        for constructor in &loaded.constructors {
             let normalized = super::super::classifier_records::published_constructor(
                 &libraries.identities,
                 classifier,
-                signed,
+                loaded,
                 constructor,
             );
             let realization = libraries
@@ -261,16 +261,16 @@ pub(super) fn implementation_inventory(
             record_callable(&mut facts, libraries, &realization.callable, member, false);
         }
         let associated = super::super::classifier_records::block_member_placement(classifier);
-        for function in &signed.associated_functions {
+        for function in &loaded.associated_functions {
             record_function(&mut facts, libraries, function, associated, enclosing);
         }
-        for property in &signed.associated_properties {
+        for property in &loaded.associated_properties {
             record_property(&mut facts, libraries, property, associated, enclosing);
         }
         for (_, normalized) in super::super::classifier_records::enum_class_members(
             &libraries.identities,
             classifier,
-            signed,
+            loaded,
         ) {
             let realization = libraries
                 .external_callable(
@@ -292,7 +292,7 @@ pub(super) fn implementation_inventory(
         record_function(
             &mut facts,
             libraries,
-            &extension.signed,
+            &extension.loaded,
             extension.placement(classifier),
             &Default::default(),
         );
@@ -301,7 +301,7 @@ pub(super) fn implementation_inventory(
         record_property(
             &mut facts,
             libraries,
-            &extension.signed,
+            &extension.loaded,
             extension.placement(classifier),
             &Default::default(),
         );
@@ -768,7 +768,7 @@ fn property_accessors_keep_their_exact_identities_and_independent_body_states() 
 }
 
 #[test]
-fn signed_constructors_and_implicit_enum_callables_are_inventory_entries() {
+fn loaded_constructors_and_implicit_enum_callables_are_inventory_entries() {
     let module = "classifier-callables";
     let package = ["fixture"];
     let constructor = KotlinConstructor {
@@ -1104,7 +1104,7 @@ pub(super) fn fixture_class(functions: Vec<KotlinFunction>) -> KotlinClass {
 }
 
 #[test]
-fn prepared_inline_filter_keeps_an_associated_member_signature() {
+fn an_associated_member_is_signed_as_declared_inline() {
     let module = "prepared-associated";
     let mut associated = function("materialize", None, Vec::new());
     associated.is_static = true;
@@ -1132,12 +1132,9 @@ fn prepared_inline_filter_keeps_an_associated_member_signature() {
         .classifier(type_name("fixture/Owner"))
         .expect("associated member owner is published");
     let [associated] = classifier.associated_functions.as_slice() else {
-        panic!("one associated member must be signed")
+        panic!("one associated member must be loaded")
     };
-    assert!(inventory
-        .inline_body_selection()
-        .of_module(module)
-        .contains(&associated.signature));
+    assert!(associated.declaration.is_inline);
 }
 
 #[test]

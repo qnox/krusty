@@ -554,6 +554,12 @@ fn native_a_hash_set_copies_the_collection_it_is_given() {
 }
 
 #[test]
+fn native_a_byte_array_decodes_to_a_string() {
+    let source = include_str!("box_regressions/byteArrayDecodeToString.kt");
+    expect_native_klib_box(source, "nativeByteArrayDecodeToString");
+}
+
+#[test]
 fn native_a_not_null_member_delegate_holds_what_was_written_to_it() {
     let source = include_str!("box_regressions/notNullDelegateMember.kt");
     expect_native_klib_box(source, "nativeNotNullDelegateMember");
@@ -705,6 +711,18 @@ fn native_library_suspend_coroutine_runs() {
 }
 
 #[test]
+fn native_a_coroutine_machine_is_intercepted_through_its_base_class() {
+    let source = include_str!("box_regressions/interceptedContinuation.kt");
+    expect_native_klib_box(source, "nativeInterceptedContinuation");
+}
+
+#[test]
+fn native_an_intercepted_machine_is_one_instance_and_released_on_completion() {
+    let source = include_str!("box_regressions/InterceptedMachineIdentity.kt");
+    expect_native_klib_box(source, "nativeInterceptedMachineIdentity");
+}
+
+#[test]
 fn native_a_suspend_lambda_with_a_unit_parameter_runs() {
     let source = include_str!("box_regressions/suspendLambdaUnitParameter.kt");
     expect_native_klib_box(source, "nativeSuspendLambdaUnitParameter");
@@ -816,6 +834,29 @@ fn native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue
         "native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue",
         false,
         "SCHEDULED;FFFF;COMPUTED;Worker is already terminated;kotlin.Unit;INVALID",
+    );
+}
+
+/// A class inherits a stdlib interface's defaults through abstract classes, one of which also
+/// implements another interface: the interface table of the concrete class carries the record of
+/// the stdlib interface, so a call through it reaches the default and not another interface's slot.
+#[test]
+fn native_a_class_inherits_a_stdlib_interface_default_through_an_abstract_chain() {
+    expect_native_klib_box(
+        include_str!("box_regressions/InheritedStdlibInterfaceDefaultThroughAbstractChain.kt"),
+        "nativeInheritedStdlibInterfaceDefaultThroughAbstractChain",
+    );
+}
+
+/// A class below an abstract chain extends a stdlib class that implements a stdlib interface's
+/// members and itself implements a subinterface overriding them with defaults, beside an
+/// interface of its own: a call through each stdlib interface reaches the member, not the slot
+/// another interface's member holds.
+#[test]
+fn native_a_class_inherits_stdlib_class_members_of_stdlib_interfaces_through_an_abstract_chain() {
+    expect_native_klib_box(
+        include_str!("box_regressions/InheritedStdlibInterfaceDefaultOverriddenByStdlibClass.kt"),
+        "nativeInheritedStdlibInterfaceDefaultOverriddenByStdlibClass",
     );
 }
 
@@ -1357,6 +1398,18 @@ fn native_official_dependency_smart_casts_to_an_unrelated_interface() {
     );
 }
 
+/// A class below an abstract chain of a library, over a stdlib class and `ContinuationInterceptor`,
+/// is called through the stdlib interfaces from another module.
+#[test]
+fn native_official_dependency_class_inherits_stdlib_interface_default_through_an_abstract_chain() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyClassInheritsStdlibInterfaceDefaultThroughAbstractChain.kt"
+        ),
+        "DependencyClassInheritsStdlibInterfaceDefaultThroughAbstractChain",
+    );
+}
+
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
 fn run_native_against_official_producer(source: &str, stem: &str) {
@@ -1604,6 +1657,55 @@ fn native_program_defines_the_library_exports_its_runtime_references() {
         !objects_define(&objects, hook),
         "a program whose runtime references no export carries none"
     );
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.ref.WeakReference` exists only on Native, so there is no JVM
+/// oracle. The standard library binds `getWeakReferenceImpl` to the runtime by
+/// `@GCUnsafeCall("Konan_getWeakReferenceImpl")`; a collection must clear a reference whose
+/// referent died and leave one whose referent is alive.
+#[test]
+fn native_a_weak_reference_is_cleared_when_its_referent_dies() {
+    // Kotlin/Native's weak references and collector have no JVM counterpart, so the program is not
+    // portable and stays out of `box_regressions`.
+    let source = r####"@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class, kotlin.native.runtime.NativeRuntimeApi::class)
+
+import kotlin.native.ref.WeakReference
+import kotlin.native.runtime.GC
+
+class Box(val value: Int)
+
+fun weakToTemporary(): WeakReference<Box> {
+    val temporary = Box(7)
+    val weak = WeakReference(temporary)
+    check(weak.get()?.value == 7)
+    return weak
+}
+
+fun box(): String {
+    val kept = Box(1)
+    val keptWeak = WeakReference(kept)
+    val cleared = weakToTemporary()
+    val explicit = WeakReference(kept)
+    explicit.clear()
+    GC.collect()
+    if (cleared.get() != null) return "a dead referent was not cleared"
+    if (keptWeak.get() !== kept) return "a live referent was cleared"
+    if (explicit.get() != null) return "a cleared reference answered"
+    if (kept.value != 1) return "the referent changed"
+    return "OK"
+}
+"####;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWeakReference",
+        &[("nativeWeakReference.kt".to_string(), source.to_string())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWeakReference");
 }
 
 // PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
