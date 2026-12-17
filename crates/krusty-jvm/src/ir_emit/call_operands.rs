@@ -270,7 +270,14 @@ impl Emitter<'_> {
                             .copied()
                     });
                 let target_jvm = ir_ty_to_jvm(&target);
-                let source_jvm = krusty::jvm::method_descriptors::jvm_declared_ty(&source);
+                // `source` is already the verifier-visible stack type; only a `Nothing` operand has
+                // none, and its declared JVM type is `Void`. Erasing any other source again would
+                // turn a value-class box into its carrier.
+                let source_jvm = if source == Ty::Nothing {
+                    krusty::jvm::method_descriptors::jvm_declared_ty(&source)
+                } else {
+                    source
+                };
                 if source_jvm.is_jvm_scalar() && target_jvm.is_reference() {
                     this.box_scalar_as_reference(source_jvm, source_jvm, target, code);
                 } else if source_jvm.is_reference() && target_jvm.is_jvm_scalar() && !code.is_dead()
