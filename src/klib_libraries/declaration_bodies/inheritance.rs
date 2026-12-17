@@ -577,19 +577,6 @@ impl KlibDeclarationBodies {
             }))
     }
 
-    /// The public identity the class private to its file `signature` of `body_module` has.
-    fn module_file_private_class_identity(
-        &self,
-        body_module: &str,
-        signature: &KlibIrSignature,
-    ) -> Option<KlibPublicIdSignature> {
-        let library = &self.libraries[*self.modules.get(body_module)?];
-        match library.file_private_identity(signature)? {
-            KlibDeclarationSignature::Public(public) => Some(public.clone()),
-            _ => None,
-        }
-    }
-
     /// Whether a class private to its file in `body_module` itself declares a function whose
     /// identity is `declaration`.
     fn declares_file_private_member(
