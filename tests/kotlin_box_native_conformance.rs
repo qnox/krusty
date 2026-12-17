@@ -457,6 +457,12 @@ fn native_dependency_annotation_class_instance_check_runs() {
 }
 
 #[test]
+fn native_count_trailing_zero_bits_reaches_the_runtime() {
+    let source = include_str!("box_regressions/countTrailingZeroBits.kt");
+    expect_native_klib_box(source, "nativeCountTrailingZeroBits");
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
@@ -1604,6 +1610,55 @@ fn native_program_defines_the_library_exports_its_runtime_references() {
         !objects_define(&objects, hook),
         "a program whose runtime references no export carries none"
     );
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.ref.WeakReference` exists only on Native, so there is no JVM
+/// oracle. The standard library binds `getWeakReferenceImpl` to the runtime by
+/// `@GCUnsafeCall("Konan_getWeakReferenceImpl")`; a collection must clear a reference whose
+/// referent died and leave one whose referent is alive.
+#[test]
+fn native_a_weak_reference_is_cleared_when_its_referent_dies() {
+    // Kotlin/Native's weak references and collector have no JVM counterpart, so the program is not
+    // portable and stays out of `box_regressions`.
+    let source = r####"@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class, kotlin.native.runtime.NativeRuntimeApi::class)
+
+import kotlin.native.ref.WeakReference
+import kotlin.native.runtime.GC
+
+class Box(val value: Int)
+
+fun weakToTemporary(): WeakReference<Box> {
+    val temporary = Box(7)
+    val weak = WeakReference(temporary)
+    check(weak.get()?.value == 7)
+    return weak
+}
+
+fun box(): String {
+    val kept = Box(1)
+    val keptWeak = WeakReference(kept)
+    val cleared = weakToTemporary()
+    val explicit = WeakReference(kept)
+    explicit.clear()
+    GC.collect()
+    if (cleared.get() != null) return "a dead referent was not cleared"
+    if (keptWeak.get() !== kept) return "a live referent was cleared"
+    if (explicit.get() != null) return "a cleared reference answered"
+    if (kept.value != 1) return "the referent changed"
+    return "OK"
+}
+"####;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWeakReference",
+        &[("nativeWeakReference.kt".to_string(), source.to_string())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWeakReference");
 }
 
 // PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).

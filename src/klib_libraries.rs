@@ -52,8 +52,8 @@ pub use serialized_references::{
     KlibReferenceBinding, KlibReferenceBindings, KlibReferenceDispatch, KlibReferenceOrigin,
 };
 pub(crate) use target_intrinsics::{
-    ir_string_annotation, is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
-    wasm_import,
+    ir_string_annotation, is_runtime_entry_ir, names_annotation, runtime_entry_symbol,
+    runtime_export_symbol, wasm_import,
 };
 pub use target_intrinsics::{KlibIntrinsicCallable, KlibIntrinsicFacts};
 
@@ -327,7 +327,19 @@ impl KlibLibraries {
             runtime_exports: Default::default(),
             memos: Default::default(),
         };
-        libraries.references = std::sync::Arc::new(KlibReferenceBindings::freeze(&libraries));
+        let opened = std::sync::Arc::new(Self {
+            inventory: std::sync::Arc::clone(&libraries.inventory),
+            bodies: std::sync::Arc::clone(&libraries.bodies),
+            inline_bodies: std::sync::Arc::clone(&libraries.inline_bodies),
+            runtime_exports: Default::default(),
+            references: std::sync::Arc::default(),
+            body_snapshot: None,
+            identities: external_identities::ExternalIdentities::default(),
+            lookups: lookup::SymbolLookups::default(),
+            api_version: LanguageVersion::default(),
+            memos: Default::default(),
+        });
+        libraries.references = std::sync::Arc::new(KlibReferenceBindings::over(opened));
         libraries
     }
 
@@ -369,6 +381,16 @@ impl SymbolSource for KlibLibraries {
 
     fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
         Some(&self.memos.body_graph)
+    }
+
+    fn bind_klib_body_references(&self, identity: &crate::libraries::KlibDependencyCallable) {
+        self.references.bind(
+            &identity.module,
+            self.bodies
+                .tree_references(identity)
+                .into_iter()
+                .chain(self.inline_bodies.tree_references(identity)),
+        );
     }
 
     fn classifier_declaration_name(
