@@ -417,7 +417,13 @@ impl Checker<'_> {
                 .provider_member_lambda_arg_kinds(
                     scope,
                     call,
-                    self.value_member_family(receiver_ty, CALLABLE_INVOKE_OPERATOR),
+                    ProviderMemberFamily {
+                        result_constraint: CallResultConstraint::None,
+                        receiver: receiver_ty,
+                        members: self
+                            .resolver()
+                            .member_overloads(receiver_ty, CALLABLE_INVOKE_OPERATOR),
+                    },
                     CALLABLE_INVOKE_OPERATOR,
                     args,
                     &[],
