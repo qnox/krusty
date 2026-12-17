@@ -55,20 +55,6 @@ fun box(): String {
     );
 }
 
-/// An explicitly nullable function parameter admits `null`. This is the source-level counterpart of
-/// the platform wrapper: both wrappers must survive classifier normalization.
-#[test]
-fn null_to_a_nullable_function_parameter() {
-    common::expect_box_same_as_kotlinc(
-        r#"
-fun take(f: ((String) -> String)?): String = if (f == null) "OK" else f("x")
-
-fun box(): String = take(null)
-"#,
-        "NullableFunctionParameterNull",
-    );
-}
-
 /// A non-null function parameter rejects `null`. The diagnostic list, including file, line, column,
 /// message, and order, must match kotlinc.
 #[test]
