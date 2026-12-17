@@ -564,31 +564,8 @@ fn dependency_generic_property_delegation_uses_the_published_declaration() {
 /// A delegated property whose interface declares it through a type parameter keeps kotlinc's shape:
 /// open accessors with the applied type plus bridges with the erased one. Without the bridges a
 /// read or write through the interface type fails with `AbstractMethodError`.
-const GENERIC_PROPERTY_SRC: &str = "interface Slot<T> {\n\
-    var stored: T\n\
-    val count: T\n\
-}\n\
-class Box(var inner: String) : Slot<String> {\n\
-    override var stored: String\n\
-        get() = inner\n\
-        set(value) { inner = value }\n\
-    override val count: String get() = inner.length.toString()\n\
-}\n\
-class Crate(slot: Slot<String>) : Slot<String> by slot\n\
-interface Gauge<T> { val level: T }\n\
-class Meter(gauge: Gauge<Int>) : Gauge<Int> by gauge\n\
-fun box(): String {\n\
-    val crate: Slot<String> = Crate(Box(\"fail\"))\n\
-    crate.stored = \"OK\"\n\
-    val meter: Gauge<Int> = Meter(object : Gauge<Int> { override val level = 2 })\n\
-    if (crate.count != \"2\" || meter.level != 2) return \"fail: \" + crate.count\n\
-    return crate.stored\n\
-}\n";
-
-#[test]
-fn delegated_generic_property_is_reachable_through_the_interface() {
-    common::expect_box_ok_with_stdlib(GENERIC_PROPERTY_SRC, "Crate");
-}
+const GENERIC_PROPERTY_SRC: &str =
+    include_str!("box_regressions/delegatedGenericPropertyIsReachableThroughTheInterface.kt");
 
 #[test]
 fn delegated_generic_property_accessors_match_kotlinc() {
