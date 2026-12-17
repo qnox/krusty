@@ -591,7 +591,7 @@ fn enclosing_function(
                 .find(|class| class.methods.contains(&function))?;
             return enclosing_function(ir, class.enclosure?, declares);
         }
-        IrEnclosure::Function(function) => function,
+        IrEnclosure::Function(function) | IrEnclosure::VersionWrapper { function, .. } => function,
         IrEnclosure::Lambda(function) => {
             return enclosing_function(ir, *ir.lambda_enclosures.get(&function)?, declares);
         }
@@ -757,6 +757,7 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
         };
         match scope {
             krusty::ir::IrEnclosure::Function(function)
+            | krusty::ir::IrEnclosure::VersionWrapper { function, .. }
             | krusty::ir::IrEnclosure::Lambda(function) => {
                 if !functions.insert(function) {
                     continue;
