@@ -339,8 +339,10 @@ impl<'s> Linker<'_, 's> {
 
     /// Record that `function`, a method of the installed class `class`, overrides each member of
     /// an installed interface of `module` that `overridden` names. The interface member and the
-    /// override share one signature: a member whose signature differs would need a bridge, which
-    /// an installed interface does not have.
+    /// override share their parameters, and their results are the same or both reference values
+    /// (the override narrows the result, as `iterator()` returns a `MutableIterator` where the
+    /// interface declares an `Iterator`): any other difference would need a bridge, which an
+    /// installed interface does not have.
     fn record_installed_overrides(
         &self,
         ir: &mut IrFile,
@@ -361,7 +363,9 @@ impl<'s> Linker<'_, 's> {
             };
             let declared = &ir.functions[member.function as usize];
             let implementation = &ir.functions[function as usize];
-            if declared.params != implementation.params || declared.ret != implementation.ret {
+            if declared.params != implementation.params
+                || !overrides_result(declared.ret, implementation.ret)
+            {
                 return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
                     "an override of a non-public interface member with another signature",
                 ));
@@ -1044,4 +1048,11 @@ pub(super) fn installed_identity(
         module: identity.module.clone(),
         signature,
     }
+}
+
+/// Whether an override's `implementation` result takes the physical place of the overridden
+/// member's `declared` one. The checker proved the narrowing a covariant override states, so
+/// two reference results share one representation and need no bridge.
+fn overrides_result(declared: Ty, implementation: Ty) -> bool {
+    declared == implementation || (declared.is_reference() && implementation.is_reference())
 }
