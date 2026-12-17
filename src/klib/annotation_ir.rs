@@ -4,7 +4,7 @@
 //! constructor's whole parameter list: an element the source omits is an absent argument, except
 //! an omitted `vararg`, which is an empty array. Every retention is recorded, `SOURCE` included.
 
-use super::body_tree::{BodyExprId, BodyKind, CallTarget, FunctionBody};
+use super::body_tree::{BodyExprId, BodyKind, CallTarget, FunctionBody, ModuleFunctions};
 use super::inline_ir::BodyFacts;
 use crate::ir::{AnnoValue, AppliedAnnotation, DeclarationAnnotations, IrConst};
 use crate::metadata::semantic::KotlinType;
@@ -15,6 +15,21 @@ use crate::types::Ty;
 pub(super) struct PreparedAnnotation {
     pub(super) body: FunctionBody,
     pub(super) call: BodyExprId,
+}
+
+impl PreparedAnnotation {
+    /// Whether the application's constructor call links to the module's other files.
+    fn links(&self, module: &ModuleFunctions) -> bool {
+        self.body.links(module)
+    }
+}
+
+/// Whether every application in `annotations` links to the module's other files: an annotation
+/// class another file of the module declares is called through the signature that file publishes.
+pub(super) fn all_link(annotations: &[PreparedAnnotation], module: &ModuleFunctions) -> bool {
+    annotations
+        .iter()
+        .all(|annotation| annotation.links(module))
 }
 
 /// The applications of `annotations`, or `None` when one of them is not an application this

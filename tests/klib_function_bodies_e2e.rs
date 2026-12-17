@@ -939,6 +939,36 @@ fn assert_kotlinc_actualized_dump(program: &str, name: &str) {
     std::fs::remove_dir_all(work).expect("remove the dump directory");
 }
 
+/// A function whose expression body only throws, inline or not: kotlinc writes the `THROW` as the
+/// body's statement, not wrapped in a block of type `Nothing`.
+const THROWING_EXPRESSION_BODIES: &str = r#"// MODULE: lib
+// FILE: Failing.kt
+package fixture
+
+fun fail(): Nothing = throw IllegalStateException("failed")
+
+inline fun failInline(): Nothing = throw IllegalArgumentException("failed inline")
+
+// MODULE: main(lib)
+// FILE: Main.kt
+import fixture.*
+
+fun box(): String = try {
+    fail()
+} catch (e: IllegalStateException) {
+    try {
+        failInline()
+    } catch (e: IllegalArgumentException) {
+        "OK"
+    }
+}
+"#;
+
+#[test]
+fn kotlinc_reads_krusty_written_throwing_expression_bodies_as_it_writes_them() {
+    assert_kotlinc_dump(THROWING_EXPRESSION_BODIES, "krusty-throwing-expression-bodies-dump");
+}
+
 #[test]
 fn kotlinc_reads_krusty_written_actualized_annotation_arguments_as_it_writes_them() {
     assert_kotlinc_actualized_dump(ACTUALIZED_ENUM_ANNOTATION_ENTRIES, "krusty-actualized-dump");

@@ -447,6 +447,19 @@ pub(super) fn function_body(scope: &BodyScope<'_>, body: ExprId) -> Option<Funct
     Some(body)
 }
 
+/// The throw `expression` is, directly or as the value its `return` or empty block yields.
+fn thrown_by<'a>(ir: &'a IrFile, expression: &'a ExprId) -> Option<&'a ExprId> {
+    match ir.expr(*expression) {
+        IrExpr::Throw { .. } => Some(expression),
+        IrExpr::Return(Some(value)) => thrown_by(ir, value),
+        IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } if stmts.is_empty() => thrown_by(ir, value),
+        _ => None,
+    }
+}
+
 fn function_statements(ir: &IrFile, body: ExprId) -> Option<&[ExprId]> {
     // A source body is a block holding the written block; the outer one only groups it.
     let mut block = body;
@@ -458,17 +471,9 @@ fn function_statements(ir: &IrFile, body: ExprId) -> Option<&[ExprId]> {
             [only] if matches!(ir.expr(*only), IrExpr::Block { value: None, .. }) => {
                 block = *only;
             }
-            // An expression body that throws is a block yielding the throw. Nothing returns from
-            // it, so the inlined body is the throw itself.
-            [only] => match ir.expr(*only) {
-                IrExpr::Block {
-                    stmts: inner,
-                    value: Some(thrown),
-                } if inner.is_empty() && matches!(ir.expr(*thrown), IrExpr::Throw { .. }) => {
-                    return Some(std::slice::from_ref(thrown));
-                }
-                _ => return Some(stmts),
-            },
+            // An expression body that throws is the throw itself: Nothing returns from it, and
+            // kotlinc writes it without a `return` or a block around it.
+            [only] => return Some(thrown_by(ir, only).map_or(stmts, std::slice::from_ref)),
             _ => return Some(stmts),
         }
     }

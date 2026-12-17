@@ -168,7 +168,7 @@ fn prepared_class(
         .iter()
         .map(|argument| {
             let ty = if argument.is_vararg {
-                declared_vararg(argument.ty)?.0
+                argument.ty.declared_vararg()?
             } else {
                 argument.ty
             };
@@ -180,7 +180,7 @@ fn prepared_class(
         .iter()
         .enumerate()
         .filter(|(_, argument)| argument.is_vararg)
-        .map(|(at, argument)| Some((at, declared_vararg(argument.ty)?.1)))
+        .map(|(at, argument)| Some((at, vararg_element(argument.ty)?)))
         .collect::<Option<Vec<_>>>()?
         .as_slice()
     {
@@ -490,17 +490,9 @@ fn prepared_class(
 
 const VISIBILITY_BITS: u64 = 0b1110;
 
-/// The type Kotlin declares for a `vararg` parameter of the reference array type `ty` (`Array<out E>`,
-/// which common IR records as the invariant array its body reads) and its element type `E`.
-fn declared_vararg(ty: Ty) -> Option<(Ty, Ty)> {
-    if !ty.is_reference_array() {
-        return None;
-    }
-    let element = ty.array_elem()?;
-    Some((
-        Ty::obj_args_name(crate::types::wk::array(), &[Ty::out_projection(element)]),
-        element,
-    ))
+/// The element type of a reference `vararg` parameter whose recorded type is the array `ty`.
+fn vararg_element(ty: Ty) -> Option<Ty> {
+    ty.is_reference_array().then(|| ty.array_elem()).flatten()
 }
 
 /// The default values of a constructor's `count` parameters, which `defaults` lists parallel to
@@ -878,7 +870,7 @@ fn prepared_property(
     let getter_signature = accessor(false)?;
     // A property a `vararg` parameter declares has the array type that parameter has.
     let ty = match parameter {
-        Some(parameter) if class.ctor_args[parameter].is_vararg => declared_vararg(property.ty)?.0,
+        Some(parameter) if class.ctor_args[parameter].is_vararg => property.ty.declared_vararg()?,
         _ => property.ty,
     };
     if !supported_type(ty, scope.type_parameters) {
@@ -1191,15 +1183,16 @@ impl PreparedClass {
 
     /// Whether the bodies of the class's members link to the module's other files.
     pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
-        self.members.iter().all(|member| match member {
-            PreparedMember::Constructor(constructor) => constructor.body.links(module),
-            PreparedMember::Property(property) => property.links(module),
-            PreparedMember::Function(function) => function.links(module),
-            PreparedMember::Initializer(body) => body.links(module),
-            PreparedMember::Class(nested) => nested.links(module),
-            PreparedMember::EnumEntry(entry) => entry.initializer.links(module),
-            PreparedMember::EnumMembers(_) => true,
-        })
+        super::annotation_ir::all_link(&self.annotations, module)
+            && self.members.iter().all(|member| match member {
+                PreparedMember::Constructor(constructor) => constructor.body.links(module),
+                PreparedMember::Property(property) => property.links(module),
+                PreparedMember::Function(function) => function.links(module),
+                PreparedMember::Initializer(body) => body.links(module),
+                PreparedMember::Class(nested) => nested.links(module),
+                PreparedMember::EnumEntry(entry) => entry.initializer.links(module),
+                PreparedMember::EnumMembers(_) => true,
+            })
     }
 }
 
