@@ -150,6 +150,9 @@ pub(super) struct MemberExtensionProperty {
     pub(super) declared_receiver: Ty,
     pub(super) context_params: Vec<Ty>,
     pub(super) context_args: Vec<ResolvedContextArgument>,
+    /// What the selection bound for each of the property's own type parameters, in declaration
+    /// order; `None` for a parameter nothing determined.
+    pub(super) type_arguments: Vec<Option<Ty>>,
     /// Declaration-owned receiver/result shape retained on the selected property for metadata
     /// publication. It includes class-owner variables in `ret` even when the property declares no
     /// type parameters of its own.
@@ -188,6 +191,24 @@ impl super::Checker<'_> {
             name,
             crate::symbol_resolver::PropertyAccess::Write,
         )
+    }
+
+    /// The checked substitutions of a selected member-extension property's own type parameters,
+    /// as the selection bound them. Checked FIR reads this record; it does not rebuild it from the
+    /// accessor's signature.
+    pub(super) fn selected_member_extension_type_arguments(
+        &self,
+        property: &MemberExtensionProperty,
+    ) -> Option<Box<super::SelectedGenericCall>> {
+        if property.publication_signature.formals.is_empty() {
+            return None;
+        }
+        Some(Box::new(self.selected_generic_call_facts(
+            None,
+            &property.publication_signature,
+            &crate::libraries::CallSig::default(),
+            property.type_arguments.clone(),
+        )))
     }
 
     fn member_extension_property_for_access(
@@ -427,6 +448,11 @@ pub(super) fn select(
                 for (parameter, (_, actual)) in sig.context_params.iter().zip(&context_arguments) {
                     crate::symbol_resolver::unify_ty(*parameter, *actual, &mut bindings);
                 }
+                let type_arguments = sig
+                    .type_params
+                    .iter()
+                    .map(|parameter| bindings.get(parameter.as_str()).copied())
+                    .collect::<Vec<_>>();
                 for (parameter, bound) in sig.type_params.iter().zip(&sig.type_param_bounds) {
                     bindings
                         .entry(crate::types::TyParamName::new(parameter))
@@ -468,6 +494,7 @@ pub(super) fn select(
                         declared_receiver,
                         context_params,
                         context_args,
+                        type_arguments,
                         publication_signature: Box::new(GenericSig {
                             formals: sig.type_params.clone(),
                             formal_bounds: sig.formal_bounds.clone(),
@@ -492,5 +519,59 @@ pub(super) fn select(
         [index] => Ok(Some(candidates[*index].1.clone())),
         [] => Ok(None),
         _ => Err(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::diag::DiagSink;
+    use crate::types::Ty;
+
+    #[test]
+    fn selected_member_extension_property_records_the_bound_type_arguments() {
+        let source = "\
+class Host {
+    val <T> T.self: T get() = this
+    var <T> T.cell: T
+        get() = this
+        set(value) {}
+    fun read(): String = \"x\".self
+    fun write() { \"x\".cell = \"y\" }
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (_, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let reads = info
+            .expr_lowers
+            .values()
+            .filter_map(|lowering| match lowering {
+                super::super::ExprLowering::MemberExtensionPropertyRead {
+                    type_arguments, ..
+                } => Some(
+                    type_arguments
+                        .as_deref()
+                        .map(|selected| selected.arguments()),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(reads, [Some([Some(Ty::String)].as_slice())]);
+        let writes = info
+            .stmt_lowers
+            .values()
+            .filter_map(|lowering| match lowering {
+                super::super::StmtLowering::MemberExtensionPropertyWrite {
+                    type_arguments, ..
+                } => Some(
+                    type_arguments
+                        .as_deref()
+                        .map(|selected| selected.arguments()),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(writes, [Some([Some(Ty::String)].as_slice())]);
     }
 }

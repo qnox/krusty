@@ -2973,6 +2973,9 @@ pub enum ExprLowering {
         ty: Ty,
         context_params: Vec<Ty>,
         context_args: Vec<ResolvedContextArgument>,
+        /// The substitutions the selection bound for the property's own type parameters; `None`
+        /// when the property declares none.
+        type_arguments: Option<Box<SelectedGenericCall>>,
     },
     /// A bare-name read of a TOP-LEVEL property (`import pkg.plugin; plugin.tag`), resolved to its
     /// declaring facade's receiver-less static getter. The checker is the sole resolver; lowering emits
@@ -3179,6 +3182,9 @@ pub enum StmtLowering {
         ty: Ty,
         context_params: Vec<Ty>,
         context_args: Vec<ResolvedContextArgument>,
+        /// The substitutions the selection bound for the property's own type parameters; `None`
+        /// when the property declares none.
+        type_arguments: Option<Box<SelectedGenericCall>>,
     },
     /// `recv.name = value` resolved to a top-level extension property. The same selected property
     /// crosses the checker/lowerer boundary for module and dependency declarations.
@@ -4551,9 +4557,11 @@ impl<'a> Checker<'a> {
                     expression,
                     &property.context_args,
                 );
+                let type_arguments = self.selected_member_extension_type_arguments(&property);
                 self.expr_lowers.insert(
                     expression,
                     ExprLowering::MemberExtensionPropertyRead {
+                        type_arguments,
                         stable_declaration: property.stable_declaration,
                         getter: property.getter.map(Box::new),
                         dispatch_receiver: self
