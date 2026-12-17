@@ -124,6 +124,9 @@ fn typedefs_read_gnu_mode_extension_and_typeof() {
          typedef __builtin_va_list va;\n\
          typedef float v4 __attribute__ ((vector_size (16)));\n\
          typedef _Complex double cd;\n\
+         typedef __float128 f128;\n\
+         typedef _Complex float c128 __attribute__ ((__mode__ (__TC__)));\n\
+         typedef float f64 __attribute__ ((__mode__ (__DF__)));\n\
          typedef quad quad;\n",
     );
     assert_eq!(
@@ -142,6 +145,9 @@ fn typedefs_read_gnu_mode_extension_and_typeof() {
             "va = __builtin_va_list",
             "v4 = float __attribute__((vector_size(16)))",
             "cd = _Complex double",
+            "f128 = __float128",
+            "c128 = _Complex __float128",
+            "f64 = double",
         ]
     );
 }
