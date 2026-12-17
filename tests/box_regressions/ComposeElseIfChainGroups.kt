@@ -1,10 +1,6 @@
 // WITH_STDLIB
 // WITH_COMPOSE
-// TARGET_BACKEND: JVM, NATIVE
-// PLATFORM-SPECIFIC: the wasm-js lane needs top-level external JS functions (kotlinx-coroutines'
-// `setTimeout`) in KLIB bodies, which a follow-up adds together with `WASM_JS` here; the Compose
-// runtime publishes no wasm-wasi KLIB. `the_kotlinc_wasm_js_program_runs_the_compose_else_if_chain_regression`
-// already pins kotlinc's result for this file.
+// TARGET_BACKEND: JVM, NATIVE, WASM_JS
 // An `else if` chain is one `when`: each branch gets its own replace group, so recomposing into
 // another branch disposes the previous branch's composable and runs the new one's.
 import androidx.compose.runtime.AbstractApplier
