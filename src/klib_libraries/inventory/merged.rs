@@ -8,14 +8,14 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::metadata::id_signature::KlibAccessorIdSignature;
 use std::sync::Arc;
 
-use super::super::classifier_signatures::SignedClassifier;
-use super::super::declaration_signatures::{SignedFunction, SignedProperty};
+use super::super::classifier_signatures::LoadedClassifier;
+use super::super::declaration_signatures::{LoadedFunction, LoadedProperty};
 use super::super::parameter_defaults::{DefaultSelection, ParameterDefaults};
 use super::super::target_intrinsics::KlibIntrinsicFacts;
 use super::dependency_identities::{
     DependencyIdentities, FunctionStore as PublishedFunction, Store,
 };
-use super::signed_packages::{package_identity, SignedPackage};
+use super::loaded_packages::{package_identity, LoadedPackage};
 use super::{companion_receiver, CompanionExtension};
 use crate::libraries::AliasExpansion;
 use crate::metadata::id_signature::KlibPublicIdSignature;
@@ -33,7 +33,7 @@ struct PublishedFunctions {
 }
 
 impl PublishedFunctions {
-    fn record(&mut self, function: &SignedFunction, store: FunctionStore) {
+    fn record(&mut self, function: &LoadedFunction, store: FunctionStore) {
         if function.compiler_builtin_owner {
             self.authoritative.insert(function.signature.clone());
         }
@@ -51,31 +51,31 @@ enum FunctionStore {
     Companion(TypeName),
 }
 
-/// The signed declarations of one package, keyed as the inventory keys them.
+/// The loaded declarations of one package, keyed as the inventory keys them.
 pub(super) struct MergedPackage {
-    pub(super) functions: HashMap<TypeName, Vec<Arc<SignedFunction>>>,
-    pub(super) properties: HashMap<TypeName, Vec<Arc<SignedProperty>>>,
-    pub(super) classifiers: HashMap<TypeName, Arc<SignedClassifier>>,
+    pub(super) functions: HashMap<TypeName, Vec<Arc<LoadedFunction>>>,
+    pub(super) properties: HashMap<TypeName, Vec<Arc<LoadedProperty>>>,
+    pub(super) classifiers: HashMap<TypeName, Arc<LoadedClassifier>>,
     pub(super) type_aliases: HashMap<TypeName, AliasExpansion>,
     /// Companion extensions by the classifier they are named through.
-    pub(super) companion_functions: HashMap<TypeName, Vec<CompanionExtension<Arc<SignedFunction>>>>,
+    pub(super) companion_functions: HashMap<TypeName, Vec<CompanionExtension<Arc<LoadedFunction>>>>,
     pub(super) companion_properties:
-        HashMap<TypeName, Vec<CompanionExtension<Arc<SignedProperty>>>>,
+        HashMap<TypeName, Vec<CompanionExtension<Arc<LoadedProperty>>>>,
     /// The target intrinsics this package's metadata declares.
     pub(super) intrinsics: KlibIntrinsicFacts,
     /// Private top-level externals by declaring package. Kotlin/Native serializes an external
     /// under a public identity even when it is file-private, because the runtime implements it by
     /// name; a body of its own file calls it by that identity. It names nothing in its package.
-    pub(super) private_externals: Vec<(TypeName, Arc<SignedFunction>)>,
+    pub(super) private_externals: Vec<(TypeName, Arc<LoadedFunction>)>,
     /// The exact-identity index of the finished inventory, built on the first dependency lookup.
     pub(super) dependency_identities: std::sync::OnceLock<DependencyIdentities>,
 }
 
 impl MergedPackage {
-    /// Merge signed package fragments, in input order, into one inventory. Nothing is signed here,
-    /// so an archive's fragments signed once serve every input set that includes the archive.
-    pub(super) fn from_signed_packages<'a>(
-        packages: impl IntoIterator<Item = &'a SignedPackage>,
+    /// Merge loaded package fragments, in input order, into one inventory. Nothing is loaded here,
+    /// so an archive's fragments loaded once serve every input set that includes the archive.
+    pub(super) fn from_loaded_packages<'a>(
+        packages: impl IntoIterator<Item = &'a LoadedPackage>,
     ) -> Self {
         let mut inventory = Self {
             functions: HashMap::default(),
@@ -108,11 +108,11 @@ impl MergedPackage {
                         .insert(expansion.identity, expansion.clone());
                 }
             }
-            for signed in &package.private_externals {
-                if signed.declaration.is_external {
-                    inventory.intrinsics.insert(signed);
+            for loaded in &package.private_externals {
+                if loaded.declaration.is_external {
+                    inventory.intrinsics.insert(loaded);
                 }
-                inventory.private_externals.push((identity, signed.clone()));
+                inventory.private_externals.push((identity, loaded.clone()));
             }
             for entry in &package.functions {
                 let function = &entry.function;
@@ -137,7 +137,7 @@ impl MergedPackage {
                             .or_default()
                             .push(CompanionExtension {
                                 package: identity,
-                                signed: property.clone(),
+                                loaded: property.clone(),
                             });
                     }
                     continue;
@@ -148,17 +148,17 @@ impl MergedPackage {
                     .or_default()
                     .push(property.clone());
             }
-            for (classifier, signed) in &package.classes {
+            for (classifier, loaded) in &package.classes {
                 let classifier = *classifier;
-                for function in signed.functions.iter().chain(&signed.associated_functions) {
+                for function in loaded.functions.iter().chain(&loaded.associated_functions) {
                     inventory.intrinsics.insert(function);
                 }
                 let selected = inventory
                     .classifiers
                     .get(&classifier)
-                    .is_none_or(|current| !current.internal_friend && signed.internal_friend);
+                    .is_none_or(|current| !current.internal_friend && loaded.internal_friend);
                 if selected {
-                    if let Some(previous) = inventory.classifiers.insert(classifier, signed.clone())
+                    if let Some(previous) = inventory.classifiers.insert(classifier, loaded.clone())
                     {
                         // Nested aliases are one facet of their owning classifier. Replacing an
                         // inaccessible same-FQN classifier must replace, not merge, those facets.
@@ -175,9 +175,9 @@ impl MergedPackage {
         inventory
     }
 
-    /// A package no fragment of which could be decoded or signed.
+    /// A package no fragment of which could be decoded or loaded.
     pub(super) fn empty() -> Self {
-        Self::from_signed_packages(std::iter::empty())
+        Self::from_loaded_packages(std::iter::empty())
     }
 
     /// The target intrinsics this package's metadata declares.
@@ -203,24 +203,24 @@ impl MergedPackage {
             else {
                 continue;
             };
-            for (_, signed) in &mut self.private_externals {
-                if signed.module.as_deref() == Some(public.module.as_str())
-                    && &signed.signature == signature
-                    && signed.file_local != Some((*file, *slot))
+            for (_, loaded) in &mut self.private_externals {
+                if loaded.module.as_deref() == Some(public.module.as_str())
+                    && &loaded.signature == signature
+                    && loaded.file_local != Some((*file, *slot))
                 {
-                    Arc::make_mut(signed).file_local = Some((*file, *slot));
+                    Arc::make_mut(loaded).file_local = Some((*file, *slot));
                 }
             }
         }
     }
 
-    /// Publish a signed function in the namespace selected by its own metadata, and record that
+    /// Publish a loaded function in the namespace selected by its own metadata, and record that
     /// namespace in `published` so a later stdlib declaration can withdraw it.
     fn insert_function(
         &mut self,
         published: &mut PublishedFunctions,
         package: TypeName,
-        function: Arc<SignedFunction>,
+        function: Arc<LoadedFunction>,
     ) {
         if function.declaration.is_static {
             // A static top-level declaration is a companion extension; one without a classifier
@@ -232,7 +232,7 @@ impl MergedPackage {
                     .or_default()
                     .push(CompanionExtension {
                         package,
-                        signed: function,
+                        loaded: function,
                     });
             }
             return;
@@ -252,7 +252,7 @@ impl MergedPackage {
         &mut self,
         published: &mut PublishedFunctions,
         package: TypeName,
-        function: Arc<SignedFunction>,
+        function: Arc<LoadedFunction>,
     ) {
         let signature = &function.signature;
         if !function.compiler_builtin_owner {
@@ -273,7 +273,7 @@ impl MergedPackage {
                     }
                     FunctionStore::Companion(classifier) => {
                         if let Some(functions) = self.companion_functions.get_mut(&classifier) {
-                            functions.retain(|prior| &prior.signed.signature != signature);
+                            functions.retain(|prior| &prior.loaded.signature != signature);
                             if functions.is_empty() {
                                 self.companion_functions.remove(&classifier);
                             }
@@ -293,7 +293,7 @@ impl MergedPackage {
             self.companion_functions
                 .values()
                 .flatten()
-                .map(|extension| &extension.signed),
+                .map(|extension| &extension.loaded),
         );
         for function in functions {
             if function.compiler_builtin_owner {
@@ -324,7 +324,7 @@ impl MergedPackage {
 
     /// Every function this package publishes: top-level, companion extension, member and
     /// companion-block member.
-    fn published_functions(&self) -> impl Iterator<Item = &SignedFunction> {
+    fn published_functions(&self) -> impl Iterator<Item = &LoadedFunction> {
         self.functions
             .values()
             .flatten()
@@ -333,7 +333,7 @@ impl MergedPackage {
                 self.companion_functions
                     .values()
                     .flatten()
-                    .map(|extension| extension.signed.as_ref()),
+                    .map(|extension| extension.loaded.as_ref()),
             )
             .chain(
                 self.classifiers
@@ -404,7 +404,7 @@ impl MergedPackage {
     /// whose defaults are already what the IR declares stays shared with the other input sets that
     /// include its archive; only one that changes is copied.
     pub(super) fn attach_defaults(&mut self, defaults: &ParameterDefaults) {
-        let attach = |function: &mut Arc<SignedFunction>| {
+        let attach = |function: &mut Arc<LoadedFunction>| {
             let declared = function_defaults(defaults, function);
             if function.defaults != declared {
                 Arc::make_mut(function).defaults = declared;
@@ -414,7 +414,7 @@ impl MergedPackage {
         self.companion_functions
             .values_mut()
             .flatten()
-            .for_each(|extension| attach(&mut extension.signed));
+            .for_each(|extension| attach(&mut extension.loaded));
         for classifier in self.classifiers.values_mut() {
             if !classifier_defaults_differ(classifier, defaults) {
                 continue;
@@ -443,7 +443,7 @@ impl MergedPackage {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = &'a SignedFunction> {
+    ) -> impl Iterator<Item = &'a LoadedFunction> {
         self.functions
             .get(&package)
             .into_iter()
@@ -493,7 +493,7 @@ impl MergedPackage {
     pub(super) fn dependency_function(
         &self,
         identity: &crate::libraries::KlibDependencyCallable,
-    ) -> Option<(crate::libraries::CallablePlacement, &SignedFunction)> {
+    ) -> Option<(crate::libraries::CallablePlacement, &LoadedFunction)> {
         let crate::libraries::KlibDeclarationSignature::Public(signature) = &identity.declaration
         else {
             return None;
@@ -516,16 +516,16 @@ impl MergedPackage {
                 }
                 PublishedFunction::Shared(Store::Companion { classifier, index }) => {
                     let extension = &self.companion_functions[&classifier][index];
-                    (extension.placement(classifier), &extension.signed)
+                    (extension.placement(classifier), &extension.loaded)
                 }
                 PublishedFunction::Shared(Store::Member { classifier, index }) => {
-                    let signed = &self.classifiers[&classifier];
+                    let loaded = &self.classifiers[&classifier];
                     (
                         crate::libraries::CallablePlacement::Member {
                             owner: classifier,
-                            owner_is_interface: signed.shape.is_interface(),
+                            owner_is_interface: loaded.shape.is_interface(),
                         },
-                        &signed.functions[index],
+                        &loaded.functions[index],
                     )
                 }
                 PublishedFunction::Shared(Store::Associated { classifier, index }) => (
@@ -573,7 +573,7 @@ impl MergedPackage {
     pub(super) fn dependency_declaring_class(
         &self,
         identity: &crate::libraries::KlibDependencyCallable,
-    ) -> Option<(TypeName, &SignedClassifier)> {
+    ) -> Option<(TypeName, &LoadedClassifier)> {
         let identities = self.dependency_identities();
         let owner = match &identity.declaration {
             crate::libraries::KlibDeclarationSignature::Public(signature) => {
@@ -594,8 +594,8 @@ impl MergedPackage {
         identity: &crate::libraries::KlibDependencyCallable,
     ) -> Option<(
         TypeName,
-        &SignedClassifier,
-        &super::super::classifier_signatures::SignedConstructor,
+        &LoadedClassifier,
+        &super::super::classifier_signatures::LoadedConstructor,
     )> {
         let crate::libraries::KlibDeclarationSignature::Public(signature) = &identity.declaration
         else {
@@ -604,11 +604,11 @@ impl MergedPackage {
         let (classifier, position) = self
             .dependency_identities()
             .constructor(&identity.module, signature)?;
-        let signed = &self.classifiers[&classifier];
+        let loaded = &self.classifiers[&classifier];
         Some((
             classifier,
-            signed,
-            signed.declared_constructors().nth(position)?,
+            loaded,
+            loaded.declared_constructors().nth(position)?,
         ))
     }
 
@@ -617,7 +617,7 @@ impl MergedPackage {
     pub(super) fn dependency_enum_member(
         &self,
         identity: &crate::libraries::KlibDependencyCallable,
-    ) -> Option<(TypeName, &SignedClassifier)> {
+    ) -> Option<(TypeName, &LoadedClassifier)> {
         let classifier = self
             .dependency_identities()
             .enum_member(&identity.module, &identity.declaration)?;
@@ -631,8 +631,8 @@ impl MergedPackage {
         identity: &crate::libraries::KlibDependencyCallable,
     ) -> Option<(
         crate::libraries::CallablePlacement,
-        &SignedProperty,
-        Option<&SignedClassifier>,
+        &LoadedProperty,
+        Option<&LoadedClassifier>,
     )> {
         let crate::libraries::KlibDeclarationSignature::Accessor(accessor) = &identity.declaration
         else {
@@ -650,25 +650,25 @@ impl MergedPackage {
                 ),
                 Store::Companion { classifier, index } => {
                     let extension = &self.companion_properties[&classifier][index];
-                    (extension.placement(classifier), &extension.signed, None)
+                    (extension.placement(classifier), &extension.loaded, None)
                 }
                 Store::Member { classifier, index } => {
-                    let signed = &self.classifiers[&classifier];
+                    let loaded = &self.classifiers[&classifier];
                     (
                         crate::libraries::CallablePlacement::Member {
                             owner: classifier,
-                            owner_is_interface: signed.shape.is_interface(),
+                            owner_is_interface: loaded.shape.is_interface(),
                         },
-                        &signed.properties[index],
-                        Some(signed),
+                        &loaded.properties[index],
+                        Some(loaded),
                     )
                 }
                 Store::Associated { classifier, index } => {
-                    let signed = &self.classifiers[&classifier];
+                    let loaded = &self.classifiers[&classifier];
                     (
                         super::super::classifier_records::block_member_placement(classifier),
-                        &signed.associated_properties[index],
-                        Some(signed),
+                        &loaded.associated_properties[index],
+                        Some(loaded),
                     )
                 }
             },
@@ -680,7 +680,7 @@ impl MergedPackage {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = &'a SignedProperty> {
+    ) -> impl Iterator<Item = &'a LoadedProperty> {
         self.properties
             .get(&package)
             .into_iter()
@@ -691,7 +691,7 @@ impl MergedPackage {
 
     /// Every published top-level function with its package, in no particular order.
     #[cfg(test)]
-    pub(super) fn all_functions(&self) -> impl Iterator<Item = (TypeName, &SignedFunction)> {
+    pub(super) fn all_functions(&self) -> impl Iterator<Item = (TypeName, &LoadedFunction)> {
         self.functions
             .iter()
             .flat_map(|(package, functions)| functions.iter().map(move |f| (*package, f.as_ref())))
@@ -699,14 +699,14 @@ impl MergedPackage {
 
     /// Every published top-level property with its package, in no particular order.
     #[cfg(test)]
-    pub(super) fn all_properties(&self) -> impl Iterator<Item = (TypeName, &SignedProperty)> {
+    pub(super) fn all_properties(&self) -> impl Iterator<Item = (TypeName, &LoadedProperty)> {
         self.properties.iter().flat_map(|(package, properties)| {
             properties.iter().map(move |p| (*package, p.as_ref()))
         })
     }
 
     /// Every published class with its identity, in no particular order.
-    pub(super) fn all_classifiers(&self) -> impl Iterator<Item = (TypeName, &SignedClassifier)> {
+    pub(super) fn all_classifiers(&self) -> impl Iterator<Item = (TypeName, &LoadedClassifier)> {
         self.classifiers
             .iter()
             .map(|(identity, classifier)| (*identity, classifier.as_ref()))
@@ -716,7 +716,7 @@ impl MergedPackage {
     #[cfg(test)]
     pub(super) fn all_companion_functions(
         &self,
-    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<SignedFunction>>)> {
+    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<LoadedFunction>>)> {
         self.companion_functions
             .iter()
             .flat_map(|(classifier, extensions)| extensions.iter().map(move |e| (*classifier, e)))
@@ -726,14 +726,14 @@ impl MergedPackage {
     #[cfg(test)]
     pub(super) fn all_companion_properties(
         &self,
-    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<SignedProperty>>)> {
+    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<LoadedProperty>>)> {
         self.companion_properties
             .iter()
             .flat_map(|(classifier, extensions)| extensions.iter().map(move |e| (*classifier, e)))
     }
 
     /// The published class with exactly this identity.
-    pub(super) fn classifier(&self, identity: TypeName) -> Option<&SignedClassifier> {
+    pub(super) fn classifier(&self, identity: TypeName) -> Option<&LoadedClassifier> {
         self.classifiers.get(&identity).map(Arc::as_ref)
     }
 
@@ -748,7 +748,7 @@ impl MergedPackage {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<SignedFunction>>)> {
+    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<LoadedFunction>>)> {
         declared_companion_extensions(&self.companion_functions, package, name)
     }
 
@@ -758,7 +758,7 @@ impl MergedPackage {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<SignedProperty>>)> {
+    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<LoadedProperty>>)> {
         declared_companion_extensions(&self.companion_properties, package, name)
     }
 }
@@ -775,13 +775,13 @@ fn declared_companion_extensions<'a, T: CompanionDeclaration>(
             extensions
                 .iter()
                 .filter(move |extension| {
-                    extension.package == package && extension.signed.declared_name() == name
+                    extension.package == package && extension.loaded.declared_name() == name
                 })
                 .map(move |extension| (*classifier, extension))
         })
 }
 
-/// The source name of a signed companion extension declaration.
+/// The source name of a loaded companion extension declaration.
 trait CompanionDeclaration {
     fn declared_name(&self) -> &str;
 }
@@ -792,13 +792,13 @@ impl<T: CompanionDeclaration> CompanionDeclaration for Arc<T> {
     }
 }
 
-impl CompanionDeclaration for SignedFunction {
+impl CompanionDeclaration for LoadedFunction {
     fn declared_name(&self) -> &str {
         &self.declaration.name
     }
 }
 
-impl CompanionDeclaration for SignedProperty {
+impl CompanionDeclaration for LoadedProperty {
     fn declared_name(&self) -> &str {
         &self.declaration.name
     }
@@ -807,14 +807,14 @@ impl CompanionDeclaration for SignedProperty {
 /// The constant defaults `defaults` holds for `function`.
 fn function_defaults(
     defaults: &ParameterDefaults,
-    function: &SignedFunction,
+    function: &LoadedFunction,
 ) -> super::super::parameter_defaults::DeclaredDefaults {
     let signature = KlibIrSignature::Public(function.signature.clone());
     defaults.of(function.module.as_deref(), &signature)
 }
 
 /// Whether any constructor or member of `classifier` holds other defaults than `defaults` declares.
-fn classifier_defaults_differ(classifier: &SignedClassifier, defaults: &ParameterDefaults) -> bool {
+fn classifier_defaults_differ(classifier: &LoadedClassifier, defaults: &ParameterDefaults) -> bool {
     let constructors = classifier
         .constructors
         .iter()
