@@ -84,7 +84,8 @@ pub fn referenced_dependencies(ir: &IrFile) -> ReferencedDependencies {
         }
         match default.body {
             crate::fir::InheritedDefaultBody::DependencyInterfaceMethod(declaration)
-            | crate::fir::InheritedDefaultBody::DependencyHolder(declaration) => {
+            | crate::fir::InheritedDefaultBody::DependencyHolder(declaration)
+            | crate::fir::InheritedDefaultBody::DependencyRepublishedHolder(declaration) => {
                 referenced.callables.insert(declaration);
             }
             crate::fir::InheritedDefaultBody::Module
