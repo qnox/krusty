@@ -262,7 +262,18 @@ pub(in crate::resolve) fn spelling_of_ref_with(
         .targs
         .iter()
         .zip(argument_spellings)
-        .map(|(argument, spelling)| (resolve_argument(argument), spelling))
+        .map(|(argument, spelling)| {
+            let resolved = resolve_argument(argument);
+            // The abbreviation records the argument as written, with its use-site projection.
+            let projected = if argument.in_projection() {
+                Ty::in_projection(resolved)
+            } else if argument.out_projection() {
+                Ty::out_projection(resolved)
+            } else {
+                resolved
+            };
+            (projected, spelling)
+        })
         .collect();
     let dependency_alias = alias_expansion(alias);
     let template = expansions
