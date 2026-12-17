@@ -417,7 +417,7 @@ pub(super) fn instantiate_member_extension_with(
             .or_insert(fallback);
     }
     let (logical_params, visible_params) = visible_params_under(&bindings)?;
-    let mut applicability_params = visible_params.clone();
+    let mut applicability_params = open_visible_params.clone();
     if let Some(index) = call_sig.vararg_index {
         let parameter = applicability_params.get_mut(index)?;
         *parameter = Ty::array(*parameter);

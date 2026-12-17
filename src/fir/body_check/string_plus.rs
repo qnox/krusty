@@ -91,7 +91,7 @@ impl super::BodyFirChecker<'_> {
         value: crate::fir::FirExprId,
     ) -> crate::fir::FirExprId {
         if !self.info.intersection_override_results.contains(&source) {
-            return value;
+            return self.smart_cast_operand(source, value);
         }
         let Some(origin) = self.body.expr(value).map(|operand| operand.origin) else {
             return value;
@@ -106,5 +106,47 @@ impl super::BodyFirChecker<'_> {
                 kind: crate::fir::FirConversionKind::NullabilityWidening { to: any },
             },
         )
+    }
+
+    /// A flow-narrowed read keeps its smart cast where a concatenation appends it: kotlinc appends
+    /// a stable read at its narrowed type (`checkcast String; append(String)`) even though `plus`
+    /// itself takes `Any?`, so the cast is not needed to satisfy the parameter. The checker
+    /// records that narrowing for the operand (`selected_value_smartcasts`); the backend maps the
+    /// converted type onto its append form.
+    fn smart_cast_operand(
+        &mut self,
+        source: crate::ast::ExprId,
+        value: crate::fir::FirExprId,
+    ) -> crate::fir::FirExprId {
+        let Some(narrowed) = self.info.selected_value_smartcasts.get(&source).copied() else {
+            return value;
+        };
+        let Some(node) = self.body.expr(value) else {
+            return value;
+        };
+        let (actual, origin) = (node.ty, node.origin);
+        if actual.get() == narrowed {
+            return value;
+        }
+        let Ok(to) = crate::fir::ResolvedTy::new(narrowed) else {
+            return value;
+        };
+        self.body.add_implicit_conversion(
+            value,
+            to,
+            crate::fir::FirConversion {
+                origin,
+                kind: super::arguments::checked_smart_cast(actual, to),
+            },
+        )
+    }
+}
+
+/// Whether the selected operator call is `kotlin.String.plus(Any?)` or `kotlin.plus(String?, Any?)`.
+pub(crate) fn is_string_plus_call(call: &crate::resolve::ResolvedCall) -> bool {
+    match call {
+        crate::resolve::ResolvedCall::Member(member) => is_string_plus_member(&member.member),
+        crate::resolve::ResolvedCall::Extension(extension) => is_string_plus_extension(extension),
+        _ => false,
     }
 }

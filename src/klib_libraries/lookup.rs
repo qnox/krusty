@@ -260,7 +260,7 @@ pub(super) fn published_function(
         &signed.type_parameters,
         enclosing,
     );
-    function.default_values = signed.defaults.clone();
+    function.default_values = signed.defaults.get();
     // KLIB has no default-argument symbol: a declaration's defaults belong to its body, which the
     // declaring module's compilation realizes.
     function.callable.defaults_from_declaration =
