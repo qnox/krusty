@@ -1,12 +1,13 @@
 //! Install the admitted secondary constructors of a same-library class.
 
 use super::super::super::same_library_class::{
-    LocalBody, LocalConstructor, LocalMemberFields, LocalSecondaryInitialize, PreparedLocalClass,
+    LocalBody, LocalConstructor, LocalInstanceInitialization, LocalMemberFields,
+    LocalSecondaryInitialize, PreparedLocalClass, SecondaryDelegation,
 };
 use super::super::class_construction::{materialized_secondary, secondary_initializer};
 use super::*;
 use crate::fx_hash::HashMap;
-use crate::ir::{ClassId, CtorDelegateTarget};
+use crate::ir::{ClassId, CtorDelegateTarget, IrConstructorAccess, IrConstructorTarget};
 
 impl<'s> Linker<'_, 's> {
     pub(super) fn install_local_secondaries(
@@ -14,22 +15,67 @@ impl<'s> Linker<'_, 's> {
         ir: &mut IrFile,
         class: ClassId,
         prepared: &mut PreparedLocalClass<'s>,
-    ) -> HashMap<KlibIrSignature, LocalConstructor> {
+        superclasses: Vec<Option<LinkedSuperclass>>,
+    ) -> Result<HashMap<KlibIrSignature, LocalConstructor>, KlibBodyDeclineReason> {
         let mut constructors = HashMap::default();
-        for secondary in std::mem::take(&mut prepared.secondaries) {
+        let secondaries = std::mem::take(&mut prepared.secondaries);
+        for (secondary, superclass) in secondaries.into_iter().zip(superclasses) {
             let (function, run) =
                 secondary_initializer(ir, class, prepared.self_type, &secondary.header);
+            let (delegate, initialization) = match secondary.delegation {
+                SecondaryDelegation::This {
+                    target,
+                    target_params,
+                } => (
+                    CtorDelegateTarget::This {
+                        target_params,
+                        target,
+                        default_masks: Vec::new(),
+                    },
+                    None,
+                ),
+                SecondaryDelegation::Super(_) => {
+                    let (owner, target_params, target) = match superclass {
+                        Some((owner, target_params, Some(target))) => {
+                            (owner, target_params, target)
+                        }
+                        Some((_, _, None)) => {
+                            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                                "a delegation to a superclass names no selected constructor"
+                                    .to_owned(),
+                            ))
+                        }
+                        None => (
+                            crate::types::wk::any(),
+                            Vec::new(),
+                            IrConstructorTarget {
+                                ordinal: 0,
+                                access: IrConstructorAccess::Unrestricted,
+                            },
+                        ),
+                    };
+                    (
+                        CtorDelegateTarget::Super {
+                            owner,
+                            target_params,
+                            target,
+                            default_masks: Vec::new(),
+                        },
+                        Some(LocalInstanceInitialization {
+                            receiver_symbol: prepared.receiver_symbol,
+                            fields: prepared.stored.clone(),
+                            steps: prepared.steps.clone(),
+                        }),
+                    )
+                }
+            };
             let secondaries = &mut ir.classes[class as usize].secondary_ctors;
             let index = secondaries.len();
             secondaries.push(materialized_secondary(
                 secondary.function,
                 prepared.outer.is_some(),
                 &secondary.header,
-                CtorDelegateTarget::This {
-                    target_params: secondary.target_params,
-                    target: secondary.target,
-                    default_masks: Vec::new(),
-                },
+                delegate,
                 run,
             ));
             self.pending.push_back(PendingBody {
@@ -63,6 +109,7 @@ impl<'s> Linker<'_, 's> {
                     },
                     index,
                     arguments: secondary.arguments,
+                    initialization,
                 })),
                 static_initialization: None,
                 constructor_instance: None,
@@ -73,6 +120,14 @@ impl<'s> Linker<'_, 's> {
                 secondary.constructor,
             );
         }
-        constructors
+        Ok(constructors)
     }
 }
+
+/// A superclass constructor a delegation reaches: its class, its parameters, and its place among
+/// that class's constructors when this unit lays the class out.
+pub(super) type LinkedSuperclass = (
+    crate::types::TypeName,
+    Vec<crate::types::Ty>,
+    Option<IrConstructorTarget>,
+);
