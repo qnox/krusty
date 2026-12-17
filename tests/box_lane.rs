@@ -1653,17 +1653,20 @@ fn outcome(
                     ));
                 }
             }
-            // kotlinc rejected or failed compiling the program, as a quirk can make it do (a
-            // compiler crash): krusty must reject it too without the keys.
+            // kotlinc rejected or crashed compiling the program, as a quirk can make it do: krusty
+            // must reject it too without the keys.
             Ok(super::box_klib_bytes::ReferenceAnswer::Rejected(reason)) if names_fixes => {
-                let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
-                let reproduced =
-                    lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
-                if !matches!(reproduced, Outcome::Frontend(_)) {
-                    return Outcome::Harness(format!(
-                        "without its quirk keys, krusty must reject the program as {compiler} \
-                         does ({reason}), got {reproduced:?}"
-                    ));
+                if let Some(failure) =
+                    rejection_without_keys(lane, scratch, file, stem, &source, compiler, &reason)
+                {
+                    return failure;
+                }
+            }
+            Err(reason) if names_fixes && reason.contains(" failed (status ") => {
+                if let Some(failure) =
+                    rejection_without_keys(lane, scratch, file, stem, &source, compiler, &reason)
+                {
+                    return failure;
                 }
             }
             Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) if answer == "OK" => {}
@@ -1683,6 +1686,27 @@ fn outcome(
         }
     }
     lane_outcome(lane, klib_route, scratch, file, stem, source)
+}
+
+/// `Some(failure)` unless `source` without its quirk keys is rejected, as the reference compiler
+/// rejected or crashed on it for `reason`.
+fn rejection_without_keys(
+    lane: &dyn Lane,
+    scratch: &Path,
+    file: &Path,
+    stem: &str,
+    source: &str,
+    compiler: &str,
+    reason: &str,
+) -> Option<Outcome> {
+    let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(source);
+    let reproduced = lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
+    (!matches!(reproduced, Outcome::Frontend(_))).then(|| {
+        Outcome::Harness(format!(
+            "without its quirk keys, krusty must reject the program as {compiler} does \
+             ({reason}), got {reproduced:?}"
+        ))
+    })
 }
 
 /// What the lane makes of `source` once its oracles agree: krusty compiles and runs it.
