@@ -31,6 +31,7 @@ use krusty::types::{stored_value_ty, Ty, TyKind, TypeName, TypeVariance};
 
 mod access_bridges;
 mod accessor_emission_order;
+use accessor_emission_order::has_ctor_marker_accessor;
 mod annotation_impl;
 mod annotation_interface;
 mod array_elements;
@@ -281,15 +282,6 @@ use storage_kind::{
     companion_of_interface, declared_jvm_interface, field_in_static_storage, is_jvm_interface,
     object_static_storage, static_storage,
 };
-
-fn has_ctor_marker_accessor(ir: &IrFile, class: &IrClass) -> bool {
-    // An INTERFACE's companion self-constructs in its own `<clinit>` (no cross-class construction),
-    // so kotlinc emits no marker ctor for it.
-    class.has_primary_ctor
-        && (class.is_sealed
-            || (class.is_companion && !companion_of_interface(ir, class))
-            || ir.has_value_param_ctor(&class.fq_name()))
-}
 
 /// Whether the primary's marker accessor follows the members as a companion's or a hidden
 /// value-class primary's does. A sealed class's accessors are `constructor_accessors`' to emit.
@@ -2555,15 +2547,6 @@ fn ref_class(elem: &Ty) -> (&'static str, &'static str) {
     crate::shared_captures::holder_class(elem)
 }
 
-fn throw_assertion_error(cw: &mut ClassWriter, code: &mut CodeBuilder) {
-    let ae = cw.class_ref("java/lang/AssertionError");
-    code.new_obj(ae);
-    code.dup();
-    let init = cw.methodref("java/lang/AssertionError", "<init>", "()V");
-    code.invokespecial(init, 0, 0);
-    code.athrow();
-}
-
 fn finish_code<const ACCESS: u16>(
     cw: &mut ClassWriter,
     name: &str,
@@ -3549,6 +3532,7 @@ fn emit_placed_method(
     // A body kept for inlining stays as codegen wrote it, its suspension markers included.
     let marked = placement.is_for_inline_copy()
         || crate::suspend_inline_functions::keeps_marked_body(ir, fid);
+    e.keeps_marked_body = marked;
     e.record_locals = function_debug::body_records_locals(ir, fid, transformed.is_some());
     if instance {
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj(owner));
@@ -4126,6 +4110,9 @@ struct Emitter<'a> {
     /// This method is `inline`, so each copy of a `finally` is bracketed by
     /// `InlineMarker.finallyStart`/`finallyEnd`.
     finally_markers: bool,
+    /// The body is kept for inlining with its suspension markers, so kotlinc's optimizer never
+    /// folds its temporaries and each one stays a written `store`/`load` pair.
+    keeps_marked_body: bool,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -4353,6 +4340,7 @@ impl<'a> Emitter<'a> {
             export_private_calls: false,
             method_exports_private_access: false,
             finally_markers: false,
+            keeps_marked_body: false,
             finally_marker_depth: 0,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
@@ -5916,7 +5904,7 @@ fn emit_return(t: Ty, code: &mut CodeBuilder) {
         Ty::Double => code.dreturn(),
         Ty::Float => code.freturn(),
         t if is_jvm_int_category(t) => code.ireturn(),
-        Ty::Unit | Ty::Nothing => code.ret_void(),
+        Ty::Unit => code.ret_void(),
         _ => code.areturn(),
     }
 }
