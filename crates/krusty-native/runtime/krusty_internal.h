@@ -71,6 +71,19 @@ typedef struct KString {
     KRef checkpoints;
 } KString;
 
+/* A `StringBuilder`: a growable UTF-8 buffer. `units_plus_one` and `cursor` serve it the way the
+   same-named facts serve a string (`KObject.as.string.units_plus_one`, `KString.cursor`), but its
+   text changes, so they are kept honest by the operations that change it: an append extends the
+   unit count and leaves the cursor, which lies in the old prefix, and every other change resets
+   both to unknown. */
+typedef struct KStringBuilder {
+    KObjectHeader header;
+    KRef storage;
+    kt_int byte_length;
+    kt_int units_plus_one;
+    uint64_t cursor;
+} KStringBuilder;
+
 #if defined(__linux__)
 typedef long KThreadId;
 #else
