@@ -522,18 +522,18 @@ const ERASURE_GROUPS: &[ErasureGroup] = &[
     ErasureGroup::mapped(
         &["kotlin/CharSequence"],
         "java/lang/CharSequence",
-        BuiltinScopeProvenance::JoinedWithJvm,
+        BuiltinScopeProvenance::JoinedWithJvmOnKotlinSpelling,
     ),
     ErasureGroup::mapped(
         &["kotlin/Throwable"],
         "java/lang/Throwable",
-        BuiltinScopeProvenance::JoinedWithJvm,
+        BuiltinScopeProvenance::JoinedWithJvmOnKotlinSpelling,
     )
     .java_serializable(),
     ErasureGroup::mapped(
         &["kotlin/Cloneable"],
         "java/lang/Cloneable",
-        BuiltinScopeProvenance::JoinedWithJvm,
+        BuiltinScopeProvenance::JoinedWithJvmOnKotlinSpelling,
     ),
     ErasureGroup::mapped(
         &["kotlin/Number"],
@@ -544,7 +544,7 @@ const ERASURE_GROUPS: &[ErasureGroup] = &[
     ErasureGroup::mapped(
         &["kotlin/Comparable"],
         "java/lang/Comparable",
-        BuiltinScopeProvenance::JoinedWithJvm,
+        BuiltinScopeProvenance::JoinedWithJvmOnKotlinSpelling,
     ),
     ErasureGroup::mapped(
         &["kotlin/Enum"],
@@ -555,7 +555,7 @@ const ERASURE_GROUPS: &[ErasureGroup] = &[
     ErasureGroup::mapped(
         &["kotlin/Annotation"],
         "java/lang/annotation/Annotation",
-        BuiltinScopeProvenance::JoinedWithJvm,
+        BuiltinScopeProvenance::JoinedWithJvmOnKotlinSpelling,
     ),
     ErasureGroup::erasure_only(
         &["kotlin/Nothing"],
@@ -1189,7 +1189,8 @@ mod tests {
 
     /// An explicit JVM spelling denotes the Kotlin declaration only where that declaration owns
     /// the JVM class's scope too; `java/lang/Object`, `java/lang/String`, `java/lang/Enum` and
-    /// `java/lang/Number` stay the Java classes beside their Kotlin builtins.
+    /// `java/lang/Number`, `java/lang/CharSequence`, `java/lang/Throwable`, `java/lang/Comparable`,
+    /// `java/lang/Cloneable` and `java/lang/annotation/Annotation` stay the Java classes beside their Kotlin builtins.
     #[test]
     fn explicit_jvm_spelling_follows_scope_provenance() {
         let source = [
@@ -1198,6 +1199,10 @@ mod tests {
             "java/lang/Enum",
             "java/lang/Number",
             "java/lang/CharSequence",
+            "java/lang/Throwable",
+            "java/lang/Comparable",
+            "java/lang/Cloneable",
+            "java/lang/annotation/Annotation",
             "java/util/List",
             "java/util/Map",
             "java/util/Collection",
@@ -1211,7 +1216,11 @@ mod tests {
                 "java/lang/String",
                 "java/lang/Enum",
                 "java/lang/Number",
-                "kotlin/CharSequence",
+                "java/lang/CharSequence",
+                "java/lang/Throwable",
+                "java/lang/Comparable",
+                "java/lang/Cloneable",
+                "java/lang/annotation/Annotation",
                 "kotlin/collections/List",
                 "kotlin/collections/Map",
                 "kotlin/collections/Collection",
