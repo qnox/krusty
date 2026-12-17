@@ -172,6 +172,7 @@ fun box(): String {\n\
     return if (a == 7 && b == -1 && log == \"fcf\") \"OK\" else \"F:$a:$b:$log\"\n\
 }\n";
     common::expect_box_ok_with_stdlib(src, "SuspendUnderTryResume");
+    common::expect_native_box_as_kotlinc(src, "SuspendUnderTryResume");
 }
 
 // Each point really suspends: a `catch` body and a `finally` body resume where they left off, the
@@ -264,4 +265,5 @@ fun box(): String {\n\
 #[test]
 fn suspensions_in_catch_finally_and_nested_ranges_resume_once() {
     common::expect_box_ok_with_stdlib(RESUMES, "SuspendUnderTryRanges");
+    common::expect_native_box_as_kotlinc(RESUMES, "SuspendUnderTryRanges");
 }
