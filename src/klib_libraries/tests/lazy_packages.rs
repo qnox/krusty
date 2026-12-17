@@ -1,5 +1,5 @@
-//! A package is decoded and signed when something first asks for it, with the outcome an eager
-//! signing of every package would have had.
+//! A package is decoded and loaded when something first asks for it, with the outcome an eager
+//! loading of every package would have had.
 
 use std::io::{Cursor, Write};
 use std::sync::Arc;
@@ -112,20 +112,20 @@ fn a_corrupt_fragment_is_reported_when_its_package_is_first_needed() {
 }
 
 #[test]
-fn a_package_is_signed_once_for_every_input_set_that_includes_its_archive() {
+fn a_package_is_loaded_once_for_every_input_set_that_includes_its_archive() {
     let archive = Arc::new(index(
         "shared",
         klib_bytes("shared", &[("fixture", vec![fragment("f")])]),
     ));
     let first = PackageInventory::of_archives([&*archive]);
     let second = PackageInventory::of_archives([&*archive]);
-    let signed = |inventory: &PackageInventory| {
+    let loaded = |inventory: &PackageInventory| {
         inventory
             .functions(type_name("fixture"), "f")
             .next()
             .expect("the function is published") as *const _
     };
-    assert!(std::ptr::eq(signed(&first), signed(&second)));
+    assert!(std::ptr::eq(loaded(&first), loaded(&second)));
 }
 
 #[test]

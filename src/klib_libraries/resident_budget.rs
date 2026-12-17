@@ -4,7 +4,7 @@
 //! An entry's weight is the archive's frozen channel bytes scaled by the measured expansion of
 //! decoding them (about 25 MB retained for the 7 MB of channels in a platform stdlib), so a budget
 //! bounds the memory a long-lived process spends on libraries however many it opens. Each of the
-//! three caches (input-set builds, signed archives, decoded trees) has its own budget.
+//! three caches (input-set builds, loaded archives, decoded trees) has its own budget.
 //!
 //! A project whose modules open more input sets than the budget holds rebuilds the least recently
 //! used ones on every pass; `KRUSTY_KLIB_CACHE_MB` raises the budget for a daemon that has the

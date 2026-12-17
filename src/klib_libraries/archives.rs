@@ -179,7 +179,7 @@ pub enum KlibLibrariesOpenError {
         library: PathBuf,
         error: KlibIrDecodeError,
     },
-    /// A decoded declaration cannot be signed.
+    /// A decoded declaration cannot be loaded.
     Declaration(KlibLibraryError),
     /// The selected archives cannot be indexed as one exact module-qualified body graph.
     Bodies(KlibDeclarationBodiesError),
@@ -419,13 +419,13 @@ impl<'a> OpenedKlibLibraries<'a> {
             signature_link,
         } = self;
         let signature_link = *signature_link;
-        // Opening lists each archive's packages; a package is decoded and signed the first time
+        // Opening lists each archive's packages; a package is decoded and loaded the first time
         // something needs it. The listing is shared per generation and role by every input set
-        // that includes the archive, and so is each package's signing.
+        // that includes the archive, and so is each package's loading.
         let mut indexes = Vec::with_capacity(records.len());
         for record in records {
             indexes.push(
-                super::shared_signed::SharedSignedArchives::process().get_or_index(
+                super::shared_archive_indexes::SharedArchiveIndexes::process().get_or_index(
                     record_key(record)?,
                     super::resident_budget::retained_bytes(record.archive.semantic_bytes()),
                     || {
