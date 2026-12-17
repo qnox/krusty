@@ -68,6 +68,11 @@ pub(super) fn header_name(dirs: &[IncludeDir], path: &str) -> Option<String> {
                     return Some(name.to_string());
                 }
             }
+            IncludeDir::Libc(_) => {
+                if let Some(name) = path.strip_prefix(&format!("<libc:{index}>/")) {
+                    return Some(name.to_string());
+                }
+            }
         }
     }
     None
@@ -79,12 +84,21 @@ pub(super) fn header_id(dirs: &[IncludeDir], sysroot: Option<&Path>, path: &str)
         return relative.to_string_lossy().into_owned();
     }
     for (index, dir) in dirs.iter().enumerate() {
-        if let IncludeDir::Builtin(files) = dir {
-            if let Some(name) = path.strip_prefix(&format!("<builtin:{index}>/")) {
-                if let Some((_, source)) = files.iter().find(|(file, _)| *file == name) {
-                    return sha256_hex(source.as_bytes());
+        match dir {
+            IncludeDir::Builtin(files) => {
+                if let Some(name) = path.strip_prefix(&format!("<builtin:{index}>/")) {
+                    if let Some((_, source)) = files.iter().find(|(file, _)| *file == name) {
+                        return sha256_hex(source.as_bytes());
+                    }
                 }
             }
+            // Named below `usr/include`, as the headers of a C library sysroot are.
+            IncludeDir::Libc(_) => {
+                if let Some(name) = path.strip_prefix(&format!("<libc:{index}>/")) {
+                    return format!("usr/include/{name}");
+                }
+            }
+            IncludeDir::Disk(_) => {}
         }
     }
     sha256_hex(&std::fs::read(path).unwrap_or_default())

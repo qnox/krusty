@@ -11,6 +11,7 @@ mod declarations;
 mod def_file;
 mod layout;
 mod lexer;
+mod libc_headers;
 mod library;
 pub(super) mod link_facts;
 mod model;
@@ -18,4 +19,4 @@ mod preprocessor;
 mod tool;
 
 pub use library::CinteropError;
-pub use tool::{build_interop_library, target_sysroot, CinteropOptions};
+pub use tool::{build_interop_library, CinteropOptions};

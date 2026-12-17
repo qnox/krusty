@@ -4,12 +4,13 @@
 //! The library is the one [`super::library`] builds, in Kotlin/Native's direct-call format, plus
 //! the link facts of the C libraries the `.def` file's `linkerOpts` name ([`super::link_facts`]),
 //! so that a Native program built against it later links with nothing but its libraries. The
-//! headers are read below the target's own sysroot, a pinned C library archive that krusty
-//! downloads and caches, not the build machine's root.
+//! headers are read from the target's own C library headers, which krusty carries
+//! ([`super::libc_headers`]), not the build machine's root.
 
 use std::path::{Path, PathBuf};
 
 use super::def_file::DefFile;
+use super::libc_headers;
 use super::library::{interop_library, CinteropError, InteropRequest};
 use super::link_facts::{self, LinkerOptions};
 use super::preprocessor::IncludeDir;
@@ -98,27 +99,16 @@ fn stock_only_signatures(path: &Path) -> Result<Vec<u8>, CinteropError> {
 
 /// Build the interop library `options` describe and write it; returns where it was written.
 pub fn build_interop_library(options: &CinteropOptions) -> Result<PathBuf, CinteropError> {
-    let sysroot = target_sysroot(options.target)?;
-    build_below_sysroot(options, sysroot)
+    let headers = libc_headers::tree(options.target).map_err(CinteropError)?;
+    build_with_system_headers(options, vec![IncludeDir::Libc(headers)], None)
 }
 
-/// The sysroot of `target`: the C library archive krusty pins for the target
-/// (`src/native_sysroots.tsv`), downloaded into its dependency cache on first use. It is the
-/// toolchain dependency Kotlin/Native builds the target against, but krusty reads no Kotlin/Native
-/// distribution to find it.
-pub fn target_sysroot(target: NativeTarget) -> Result<PathBuf, CinteropError> {
-    let konan_target = target.konan_name().ok_or_else(|| {
-        CinteropError(format!(
-            "Kotlin/Native has no interop library format for {target}"
-        ))
-    })?;
-    krusty::toolchain::native_sysroot::native_sysroot(konan_target).map_err(CinteropError)
-}
-
-/// [`build_interop_library`] reading the target's headers below `sysroot`.
-fn build_below_sysroot(
+/// [`build_interop_library`] reading the target's C library headers from `system_dirs`, whose
+/// headers a manifest names below `sysroot` when there is one.
+fn build_with_system_headers(
     options: &CinteropOptions,
-    sysroot: PathBuf,
+    system_dirs: Vec<IncludeDir>,
+    sysroot: Option<PathBuf>,
 ) -> Result<PathBuf, CinteropError> {
     let def =
         match &options.def {
@@ -180,8 +170,8 @@ fn build_below_sysroot(
         unique_name: &unique_name,
         default_package: &default_package,
         target: options.target,
-        system_dirs: vec![IncludeDir::Disk(sysroot.join("usr/include"))],
-        sysroot: Some(sysroot),
+        system_dirs,
+        sysroot,
         stamp: KlibStamp::new(
             options.release,
             LanguageVersion::default_for(options.release),
@@ -263,7 +253,12 @@ mod tests {
         );
         options.def = Some(def);
         options.no_pack = true;
-        let written = build_below_sysroot(&options, sysroot).expect("builds the library");
+        let written = build_with_system_headers(
+            &options,
+            vec![IncludeDir::Disk(sysroot.join("usr/include"))],
+            Some(sysroot),
+        )
+        .expect("builds the library");
         let manifest =
             std::fs::read_to_string(written.join("default/manifest")).expect("the manifest");
         assert!(

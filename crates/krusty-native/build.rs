@@ -90,10 +90,104 @@ const HEADERS: &[&str] = &[
 ];
 
 fn main() {
-    if let Err(error) = prebuild_runtime() {
+    if let Err(error) = prebuild_runtime().and_then(|()| pack_libc_headers()) {
         eprintln!("{error}");
         std::process::exit(1);
     }
+}
+
+/// The directories of `libc/include` a target's C headers are read from, in search order: the first
+/// directory holding a header wins, as Zig searches them. `libc/compat` is searched last: headers of
+/// krusty's own that stand in for ones a newer glibc dropped.
+const LIBC_TREES: &[(&str, &[&str])] = &[
+    (
+        "x86_64",
+        &[
+            "x86-linux-gnu",
+            "generic-glibc",
+            "x86-linux-any",
+            "any-linux-any",
+        ],
+    ),
+    (
+        "aarch64",
+        &[
+            "aarch64-linux-gnu",
+            "generic-glibc",
+            "aarch64-linux-any",
+            "any-linux-any",
+        ],
+    ),
+];
+
+/// Merge each target's header directories into one tree and embed it compressed, as
+/// `libc_<arch>.bin`: for every header its path and text, in path order, behind a gzip stream.
+fn pack_libc_headers() -> Result<(), String> {
+    use std::collections::BTreeMap;
+    use std::io::Write as _;
+
+    println!("cargo:rerun-if-changed=libc");
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let include = Path::new("libc/include");
+    for (arch, directories) in LIBC_TREES {
+        let mut files: BTreeMap<String, String> = BTreeMap::new();
+        let directories = directories
+            .iter()
+            .map(|directory| include.join(directory))
+            .chain([PathBuf::from("libc/compat")]);
+        for directory in directories {
+            let mut found = Vec::new();
+            collect_headers(&directory, Path::new(""), &mut found)?;
+            for (name, text) in found {
+                files.entry(name).or_insert(text);
+            }
+        }
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        for (name, text) in &files {
+            for part in [name.as_str(), text.as_str()] {
+                encoder
+                    .write_all(&(part.len() as u64).to_le_bytes())
+                    .and_then(|()| encoder.write_all(part.as_bytes()))
+                    .map_err(|error| format!("pack {name}: {error}"))?;
+            }
+        }
+        let bytes = encoder
+            .finish()
+            .map_err(|error| format!("pack the {arch} headers: {error}"))?;
+        std::fs::write(out_dir.join(format!("libc_{arch}.bin")), bytes)
+            .map_err(|error| format!("write the {arch} headers: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Every file below `root/relative` as its path below `root` and its text.
+fn collect_headers(
+    root: &Path,
+    relative: &Path,
+    into: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    let directory = root.join(relative);
+    let mut entries = std::fs::read_dir(&directory)
+        .map_err(|error| format!("read {}: {error}", directory.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("read {}: {error}", directory.display()))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = relative.join(entry.file_name());
+        if entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            collect_headers(root, &path, into)?;
+        } else {
+            let full = root.join(&path);
+            let text = std::fs::read_to_string(&full)
+                .map_err(|error| format!("read {}: {error}", full.display()))?;
+            into.push((path.to_string_lossy().replace('\\', "/"), text));
+        }
+    }
+    Ok(())
 }
 
 fn prebuild_runtime() -> Result<(), String> {

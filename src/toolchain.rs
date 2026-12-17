@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 
 use krusty_download as maven_download;
 
-pub mod native_sysroot;
-
 /// Locate the kotlin-stdlib jar from the dist or standard local caches, mirroring how a drop-in
 /// `kotlinc` user supplies it via `-classpath`. Each source names the exact reference release's
 /// artifact, and downloads are published atomically, so the jar is selected without reading it:
