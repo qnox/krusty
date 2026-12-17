@@ -639,6 +639,7 @@ impl Checker<'_> {
                 // A postponed producer whose result its enclosing parameter fixes contributes that
                 // result to the constructor's still-open variables, as it does for a function
                 // call: `Req2(p, idF())` gives `R` the producer's `String`, not the declared bound.
+                let mut producer_results = Vec::new();
                 for &(argument, parameter, whole_array) in &postponed_inputs {
                     let Some(producer) = self.unbound_contextual_result_signature(argument) else {
                         continue;
@@ -663,18 +664,36 @@ impl Checker<'_> {
                     else {
                         continue;
                     };
+                    producer_results.push((parameter, result, whole_array));
+                }
+                // Each producer proposes bindings for the open enclosing-context variables. A
+                // variable binds only when every producer that constrains it agrees; producers that
+                // disagree leave it to the ordinary completion below instead of the first winning.
+                let mut proposals: Vec<(crate::types::TyParamName, Option<Ty>)> = Vec::new();
+                for result in producer_results {
                     let solved =
                         crate::symbol_resolver::infer_generic_call_constraints_from_symbols(
                             &source,
                             signature,
-                            [(parameter, result, whole_array)],
+                            [result],
                             call_sig.vararg_index,
                         );
                     for (formal, binding) in solved.bindings {
-                        if enclosing_context_formals.contains(&formal)
-                            && !bindings
-                                .get(formal.as_str())
-                                .is_some_and(|known| *known != Ty::Error)
+                        if !enclosing_context_formals.contains(&formal) {
+                            continue;
+                        }
+                        match proposals.iter_mut().find(|(known, _)| *known == formal) {
+                            Some((_, proposed)) if *proposed != Some(binding) => *proposed = None,
+                            Some(_) => {}
+                            None => proposals.push((formal, Some(binding))),
+                        }
+                    }
+                }
+                for (formal, proposed) in proposals {
+                    if let Some(binding) = proposed {
+                        if !bindings
+                            .get(formal.as_str())
+                            .is_some_and(|known| *known != Ty::Error)
                         {
                             bindings.insert(formal, binding);
                         }
