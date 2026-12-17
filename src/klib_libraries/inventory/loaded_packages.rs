@@ -1,10 +1,10 @@
-//! The signed declarations of one archive's package fragments.
+//! The loaded declarations of one archive's package fragments.
 //!
-//! Signing a fragment (the declaration identities, the parameter identities, the target intrinsic
+//! Loading a fragment (the declaration identities, the parameter identities, the target intrinsic
 //! and direct C authority) reads only that fragment and the authority its archive was given, never
 //! another archive. The result is therefore a function of the archive's generation and role, so the
-//! inputs of every compilation that includes the archive share one signing, and the inventory of
-//! an input set is the cheap merge of its archives' signed fragments.
+//! inputs of every compilation that includes the archive share one loading, and the inventory of
+//! an input set is the cheap merge of its archives' loaded fragments.
 
 use std::sync::Arc;
 
@@ -13,9 +13,9 @@ use crate::libraries::{declared_type_alias, AliasExpansion};
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::types::{type_name_child, TypeName, Visibility};
 
-use super::super::classifier_signatures::{sign_package_classes, SignedClassifier};
+use super::super::classifier_signatures::{load_package_classes, LoadedClassifier};
 use super::super::declaration_signatures::{
-    sign_package_function, sign_package_property, KlibLibraryError, SignedFunction, SignedProperty,
+    load_package_function, load_package_property, KlibLibraryError, LoadedFunction, LoadedProperty,
 };
 use super::super::target_intrinsics::TargetIntrinsicPlatform;
 use super::ArchivePackageInput;
@@ -27,22 +27,22 @@ pub(in super::super) type DeclaredSignatures = HashSet<(Option<String>, KlibPubl
 /// A top-level function and whether its module already published its signature. A duplicate stays
 /// visible to intrinsic facts, but is published only when the compiler owns it.
 #[derive(Clone)]
-pub(super) struct SignedPackageFunction {
-    pub(super) function: Arc<SignedFunction>,
+pub(super) struct LoadedPackageFunction {
+    pub(super) function: Arc<LoadedFunction>,
     pub(super) duplicate: bool,
 }
 
-/// One package fragment, signed.
+/// One package fragment, loaded.
 #[derive(Clone)]
-pub(in super::super) struct SignedPackage {
+pub(in super::super) struct LoadedPackage {
     pub(super) segments: Vec<String>,
     pub(super) internal_friend: bool,
     pub(super) type_aliases: Vec<AliasExpansion>,
     /// Private externals and operations, which name nothing in their package.
-    pub(super) private_externals: Vec<Arc<SignedFunction>>,
-    pub(super) functions: Vec<SignedPackageFunction>,
-    pub(super) properties: Vec<Arc<SignedProperty>>,
-    pub(super) classes: Vec<(TypeName, Arc<SignedClassifier>)>,
+    pub(super) private_externals: Vec<Arc<LoadedFunction>>,
+    pub(super) functions: Vec<LoadedPackageFunction>,
+    pub(super) properties: Vec<Arc<LoadedProperty>>,
+    pub(super) classes: Vec<(TypeName, Arc<LoadedClassifier>)>,
 }
 
 /// The identity of the package with these segments.
@@ -52,22 +52,22 @@ pub(super) fn package_identity(segments: &[String]) -> TypeName {
     })
 }
 
-/// Sign `packages` in order, skipping what `declared` already holds and recording what they
+/// Load `packages` in order, skipping what `declared` already holds and recording what they
 /// publish.
-pub(in super::super) fn sign_packages(
+pub(in super::super) fn load_packages(
     packages: Vec<ArchivePackageInput>,
     declared: &mut DeclaredSignatures,
-) -> Result<Vec<SignedPackage>, KlibLibraryError> {
+) -> Result<Vec<LoadedPackage>, KlibLibraryError> {
     packages
         .into_iter()
-        .map(|package| sign_package(package, declared))
+        .map(|package| load_package(package, declared))
         .collect()
 }
 
-fn sign_package(
+fn load_package(
     input: ArchivePackageInput,
     declared: &mut DeclaredSignatures,
-) -> Result<SignedPackage, KlibLibraryError> {
+) -> Result<LoadedPackage, KlibLibraryError> {
     let ArchivePackageInput {
         segments,
         package,
@@ -102,7 +102,7 @@ fn sign_package(
             || (intrinsic_platform == Some(TargetIntrinsicPlatform::Wasm)
                 && super::super::target_intrinsics::is_wasm_operation(function))
     }) {
-        let signed = authenticated_function(
+        let loaded = authenticated_function(
             &segments,
             function,
             crate::libraries::CallablePlacement::Package(identity),
@@ -116,8 +116,8 @@ fn sign_package(
         )?;
         // A private function with a body is published only as the compiler operation its stdlib
         // spells it as; body linking reaches it by its file-local identity.
-        if signed.declaration.is_external || signed.target_intrinsic.is_some() {
-            private_externals.push(Arc::new(signed));
+        if loaded.declaration.is_external || loaded.target_intrinsic.is_some() {
+            private_externals.push(Arc::new(loaded));
         }
     }
     let authority = AuthorityOf {
@@ -127,7 +127,7 @@ fn sign_package(
         intrinsic_platform,
         native_interop_library,
     };
-    let mut signed_functions = Vec::new();
+    let mut loaded_functions = Vec::new();
     for function in functions {
         let function = authenticated_function(
             &segments,
@@ -136,7 +136,7 @@ fn sign_package(
             &authority,
         )?;
         let duplicate = !declared.insert((module.clone(), function.signature.clone()));
-        signed_functions.push(SignedPackageFunction {
+        loaded_functions.push(LoadedPackageFunction {
             function: Arc::new(function),
             duplicate,
         });
@@ -148,19 +148,19 @@ fn sign_package(
         // As for functions, a private top-level property has a file-local identity.
         .filter(|property| property.visibility != Visibility::Private)
     {
-        let mut signed = sign_package_property(
+        let mut loaded = load_package_property(
             &segments,
             property,
             internal_friend,
             module.as_deref(),
             native_interop_library,
         )?;
-        signed.compiler_builtin_owner = compiler_builtin_owner;
-        if declared.insert((module.clone(), signed.signature.clone())) {
-            properties.push(Arc::new(signed));
+        loaded.compiler_builtin_owner = compiler_builtin_owner;
+        if declared.insert((module.clone(), loaded.signature.clone())) {
+            properties.push(Arc::new(loaded));
         }
     }
-    let mut classes = sign_package_classes(
+    let mut classes = load_package_classes(
         &segments,
         package.classes,
         declared,
@@ -169,12 +169,12 @@ fn sign_package(
         module.as_deref(),
         native_interop_library,
     )?;
-    for (classifier, signed) in &mut classes {
+    for (classifier, loaded) in &mut classes {
         let member = crate::libraries::CallablePlacement::Member {
             owner: *classifier,
-            owner_is_interface: signed.shape.is_interface(),
+            owner_is_interface: loaded.shape.is_interface(),
         };
-        for function in &mut signed.functions {
+        for function in &mut loaded.functions {
             authenticate_in_place(&segments, function, member, &authority)?;
         }
         let associated = crate::libraries::CallablePlacement::Associated {
@@ -182,20 +182,20 @@ fn sign_package(
             declaration_owner: crate::types::SemanticCallableOwner::Classifier(*classifier),
             access_owner: Some(*classifier),
         };
-        for function in &mut signed.associated_functions {
+        for function in &mut loaded.associated_functions {
             authenticate_in_place(&segments, function, associated, &authority)?;
         }
     }
     let classes = classes
         .into_iter()
-        .map(|(classifier, signed)| (classifier, Arc::new(signed)))
+        .map(|(classifier, loaded)| (classifier, Arc::new(loaded)))
         .collect();
-    Ok(SignedPackage {
+    Ok(LoadedPackage {
         segments,
         internal_friend,
         type_aliases,
         private_externals,
-        functions: signed_functions,
+        functions: loaded_functions,
         properties,
         classes,
     })
@@ -215,24 +215,24 @@ fn authenticated_function(
     function: crate::metadata::semantic::KotlinFunction,
     placement: crate::libraries::CallablePlacement,
     authority: &AuthorityOf<'_>,
-) -> Result<SignedFunction, KlibLibraryError> {
-    let mut signed = sign_package_function(
+) -> Result<LoadedFunction, KlibLibraryError> {
+    let mut loaded = load_package_function(
         segments,
         function,
         authority.internal_friend,
         authority.module,
         authority.native_interop_library,
     )?;
-    signed.compiler_builtin_owner = authority.compiler_builtin_owner;
-    authenticate_in_place(segments, &mut signed, placement, authority)?;
-    Ok(signed)
+    loaded.compiler_builtin_owner = authority.compiler_builtin_owner;
+    authenticate_in_place(segments, &mut loaded, placement, authority)?;
+    Ok(loaded)
 }
 
 /// Attach the direct C target and target intrinsic the archive's authority proves for `function`
 /// at `placement`.
 fn authenticate_in_place(
     segments: &[String],
-    function: &mut SignedFunction,
+    function: &mut LoadedFunction,
     placement: crate::libraries::CallablePlacement,
     authority: &AuthorityOf<'_>,
 ) -> Result<(), KlibLibraryError> {
