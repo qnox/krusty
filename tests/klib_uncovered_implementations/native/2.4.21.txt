@@ -91,8 +91,6 @@ module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[4:asin] member=3
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[4:atan] member=1909541730763159932 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[4:cbrt] member=1393619934065066480 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[4:cbrt] member=4624561373073505640 mask=0
-module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[4:ceil] member=16887482124603357276 mask=0
-module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[4:ceil] member=7308377960313458210 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[4:cosh] member=4083360082381370592 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[4:cosh] member=712280070378029009 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[4:ln1p] member=16237361106708777216 mask=0
@@ -114,8 +112,6 @@ module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:atanh] member=
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:atanh] member=6593695003084293743 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:expm1] member=10015104007194256854 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:expm1] member=9271173561761595233 mask=0
-module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:floor] member=11849958959929570480 mask=0
-module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:floor] member=18311069513968100303 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:hypot] member=254469799050144851 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:hypot] member=4442171946421579874 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:log10] member=14155589311284549705 mask=0
@@ -129,10 +125,8 @@ module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[8:withSign] memb
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[12:insertString] member=1389012328624175106 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[12:isISOControl] member=17943489282247053696 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[18:unsafeStringToUtf8] member=17803051194081785767 mask=0
-module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[20:unsafeStringFromUtf8] member=1359884695299616606 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[25:unsafeStringFromCharArray] member=6386906829983007785 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[25:unsafeStringToUtf8OrThrow] member=14467856947435988215 mask=0
-module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[27:unsafeStringFromUtf8OrThrow] member=56327568009079499 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[9:insertInt] member=3341598123475014914 mask=0
 module=6:stdlib public package=2[6:kotlin,4:time] declaration=1[21:formatToExactDecimals] member=6649157683906723019 mask=0
 module=6:stdlib public package=2[6:kotlin,5:enums] declaration=1[20:enumEntriesIntrinsic] member=7527170682385595389 mask=0
@@ -276,7 +270,6 @@ module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[21:waitWorkerTermination] member=10311171996184752946 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[24:getActiveWorkersInternal] member=3019804756712243006 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[27:getPlatfromThreadIdInternal] member=3384985136431418974 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,3:ref] declaration=1[20:getWeakReferenceImpl] member=2846900103452753779 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,7:runtime] declaration=2[2:GC,8:schedule] member=18202290275918702170 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,7:runtime] declaration=2[9:Debugging,10:dumpMemory] member=7546688399087288720 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=1[10:isInstance] member=18336377762877968673 mask=0

@@ -6,7 +6,7 @@ mod box_execution;
 mod compiler_threads;
 mod java_runner;
 pub use box_execution::run_box;
-pub(crate) use compiler_threads::{cached_classpath, on_compiler_thread};
+pub(crate) use compiler_threads::{fresh_classpath, on_compiler_thread};
 pub(crate) mod byte_dump;
 pub(crate) mod conformance_report;
 pub(crate) mod kotlin_metadata;
@@ -444,7 +444,7 @@ pub(crate) fn compile_in_process_report(
     jdk_modules: Option<&std::path::Path>,
 ) -> InProcessCompileReport {
     on_compiler_thread(|| {
-        compile_in_process_report_with_classpath(src, stem, cached_classpath(cp_jars, jdk_modules))
+        compile_in_process_report_with_classpath(src, stem, fresh_classpath(cp_jars, jdk_modules))
     })
 }
 
@@ -531,7 +531,7 @@ pub fn compile_in_process_metadata_cp_module_target(
         }
     }
     let outputs = on_compiler_thread(|| {
-        let cp = cached_classpath(&jars, None);
+        let cp = fresh_classpath(&jars, None);
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
                 .expect("JVM provider initialization"),
@@ -733,7 +733,7 @@ where
     F: FnOnce(&[krusty::ast::File], &mut krusty::frontend::FrontendSymbols) + Send,
 {
     on_compiler_thread(|| {
-        let cp = cached_classpath(cp_jars, jdk_modules);
+        let cp = fresh_classpath(cp_jars, jdk_modules);
         front_end_diagnostics_files_with_classpath(sources, cp, prepare)
     })
 }
@@ -1976,7 +1976,7 @@ fn krusty_lib_out(sources: &[(&str, &str)]) -> Result<Option<PathBuf>, String> {
         .collect::<Vec<_>>();
     let jdk = krusty::toolchain::jdk_modules();
     let outputs = on_compiler_thread(|| {
-        let cp = cached_classpath(&[stdlib_jar()], jdk.as_deref());
+        let cp = fresh_classpath(&[stdlib_jar()], jdk.as_deref());
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
                 .expect("JVM provider initialization"),
@@ -2440,7 +2440,7 @@ pub fn inspect_checker_with_classpath<T: Send>(
     let mut diags = DiagSink::new();
     let features = krusty::features::LangFeatures::from_source_in_environment(main);
     let inspected = on_compiler_thread(|| {
-        let cp = cached_classpath(&classpath, None);
+        let cp = fresh_classpath(&classpath, None);
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
         );

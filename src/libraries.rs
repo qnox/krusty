@@ -77,7 +77,7 @@ pub use call_realization::{
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
-pub use call_sig::{map_call_sig_args, required_arity};
+pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
 pub use callable_scope_rung::CallableScopeRung;
 pub use class_identity::{KlibClassIdentity, KlibEnumMemberSignatures};
 pub(crate) use classifier_application::{
@@ -518,6 +518,13 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
     }
 
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {
+        None
+    }
+
+    /// The first serialized declaration of a dependency that failed to decode when a compilation
+    /// asked for it. A dependency decodes a declaration the first time one is needed, so this is
+    /// only complete once the compilation has asked for everything it needs.
+    fn dependency_decode_failure(&self) -> Option<String> {
         None
     }
 
