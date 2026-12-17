@@ -604,19 +604,11 @@ fn resolved_member(
                 args: value.into_iter().collect(),
             }
         }
-        (MemberPropertyAccess::Accessor(accessor), _) => {
-            let index = ir.classes[class as usize]
-                .methods
-                .iter()
-                .position(|method| *method == accessor)
-                .ok_or(target)?;
-            IrExpr::MethodCall {
-                class,
-                index: index as u32,
-                receiver,
-                args: value.into_iter().map(Some).collect(),
-            }
-        }
+        (MemberPropertyAccess::Accessor(accessor), _) => IrExpr::Call {
+            callee: Box::new(Callee::Local(accessor)),
+            dispatch_receiver: Some(receiver),
+            args: value.into_iter().collect(),
+        },
         (MemberPropertyAccess::Field(index), None) => IrExpr::GetField {
             receiver,
             class,
