@@ -447,8 +447,7 @@ use source_type_resolution::{
     associated_companion_receiver_ty, associated_companion_receiver_ty_from_spelling,
     class_internal_resolver, classifier_over_default, definitely_non_null_binding,
     function_type_ref_shape, projected_classifier_argument_bindings, projected_typeref_argument,
-    ty_of_ref, ty_of_ref_with, type_argument_of_ref, typeref_classifier, typeref_leaf,
-    FunctionTypeRefShape,
+    ty_of_ref, ty_of_ref_with, typeref_classifier, typeref_leaf, FunctionTypeRefShape,
 };
 mod scope;
 mod selected_argument_commitment;

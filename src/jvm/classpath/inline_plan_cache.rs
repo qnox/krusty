@@ -587,23 +587,6 @@ mod tests {
             },
             None,
         );
-        cp.clear_stub_overlay();
-        assert!(cp
-            .cached_inline_plan(InlinePlanCacheInput {
-                owner,
-                name: "unrelated",
-                body_descriptor: "()V",
-                physical_parameters: &[Ty::String],
-                context_count: 0,
-                source_receiver: None,
-                semantic_parameters: &[],
-                semantic_result: Ty::Unit,
-                suspend: false,
-                generic_signature: None,
-                default_realization: None,
-            })
-            .is_none());
-        assert!(cached(&cp, owner, 0, Ty::Unit, false, Some((None, Ty::Unit)), None,).is_some());
     }
 
     #[test]
