@@ -142,6 +142,38 @@ impl<'a> SigCallArgumentProbe<'a> {
         }
     }
 
+    /// The expectation the selected parameter `expected` gives this argument: a nested generic call
+    /// takes its result, a postponed lambda or reference its function shape, and a typed argument
+    /// only when the call refreshes typed arguments.
+    pub fn call_argument_expectation(
+        &self,
+        expected: crate::types::Ty,
+        integer_literal_bounds: &IntegerLiteralBounds,
+        refresh_typed_postponed: bool,
+    ) -> Option<CallArgumentExpectation> {
+        let contextual_call = matches!(self, Self::Typed(argument) if argument.contextual_call);
+        let postponed_reference = matches!(self, Self::PostponedCallableReference { .. });
+        let postponed_callable =
+            postponed_reference || matches!(self, Self::PostponedLambda { .. });
+        if !contextual_call && !postponed_callable && !(refresh_typed_postponed && self.is_typed())
+        {
+            return None;
+        }
+        let ty = (contextual_call || expected.non_null().is_fun())
+            .then(|| ResolvedTy::new(expected).ok())
+            .flatten()?;
+        Some(
+            if postponed_reference && !integer_literal_bounds.is_empty() {
+                CallArgumentExpectation::with_integer_literal_bounds(
+                    ty,
+                    integer_literal_bounds.clone(),
+                )
+            } else {
+                CallArgumentExpectation::plain(ty)
+            },
+        )
+    }
+
     /// Whether this argument was written as a trailing lambda.
     pub fn trailing_lambda(&self) -> bool {
         match self {
