@@ -105,6 +105,12 @@ fn crossinline_literal_bodies(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
         return Vec::new();
     };
     let args: Vec<Option<ExprId>> = match ir.expr(call) {
+        // A call of a `$default` stub takes its member's receiver as the first operand: the
+        // modifiers describe the declared parameters, so the operands are the ones after it.
+        krusty::ir::IrExpr::Call { .. } if ir.calls_default_stub(call) => ir
+            .compiled_inline_operands(call)
+            .map(|operands| operands.arguments.into_iter().map(Some).collect())
+            .unwrap_or_default(),
         krusty::ir::IrExpr::Call { args, .. } => args.iter().copied().map(Some).collect(),
         krusty::ir::IrExpr::MethodCall { args, .. } => args.clone(),
         _ => return Vec::new(),
