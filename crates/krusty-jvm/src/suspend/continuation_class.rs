@@ -352,6 +352,7 @@ pub(super) fn build_continuation_class(
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,
+        has_unimplemented_abstract_members: false,
         is_open: false,
         superclass: krusty::types::type_name(CONTINUATION_IMPL),
         super_arg_prelude: Vec::new(),
@@ -402,4 +403,39 @@ pub(super) fn build_continuation_class(
         }
     }
     Some(class)
+}
+
+/// Give suspend function `fid` its CPS signature: a trailing `Continuation` parameter and an erased
+/// `Object` return. Returns the continuation parameter's value-index (`params + (this ? 1 : 0)`).
+pub(super) fn adopt_cps_signature(ir: &mut IrFile, fid: u32) -> u32 {
+    // Keep the declared signature before it is consumed — the class's `@Metadata` and the method's
+    // generic `Signature` both describe the function as Kotlin declared it.
+    {
+        let f = &ir.functions[fid as usize];
+        let declared = (f.params.clone(), f.ret);
+        ir.suspend_declared_sigs.insert(fid, declared);
+    }
+    // CPS signature: append the continuation parameter, erase the return to Object.
+    let f = &mut ir.functions[fid as usize];
+    f.params.push(continuation_ty());
+    f.param_checks.push(None);
+    f.ret = object_ty();
+    // Preserve the synthesized continuation's ROLE in the physical parameter contract. The JVM
+    // debug boundary formats it `$completion`; Kotlin metadata describes the declared function
+    // and therefore reads only the leading declaration identities.
+    if let Some(info) = ir.function_facts.get_mut(fid).params.as_mut() {
+        info.identities
+            .push(krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::Continuation,
+                None,
+            ));
+    }
+    // kotlinc emits NO `checkNotNullParameter` on a suspend fn: the state-machine RE-ENTRY call
+    // (`foo(null, continuation)`) passes null for every value parameter (the real values live in
+    // the continuation's spill fields), so an entry null-check would throw on resume.
+    for chk in f.param_checks.iter_mut() {
+        *chk = None;
+    }
+    let f = &ir.functions[fid as usize];
+    f.params.len() as u32 - 1 + u32::from(!f.is_static)
 }

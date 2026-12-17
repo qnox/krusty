@@ -183,7 +183,8 @@ pub struct FileInput<'a> {
     /// object-local and never enter the source module's C ABI.
     pub unit_kind: krusty::backend::CheckedIrUnitKind,
     /// Stable dependency symbols this file must export, keyed by its common-IR callable identity.
-    pub dependency_exports: &'a HashMap<FunId, super::DependencyExportDefinition>,
+    pub dependency_exports:
+        &'a std::collections::BTreeMap<FunId, super::DependencyExportDefinition>,
     /// The KLIB identities this file publishes, among them those of its interface members.
     pub dependency_signatures: &'a krusty::backend::DependencyExportSignatures,
     /// Stable dependency exports already published by preceding source modules, keyed by the exact
@@ -360,6 +361,7 @@ pub fn lower_file(
         reference_identities: HashMap::default(),
         holders: HashMap::default(),
         references: HashMap::default(),
+        reference_ordinals: 0,
         dependency_properties,
         dependency_property_skips: HashMap::default(),
         implemented_collections: implemented_collections(ir, classifiers),
@@ -622,6 +624,8 @@ struct FileLowering<'a> {
     holders: HashMap<String, DataId>,
     /// The emitted pieces of each property reference, by the expression that creates it.
     references: HashMap<u32, references::ReferenceSite>,
+    /// How many `kt_prop_<n>` reference types have been named, so each name is drawn once.
+    reference_ordinals: usize,
     /// One marker per (referenced declaration, bound-ness) this file mentions.
     reference_identities: HashMap<functions::ReferenceIdentity, DataId>,
     /// The runtime-known types this file puts a class of its OWN behind, by resolved identity.
@@ -852,6 +856,48 @@ impl<'a> FileLowering<'a> {
             .declare_function(symbol, Linkage::Import, &signature)
             .map_err(|error| format!("importing `{symbol}` ({error})"))?;
         self.imports.insert(symbol, id, signature);
+        Ok(id)
+    }
+
+    /// The stub a call of the variadic C function `symbol` goes through when `vector_registers`
+    /// vector registers carry arguments: `mov al, N; jmp symbol`. System V x86-64 callees read the
+    /// count from `%al` to decide whether to save the vector registers their `va_arg` reads.
+    /// One stub exists per symbol, count and call-site signature, which its name encodes.
+    fn vector_count_stub(
+        &mut self,
+        symbol: &str,
+        target: FuncId,
+        vector_registers: usize,
+        carried: &[Ty],
+        signature: Signature,
+    ) -> Result<FuncId, Unsupported> {
+        let shape: String = carried
+            .iter()
+            .map(|ty| match self.carrier(*ty) {
+                carrier::Carrier::Scalar(clif, _) => clif.to_string(),
+                _ => "ref".to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("_");
+        let name = format!("{symbol}$vector_count_{vector_registers}${shape}");
+        if let Some(cranelift_module::FuncOrDataId::Func(existing)) = self.module.get_name(&name) {
+            return Ok(existing);
+        }
+        let id = self
+            .module
+            .declare_function(&name, Linkage::Local, &signature)
+            .map_err(|error| format!("declaring the variadic stub `{name}` ({error})"))?;
+        // `mov al, imm8` then `jmp rel32` to `symbol`.
+        let code = [0xB0, vector_registers as u8, 0xE9, 0, 0, 0, 0];
+        let relocation = cranelift_module::ModuleReloc {
+            offset: 3,
+            kind: cranelift_codegen::binemit::Reloc::X86CallPLTRel4,
+            name: cranelift_module::ModuleRelocTarget::user(0, target.as_u32()),
+            addend: -4,
+        };
+        self.module
+            .define_function_bytes(id, 16, &code, &[relocation])
+            .map_err(|error| format!("defining the variadic stub `{name}` ({error})"))?;
         Ok(id)
     }
 
@@ -2123,6 +2169,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(func, &args, &params, ret),
             IrExpr::RefNew { elem, init } => self.ref_new(elem, init),
             IrExpr::RefGet { holder, elem } => self.ref_get(holder, elem),

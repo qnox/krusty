@@ -4,6 +4,8 @@
 //! `provideDelegate`/`getValue`/`setValue` declarations consumed by FIR. It reuses ordinary
 //! receiver callable collection, member-extension selection, applicability, and generic inference.
 
+mod target_refinement;
+
 use super::*;
 use crate::fir::ResolvedDelegateDispatchName;
 use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
@@ -536,6 +538,16 @@ pub enum DelegateGetValueTarget {
         physical_ret: Ty,
         descriptor: String,
         interface: bool,
+        /// The inference bindings recorded when selecting this member declaration.
+        bindings: crate::symbol_resolver::GSigBinds,
+        generic_sig: Option<Box<crate::libraries::GenericSig>>,
+        reified_type_parameter_ordinals: Box<[u32]>,
+        inline: InlineKind,
+        inline_body_plan: Option<Box<crate::libraries::InlineBodyPlan>>,
+        suspend: bool,
+        callable_declared_ret: Option<Ty>,
+        overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
+        overridden_results: Box<[Ty]>,
     },
     Extension {
         callable: Box<crate::libraries::LibraryCallable>,
@@ -1463,7 +1475,7 @@ impl Checker<'_> {
             return DelegateGetValueAttempt::Complete(None);
         };
         self.delegated_property_references.classifier = Some(kproperty);
-        let provide_target = match self.select_delegate_operator(
+        let mut provide_target = match self.select_delegate_operator(
             scope,
             delegate,
             delegate_ty,
@@ -1488,17 +1500,31 @@ impl Checker<'_> {
                 return DelegateGetValueAttempt::Complete(None);
             }
         };
-        let stored_ty = match &provide_target {
-            Some(target) => target.ret(),
-            None => delegate_ty,
+        let provide_unbound = match (&provide_target, expected_property) {
+            (Some(provide), Some(expected)) if expected != Ty::Error => {
+                let unbound = provide.unbound_own_type_parameters();
+                (!unbound.is_empty()).then_some((unbound, expected))
+            }
+            _ => None,
         };
-        let target = match self.select_delegate_operator(
+        let (get_value_receiver, get_value_expected) = match (&provide_target, &provide_unbound) {
+            (Some(provide), Some(_)) => {
+                let source = self.fed_source();
+                (provide.preserved_unbound_ret(&source), None)
+            }
+            (Some(provide), None) => (provide.ret(), expected_property),
+            (None, _) => (delegate_ty, expected_property),
+        };
+        let diagnostic_delegate_ty = provide_target
+            .as_ref()
+            .map_or(delegate_ty, |target| target.ret());
+        let mut target = match self.select_delegate_operator(
             scope,
             delegate,
-            stored_ty,
+            get_value_receiver,
             "getValue",
             &[this_ref, kproperty],
-            expected_property,
+            get_value_expected,
         ) {
             DelegateOperatorSelection::Selected(target) => target,
             DelegateOperatorSelection::None => {
@@ -1507,7 +1533,7 @@ impl Checker<'_> {
                 let unannotated = site.written_property_type.is_none();
                 self.report_delegate_convention_failure(
                     site,
-                    stored_ty,
+                    diagnostic_delegate_ty,
                     "getValue",
                     this_ref,
                     expected_property,
@@ -1533,7 +1559,7 @@ impl Checker<'_> {
                 let property_type = self.report_delegate_operator_failure(
                     &DelegateConventionQuery {
                         site,
-                        delegate_ty: stored_ty,
+                        delegate_ty: diagnostic_delegate_ty,
                         name: "getValue",
                         this_ref,
                         property: expected_property,
@@ -1544,6 +1570,35 @@ impl Checker<'_> {
                 return DelegateGetValueAttempt::Complete(property_type.filter(|_| unannotated));
             }
         };
+        if let Some((unbound, expected)) = provide_unbound {
+            if let Some(provide) = provide_target.as_mut() {
+                let source = self.fed_source();
+                let inferred = provide.infer_unbound_against_expected(
+                    &source,
+                    &unbound,
+                    target.ret(),
+                    expected,
+                );
+                let resolved_unbound =
+                    provide.resolved_unbound_bindings(&source, &unbound, &inferred);
+                provide.apply_inferred_bindings(&source, &inferred);
+                target.substitute_receiver_bindings(&source, &resolved_unbound);
+                let target_unbound = target.unbound_own_type_parameters();
+                if !target_unbound.is_empty() {
+                    let preserved_ret = target.preserved_unbound_ret(&source);
+                    let target_inferred = target.infer_unbound_against_expected(
+                        &source,
+                        &target_unbound,
+                        preserved_ret,
+                        expected,
+                    );
+                    target.apply_inferred_bindings(&source, &target_inferred);
+                }
+            }
+        }
+        let stored_ty = provide_target
+            .as_ref()
+            .map_or(delegate_ty, |target| target.ret());
         if let Some(applied_receiver) = target.applied_receiver().filter(|receiver| {
             if *receiver == delegate_ty
                 || receiver.obj_internal() != stored_ty.obj_internal()
@@ -2038,14 +2093,31 @@ impl Checker<'_> {
         };
         if selected.is_extension() {
             let stable_declaration = selected.stable_declaration;
+            let semantic = selected.semantic_signature();
+            let has_return_only_formal = semantic.formals.iter().any(|formal| {
+                let formal = std::slice::from_ref(formal);
+                crate::types::ty_mentions_param(semantic.ret, formal)
+                    && !semantic
+                        .receiver
+                        .is_some_and(|receiver| crate::types::ty_mentions_param(receiver, formal))
+                    && !semantic
+                        .params
+                        .iter()
+                        .any(|param| crate::types::ty_mentions_param(*param, formal))
+            });
             return match resolver
                 .build_extension_callable(name, delegate_ty, args, &[], &selected)
                 .map(Box::new)
-                .map(|callable| DelegateGetValueTarget::Extension {
-                    callable,
-                    stable_declaration,
-                    applied_receiver,
-                    bindings: *bindings,
+                .map(|mut callable| {
+                    if has_return_only_formal {
+                        callable.ret = ret;
+                    }
+                    DelegateGetValueTarget::Extension {
+                        callable,
+                        stable_declaration,
+                        applied_receiver,
+                        bindings: *bindings,
+                    }
                 }) {
                 Some(target) => DelegateOperatorSelection::Selected(Box::new(target)),
                 None => DelegateOperatorSelection::None,
@@ -2054,6 +2126,18 @@ impl Checker<'_> {
         let Some(internal) = delegate_ty.obj_internal() else {
             return DelegateOperatorSelection::None;
         };
+        let generic_sig = selected.generic_sig.clone().map(Box::new);
+        let reified_type_parameter_ordinals = selected
+            .call_sig
+            .reified_type_parameter_ordinals
+            .clone()
+            .into_boxed_slice();
+        let inline = selected.callable.inline;
+        let inline_body_plan = selected.callable.inline_body_plan.clone();
+        let suspend = selected.callable.suspend;
+        let callable_declared_ret = selected.callable.declared_ret;
+        let overridden_declarations = selected.callable.overridden_declarations.clone();
+        let overridden_results = selected.callable.overridden_results.clone();
         let resolved =
             resolver.materialize_member_function(delegate_ty, &call_args, &[], *selected);
         let owner = match resolved.member.owner {
@@ -2083,6 +2167,15 @@ impl Checker<'_> {
             physical_ret: resolved.member.physical_ret,
             descriptor: resolved.member.descriptor,
             interface,
+            bindings: *bindings,
+            generic_sig,
+            reified_type_parameter_ordinals,
+            inline,
+            inline_body_plan,
+            suspend,
+            callable_declared_ret,
+            overridden_declarations,
+            overridden_results,
         }))
     }
 

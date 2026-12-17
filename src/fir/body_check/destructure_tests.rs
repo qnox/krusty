@@ -359,18 +359,23 @@ fn name_based_destructure_keeps_a_dependency_property_getter_identity() {
     let FirDestructureEntry::Binding { component, .. } = entries[0] else {
         panic!("named component must bind a local")
     };
-    let FirExprKind::Call(call) = &body.expr(component).expect("dependency getter call").kind
+    let FirExprKind::PropertyRead {
+        target,
+        dispatch_receiver,
+        extension_receiver,
+        ..
+    } = &body.expr(component).expect("dependency property read").kind
     else {
-        panic!("a dependency property getter must be a checked call")
+        panic!("a dependency property read must be a checked PropertyRead")
     };
-    assert!(matches!(call.target, FirCallTarget::External { .. }));
+    assert!(matches!(target, FirPropertyTarget::External { .. }));
     assert_eq!(
-        call.dispatch_receiver
-            .expect("member getter uses the destructured value")
+        dispatch_receiver
+            .expect("member property uses the destructured value")
             .value,
         *initializer
     );
-    assert!(call.extension_receiver.is_none());
+    assert!(extension_receiver.is_none());
 }
 
 #[test]
@@ -410,4 +415,129 @@ fn mutable_destructure_keeps_its_explicit_nullable_write_type() {
             ..
         }) if to.get() == Ty::nullable(Ty::Int)
     ));
+}
+
+#[test]
+fn immutable_positional_destructure_uses_component_return_type_and_keeps_smart_cast() {
+    let (body, _) = checked_function_body(
+        "class Pair(val value: Int) { operator fun component1(): Int = value }\n\
+         fun read(pair: Pair): Int {\n\
+             val (a: Int?) = pair\n\
+             val plain = a\n\
+             val narrowed = if (a != null) a else 0\n\
+             return narrowed + (plain ?: 0)\n\
+         }\n",
+        "read",
+    );
+    let FirExprKind::Block { statements, .. } =
+        &body.expr(root_expression(&body)).expect("root block").kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Destructure { entries, .. } =
+        &body.statement(statements[0]).expect("destructure").kind
+    else {
+        panic!("first statement must be destructure")
+    };
+    let FirDestructureEntry::Binding {
+        target,
+        ty,
+        conversion,
+        ..
+    } = entries[0]
+    else {
+        panic!("entry must bind a local")
+    };
+    assert_eq!(ty.get(), Ty::Int);
+    assert!(conversion.is_none());
+
+    let FirStatementKind::Local {
+        initializer: Some(plain_init),
+        ty: plain_ty,
+        conversion: plain_conversion,
+        ..
+    } = &body.statement(statements[1]).expect("plain local").kind
+    else {
+        panic!("second statement must be local")
+    };
+    assert_eq!(plain_ty.get(), Ty::nullable(Ty::Int));
+    assert!(matches!(
+        plain_conversion,
+        Some(FirConversion {
+            kind: FirConversionKind::NullabilityWidening { to },
+            ..
+        }) if to.get() == Ty::nullable(Ty::Int)
+    ));
+    let plain_expr = body.expr(*plain_init).expect("plain initializer");
+    assert_eq!(plain_expr.ty.get(), Ty::Int);
+    assert!(matches!(
+        plain_expr.kind,
+        FirExprKind::ValueRead(read) if read == target
+    ));
+}
+
+#[test]
+fn name_based_val_destructure_keeps_explicit_type_annotation() {
+    let (body, _) = checked_function_body_with_platform(
+        "// LANGUAGE: +NameBasedDestructuring +EnableNameBasedDestructuringShortForm\n\
+         fun read(pair: Pair<Int, String>): Any {\n\
+             (val a: Any = first, val b: CharSequence = second) = pair\n\
+             return a\n\
+         }\n",
+        "read",
+        jvm_stdlib_semantics(),
+    );
+    let FirExprKind::Block { statements, .. } =
+        &body.expr(root_expression(&body)).expect("root block").kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Destructure { entries, .. } =
+        &body.statement(statements[0]).expect("destructure").kind
+    else {
+        panic!("first statement must be destructure")
+    };
+    let FirDestructureEntry::Binding { ty, conversion, .. } = entries[0] else {
+        panic!("first entry must bind a local")
+    };
+    assert_eq!(ty.get(), Ty::obj("kotlin/Any"));
+    assert!(matches!(
+        conversion,
+        Some(FirConversion {
+            kind: FirConversionKind::NullabilityWidening { to },
+            ..
+        }) if to.get() == Ty::obj("kotlin/Any")
+    ));
+}
+
+#[test]
+fn block_result_type_preserves_narrower_trailing_storage_type() {
+    let (body, _) = checked_function_body(
+        "class Pair(val value: Int) { operator fun component1(): Int = value }\n\
+         fun choose(cond: Boolean, pair: Pair): Any {\n\
+             val chosen: Any = if (cond) { val (a: Any) = pair; a } else \"fallback\"\n\
+             return chosen\n\
+         }\n",
+        "choose",
+    );
+    let FirExprKind::Block { statements, .. } =
+        &body.expr(root_expression(&body)).expect("root block").kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Local {
+        initializer: Some(init),
+        ..
+    } = &body.statement(statements[0]).expect("local statement").kind
+    else {
+        panic!("first statement must be local")
+    };
+    let FirExprKind::Conditional { then_branch, .. } =
+        &body.expr(*init).expect("conditional expression").kind
+    else {
+        panic!("initializer must be conditional")
+    };
+    let then_expr = body.expr(*then_branch).expect("then block");
+    assert!(matches!(then_expr.kind, FirExprKind::Block { .. }));
+    assert_eq!(then_expr.ty.get(), Ty::Int);
 }

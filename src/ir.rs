@@ -98,7 +98,7 @@ pub use generic_signature::{
 mod coroutine_runtime;
 mod inline_copies;
 mod range_runtime;
-pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineRuntime};
+pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
 pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
@@ -118,7 +118,7 @@ mod jvm_static_realization;
 pub mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
-mod local_class_names;
+pub mod local_class_names;
 pub(crate) use local_class_names::{ty as remap_type, IdentityRemap};
 mod local_delegates;
 mod loop_exits;
@@ -127,7 +127,7 @@ pub use local_delegates::IrLocalDelegateAccess;
 pub use local_delegates::{IrInlineDeclaration, IrLocalDelegateAccessorPlan, IrLocalDelegatePlan};
 mod declared_parameters;
 pub use declared_parameters::IrDeclaredParameters;
-mod function_bridge_parameters;
+pub mod function_bridge_parameters;
 mod function_positions;
 pub use function_positions::IrFunctionPosition;
 pub mod local_property_references;
@@ -891,16 +891,15 @@ pub enum IrExpr {
     AbsentArgument {
         ty: Ty,
     },
-    /// Invoke a function value (`f(args)` where `f: (A,…) -> R`) via the `FunctionN.invoke` interface
-    /// method. Arguments are boxed to `Object`; the `Object` result is cast/unboxed to `ret`.
-    /// `params` retains the semantic Kotlin parameter types through backend carrier lowering so an
-    /// adapter can distinguish equal carriers with different wrappers (`UInt` versus `Int`) without
-    /// rediscovering the signature from the expression that produced `func`.
+    /// Invoke a function value via `FunctionN.invoke` (or `owner.invoke` when recorded).
+    /// `params` retains semantic Kotlin parameter types through carrier lowering so adapters
+    /// distinguish equal carriers (`UInt` vs `Int`); the `Object` result narrows to `ret`.
     InvokeFunction {
         func: ExprId,
         args: Vec<ExprId>,
         params: Vec<Ty>,
         ret: Ty,
+        owner: Option<TypeName>,
     },
     /// A not-null assertion: yields `operand`, throwing if it is null. `check` says whether the
     /// source wrote it (`operand!!`) or it guards a Java value committed to a declared non-null
@@ -1059,6 +1058,10 @@ pub struct IrCtorArg {
 pub enum IrEnclosure {
     /// A function body, or a local function's own function.
     Function(FunId),
+    /// The body of an `@IntroducedAt` overload of an inline function: its own method, named like
+    /// the function and taking the parameters the overload keeps. `wrapper` indexes the function's
+    /// [`FunctionFacts::version_wrappers`].
+    VersionWrapper { function: FunId, wrapper: u32 },
     /// A suspend lambda's body. Whether the lambda is a scope of its own is the backend's: one it
     /// realizes as a class of its own encloses what the body declares, and otherwise the body's
     /// declarations belong to the scope the lambda is written in (see
@@ -1231,11 +1234,9 @@ pub struct IrClass {
     /// ACC_INTERFACE|ACC_ABSTRACT`, extends `java/lang/annotation/Annotation`, one abstract accessor per
     /// member named after the property — from `fields`). NOT a plain class.
     pub is_annotation: bool,
-    /// `Some(annotation_interface_internal)` when this class is the synthetic IMPLEMENTATION of an
-    /// annotation (kotlinc's `…$annotationImpl$A$0`): it implements the annotation interface and the JVM
-    /// `java.lang.annotation.Annotation` contract (per-member accessors + content `equals`/`hashCode`/
-    /// `toString`/`annotationType`), so `A(args)` can construct an annotation instance. `fields` are the
-    /// members in order. The backend emits the whole contract from `fields`.
+    /// `Some(annotation_interface_internal)` for a synthetic annotation implementation
+    /// (`…$annotationImpl$A$0`), carrying the annotation members in order so the backend emits
+    /// per-member accessors plus `equals`/`hashCode`/`toString`/`annotationType`.
     pub annotation_impl_of: Option<TypeName>,
     /// `true` for a `sealed class`/`sealed interface`.
     pub is_sealed: bool,
@@ -1243,6 +1244,8 @@ pub struct IrClass {
     pub sealed_subclasses: TypeNameList,
     /// `true` for an `abstract class` (not `sealed`).
     pub is_abstract: bool,
+    /// `true` when this classifier leaves inherited abstract members unimplemented.
+    pub has_unimplemented_abstract_members: bool,
     /// `true` for a source `open`/`sealed` class. Needed by backends because a subclass may be emitted
     /// from a different `IrFile`, so same-file subclass scans are not enough to decide JVM finality.
     pub is_open: bool,

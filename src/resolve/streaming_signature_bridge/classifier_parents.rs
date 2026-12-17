@@ -265,9 +265,11 @@ pub(super) fn compact_classifier_parents(
     // compact applied arguments above; compare by resolved identity rather than relying on an
     // ordinal, because cycle removal can shrink the validated source-interface list.
     for (ordinal, owner) in classifier.interfaces.iter_ids().enumerate() {
-        if interfaces
-            .iter()
-            .any(|parent| parent.non_null().kotlin_class_internal() == Some(owner))
+        if superclass
+            .is_some_and(|parent| parent.ty.non_null().kotlin_class_internal() == Some(owner))
+            || interfaces
+                .iter()
+                .any(|parent| parent.non_null().kotlin_class_internal() == Some(owner))
         {
             continue;
         }
