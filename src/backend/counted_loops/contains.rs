@@ -22,7 +22,7 @@ use crate::fir::FirRangeOperation;
 use crate::ir::{
     Callee, ExprId, IrBinOp, IrConst, IrExpr, IrIntrinsic, IrRuntimeFunction, IrTypeOp,
 };
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 use super::header::Direction;
 use super::membership_calls::{ComparableMembership, IndicesBound, IndicesMembership};
@@ -403,13 +403,20 @@ impl Realizer<'_> {
     fn has_side_effects(&self, expression: ExprId) -> bool {
         match self.ir.expr(expression) {
             IrExpr::Const(_) | IrExpr::GetValue(_) => false,
-            // A coercion only reinterprets the value it wraps (a type parameter bounded by a
-            // class, read at its bound), so it has the side effects of that value.
+            // A type parameter read at its class bound shares the bound's carrier, so kotlinc
+            // writes no cast there; the read has the side effects of the value it wraps. A smart
+            // cast is a real cast and keeps its temporary.
             IrExpr::TypeOp {
                 op: IrTypeOp::ImplicitCoercion,
                 arg,
                 ..
-            } => self.has_side_effects(*arg),
+            } if self
+                .ir
+                .checked_type(*arg)
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::TyParam(..))) =>
+            {
+                self.has_side_effects(*arg)
+            }
             _ => true,
         }
     }
