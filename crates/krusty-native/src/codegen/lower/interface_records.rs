@@ -435,10 +435,14 @@ impl FileLowering<'_> {
         Ok(id)
     }
 
-    /// The function that implements the dependency interface default `declaration` for a class
-    /// inheriting it, when its body is exported to this module.
+    /// The function that implements the dependency interface default `declaration` for `owner`,
+    /// recorded at `identity`, when its body is exported to this module. A default whose body
+    /// lowering does not model is not supported: a call through the member declines instead of
+    /// reaching nothing.
     fn inherited_default_function(
         &mut self,
+        owner: ClassId,
+        identity: &[u8],
         declaration: krusty::fir::ExternalCallableId,
         source_modules: &krusty::fx_hash::HashSet<&str>,
     ) -> Result<Option<DependencyImplementation>, Unsupported> {
@@ -451,6 +455,13 @@ impl FileLowering<'_> {
             return Ok(None);
         };
         let Some(export) = self.dependency_symbols.get(member) else {
+            self.unimplementable_interface_members.insert(
+                identity.to_vec(),
+                format!(
+                    "a default a dependency's interface declares without a body to call (`{}`)",
+                    self.kotlin_name(owner)
+                ),
+            );
             return Ok(None);
         };
         let (symbol, parameters, result) = (
@@ -600,9 +611,12 @@ impl FileLowering<'_> {
                         if edge.implementation_function.is_none()
                             && self.inherits_default_from(owner, implementation) =>
                     {
-                        if let Some(function) =
-                            self.inherited_default_function(implementation, &source_modules)?
-                        {
+                        if let Some(function) = self.inherited_default_function(
+                            owner,
+                            &identity,
+                            implementation,
+                            &source_modules,
+                        )? {
                             implemented.push((identity, function));
                         }
                         continue;
@@ -754,29 +768,11 @@ impl FileLowering<'_> {
                 if implemented.iter().any(|(known, _)| *known == identity) {
                     continue;
                 }
-                let Some(export) = self.dependency_symbols.get(member) else {
-                    // A library default whose body lowering does not model is not support: a
-                    // call through the member declines instead of reaching nothing.
-                    self.unimplementable_interface_members.insert(
-                        identity,
-                        format!(
-                            "a default a dependency's interface declares without a body to call \
-                             (`{}`)",
-                            self.kotlin_name(owner)
-                        ),
-                    );
-                    continue;
-                };
-                let (symbol, parameters, result) = (
-                    export.symbol.clone(),
-                    export.signature.parameters().to_vec(),
-                    export.signature.result(),
-                );
-                let function = self.import(&symbol, &parameters, result)?;
-                implemented.push((
-                    identity,
-                    DependencyImplementation::Function(self.object_function(function)),
-                ));
+                if let Some(function) =
+                    self.inherited_default_function(owner, &identity, declaration, &source_modules)?
+                {
+                    implemented.push((identity, function));
+                }
             }
             current = self.model.layout(owner).superclass;
             if current.is_none() {
