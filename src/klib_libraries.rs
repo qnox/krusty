@@ -87,6 +87,11 @@ pub struct KlibLibraries {
     /// this level. The signed inventory stays shared; each compilation's identities carry the level
     /// its own lookups publish against.
     api_version: LanguageVersion,
+    /// The `@ExportForCppRuntime` symbols the target's C runtime references: the names it defines
+    /// weakly so that a program supplying the symbol overrides them. A library function exported
+    /// under one is called by the runtime although no Kotlin body calls it. Empty for a target
+    /// without a C runtime.
+    runtime_exports: std::sync::Arc<crate::fx_hash::HashSet<String>>,
     /// Memos of this compilation's declarations; its settings reset them.
     memos: crate::symbol_source::ProviderMemos,
 }
@@ -248,6 +253,7 @@ impl KlibLibraries {
             identities: external_identities::ExternalIdentities::default(),
             lookups: lookup::SymbolLookups::default(),
             api_version: LanguageVersion::default(),
+            runtime_exports: Default::default(),
             memos: Default::default(),
         }
     }
@@ -267,6 +273,7 @@ impl KlibLibraries {
             },
             lookups: lookup::SymbolLookups::default(),
             api_version: self.api_version,
+            runtime_exports: std::sync::Arc::clone(&self.runtime_exports),
             memos: Default::default(),
         }
     }
@@ -277,6 +284,13 @@ impl KlibLibraries {
         self.identities.set_api_version(api_version);
         self.lookups = lookup::SymbolLookups::default();
         self.memos = Default::default();
+        self
+    }
+
+    /// Name the symbols the target's C runtime references (see `runtime_exports`), so the
+    /// library functions exported under them are roots of the program.
+    pub fn with_runtime_exports(mut self, symbols: crate::fx_hash::HashSet<String>) -> Self {
+        self.runtime_exports = std::sync::Arc::new(symbols);
         self
     }
 
@@ -311,6 +325,7 @@ impl KlibLibraries {
             identities: external_identities::ExternalIdentities::default(),
             lookups: lookup::SymbolLookups::default(),
             api_version: LanguageVersion::default(),
+            runtime_exports: Default::default(),
             memos: Default::default(),
         };
         libraries.references = std::sync::Arc::new(KlibReferenceBindings::freeze(&libraries));
@@ -437,6 +452,10 @@ impl SymbolSource for KlibLibraries {
     )> {
         self.lookups
             .dependency_callable(linked, || self.realize_dependency_callable(linked))
+    }
+
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.bodies.runtime_exports(&self.runtime_exports)
     }
 
     fn is_platform_stdlib_dependency(
