@@ -234,6 +234,10 @@ size_t kt_gc_global_roots(void);
 /* Every Kotlin reference is one of these. `NULL` is Kotlin's `null`. */
 typedef struct KObject KObject;
 typedef KObject *KRef;
+/* The weak-reference table: the runtime side of `getWeakReferenceImpl`, and the library's
+   exported factory it calls back. */
+KRef Konan_getWeakReferenceImpl(KRef referent);
+KRef makePermanentWeakReferenceImpl(KRef referent);
 
 /* A FUNCTION VALUE's `invoke` is no vtable slot: a call through a function type goes to a stub per
    physical operand count that the final link writes from the function every lambda, callable
@@ -353,6 +357,10 @@ void kt_array_copy_range(KRef source, kt_int from, KRef destination, kt_int to, 
    One function per array kind; `Kotlin_Array_fillImpl` is the reference array's. */
 void Kotlin_Array_fillImpl(KRef array, kt_int from, kt_int to, KRef value);
 void Kotlin_BooleanArray_fillImpl(KRef array, kt_int from, kt_int to, kt_boolean value);
+/* `ByteArray.decodeToString` over `start until start + size`: the bytes as a `String`, each maximal
+   ill-formed subpart written as U+FFFD. */
+KRef Kotlin_ByteArray_unsafeStringFromUtf8(KRef array, kt_int start, kt_int size);
+KRef Kotlin_ByteArray_unsafeStringFromUtf8OrThrow(KRef array, kt_int start, kt_int size);
 void Kotlin_ByteArray_fillImpl(KRef array, kt_int from, kt_int to, kt_byte value);
 void Kotlin_CharArray_fillImpl(KRef array, kt_int from, kt_int to, kt_char value);
 void Kotlin_ShortArray_fillImpl(KRef array, kt_int from, kt_int to, kt_short value);
