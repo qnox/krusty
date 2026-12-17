@@ -472,7 +472,14 @@ impl Emitter<'_> {
                 .or_else(|| self.foreign_copy_source())
                 .or_else(|| self.ir.source_debug.current());
             if let Some(source) = source {
-                let mapped = if self.ir.source_debug.is_current(source) {
+                // A default lambda's body, copied into the regenerated class, is the callee's code
+                // of the lambda's own class.
+                let default_lambda_frame = provenance
+                    .and_then(|frames| frames.last())
+                    .filter(|frame| self.ir.lambda_class_names.contains_key(&frame.function));
+                let mapped = if let Some(frame) = default_lambda_frame {
+                    self.copied_inline_file(frame.function, frame.owner, frame.source)
+                } else if self.ir.source_debug.is_current(source) {
                     self.ir.source_debug.file(source).map(|identity| {
                         let owner = self.function.and_then(|function| {
                             super::lambda_class_names::copy_caller_owner(
