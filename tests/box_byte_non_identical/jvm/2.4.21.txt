@@ -592,7 +592,6 @@ funInterface/kt77685-sam.kt
 funInterface/kt79092-sam.kt
 funInterface/multimodule.kt
 funInterface/nonAbstractMethod.kt
-funInterface/nonTrivialProjectionInSuperType.kt
 funInterface/nullableSam.kt
 funInterface/receiverEvaluatedOnce.kt
 funInterface/subtypeOfFunctionalTypeToFunInterfaceConversion.kt
