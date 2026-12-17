@@ -655,14 +655,16 @@ fn superclass_method_bridges(
         let internal_name_bridge = sees_internal
             && overridden_internal
             && !function_target_is_internal(ir, callables, edge.implementation)?;
+        // A Kotlin superclass that already overrides the member published its final special
+        // bridge. This override still needs an erased bridge when that bridge's descriptor
+        // differs (`Object remove(int)` beside the inherited `final int remove(int)`); the
+        // identical descriptor is dropped once the superclass's final methods are known.
         let special = matches!(
             edge.overridden,
             krusty::fir::ResolvedFunctionOverrideTarget::External(_)
         ) && bridge_name != edge.name
-            && !overridden_internal;
-        if special && edge.has_kotlin_superclass_override {
-            continue;
-        }
+            && !overridden_internal
+            && !edge.has_kotlin_superclass_override;
         if bridge_name != target_name
             && inherited::inherits_final_special_bridge(
                 ir,
@@ -955,14 +957,14 @@ fn property_bridges(
         {
             continue;
         }
+        // Same as a renamed function: the superclass owns the final special getter, and this
+        // class keeps only an erased bridge whose descriptor is not that final method.
         let getter_special = matches!(
             edge.overridden,
             krusty::fir::ResolvedPropertyOverrideTarget::External(_)
         ) && bridge_getter != source_getter
-            && !overridden_getter_internal;
-        if getter_special && edge.has_kotlin_superclass_override {
-            continue;
-        }
+            && !overridden_getter_internal
+            && !edge.has_kotlin_superclass_override;
         let bridge_descriptor = method_descriptor(
             &declared_receiver.into_iter().collect::<Vec<_>>(),
             bridge_erasure(getter_results.declared),

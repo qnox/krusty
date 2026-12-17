@@ -54,7 +54,7 @@ pub(super) fn finalize_inherited_bridges(
                 .bridges
                 .iter()
                 .filter(|bridge| bridge.special)
-                .map(raw_bridge_signature)
+                .map(published_special_signature)
                 .chain(
                     superclasses
                         .abstract_overrides
@@ -181,12 +181,33 @@ pub(super) fn finalize_inherited_bridges(
             }
         }
 
+        // A superclass already published the final renamed bridge at a different result
+        // (`final int remove(int)` over this bridge's erased `Object remove(int)`): this class
+        // keeps only the ordinary erased bridge.
+        let clear_special = class
+            .bridges
+            .iter()
+            .map(|bridge| {
+                !class.is_interface
+                    && narrower_renamed_special(bridge)
+                    && inherited_special.iter().any(|(name, descriptor)| {
+                        *name == bridge.name
+                            && jvm_parameters(descriptor)
+                                == jvm_parameters(&method_descriptor(
+                                    &bridge.erased_params,
+                                    bridge.erased_ret,
+                                ))
+                            && *descriptor != published_special_signature(bridge).1
+                    })
+            })
+            .collect::<Vec<_>>();
         let keep = class
             .bridges
             .iter()
             .zip(meta.iter().copied())
-            .map(|(bridge, bridge_meta)| {
-                if inherited_special.contains(&raw_bridge_signature(bridge)) {
+            .zip(clear_special.iter().copied())
+            .map(|((bridge, bridge_meta), clear)| {
+                if !clear && inherited_special.contains(&published_special_signature(bridge)) {
                     return false;
                 }
                 if bridge_meta.declared_here {
@@ -197,10 +218,15 @@ pub(super) fn finalize_inherited_bridges(
                 !inherited_bridges.contains(&sig)
             })
             .collect::<Vec<_>>();
-        retain_masks.push(keep);
+        retain_masks.push((keep, clear_special));
     }
 
-    for (class, keep) in ir.classes.iter_mut().zip(retain_masks) {
+    for (class, (keep, clear_special)) in ir.classes.iter_mut().zip(retain_masks) {
+        for (bridge, clear) in class.bridges.iter_mut().zip(clear_special) {
+            if clear {
+                bridge.special = false;
+            }
+        }
         let mut keep = keep.into_iter();
         class
             .bridges
@@ -286,7 +312,7 @@ fn other_file_class_bridges(
     let specials = bridges
         .iter()
         .filter(|bridge| bridge.special)
-        .map(raw_bridge_signature)
+        .map(published_special_signature)
         .chain(superclasses.abstract_overrides.final_bridges(superclass))
         .collect();
     let all_bridges = bridges
@@ -316,11 +342,42 @@ fn mark_class_special_bridges(is_interface: bool, bridges: &mut [Bridge]) {
     }
 }
 
-fn raw_bridge_signature(bridge: &Bridge) -> BridgeSignature {
+/// The `(name, descriptor)` a special bridge makes final. A renamed member with a narrower
+/// reference result finalizes that result (`final String remove(int)`); every other special
+/// bridge finalizes the erased descriptor.
+fn published_special_signature(bridge: &Bridge) -> BridgeSignature {
+    let result = if narrower_renamed_special(bridge) {
+        krusty::jvm::physical_type::ir_ty_to_jvm(&bridge.concrete_ret)
+    } else {
+        bridge.erased_ret
+    };
     (
         bridge.name.clone(),
-        method_descriptor(&bridge.erased_params, bridge.erased_ret),
+        method_descriptor(&bridge.erased_params, result),
     )
+}
+
+/// The emitter splits this bridge into a final method at the implementation result and an
+/// ordinary erased bridge, so the final method is not at the erased return recorded on it.
+fn narrower_renamed_special(bridge: &Bridge) -> bool {
+    if !bridge.special || bridge.target_ret.is_some() || bridge.collection_barrier.is_some() {
+        return false;
+    }
+    if !matches!(
+        bridge.kind,
+        BridgeKind::Function | BridgeKind::PropertyGetter
+    ) {
+        return false;
+    }
+    let concrete = krusty::jvm::physical_type::ir_ty_to_jvm(&bridge.concrete_ret);
+    let erased = krusty::jvm::physical_type::ir_ty_to_jvm(&bridge.erased_ret);
+    concrete.is_reference() && erased.is_reference() && concrete != erased
+}
+
+fn jvm_parameters(descriptor: &str) -> &str {
+    descriptor
+        .split_once(')')
+        .map_or(descriptor, |(parameters, _)| parameters)
 }
 
 /// kotlinc's `BridgeLowering` blacklists the special bridge of every overridden declaration in a
