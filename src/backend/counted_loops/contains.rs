@@ -401,10 +401,19 @@ impl Realizer<'_> {
 
     /// `canHaveSideEffects`: anything but a constant or a read of a value.
     fn has_side_effects(&self, expression: ExprId) -> bool {
-        !matches!(
-            self.ir.expr(expression),
-            IrExpr::Const(_) | IrExpr::GetValue(_)
-        )
+        match self.ir.expr(expression) {
+            IrExpr::Const(_) | IrExpr::GetValue(_) => false,
+            // An implicit cast of an operand that has none changes the type it is read at, not
+            // what evaluating it does: a value of a type variable bounded by `Int` is the local.
+            IrExpr::TypeOp { op, arg, .. }
+                if matches!(op, IrTypeOp::ImplicitCoercion)
+                    || (matches!(op, IrTypeOp::Cast)
+                        && !self.ir.written_casts.contains(&expression)) =>
+            {
+                self.has_side_effects(*arg)
+            }
+            _ => true,
+        }
     }
 
     /// `createTemporaryVariableIfNecessary`: an operand that may have side effects is stored in a
