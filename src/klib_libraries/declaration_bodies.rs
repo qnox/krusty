@@ -51,8 +51,7 @@ pub struct KlibDeclarationBodies {
     input_order: Vec<String>,
     /// The modules in kotlinc's library order for these inputs.
     library_order: Vec<String>,
-    /// The module every reference to each of these signatures links to, whatever module it was
-    /// bound to: set only under a link other than [`KlibSignatureLink::DeclaringModule`].
+    /// The prevailing module for signatures with several owners under the selected link policy.
     signature_links: HashMap<KlibIrSignature, String>,
     /// The program's rule for selecting linked declarations and retaining inline bodies.
     link: KlibSignatureLink,
@@ -464,8 +463,8 @@ impl KlibDeclarationBodies {
 
     /// Index decoded libraries with their producer-declared manifest dependency edges.
     ///
-    /// An empty edge set stays empty: manifests which omit `depends` provide no authority to
-    /// search every input for an equal bare signature.
+    /// An empty edge set stays empty. The selected link policy separately determines whether
+    /// ordinary calls reach an exact owner outside the producer graph.
     pub fn from_body_libraries(
         libraries: Vec<KlibBodyLibrary>,
     ) -> Result<Self, KlibDeclarationBodiesError> {
@@ -559,9 +558,13 @@ impl KlibDeclarationBodies {
     /// that module, when it serializes the function or declares it in its metadata.
     fn owner(&self, module: &str, signature: &KlibIrSignature) -> Option<usize> {
         let library = *self.modules.get(module)?;
-        (self.libraries[library].function(signature).is_some()
-            || self.metadata_functions[library].contains(signature))
-        .then_some(library)
+        self.defines(library, signature).then_some(library)
+    }
+
+    /// Whether `library` serializes the function `signature` or declares it in its metadata.
+    fn defines(&self, library: usize, signature: &KlibIrSignature) -> bool {
+        self.libraries[library].function(signature).is_some()
+            || self.metadata_functions[library].contains(signature)
     }
 
     /// The linkable identities `library` defines.
@@ -601,6 +604,27 @@ impl KlibDeclarationBodies {
         );
         self.signature_links = links;
         self
+    }
+
+    /// The module of the one library of the whole program that serializes the exact `signature`,
+    /// under a link that resolves a reference program-wide. A reference may name an owner its
+    /// producer's manifest does not list. Several owners are left to [`Self::signature_links`].
+    fn single_program_signature_module(&self, signature: &KlibIrSignature) -> Option<&str> {
+        if !self.link.uses_whole_program_owners()
+            || !matches!(
+                signature,
+                KlibIrSignature::Public(_) | KlibIrSignature::Accessor(_)
+            )
+        {
+            return None;
+        }
+        let mut owners =
+            (0..self.libraries.len()).filter(|&library| self.defines(library, signature));
+        let owner = owners.next()?;
+        owners
+            .next()
+            .is_none()
+            .then(|| self.input_order[owner].as_str())
     }
 
     fn signature_link_order(&self) -> Option<(&[String], signature_links::Winner)> {
@@ -732,11 +756,7 @@ impl KlibDeclarationBodies {
         found == Some(true)
     }
 
-    /// Modules whose bodies the producer graph rooted at `module` can publish.
-    ///
-    /// This is the same manifest-edge closure used to resolve serialized calls. It deliberately
-    /// ignores unrelated current-compilation inputs: those archives cannot contribute a callee to
-    /// a body rooted in the selected platform stdlib.
+    /// Modules the producer manifest graph rooted at `module` declares.
     pub(crate) fn body_provider_modules(&self, module: &str) -> HashSet<String> {
         let mut pending = VecDeque::from([module.to_owned()]);
         let mut reachable = HashSet::default();
@@ -821,10 +841,9 @@ impl KlibDeclarationBodies {
     ///
     /// A definition in the body module wins. Otherwise exactly one reachable producer module
     /// must define the signature. Input order and equal declarations outside that graph have no
-    /// bearing on the answer, unless the program links the signature to one library declaring it
-    /// ([`KlibSignatureLink::LastLibrary`], [`KlibSignatureLink::FirstLibrary`]). A member no
-    /// module serializes, a fake override, stays missing here; [`Self::linked_origin`] follows it
-    /// to the declaration it inherits.
+    /// bearing on the answer under the declaring-module policy. A whole-program link also sees
+    /// exact single owners outside the producer graph. A member no module serializes, a fake
+    /// override, stays missing here; [`Self::linked_origin`] follows it to its declaration.
     pub(crate) fn callee_origin(
         &self,
         body_module: &str,
@@ -846,6 +865,12 @@ impl KlibDeclarationBodies {
             } else {
                 KlibCalleeOrigin::Missing
             };
+        }
+        if let Some(module) = self.single_program_signature_module(&signature) {
+            return KlibCalleeOrigin::Exact(KlibDependencyCallable {
+                module: module.to_owned(),
+                declaration: declaration.clone(),
+            });
         }
         if let Some(module) = self.signature_links.get(&signature) {
             if self.link.preserves_inline_references() {
@@ -1678,6 +1703,29 @@ impl KlibDeclarationBodies {
                     KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
                 },
             )
+            .collect()
+    }
+
+    /// The public functions the libraries serialize with `@ExportForCppRuntime(symbol)` for a
+    /// `symbol` the target's C runtime references, in a stable order: modules as the program lists
+    /// them, each module's by symbol.
+    pub(crate) fn runtime_exports(&self, symbols: &HashSet<String>) -> Vec<KlibDependencyCallable> {
+        if symbols.is_empty() {
+            return Vec::new();
+        }
+        self.input_order
+            .iter()
+            .filter_map(|module| Some((module, &self.libraries[*self.modules.get(module)?])))
+            .flat_map(|(module, library)| {
+                library
+                    .runtime_exports(symbols)
+                    .into_iter()
+                    .filter_map(declaration_signature)
+                    .map(|declaration| KlibDependencyCallable {
+                        module: module.clone(),
+                        declaration,
+                    })
+            })
             .collect()
     }
 
