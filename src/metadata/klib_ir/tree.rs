@@ -124,6 +124,14 @@ impl KlibIrArena {
         &self.functions[index]
     }
 
+    /// The calls, constructions and callable references of every function this arena holds: the
+    /// declaration the tree is rooted at and the closures, local functions and members nested in it.
+    pub(crate) fn callable_symbols_of_every_function(&self) -> impl Iterator<Item = &KlibIrSymbol> {
+        self.functions
+            .iter()
+            .flat_map(|function| self.callable_symbols(function))
+    }
+
     /// Serialized call identities reachable from exactly `function`'s body. Nested declarations
     /// share their top-level declaration's arena but are not part of the enclosing function's
     /// expression graph, so their bodies are deliberately not traversed.

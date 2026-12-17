@@ -535,10 +535,10 @@ fn only_the_selected_wasm_stdlib_realizes_its_coroutine_start_intrinsics() {
                 provider
                     .inventory
                     .functions(package, &name)
-                    .map(|signed| {
+                    .map(|loaded| {
                         super::super::lookup::published_function(
                             &provider.identities,
-                            signed,
+                            loaded,
                             crate::libraries::CallablePlacement::Package(package),
                             &crate::libraries::EnclosingBounds::default(),
                         )
