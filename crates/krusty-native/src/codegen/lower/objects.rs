@@ -2449,10 +2449,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if function.dispatch_receiver.is_none() {
             return Err(declined!("a class-static call (`{}`)", function.name));
         }
-        // A member private to its class is no declaration a subclass overrides, and an
-        // interface's reaches no implementor's table: it is the member itself that runs.
+        // A private interface member reaches no implementor's table: it is the member itself
+        // that runs.
         if self.file.model.is_direct(fid)
-            || self.file.ir.method_visibility(fid) == krusty::types::Visibility::Private
+            || (self.file.ir.classes[class as usize].is_interface
+                && self.file.ir.method_visibility(fid) == krusty::types::Visibility::Private)
         {
             return self.direct_method_call(fid, receiver, &arguments);
         }
