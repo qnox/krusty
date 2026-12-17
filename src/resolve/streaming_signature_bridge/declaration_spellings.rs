@@ -343,21 +343,14 @@ fn spelling(
         selected
     };
     let mut resolve_argument = |argument: &crate::ast::TypeRef| {
-        let ty = resolved
+        resolved
             .borrow()
             .get(&(argument as *const crate::ast::TypeRef as usize))
             .copied()
             .unwrap_or_else(|| {
                 complete.set(false);
                 crate::types::Ty::Error
-            });
-        // An alias argument keeps its as-written use-site projection (`Alias<in B>`), which the
-        // abbreviated type records; a star or already-projected resolution is left alone.
-        if ty.is_star_projection() || (!argument.in_projection() && !argument.out_projection()) {
-            ty
-        } else {
-            crate::resolve::projected_typeref_argument(argument, ty, ty)
-        }
+            })
     };
     let mut alias_expansion = |identity| semantics.table.libraries.type_alias_expansion(identity);
     let spelled = spelling_of_ref_with(

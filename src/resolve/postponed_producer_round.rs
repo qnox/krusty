@@ -1,0 +1,195 @@
+//! The postponed-producer round shared by every call kind.
+//!
+//! A nested generic producer argument (`idF()` in `Mapped(values, idF())`, `mapNotNullTo(mutableSetOf())
+//! { .. }`) is itself an inference problem whose result is one more constraint on the enclosing
+//! call. Function calls and constructors run the same round over their semantic signature: the
+//! producer is solved against the parameter's current expectation, its result constrains the
+//! outer formals, and a bare outer variable takes the common supertype of the lower bounds.
+
+use super::*;
+use crate::libraries::GenericSig;
+
+/// One postponed producer argument and the declaration parameter that receives it.
+pub(super) struct PostponedProducerInput {
+    pub(super) argument: ExprId,
+    /// The declaration's parameter index, after any argument-to-parameter mapping.
+    pub(super) parameter: usize,
+    /// A spread or named array is the whole vararg array; any other argument is one element.
+    pub(super) whole_array: bool,
+}
+
+/// What the enclosing call has already established.
+pub(super) struct PostponedProducerContext<'a> {
+    pub(super) call: ExprId,
+    pub(super) signature: &'a GenericSig,
+    pub(super) type_args: &'a [Ty],
+    pub(super) receiver_bindings: &'a crate::symbol_resolver::GSigBinds,
+    pub(super) expected_result_bindings: Option<&'a crate::symbol_resolver::GSigBinds>,
+    pub(super) vararg_index: Option<usize>,
+}
+
+impl Checker<'_> {
+    pub(super) fn apply_postponed_producers(
+        &self,
+        context: &PostponedProducerContext<'_>,
+        inputs: &[PostponedProducerInput],
+        bindings: &mut crate::symbol_resolver::GSigBinds,
+    ) {
+        let source = self.fed_source();
+        let signature = context.signature;
+        for input in inputs {
+            let PostponedProducerInput {
+                argument,
+                parameter,
+                whole_array,
+            } = *input;
+            let Some(generic_sig) = self.unbound_contextual_result_signature(argument) else {
+                continue;
+            };
+            let Some(&declared_parameter) = signature.params.get(parameter) else {
+                continue;
+            };
+            // A spread or named array is the whole vararg array; any other argument is one
+            // element. The parameter view and the constraint below must agree on that.
+            let declared_parameter = if context.vararg_index == Some(parameter) && !whole_array {
+                declared_parameter
+                    .array_read_elem()
+                    .unwrap_or(declared_parameter)
+            } else {
+                declared_parameter
+            };
+            let open_formal = nested_producer_bindings::open_variable(
+                signature,
+                context.type_args,
+                declared_parameter,
+            );
+            // An open outer variable that neither another argument, the expected result nor a
+            // declared bound constrains learns nothing from a producer whose own variable is
+            // open too: both stay postponed until an enclosing call's expectation fixes them.
+            if open_formal.is_some_and(|formal| {
+                !bindings.contains_key(formal)
+                    && !context
+                        .expected_result_bindings
+                        .is_some_and(|result| result.contains_key(formal))
+                    && !nested_producer_bindings::has_declared_bound(signature, formal)
+            }) {
+                continue;
+            }
+            let nested_expected = nested_producer_bindings::producer_expectation(
+                signature,
+                context.type_args,
+                &*bindings,
+                declared_parameter,
+            );
+            crate::trace_compiler!(
+                "resolve",
+                "postponed argument call={:?} parameter={parameter} expected={nested_expected:?} generic_ret={:?}",
+                context.call,
+                generic_sig.ret,
+            );
+            let concrete_nested =
+                match crate::symbol_resolver::nested_result_from_concrete_parameter(
+                    &generic_sig,
+                    nested_expected,
+                    &signature.formals,
+                    |actual, bound| self.receiver_is_assignable(actual, bound),
+                ) {
+                    Ok(result) => result,
+                    Err(()) => continue,
+                };
+            let mut nested_bindings = if concrete_nested.is_some() {
+                crate::symbol_resolver::GSigBinds::default()
+            } else {
+                match crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
+                    &source,
+                    &generic_sig,
+                    nested_expected,
+                    |actual, bound| self.receiver_is_assignable(actual, bound),
+                ) {
+                    Some(bindings) => bindings,
+                    // The outer input may itself still be an inference variable. It cannot
+                    // constrain the nested producer yet, so Kotlin uses the nested call's bottom
+                    // instantiation and lets that concrete result constrain the outer variable.
+                    // A concrete but incompatible expectation remains a real failure.
+                    // With no concrete outer expectation, a nested producer contributes its
+                    // proper unconstrained result. That shared operation keeps concrete bounds
+                    // and prevents declaration-private variables from escaping this call.
+                    None if nested_expected.mentions_ty_param() => {
+                        crate::symbol_resolver::unconstrained_result_bindings(&generic_sig)
+                    }
+                    // An outer variable typed only by another argument's lower bound is not
+                    // fixed yet: the nested result becomes a second lower bound, and the
+                    // variable their common supertype.
+                    None if open_formal.is_some() => {
+                        let upper = open_formal.and_then(|formal| {
+                            context.expected_result_bindings?.get(formal).copied()
+                        });
+                        match nested_producer_bindings::open_variable_bindings(
+                            &source,
+                            &generic_sig,
+                            nested_expected,
+                            upper,
+                            |actual, bound| self.receiver_is_assignable(actual, bound),
+                        ) {
+                            Some(bindings) => bindings,
+                            None => continue,
+                        }
+                    }
+                    None => continue,
+                }
+            };
+            nested_producer_bindings::enforce_declared_bounds(
+                &generic_sig,
+                &mut nested_bindings,
+                |actual, bound| self.receiver_is_assignable(actual, bound),
+            );
+            crate::trace_compiler!(
+                "resolve",
+                "postponed argument call={:?} parameter={parameter} nested_bindings={nested_bindings:?}",
+                context.call,
+            );
+            let nested_actual = concrete_nested.unwrap_or_else(|| {
+                crate::symbol_resolver::ty_subst_keep_unbound(generic_sig.ret, &nested_bindings)
+            });
+            let nested_constraints =
+                crate::symbol_resolver::infer_generic_call_constraints_from_symbols(
+                    &source,
+                    signature,
+                    [(parameter, nested_actual, whole_array)],
+                    context.vararg_index,
+                );
+            let mut inferred_nested = nested_constraints.bindings;
+            // A formal reached only through an input projection has no lower/equality
+            // evidence. The nested producer contributes Kotlin's most-specific bottom
+            // solution here; its readable upper is a bound, not a concrete outer binding.
+            for formal in nested_constraints.upper_only {
+                inferred_nested
+                    .entry(crate::types::TyParamName::new(&formal))
+                    .or_insert(Ty::Nothing);
+            }
+            // The producer's result is a lower bound for a bare outer variable.
+            if open_formal.is_some() {
+                nested_producer_bindings::join_lower_bounds(
+                    &source,
+                    signature,
+                    context.receiver_bindings,
+                    bindings,
+                    &mut inferred_nested,
+                );
+            }
+            crate::trace_compiler!(
+                "resolve",
+                "postponed argument call={:?} parameter={parameter} nested_actual={nested_actual:?} outer_bindings={inferred_nested:?}",
+                context.call,
+            );
+            crate::symbol_resolver::merge_call_argument_bindings(
+                &source,
+                signature,
+                context.type_args,
+                context.receiver_bindings,
+                bindings,
+                inferred_nested,
+            );
+        }
+    }
+}

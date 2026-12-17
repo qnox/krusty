@@ -352,6 +352,9 @@ impl Checker<'_> {
                     crate::symbol_resolver::seeded_gsig_binds(signature, &explicit_type_arguments);
                 let mut enclosing_context_formals = crate::fx_hash::HashSet::default();
                 let mut postponed_inputs = Vec::new();
+                // Formals a postponed lambda or callable reference still has to constrain: its
+                // result is evidence a producer's result cannot pre-empt.
+                let mut deferred_lambda_formals = crate::fx_hash::HashSet::default();
                 let actuals = args
                     .iter()
                     .zip(&argument_slots)
@@ -407,6 +410,11 @@ impl Checker<'_> {
                             || (matches!(expression, Expr::CallableRef { .. })
                                 && symbolic.non_null().is_fun())
                         {
+                            for formal in &signature.formals {
+                                if ty_mentions_param(symbolic, std::slice::from_ref(formal)) {
+                                    deferred_lambda_formals.insert(*formal);
+                                }
+                            }
                             return None;
                         }
                         let kind = self.constructor_argument_kind(argument);
@@ -636,67 +644,37 @@ impl Checker<'_> {
                         );
                     }
                 }
-                // A postponed producer whose result its enclosing parameter fixes contributes that
-                // result to the constructor's still-open variables, as it does for a function
-                // call: `Req2(p, idF())` gives `R` the producer's `String`, not the declared bound.
-                let mut producer_results = Vec::new();
-                for &(argument, parameter, whole_array) in &postponed_inputs {
-                    let Some(producer) = self.unbound_contextual_result_signature(argument) else {
-                        continue;
-                    };
-                    let mut declared = signature.params[parameter];
-                    if call_sig.vararg_index == Some(parameter) && !whole_array {
-                        declared = declared.array_read_elem().unwrap_or(declared);
-                    }
-                    let expectation = super::nested_producer_bindings::producer_expectation(
+                // A postponed producer's result constrains the constructor's open variables
+                // exactly as it does for a function call: the same round solves it against the
+                // parameter's expectation and joins lower bounds into a common supertype.
+                let postponed_producers = postponed_inputs
+                    .iter()
+                    .map(|&(argument, parameter, whole_array)| {
+                        super::postponed_producer_round::PostponedProducerInput {
+                            argument,
+                            parameter,
+                            whole_array,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let before_producers = bindings.clone();
+                self.apply_postponed_producers(
+                    &super::postponed_producer_round::PostponedProducerContext {
+                        call,
                         signature,
-                        &explicit_type_arguments,
-                        &bindings,
-                        declared,
-                    );
-                    let Ok(Some(result)) =
-                        crate::symbol_resolver::nested_result_from_concrete_parameter(
-                            &producer,
-                            expectation,
-                            &signature.formals,
-                            |actual, bound| self.receiver_is_assignable(actual, bound),
-                        )
-                    else {
-                        continue;
-                    };
-                    producer_results.push((parameter, result, whole_array));
-                }
-                // Each producer proposes bindings for the open enclosing-context variables. A
-                // variable binds only when every producer that constrains it agrees; producers that
-                // disagree leave it to the ordinary completion below instead of the first winning.
-                let mut proposals: Vec<(crate::types::TyParamName, Option<Ty>)> = Vec::new();
-                for result in producer_results {
-                    let solved =
-                        crate::symbol_resolver::infer_generic_call_constraints_from_symbols(
-                            &source,
-                            signature,
-                            [result],
-                            call_sig.vararg_index,
-                        );
-                    for (formal, binding) in solved.bindings {
-                        if !enclosing_context_formals.contains(&formal) {
-                            continue;
-                        }
-                        match proposals.iter_mut().find(|(known, _)| *known == formal) {
-                            Some((_, proposed)) if *proposed != Some(binding) => *proposed = None,
-                            Some(_) => {}
-                            None => proposals.push((formal, Some(binding))),
-                        }
-                    }
-                }
-                for (formal, proposed) in proposals {
-                    if let Some(binding) = proposed {
-                        if !bindings
-                            .get(formal.as_str())
-                            .is_some_and(|known| *known != Ty::Error)
-                        {
-                            bindings.insert(formal, binding);
-                        }
+                        type_args: &explicit_type_arguments,
+                        receiver_bindings: &crate::symbol_resolver::GSigBinds::default(),
+                        expected_result_bindings: None,
+                        vararg_index: call_sig.vararg_index,
+                    },
+                    &postponed_producers,
+                    &mut bindings,
+                );
+                // A producer's result must not fix a variable a postponed lambda still has to
+                // constrain; that variable completes after the lambda is analysed.
+                for formal in &deferred_lambda_formals {
+                    if !before_producers.contains_key(formal.as_str()) {
+                        bindings.remove(formal.as_str());
                     }
                 }
                 // Without independent evidence, a constructor variable that supplies context to a
