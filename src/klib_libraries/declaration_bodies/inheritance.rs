@@ -289,6 +289,12 @@ impl KlibDeclarationBodies {
                 .iter()
                 .flat_map(|member| member_functions(interface_arena, member))
                 .filter(|function| !function.constructor)
+                // A private member is not inherited: it is no declaration a subclass implements
+                // and no fake override of it exists.
+                .filter(|function| {
+                    crate::metadata::semantic::declaration_visibility(function.base.flags)
+                        != crate::types::Visibility::Private
+                })
             {
                 let Some(member) = key(function) else {
                     continue;
