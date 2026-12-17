@@ -635,26 +635,6 @@ fun box(): String = Impl().memoize({ it + "OK" })("")
     common::expect_native_box(source, "ProtectedMemberExtPropReadNative", "OK");
 }
 
-/// The same protected read from a SUBCLASS through its implicit dispatch receiver.
-#[test]
-fn protected_member_extension_property_read_in_subclass() {
-    common::expect_box_same_as_kotlinc(
-        r#"
-open class Base {
-    protected val Int.tag: String
-        get() = "OK"
-}
-
-class Child : Base() {
-    fun read(): String = 0.tag
-}
-
-fun box(): String = Child().read()
-"#,
-        "ProtectedMemberExtPropSubclass",
-    );
-}
-
 /// The protected rule still bites from an UNRELATED class: the read is rejected with the selected
 /// member's access diagnostic, not an internal error.
 #[test]

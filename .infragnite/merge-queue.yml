@@ -4,6 +4,7 @@
 # applicable) now passes, the queue removes that entry from the list the failing lane read, commits
 # it on the PR and tests the PR again. Recipes only ever delete lines, so the lists only shrink.
 autoheal:
+  apply-on-try-failure: true
   recipes:
     # One row of a lane's "outcome changed" block, bound to that block: the lookbehind reads the
     # lane from the block's own `FAILED <lane box expectations>` header (only rows of that block

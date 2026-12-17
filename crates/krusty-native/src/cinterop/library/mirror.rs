@@ -165,7 +165,7 @@ impl<'a> Mapper<'a> {
             Type::Int { rank, signedness } => primitive(integer(*rank, *signedness)?),
             Type::Float(FloatKind::Float) => primitive(Primitive::Float),
             Type::Float(FloatKind::Double) => primitive(Primitive::Double),
-            Type::Float(FloatKind::LongDouble) => return Err(Unsupported),
+            Type::Float(FloatKind::LongDouble | FloatKind::Float128) => return Err(Unsupported),
             Type::Vector { size: 16, .. } => primitive(Primitive::Vector128),
             Type::Vector { .. } => return Err(Unsupported),
             Type::Qualified { base, .. } => self.mirror(*base)?,
