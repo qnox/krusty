@@ -401,10 +401,17 @@ impl Realizer<'_> {
 
     /// `canHaveSideEffects`: anything but a constant or a read of a value.
     fn has_side_effects(&self, expression: ExprId) -> bool {
-        !matches!(
-            self.ir.expr(expression),
-            IrExpr::Const(_) | IrExpr::GetValue(_)
-        )
+        match self.ir.expr(expression) {
+            IrExpr::Const(_) | IrExpr::GetValue(_) => false,
+            // A coercion only reinterprets the value it wraps (a type parameter bounded by a
+            // class, read at its bound), so it has the side effects of that value.
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.has_side_effects(*arg),
+            _ => true,
+        }
     }
 
     /// `createTemporaryVariableIfNecessary`: an operand that may have side effects is stored in a
