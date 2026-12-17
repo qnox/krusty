@@ -198,6 +198,8 @@ pub(super) fn finalize_inherited_bridges(
                                     bridge.erased_ret,
                                 ))
                             && *descriptor != published_special_signature(bridge).1
+                            && *descriptor
+                                != method_descriptor(&bridge.erased_params, bridge.erased_ret)
                     })
             })
             .collect::<Vec<_>>();
@@ -207,7 +209,13 @@ pub(super) fn finalize_inherited_bridges(
             .zip(meta.iter().copied())
             .zip(clear_special.iter().copied())
             .map(|((bridge, bridge_meta), clear)| {
-                if !clear && inherited_special.contains(&published_special_signature(bridge)) {
+                if !clear
+                    && (inherited_special.contains(&published_special_signature(bridge))
+                        || inherited_special.contains(&(
+                            bridge.name.clone(),
+                            method_descriptor(&bridge.erased_params, bridge.erased_ret),
+                        )))
+                {
                     return false;
                 }
                 if bridge_meta.declared_here {

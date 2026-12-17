@@ -282,3 +282,33 @@ fun box(): String {{
     );
     common::expect_box_same_as_kotlinc(&program, "abstract_builtin_overrides_boxed_remove_at");
 }
+
+const NARROWED_KEYS: &str = "abstract class Dict : Map<String, Int>
+
+abstract class Index : Dict() {
+    override val keys: HashSet<String> get() = hashSetOf()
+}
+
+class Table : Index() {
+    override val size: Int get() = 0
+    override fun isEmpty(): Boolean = true
+    override fun containsKey(key: String): Boolean = false
+    override fun containsValue(value: Int): Boolean = false
+    override fun get(key: String): Int? = null
+    override val values: Collection<Int> get() = emptyList()
+    override val entries: Set<Map.Entry<String, Int>> get() = emptySet()
+}
+
+fun box(): String {
+    Table()
+    return \"OK\"
+}
+";
+
+/// `Dict` materializes the final `keySet(): Set`, and `Index` narrows `keys` to `HashSet`. The
+/// subclass must not write an ordinary `keySet(): Set` over that final method, which the JVM
+/// rejects when the class loads.
+#[test]
+fn a_narrowed_override_of_a_materialized_member_loads_like_kotlinc() {
+    common::expect_box_same_as_kotlinc(NARROWED_KEYS, "abstract_builtin_narrowed_keys");
+}
