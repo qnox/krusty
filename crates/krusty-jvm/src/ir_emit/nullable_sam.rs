@@ -46,30 +46,14 @@ impl<'a> Emitter<'a> {
         args: &[u32],
         code: &mut CodeBuilder,
     ) -> bool {
-        if !self
+        let Some(capture_ty) = self
             .sam_wrapper_realizations
-            .is_literal_construction(expression)
-        {
+            .literal_constructor_parameter(expression)
+        else {
             return false;
-        }
+        };
         let [function] = args else {
             unreachable!("a SAM wrapper is constructed from its function");
-        };
-        // A wrapper another file declares is not in this file's inventory: the construction
-        // records its constructor parameter.
-        let parameters = match &self.ir.exprs[expression as usize] {
-            krusty::ir::IrExpr::New {
-                ctor_params: Some(parameters),
-                ..
-            } => super::jvm_tys(parameters),
-            _ => self
-                .ir
-                .class_id_by_name(internal)
-                .map(|class| super::class_ctor_jvm_tys(self.ir, &self.ir.classes[class as usize]))
-                .expect("a SAM wrapper names its generated class"),
-        };
-        let &[capture_ty] = parameters.as_slice() else {
-            unreachable!("a SAM wrapper constructor takes its function");
         };
         self.emit_value(*function, code);
         // A literal realized as a class of its own is viewed as the function type it is stored as.

@@ -29,7 +29,9 @@ pub(crate) struct SamWrapperRealizations {
     nullable_constructions: HashSet<ExprId>,
     /// Constructions whose function operand is a lambda literal: kotlinc evaluates the literal
     /// into a local before `new`, so no `new`/`dup` waits on the literal's own instruction.
-    literal_constructions: HashSet<ExprId>,
+    /// Each construction of a wrapper from a lambda literal, with the function type its
+    /// constructor takes.
+    literal_constructions: HashMap<ExprId, Ty>,
 }
 
 impl SamWrapperRealizations {
@@ -37,8 +39,8 @@ impl SamWrapperRealizations {
         self.nullable_constructions.contains(&expression)
     }
 
-    pub(super) fn is_literal_construction(&self, expression: ExprId) -> bool {
-        self.literal_constructions.contains(&expression)
+    pub(super) fn literal_constructor_parameter(&self, expression: ExprId) -> Option<Ty> {
+        self.literal_constructions.get(&expression).copied()
     }
 }
 
@@ -124,12 +126,11 @@ pub(super) fn realize(
                 }),
         };
         let enclosed_by_cast = conversion_is_cast_operand(ir, node);
-        let constructor_parameter = foreign_facade.map(|_| {
-            Ty::obj(&krusty::jvm::names::function_interface_internal_name(
-                function_arity,
-            ))
-        });
-        let construction = wrapper_construction(wrapper, value, constructor_parameter);
+        let function_type = Ty::obj(&krusty::jvm::names::function_interface_internal_name(
+            function_arity,
+        ));
+        let construction =
+            wrapper_construction(wrapper, value, foreign_facade.map(|_| function_type));
         // An explicit cast of the conversion is the only checkcast kotlinc emits. Otherwise the
         // construction is cast to the interface it converts to.
         let construction = if enclosed_by_cast {
@@ -148,7 +149,9 @@ pub(super) fn realize(
             construction
         };
         if !target.nullable && is_lambda_literal(ir, value) {
-            realizations.literal_constructions.insert(construction);
+            realizations
+                .literal_constructions
+                .insert(construction, function_type);
         }
         if target.nullable {
             // The wrapper constructor null-checks `function`. A nullable conversion must not call
