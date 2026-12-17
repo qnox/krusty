@@ -18,6 +18,9 @@ use super::*;
 struct Instantiated<'a> {
     function: &'a FunctionInfo,
     args: &'a [CallArgKind],
+    /// The arguments as this declaration's applicability reads them: a lambda literal's inputs
+    /// carry the bindings its own formals received.
+    fit_args: std::borrow::Cow<'a, [CallArgKind]>,
     call: Option<&'a CandidateCall>,
     params: Vec<Ty>,
     ret: Ty,
@@ -182,7 +185,7 @@ impl SymbolResolver<'_> {
         let adapts = |p: &Ty, a: &CallArgKind, _i: usize| a.adapts_integer_literal_to(*p);
         let Instantiated {
             function: o,
-            args,
+            fit_args: args,
             params,
             ..
         } = candidate;
@@ -402,7 +405,7 @@ impl SymbolResolver<'_> {
                     .map(|entry| SeparatelyMapped {
                         function: entry.function,
                         params: &entry.params,
-                        args: entry.args,
+                        args: &entry.fit_args,
                         call: entry
                             .call
                             .expect("a separately mapped family carries every declaration's call"),
@@ -622,9 +625,30 @@ impl SymbolResolver<'_> {
         // Leading CONTEXT parameters are supplied implicitly by the caller, never
         // positionally — matching and arity checks see only the value parameters.
         let value_params = params[o.context_count.min(params.len())..].to_vec();
+        let fit_args = if args.iter().any(CallArgKind::is_lambda_literal) {
+            std::borrow::Cow::Owned(
+                args.iter()
+                    .map(|argument| {
+                        argument.with_lambda_inputs_instantiated(|input| {
+                            instantiate_slot(
+                                &self.src,
+                                Some(&semantic),
+                                input,
+                                &bindings,
+                                TypePosition::In,
+                                UnboundSpecialization::Preserve,
+                            )
+                        })
+                    })
+                    .collect(),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(args)
+        };
         Some(Instantiated {
             function: o,
             args,
+            fit_args,
             call,
             params: value_params,
             ret: o.callable.ret,
@@ -687,8 +711,10 @@ impl SymbolResolver<'_> {
         match discriminate_generics(
             unique_most_specific_with_conflicts_and_ties(
                 parsed.iter().filter_map(|entry| {
-                    fixed_parameter_shape(&entry.params, args, |_, param, arg| fits(param, arg))
-                        .map(|shape| (shape, entry))
+                    fixed_parameter_shape(&entry.params, &entry.fit_args, |_, param, arg| {
+                        fits(param, arg)
+                    })
+                    .map(|shape| (shape, entry))
                 }),
                 |_, left, right| resolution_subtype(&self.src, left, right),
                 |_, _| false,
@@ -701,9 +727,12 @@ impl SymbolResolver<'_> {
         discriminate_generics(
             unique_most_specific_with_conflicts_and_ties(
                 parsed.iter().filter_map(|entry| {
-                    candidate_vararg_shape(entry.function, &entry.params, args, |i, param, arg| {
-                        fits(param, arg) || adapts(param, arg, i)
-                    })
+                    candidate_vararg_shape(
+                        entry.function,
+                        &entry.params,
+                        &entry.fit_args,
+                        |i, param, arg| fits(param, arg) || adapts(param, arg, i),
+                    )
                     .map(|shape| (shape, entry))
                 }),
                 |_, left, right| resolution_subtype(&self.src, left, right),

@@ -161,19 +161,18 @@ fn hierarchy_binding(
         return KlibReferenceOrigin::Missing;
     };
     let reachable = libraries.bodies.body_provider_modules(module);
-    let Some((owner, classifier)) =
-        libraries
-            .inventory
-            .all_classifiers()
-            .find(|(_, classifier)| {
-                classifier.signature.package() == signature.package()
-                    && classifier.signature.declaration().segments()
-                        == &signature.declaration().segments()[..1]
-                    && classifier
-                        .module
-                        .as_ref()
-                        .is_some_and(|module| reachable.contains(module))
-            })
+    let Some((owner, classifier)) = libraries
+        .inventory
+        .classifiers_of(signature.package())
+        .find(|(_, classifier)| {
+            classifier.signature.package() == signature.package()
+                && classifier.signature.declaration().segments()
+                    == &signature.declaration().segments()[..1]
+                && classifier
+                    .module
+                    .as_ref()
+                    .is_some_and(|module| reachable.contains(module))
+        })
     else {
         return KlibReferenceOrigin::Missing;
     };
@@ -208,7 +207,7 @@ fn hierarchy_binding(
                 owner: declaring_owner,
                 ..
             },
-            signed,
+            loaded,
         )) = libraries.inventory.dependency_function(identity)
         else {
             continue;
@@ -216,7 +215,7 @@ fn hierarchy_binding(
         if owner == declaring_owner {
             continue;
         }
-        let declaration = &signed.declaration;
+        let declaration = &loaded.declaration;
         let result = realization
             .callable
             .generic_sig

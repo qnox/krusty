@@ -5,16 +5,14 @@
 //! classpath keeps each entry's own facts. The key is the content fingerprint of the bytes the open
 //! froze, never a path or a file stamp: a replaced archive has another fingerprint and decodes
 //! afresh. Facts that depend on the whole input set (stdlib authority, defaults) are still built
-//! by each open. Prepared-inline trees are decoded only for the inline declarations the input set
-//! selects, so they are kept per generation and exact selection.
+//! by each open. Prepared-inline trees are likewise kept per generation: the component lists only
+//! inline declarations, so what it contains does not depend on the input set.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::resident_budget::{cache_budget, retained_bytes};
-use crate::fx_hash::HashSet;
 use crate::klib::{KlibArchive, KlibError};
 use crate::lru::LruCache;
-use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::{
     open_declaration_trees, read_inlinable_declaration_trees_where, KlibIrDecodeError,
     KlibIrModuleTrees, KlibIrSignature,
@@ -33,24 +31,14 @@ pub(super) enum SharedTreesError {
     Decode(KlibIrDecodeError),
 }
 
-/// Selections of one archive's prepared-inline trees kept at once. An input set selects the same
-/// inline declarations of an archive unless another input withdraws one, so one usually suffices.
-const RESIDENT_INLINE_SELECTIONS: usize = 2;
-
 /// One decode, shared by every open that asks for it. Concurrent opens of a cold archive wait on
 /// the slot instead of each decoding the archive; a failed decode leaves it empty for the next.
 type DecodeSlot = Arc<Mutex<Option<Arc<KlibIrModuleTrees>>>>;
 
-/// One archive's prepared-inline trees, decoded for exactly `selected`.
-struct InlineSelection {
-    selected: HashSet<KlibPublicIdSignature>,
-    trees: DecodeSlot,
-}
-
 /// Decoded IR trees by the content fingerprint of the archive they were decoded from.
 pub(super) struct SharedTrees {
     decoded: Mutex<WeightedLru<[u8; 32], DecodeSlot>>,
-    inline: Mutex<LruCache<[u8; 32], Vec<InlineSelection>>>,
+    inline: Mutex<LruCache<[u8; 32], DecodeSlot>>,
 }
 
 impl SharedTrees {
@@ -96,41 +84,27 @@ impl SharedTrees {
         decode_once(&slot, || open_declaration_trees(archive))
     }
 
-    /// The prepared-inline trees of `archive` for exactly the `selected` public signatures,
-    /// decoded once per content generation and selection. A failed decode is not kept.
+    /// The prepared-inline trees of `archive` for its public declarations, decoded once per content
+    /// generation. A failed decode is not kept.
     pub(super) fn inline_declaration_trees(
         &self,
         archive: &KlibArchive,
-        selected: &HashSet<KlibPublicIdSignature>,
     ) -> Result<Arc<KlibIrModuleTrees>, SharedTreesError> {
         let fingerprint = archive
             .content_fingerprint()
             .map_err(SharedTreesError::Fingerprint)?;
         let slot = {
             let mut inline = lock(&self.inline);
-            let mut selections = inline.remove(&fingerprint).unwrap_or_default();
-            let slot = match selections
-                .iter()
-                .position(|selection| &selection.selected == selected)
-            {
-                Some(index) => selections.remove(index).trees,
-                None => DecodeSlot::default(),
-            };
-            selections.truncate(RESIDENT_INLINE_SELECTIONS - 1);
-            selections.insert(
-                0,
-                InlineSelection {
-                    selected: selected.clone(),
-                    trees: Arc::clone(&slot),
-                },
-            );
-            inline.insert(fingerprint, selections);
-            slot
+            match inline.get(&fingerprint) {
+                Some(slot) => Arc::clone(slot),
+                None => {
+                    let slot = DecodeSlot::default();
+                    inline.insert(fingerprint, Arc::clone(&slot));
+                    slot
+                }
+            }
         };
-        let wanted = |signature: &KlibIrSignature| match signature {
-            KlibIrSignature::Public(signature) => selected.contains(signature),
-            _ => false,
-        };
+        let wanted = |signature: &KlibIrSignature| matches!(signature, KlibIrSignature::Public(_));
         decode_once(&slot, || {
             read_inlinable_declaration_trees_where(archive, wanted)
         })
