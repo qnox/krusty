@@ -1054,6 +1054,11 @@ fn decimal_digits_parse_to_the_exact_ieee_754_double_or_float() {
 }
 
 #[test]
+fn integer_bits_reinterpret_as_the_exact_float_or_double() {
+    run_driver("fp_bits_known_answers");
+}
+
+#[test]
 fn leading_zero_bits_count_down_from_the_whole_width() {
     run_driver("count_leading_zero_bits_known_answers");
 }
