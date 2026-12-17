@@ -305,6 +305,17 @@ impl BodyLowering<'_, '_, '_> {
             };
             return Ok(boxed.expect("a runtime box answers a reference"));
         }
+        if self.carries_as_address(classifier) {
+            let descriptor = self.file.carried_class_descriptor(classifier)?;
+            let descriptor = self.data_address(descriptor);
+            let boxed = self.runtime_call(
+                "kt_address_box",
+                &[Ty::Long, any()],
+                any(),
+                &[value, descriptor],
+            )?;
+            return Ok(boxed.expect("a runtime box answers a reference"));
+        }
         let class = match self.value_class(classifier)? {
             ValueClassHome::Here(class) => class,
             ValueClassHome::Entries(entries) => {
@@ -317,6 +328,29 @@ impl BodyLowering<'_, '_, '_> {
         let object = self.allocate(descriptor, size)?;
         self.builder.ins().store(trusted(), value, object, offset);
         Ok(object)
+    }
+
+    /// Whether `from` and `to` are both pointed classes (`NativePointed` and its subclasses): each
+    /// is the address it stands for, so a subclass seen as a superclass, or a superclass narrowed
+    /// to a subclass, is that same address and no object is made.
+    fn same_address(&self, from: TypeName, to: TypeName) -> bool {
+        let carried = |class| {
+            krusty::backend::address_carriers::native_pointed_carrier(self.file.classifiers, class)
+                .is_some()
+        };
+        carried(from) && carried(to)
+    }
+
+    /// Whether `classifier` is a class the platform stdlib declares as the address it stands for
+    /// (`NativePointed` and its subclasses) that no source of this program declares: its box is
+    /// the runtime's address box under the class's own descriptor.
+    fn carries_as_address(&self, classifier: TypeName) -> bool {
+        self.file.ir.class_id_by_name(classifier).is_none()
+            && krusty::backend::address_carriers::native_pointed_carrier(
+                self.file.classifiers,
+                classifier,
+            )
+            .is_some()
     }
 
     /// The value a box of value class `classifier` holds.
@@ -341,6 +375,17 @@ impl BodyLowering<'_, '_, '_> {
                     )?
                 }
             };
+            return Ok(value.expect("a runtime unbox answers its underlying value"));
+        }
+        if self.carries_as_address(classifier) {
+            let descriptor = self.file.carried_class_descriptor(classifier)?;
+            let descriptor = self.data_address(descriptor);
+            let value = self.runtime_call(
+                "kt_address_unbox",
+                &[any(), any()],
+                Ty::Long,
+                &[object, descriptor],
+            )?;
             return Ok(value.expect("a runtime unbox answers its underlying value"));
         }
         let class = match self.value_class(classifier)? {
@@ -408,11 +453,12 @@ impl BodyLowering<'_, '_, '_> {
         match (unboxed_source, unboxed_target) {
             // One class on both sides, unboxed on both — `V` into `V?` where `V?` is carried as
             // the value: the change, if any, is between the values' own carriers.
-            (Some(from), Some(to)) if from == to => self.convert_carriers(
-                value,
-                source.map(|source| values.project(source)),
-                values.project(target),
-            ),
+            (Some(from), Some(to)) if from == to || self.same_address(from, to) => self
+                .convert_carriers(
+                    value,
+                    source.map(|source| values.project(source)),
+                    values.project(target),
+                ),
             (Some(from), _) => {
                 let source = source.expect("an unboxed source has a type");
                 let boxed = self.box_nullable(value, from, source)?;
