@@ -356,6 +356,7 @@ pub(super) fn load_package_classes(
                 declaration,
                 Some(type_parameters.identities()),
                 internal_friend,
+                compiled,
             )?;
             loaded.compiler_builtin_owner = compiler_builtin_owner;
             loaded.module = module.map(str::to_owned);
