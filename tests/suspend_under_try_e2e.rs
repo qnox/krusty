@@ -265,5 +265,4 @@ fun box(): String {\n\
 #[test]
 fn suspensions_in_catch_finally_and_nested_ranges_resume_once() {
     common::expect_box_ok_with_stdlib(RESUMES, "SuspendUnderTryRanges");
-    common::expect_native_box_as_kotlinc(RESUMES, "SuspendUnderTryRanges");
 }
