@@ -1274,7 +1274,6 @@ unsignedTypes/iterateOverArrayOfUnsignedValues.kt
 unsignedTypes/signedToUnsignedConversions.kt
 unsignedTypes/unsignedTypePrefixIncrementDecrementBoxing.kt
 unsignedTypes/varargsOfUnsignedTypes.kt
-unsignedTypes/whenByUnsigned.kt
 vararg/doNotCopyImmediatelyCreatedArrays.kt
 vararg/evaluationOrder.kt
 vararg/varargInTailrec.kt
