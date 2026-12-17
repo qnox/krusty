@@ -1910,7 +1910,12 @@ impl BodyLowering<'_> {
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver
     /// `lowered` applies to it through its hierarchy.
     fn class_arguments(&self, lowered: ExprId, declared: Ty) -> Lowered<Ty> {
-        let actual = self.lowered_type(lowered);
+        self.dispatch_class_application(self.lowered_type(lowered), declared)
+    }
+
+    /// The class `declared` names, applied to the type arguments the dispatch receiver
+    /// `actual` applies to it through its hierarchy.
+    pub(super) fn dispatch_class_application(&self, actual: Ty, declared: Ty) -> Lowered<Ty> {
         let owner = declared
             .kotlin_class_internal()
             .ok_or_else(|| mismatch("a generic member's receiver is not a class"))?;
