@@ -84,7 +84,7 @@ fn expression_property(
     let mirror = match declarations.ty(declarations.canonical(ty)) {
         Type::Array { element, .. } => mapper.pointer_to(*element).ok()?,
         Type::Function(_) => mapper.pointer_to(ty).ok()?,
-        Type::Float(FloatKind::LongDouble) | Type::Void => return None,
+        Type::Float(FloatKind::LongDouble | FloatKind::Float128) | Type::Void => return None,
         _ => mapper.mirror(ty).ok()?,
     };
     let Mirror::ByValue { .. } = mirror else {
