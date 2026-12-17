@@ -38494,18 +38494,14 @@ impl<'a> Checker<'a> {
                 self.resolved_calls.insert(e, target);
                 return self.set(e, ret);
             }
-            self.diags.error(
-                self.span(e),
-                if indices.len() == 1 {
-                    format!("'{}' is not an array (cannot index)", at.source_name())
-                } else {
-                    format!(
-                        "no 'get' operator taking {} indices on '{}'",
-                        its.len(),
-                        at.source_name()
-                    )
-                },
-            );
+            let span = self
+                .file
+                .index_bracket_spans
+                .get(&e.0)
+                .copied()
+                .unwrap_or_else(|| self.span(e));
+            let message = crate::diagnostic_wording::no_get_method();
+            self.diags.error_named(span, message.name, message.message);
             Ty::Error
         };
         self.set(e, t)
