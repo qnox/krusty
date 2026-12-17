@@ -1,7 +1,7 @@
 //! The merged declaration inventory of a set of KLIB libraries.
 //!
 //! The inventory is a set of packages. Opening it lists every package an archive serializes and
-//! decodes none of them: a package is decoded, signed and merged the first time a lookup, a
+//! decodes none of them: a package is decoded, loaded and merged the first time a lookup, a
 //! dependency link or an intrinsic query reaches it, and is then kept for every compilation over
 //! the same inputs. Everything the inventory publishes about a declaration is decided within its
 //! declaring package (see [`merged`]), so asking for one package never needs another.
@@ -11,19 +11,19 @@ use crate::metadata::id_signature::KlibAccessorIdSignature;
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod dependency_identities;
+mod loaded_packages;
 mod merged;
 mod package_sources;
-mod signed_packages;
 
+pub(super) use loaded_packages::{load_packages, DeclaredSignatures, LoadedPackage};
 pub(super) use package_sources::{ArchiveIndex, ArchivePackage, ArchiveRole};
-pub(super) use signed_packages::{sign_packages, DeclaredSignatures, SignedPackage};
 
 use merged::MergedPackage;
 
-use super::classifier_signatures::SignedClassifier;
-use super::declaration_signatures::{KlibLibraryError, SignedFunction, SignedProperty};
+use super::classifier_signatures::LoadedClassifier;
+use super::declaration_signatures::{KlibLibraryError, LoadedFunction, LoadedProperty};
 use super::target_intrinsics::{
-    KlibIntrinsicCallable, KlibIntrinsicFacts, SignedIntrinsics, TargetIntrinsicPlatform,
+    KlibIntrinsicCallable, KlibIntrinsicFacts, LoadedIntrinsics, TargetIntrinsicPlatform,
 };
 use crate::libraries::{AliasExpansion, KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::KlibPublicIdSignature;
@@ -37,7 +37,7 @@ use crate::types::{existing_type_name_child, type_name, type_name_child, TypeNam
 /// package's record rather than as one of the package's callables.
 pub(super) struct CompanionExtension<T> {
     pub(super) package: TypeName,
-    pub(super) signed: T,
+    pub(super) loaded: T,
 }
 
 impl<T> CompanionExtension<T> {
@@ -52,7 +52,7 @@ impl<T> CompanionExtension<T> {
 }
 
 /// One decoded package fragment with the archive authority needed while its declarations are
-/// signed and normalized. Keeping these facts named prevents tuple position from becoming an
+/// loaded and normalized. Keeping these facts named prevents tuple position from becoming an
 /// accidental provider contract as archive semantics grow.
 pub(super) struct ArchivePackageInput {
     pub(super) segments: Vec<String>,
@@ -72,7 +72,7 @@ type PackageInput = (Vec<String>, KotlinPackage, bool, bool, Option<String>);
 
 const WASM_DEFAULT_IMPORT_PACKAGES: &[&str] = &["kotlin.js"];
 
-/// The classifier a companion extension names through its receiver; signing proved the receiver
+/// The classifier a companion extension names through its receiver; loading proved the receiver
 /// a plain class type.
 fn companion_receiver(
     receiver: &Option<crate::metadata::semantic::KotlinType>,
@@ -110,7 +110,7 @@ struct Slot {
 struct Packages {
     slots: HashMap<TypeName, Slot>,
     context: Mutex<Arc<MergeContext>>,
-    /// The first failure to decode or sign a package; reported when the compilation starts to
+    /// The first failure to decode or load a package; reported when the compilation starts to
     /// emit, as a failure to decode a library's IR is.
     failure: Mutex<Option<String>>,
 }
@@ -138,20 +138,20 @@ impl Packages {
         Some(slot.merged.get_or_init(|| self.merge(slot)))
     }
 
-    /// Sign `slot`'s fragments in input order and merge them as one inventory would.
+    /// Load `slot`'s fragments in input order and merge them as one inventory would.
     fn merge(&self, slot: &Slot) -> MergedPackage {
-        let mut signed = Vec::with_capacity(slot.sources.len());
+        let mut loaded = Vec::with_capacity(slot.sources.len());
         for source in &slot.sources {
-            match source.signed() {
-                Ok(archive) => signed.push(archive),
+            match source.loaded() {
+                Ok(archive) => loaded.push(archive),
                 Err(failure) => {
                     self.record_failure(&failure);
                     return MergedPackage::empty();
                 }
             }
         }
-        let mut merged = MergedPackage::from_signed_packages(
-            signed.iter().flat_map(|archive| &archive.packages),
+        let mut merged = MergedPackage::from_loaded_packages(
+            loaded.iter().flat_map(|archive| &archive.packages),
         );
         let context = self.context();
         merged.attach_file_local_identities(&context.file_private);
@@ -172,7 +172,7 @@ impl Packages {
     }
 }
 
-impl SignedIntrinsics for Packages {
+impl LoadedIntrinsics for Packages {
     fn callable(&self, identity: &KlibDependencyCallable) -> Option<&KlibIntrinsicCallable> {
         let package = declaring_package(&identity.declaration)?;
         self.merged(package)?.intrinsics().get(identity)
@@ -193,10 +193,10 @@ fn declaring_package(declaration: &KlibDeclarationSignature) -> Option<TypeName>
         // A file-private declaration is named through the public identity its metadata declares.
         KlibDeclarationSignature::FileLocal { .. } => return None,
     };
-    Some(signed_packages::package_identity(package.segments()))
+    Some(loaded_packages::package_identity(package.segments()))
 }
 
-/// Signed declarations by package, plus every package namespace a qualifier walk may pass
+/// Loaded declarations by package, plus every package namespace a qualifier walk may pass
 /// through.
 pub(super) struct PackageInventory {
     packages: Arc<Packages>,
@@ -224,7 +224,7 @@ impl PackageInventory {
             failure: Mutex::new(None),
         });
         let mut intrinsics = KlibIntrinsicFacts::default();
-        intrinsics.attach_signed(Arc::clone(&packages) as Arc<dyn SignedIntrinsics>);
+        intrinsics.attach_loaded(Arc::clone(&packages) as Arc<dyn LoadedIntrinsics>);
         Self {
             packages,
             namespaces,
@@ -234,7 +234,7 @@ impl PackageInventory {
     }
 
     /// The inventory of the packages `archives` serialize. Their fragments are listed, not
-    /// decoded: a package is signed when something first asks for it.
+    /// decoded: a package is loaded when something first asks for it.
     pub(super) fn of_archives<'a>(archives: impl IntoIterator<Item = &'a ArchiveIndex>) -> Self {
         let mut slots: HashMap<TypeName, Slot> = HashMap::default();
         let mut namespaces = HashSet::default();
@@ -294,7 +294,7 @@ impl PackageInventory {
     }
 
     /// Build an archive inventory, retaining target-stdlib authority beside each fragment. Every
-    /// fragment is signed here.
+    /// fragment is loaded here.
     pub(super) fn from_target_package_inputs(
         packages: Vec<ArchivePackageInput>,
     ) -> Result<Self, KlibLibraryError> {
@@ -306,12 +306,12 @@ impl PackageInventory {
         } else {
             &[]
         };
-        let signed = sign_packages(packages, &mut DeclaredSignatures::default())?;
+        let loaded = load_packages(packages, &mut DeclaredSignatures::default())?;
         let mut namespaces = HashSet::default();
-        let mut by_package: Vec<(TypeName, Vec<&SignedPackage>)> = Vec::new();
-        for package in &signed {
+        let mut by_package: Vec<(TypeName, Vec<&LoadedPackage>)> = Vec::new();
+        for package in &loaded {
             declare_package(&mut namespaces, &package.segments);
-            let identity = signed_packages::package_identity(&package.segments);
+            let identity = loaded_packages::package_identity(&package.segments);
             match by_package.iter_mut().find(|(known, _)| *known == identity) {
                 Some((_, fragments)) => fragments.push(package),
                 None => by_package.push((identity, vec![package])),
@@ -321,7 +321,7 @@ impl PackageInventory {
             .into_iter()
             .map(|(identity, fragments)| {
                 let merged = OnceLock::new();
-                let _ = merged.set(MergedPackage::from_signed_packages(fragments));
+                let _ = merged.set(MergedPackage::from_loaded_packages(fragments));
                 (
                     identity,
                     Slot {
@@ -342,7 +342,7 @@ impl PackageInventory {
         &self.intrinsics
     }
 
-    /// The first failure to decode or sign a package that something asked for, as the message a
+    /// The first failure to decode or load a package that something asked for, as the message a
     /// failure to open the library would have carried.
     pub(super) fn package_failure(&self) -> Option<String> {
         self.packages
@@ -425,7 +425,7 @@ impl PackageInventory {
     #[cfg(test)]
     fn attach_to_merged(&mut self, attach: impl Fn(&mut MergedPackage, &MergeContext)) {
         let context = self.packages.context();
-        self.intrinsics.detach_signed();
+        self.intrinsics.detach_loaded();
         let packages = Arc::get_mut(&mut self.packages)
             .expect("an inventory under construction has no other owner");
         for slot in packages.slots.values_mut() {
@@ -434,7 +434,7 @@ impl PackageInventory {
             }
         }
         self.intrinsics
-            .attach_signed(Arc::clone(&self.packages) as Arc<dyn SignedIntrinsics>);
+            .attach_loaded(Arc::clone(&self.packages) as Arc<dyn LoadedIntrinsics>);
     }
 
     /// The declarations whose IR holds a parameter default that metadata says exists, over every
@@ -489,7 +489,7 @@ impl PackageInventory {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = &'a SignedFunction> {
+    ) -> impl Iterator<Item = &'a LoadedFunction> {
         self.merged(package)
             .into_iter()
             .flat_map(move |merged| merged.functions(package, name))
@@ -530,7 +530,7 @@ impl PackageInventory {
     pub(super) fn dependency_function(
         &self,
         identity: &KlibDependencyCallable,
-    ) -> Option<(crate::libraries::CallablePlacement, &SignedFunction)> {
+    ) -> Option<(crate::libraries::CallablePlacement, &LoadedFunction)> {
         // A file-private intrinsic is published under the public identity its metadata declares.
         let identity = self
             .intrinsics
@@ -554,7 +554,7 @@ impl PackageInventory {
     pub(super) fn dependency_declaring_class(
         &self,
         identity: &KlibDependencyCallable,
-    ) -> Option<(TypeName, &SignedClassifier)> {
+    ) -> Option<(TypeName, &LoadedClassifier)> {
         self.declaring_dependency(identity)?
             .dependency_declaring_class(identity)
     }
@@ -573,8 +573,8 @@ impl PackageInventory {
         identity: &KlibDependencyCallable,
     ) -> Option<(
         TypeName,
-        &SignedClassifier,
-        &super::classifier_signatures::SignedConstructor,
+        &LoadedClassifier,
+        &super::classifier_signatures::LoadedConstructor,
     )> {
         self.declaring_dependency(identity)?
             .dependency_constructor(identity)
@@ -585,7 +585,7 @@ impl PackageInventory {
     pub(super) fn dependency_enum_member(
         &self,
         identity: &KlibDependencyCallable,
-    ) -> Option<(TypeName, &SignedClassifier)> {
+    ) -> Option<(TypeName, &LoadedClassifier)> {
         self.declaring_dependency(identity)?
             .dependency_enum_member(identity)
     }
@@ -597,8 +597,8 @@ impl PackageInventory {
         identity: &KlibDependencyCallable,
     ) -> Option<(
         crate::libraries::CallablePlacement,
-        &SignedProperty,
-        Option<&SignedClassifier>,
+        &LoadedProperty,
+        Option<&LoadedClassifier>,
     )> {
         self.declaring_dependency(identity)?
             .dependency_property(identity)
@@ -609,7 +609,7 @@ impl PackageInventory {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = &'a SignedProperty> {
+    ) -> impl Iterator<Item = &'a LoadedProperty> {
         self.merged(package)
             .into_iter()
             .flat_map(move |merged| merged.properties(package, name))
@@ -617,7 +617,7 @@ impl PackageInventory {
 
     /// Every published top-level function with its package, in no particular order.
     #[cfg(test)]
-    pub(super) fn all_functions(&self) -> impl Iterator<Item = (TypeName, &SignedFunction)> {
+    pub(super) fn all_functions(&self) -> impl Iterator<Item = (TypeName, &LoadedFunction)> {
         self.packages
             .all_merged()
             .flat_map(MergedPackage::all_functions)
@@ -625,7 +625,7 @@ impl PackageInventory {
 
     /// Every published top-level property with its package, in no particular order.
     #[cfg(test)]
-    pub(super) fn all_properties(&self) -> impl Iterator<Item = (TypeName, &SignedProperty)> {
+    pub(super) fn all_properties(&self) -> impl Iterator<Item = (TypeName, &LoadedProperty)> {
         self.packages
             .all_merged()
             .flat_map(MergedPackage::all_properties)
@@ -635,15 +635,15 @@ impl PackageInventory {
     pub(super) fn classifiers_of(
         &self,
         package: &crate::metadata::id_signature::KlibNamePath,
-    ) -> impl Iterator<Item = (TypeName, &SignedClassifier)> {
-        self.merged(signed_packages::package_identity(package.segments()))
+    ) -> impl Iterator<Item = (TypeName, &LoadedClassifier)> {
+        self.merged(loaded_packages::package_identity(package.segments()))
             .into_iter()
             .flat_map(MergedPackage::all_classifiers)
     }
 
     /// Every published class with its identity, in no particular order.
     #[cfg(test)]
-    pub(super) fn all_classifiers(&self) -> impl Iterator<Item = (TypeName, &SignedClassifier)> {
+    pub(super) fn all_classifiers(&self) -> impl Iterator<Item = (TypeName, &LoadedClassifier)> {
         self.packages
             .all_merged()
             .flat_map(MergedPackage::all_classifiers)
@@ -653,7 +653,7 @@ impl PackageInventory {
     #[cfg(test)]
     pub(super) fn all_companion_functions(
         &self,
-    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<SignedFunction>>)> {
+    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<LoadedFunction>>)> {
         self.packages
             .all_merged()
             .flat_map(MergedPackage::all_companion_functions)
@@ -663,14 +663,14 @@ impl PackageInventory {
     #[cfg(test)]
     pub(super) fn all_companion_properties(
         &self,
-    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<SignedProperty>>)> {
+    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<LoadedProperty>>)> {
         self.packages
             .all_merged()
             .flat_map(MergedPackage::all_companion_properties)
     }
 
     /// The published class with exactly this identity.
-    pub(super) fn classifier(&self, identity: TypeName) -> Option<&SignedClassifier> {
+    pub(super) fn classifier(&self, identity: TypeName) -> Option<&LoadedClassifier> {
         self.declaring_merged(identity)?.classifier(identity)
     }
 
@@ -691,7 +691,7 @@ impl PackageInventory {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<SignedFunction>>)> {
+    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<LoadedFunction>>)> {
         self.merged(package)
             .into_iter()
             .flat_map(move |merged| merged.companion_functions(package, name))
@@ -703,7 +703,7 @@ impl PackageInventory {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<SignedProperty>>)> {
+    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<LoadedProperty>>)> {
         self.merged(package)
             .into_iter()
             .flat_map(move |merged| merged.companion_properties(package, name))

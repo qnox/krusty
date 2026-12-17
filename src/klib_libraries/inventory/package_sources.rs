@@ -1,11 +1,11 @@
-//! One archive's fragments of one package, decoded and signed the first time something needs the
+//! One archive's fragments of one package, decoded and loaded the first time something needs the
 //! package.
 //!
-//! Opening an archive only lists its package fragments. Decoding a fragment and signing its
+//! Opening an archive only lists its package fragments. Decoding a fragment and loading its
 //! declarations reads that fragment, the authority its archive was given, and the signatures that
 //! earlier fragments of the same archive in the same package; no other package takes part,
 //! because every signature names its declaring package. Two archives of one module never reach
-//! publication (the body index rejects them), so the signing of a package from an archive
+//! publication (the body index rejects them), so the loading of a package from an archive
 //! generation and role is shared by every input set that includes the archive.
 
 use std::path::PathBuf;
@@ -16,11 +16,11 @@ use super::super::target_intrinsics::TargetIntrinsicPlatform;
 use crate::klib::KlibArchive;
 use crate::metadata::semantic::parse_package_fragment_checked;
 
-use super::signed_packages::{package_identity, sign_packages, DeclaredSignatures, SignedPackage};
+use super::loaded_packages::{load_packages, package_identity, DeclaredSignatures, LoadedPackage};
 use super::ArchivePackageInput;
 use crate::types::TypeName;
 
-/// The role an input assembly gave an archive, which shapes how its declarations are signed.
+/// The role an input assembly gave an archive, which shapes how its declarations are loaded.
 #[derive(Clone)]
 pub(in super::super) struct ArchiveRole {
     pub(in super::super) library: PathBuf,
@@ -31,19 +31,19 @@ pub(in super::super) struct ArchiveRole {
     pub(in super::super) native_interop_library: bool,
 }
 
-/// The fragments of one package that one archive serializes, with their signing once it has been
+/// The fragments of one package that one archive serializes, with their loading once it has been
 /// needed. A failure is kept as the message it is reported with.
 pub(in super::super) struct ArchivePackage {
     archive: Arc<KlibArchive>,
     role: ArchiveRole,
     segments: Vec<String>,
     entries: Vec<String>,
-    signed: OnceLock<Result<Arc<SignedArchivePackage>, Arc<str>>>,
+    loaded: OnceLock<Result<Arc<LoadedArchivePackage>, Arc<str>>>,
 }
 
-/// An archive's fragments of one package, signed.
-pub(in super::super) struct SignedArchivePackage {
-    pub(super) packages: Vec<SignedPackage>,
+/// An archive's fragments of one package, loaded.
+pub(in super::super) struct LoadedArchivePackage {
+    pub(super) packages: Vec<LoadedPackage>,
 }
 
 impl ArchivePackage {
@@ -59,10 +59,10 @@ impl ArchivePackage {
         self.role.intrinsic_platform
     }
 
-    /// The fragments signed, once per archive generation and role however many input sets
+    /// The fragments loaded, once per archive generation and role however many input sets
     /// include the archive.
-    pub(super) fn signed(&self) -> Result<Arc<SignedArchivePackage>, Arc<str>> {
-        self.signed
+    pub(super) fn loaded(&self) -> Result<Arc<LoadedArchivePackage>, Arc<str>> {
+        self.loaded
             .get_or_init(|| {
                 self.try_sign()
                     .map(Arc::new)
@@ -71,7 +71,7 @@ impl ArchivePackage {
             .clone()
     }
 
-    fn try_sign(&self) -> Result<SignedArchivePackage, KlibLibrariesOpenError> {
+    fn try_sign(&self) -> Result<LoadedArchivePackage, KlibLibrariesOpenError> {
         let role = &self.role;
         let mut declared = DeclaredSignatures::default();
         let mut inputs = Vec::with_capacity(self.entries.len());
@@ -98,8 +98,8 @@ impl ArchivePackage {
             });
         }
         let packages =
-            sign_packages(inputs, &mut declared).map_err(KlibLibrariesOpenError::Declaration)?;
-        Ok(SignedArchivePackage { packages })
+            load_packages(inputs, &mut declared).map_err(KlibLibrariesOpenError::Declaration)?;
+        Ok(LoadedArchivePackage { packages })
     }
 }
 
@@ -134,7 +134,7 @@ impl ArchiveIndex {
                         role: role.clone(),
                         segments,
                         entries,
-                        signed: OnceLock::new(),
+                        loaded: OnceLock::new(),
                     })
                 })
                 .collect(),
@@ -148,7 +148,7 @@ impl ArchiveIndex {
             .iter()
             .map(|package| {
                 package
-                    .signed
+                    .loaded
                     .get()
                     .and_then(|loaded| loaded.as_ref().err().cloned())
             })
