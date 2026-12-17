@@ -1135,6 +1135,28 @@ fn realize_expressions(
             } => super::annotation_constructions::construction_interface(ir, *receiver),
             _ => None,
         };
+        // kotlinc's `hashCode` intrinsic reads the receiver's own type: a platform `Int!` is the
+        // boxed reference, so it dispatches through `Object.hashCode`.
+        let platform_receiver = match &ir.exprs[index] {
+            IrExpr::Call {
+                dispatch_receiver: Some(receiver),
+                ..
+            } => {
+                // The coercion to the receiver's declared `Int` hides the producer's own type.
+                let mut produced = *receiver;
+                while let IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = &ir.exprs[produced as usize]
+                {
+                    produced = *arg;
+                }
+                ir.logical_type(produced)
+                    .is_some_and(|produced| produced.is_platform_nullable())
+            }
+            _ => false,
+        };
         let IrExpr::Call {
             callee,
             dispatch_receiver,
@@ -1385,10 +1407,11 @@ fn realize_expressions(
                             inline: callable.inline,
                         };
                     } else if let Some((owner, descriptor)) = (semantic_role
-                        == Some(krusty::types::SemanticCallRole::KotlinAnyHashCode))
-                    .then(|| ir.ext_call_source_receiver.get(&expression).copied())
-                    .flatten()
-                    .and_then(primitive_hash_code)
+                        == Some(krusty::types::SemanticCallRole::KotlinAnyHashCode)
+                        && !platform_receiver)
+                        .then(|| ir.ext_call_source_receiver.get(&expression).copied())
+                        .flatten()
+                        .and_then(primitive_hash_code)
                     {
                         args.insert(0, dispatch_receiver.take().ok_or(target)?);
                         **callee = Callee::Static {
