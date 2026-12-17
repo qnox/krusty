@@ -409,7 +409,6 @@ compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/nestedFun
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/nestedLambda.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/nullableTypes.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/potentiallyMeaningfulCaseWithContracts.kt
-compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/propertyVsFunction.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/propertyWithLambdaInExtensionAndSuspend.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/propertyWithLambdaInExtensionReceiver.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/samVsDefault.kt
@@ -3339,7 +3338,6 @@ compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/inheritGen
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/kotlinAndJavaCollections.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/superTraitAndDelegationToTraitImpl.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/twoTraitsAndOwnFunction.kt
-compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/typeMappedToJava.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/typeParameterWithTwoBounds.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/erasure/typeParameterWithTwoBoundsInWhere.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/finalMembersFromBuiltIns/enumMembers.kt
@@ -3529,7 +3527,6 @@ compiler/testData/diagnostics/tests/modifiers/const/kCallable.kt
 compiler/testData/diagnostics/tests/modifiers/const/kClassInEquals.kt
 compiler/testData/diagnostics/tests/modifiers/const/kClassInStringConcatenation.kt
 compiler/testData/diagnostics/tests/modifiers/const/noConstKt12248.kt
-compiler/testData/diagnostics/tests/modifiers/const/rangeToAndUntil.kt
 compiler/testData/diagnostics/tests/modifiers/const/stringConcatenation.kt
 compiler/testData/diagnostics/tests/modifiers/const/stringConcatenationWithObject.kt
 compiler/testData/diagnostics/tests/modifiers/const/typeOperator.kt

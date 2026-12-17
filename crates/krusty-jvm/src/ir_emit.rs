@@ -31,6 +31,7 @@ use krusty::types::{stored_value_ty, Ty, TyKind, TypeName, TypeVariance};
 
 mod access_bridges;
 mod accessor_emission_order;
+use accessor_emission_order::has_ctor_marker_accessor;
 mod annotation_impl;
 mod annotation_interface;
 mod array_elements;
@@ -281,15 +282,6 @@ use storage_kind::{
     companion_of_interface, declared_jvm_interface, field_in_static_storage, is_jvm_interface,
     object_static_storage, static_storage,
 };
-
-fn has_ctor_marker_accessor(ir: &IrFile, class: &IrClass) -> bool {
-    // An INTERFACE's companion self-constructs in its own `<clinit>` (no cross-class construction),
-    // so kotlinc emits no marker ctor for it.
-    class.has_primary_ctor
-        && (class.is_sealed
-            || (class.is_companion && !companion_of_interface(ir, class))
-            || ir.has_value_param_ctor(&class.fq_name()))
-}
 
 /// Whether the primary's marker accessor follows the members as a companion's or a hidden
 /// value-class primary's does. A sealed class's accessors are `constructor_accessors`' to emit.
@@ -2183,12 +2175,8 @@ fn emit_class(
                 }
             }
             let ctor_param_fields = primary_ctor_parameter_fields(c, param_tys.len());
-            let debug_start = e.emit_pre_super_field_stores(c, &fq_name, &value_tys, &mut ctor);
-            primary_ctor_debug = Some((
-                ctor_desc.clone(),
-                u16::try_from(debug_start).expect("a JVM method body fits in u16"),
-            ));
-            ctor_lines.extend(e.emit_primary_super_call(c, &superclass, &mut ctor));
+            let start = e.ctor_prologue(c, &superclass, &value_tys, &mut ctor, &mut ctor_lines);
+            primary_ctor_debug = Some((ctor_desc.clone(), start));
             e.this_uninitialized = false;
             // Interface delegation runs after `super(…)` and before constructor-property stores.
             // The delegate expression sees parameters, not the properties those parameters become.
@@ -2371,6 +2359,8 @@ fn emit_class(
     for member in after_primary {
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
+    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
+    emit_default_impls_forwarders(ir, c, &mut cw, env);
     jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
@@ -2398,10 +2388,6 @@ fn emit_class(
         ir, c, &fq_name, facade, env, &mut cw,
     );
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
-    // `-jvm-default=disable`: an inherited body gets an explicit override forwarding to the holder,
-    // or every inherited call is an `AbstractMethodError`. kotlinc adds them before the bridges, and
-    // `<clinit>` follows both.
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
     accessor_emission_order::emit(ir, c, &fq_name, facade, env, &mut cw);
     collection_to_array::emit(c, &mut cw, env);
@@ -2559,15 +2545,6 @@ fn verif_for_jvm_free(cw: &mut ClassWriter, t: Ty) -> VerifType {
 /// `Ref$ObjectRef` whose `element` is `Object`).
 fn ref_class(elem: &Ty) -> (&'static str, &'static str) {
     crate::shared_captures::holder_class(elem)
-}
-
-fn throw_assertion_error(cw: &mut ClassWriter, code: &mut CodeBuilder) {
-    let ae = cw.class_ref("java/lang/AssertionError");
-    code.new_obj(ae);
-    code.dup();
-    let init = cw.methodref("java/lang/AssertionError", "<init>", "()V");
-    code.invokespecial(init, 0, 0);
-    code.athrow();
 }
 
 fn finish_code<const ACCESS: u16>(
@@ -3222,11 +3199,11 @@ fn emit_enum_class(
         Some(&format!("()Lkotlin/enums/EnumEntries<L{fq};>;")),
     );
     emit_members(&mut cw, &schedule.frontend_generated);
+    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
+    emit_default_impls_forwarders(ir, c, &mut cw, env);
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.
     jvm_overloads::emit_class_overloads(ir, c, 0x0002, &overload_sites, facade, &mut cw, env);
     emit_members(&mut cw, &schedule.local_functions);
-    // Inherited interface defaults occupy the enum member sequence before the array builder.
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
     cw.reserve_method_name("$values");
     // $values(): build the backing array — `new E[n]` filled with each entry constant (kotlinc factors
     // this out of `<clinit>`). Private static final synthetic, returning `E[]`.
@@ -3527,7 +3504,8 @@ fn emit_placed_method(
     let f = &ir.functions[fid as usize];
     let method_name = placement.method_name(&f.name);
     let body = f.body.unwrap();
-    let param_tys = jvm_function_params(ir, fid);
+    let is_holder = holder_receiver.is_some();
+    let param_tys = override_result_emission::placed_method_params(ir, env, fid, is_holder);
     let ret = jvm_declared_ty(&env.override_results.physical_result(ir, fid));
     let mut e = Emitter::new(
         ir,
@@ -3554,17 +3532,14 @@ fn emit_placed_method(
     // A body kept for inlining stays as codegen wrote it, its suspension markers included.
     let marked = placement.is_for_inline_copy()
         || crate::suspend_inline_functions::keeps_marked_body(ir, fid);
+    e.keeps_marked_body = marked;
     e.record_locals = function_debug::body_records_locals(ir, fid, transformed.is_some());
     if instance {
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj(owner));
         e.slots.insert(0, (receiver, Ty::obj(owner)));
     }
     e.singleton_receiver = singleton;
-    for (i, t) in param_tys.iter().enumerate() {
-        let vi = i as u32 + u32::from(receiver_value);
-        let slot = e.frame.enter(FrameKey::Value(vi), *t);
-        e.slots.insert(vi, (slot, *t));
-    }
+    e.enter_function_parameters(fid, &param_tys, receiver_value, is_holder);
     let transformed = transformed.map(|machine| {
         // A suspend lambda's `invokeSuspend` is its own continuation and takes no completion.
         let completion = machine.lambda.is_none().then(|| {
@@ -3651,31 +3626,15 @@ fn emit_placed_method(
     // still have a source-visible generic contract.
     // kotlinc maps a lambda literal's body without generics, and a compiler-synthesized lambda's;
     // an anonymous function's keeps them.
-    let synthesized = crate::lambda_classes::erases_adapter_signature(ir, fid);
-    let method_sig = (!ir.serialization_cache_methods.contains(&fid)
-        && !ir.is_lambda_literal(fid)
-        && !synthesized)
-        .then(|| declared_method_signature(&signature_formatter, ir, env.override_results, fid))
-        .flatten();
-    let reserved_sig = match holder_receiver {
-        Some(receiver) => default_impls::holder_method_signature(
-            &signature_formatter,
-            ir,
-            receiver,
-            method_sig.as_deref(),
-            &method_descriptor(&param_tys, ret),
-        ),
-        None => match ir.jvm_suspend_impl_bodies.get(&fid).copied() {
-            Some((receiver, _)) => default_impls::holder_method_signature(
-                &signature_formatter,
-                ir,
-                receiver,
-                method_sig.as_deref(),
-                &method_descriptor(f.params.get(1..).unwrap_or_default(), ret),
-            ),
-            None => method_sig,
-        },
-    };
+    let reserved_sig = override_result_emission::placed_method_signature(
+        &signature_formatter,
+        ir,
+        env,
+        fid,
+        holder_receiver,
+        &method_descriptor(&param_tys, ret),
+        ret,
+    );
     let access = placement.method_access(method_access::declared_method_access(
         ir,
         fid,
@@ -3696,7 +3655,7 @@ fn emit_placed_method(
     let declared_nullability::DeclaredNullability {
         result: ret_ann,
         parameters: param_anns,
-    } = override_result_emission::declared_nullability(ir, env, fid);
+    } = override_result_emission::placed_declared_nullability(ir, env, fid, is_holder);
     let emitted_param_anns = holder_receiver.map_or_else(
         || param_anns.clone(),
         |_| {
@@ -4151,6 +4110,9 @@ struct Emitter<'a> {
     /// This method is `inline`, so each copy of a `finally` is bracketed by
     /// `InlineMarker.finallyStart`/`finallyEnd`.
     finally_markers: bool,
+    /// The body is kept for inlining with its suspension markers, so kotlinc's optimizer never
+    /// folds its temporaries and each one stays a written `store`/`load` pair.
+    keeps_marked_body: bool,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -4378,6 +4340,7 @@ impl<'a> Emitter<'a> {
             export_private_calls: false,
             method_exports_private_access: false,
             finally_markers: false,
+            keeps_marked_body: false,
             finally_marker_depth: 0,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
@@ -5941,7 +5904,7 @@ fn emit_return(t: Ty, code: &mut CodeBuilder) {
         Ty::Double => code.dreturn(),
         Ty::Float => code.freturn(),
         t if is_jvm_int_category(t) => code.ireturn(),
-        Ty::Unit | Ty::Nothing => code.ret_void(),
+        Ty::Unit => code.ret_void(),
         _ => code.areturn(),
     }
 }

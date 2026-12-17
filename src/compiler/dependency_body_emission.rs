@@ -615,6 +615,15 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             private_member_classes,
             object_defaults,
         } = closure;
+        // A constructor root delegates through the superclass constructors above it; lowering
+        // admits its initialization with each of their declarations.
+        let delegation_chains = roots
+            .iter()
+            .filter(|root| root.kind() == crate::libraries::ExternalCallableKind::Constructor)
+            .flat_map(|root| {
+                emitted_roots::superclass_realizations(platform, bodies, root.identity())
+            })
+            .collect::<Vec<_>>();
         let callees = KlibCalleeFacts::with_reference_declarations(
             selected.iter().copied(),
             declarations.iter().filter_map(|(target, declaration)| {
@@ -633,6 +642,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         .with_enum_entries_factory(entries_factory.clone())
         .with_target_classifiers(&target_represents_classifier)
         .with_expansion_copies(facts.inline_bodies());
+        let callees = emitted_roots::with_realized_declarations(callees, &delegation_chains);
         let capabilities = DependencyLeafCapabilities {
             unit: &unit,
             callees: &callees,
@@ -795,6 +805,12 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             // published as a dependency export: an export is a trampoline to a body in this unit.
             .filter(|(_, function)| {
                 crate::backend::has_standalone_dependency_code(unit.ir(), *function)
+            })
+            // A synthetic accessor the library generated for an inline function is no provider
+            // declaration: only the bodies of this unit call it, so nothing is published for it.
+            .filter(|(identity, _)| {
+                !(bodies.is_synthetic_accessor(identity)
+                    && platform.external_callable_by_dependency(identity).is_none())
             })
             .map(|(identity, function)| (identity.clone(), function))
             .collect::<Vec<_>>();

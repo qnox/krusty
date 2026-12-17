@@ -11,8 +11,9 @@
 //! (`LinkBindsASignatureToTheFirstLibraryDeclaringIt`). From Kotlin 2.5 both platforms expand inline
 //! calls from the declaration they were bound to. Native's first-library linker only considers
 //! non-inline winners and uses its dependency order; Wasm's still considers every declaration.
-//! Each backend decides which link its
-//! program uses; the provider names no target and no release.
+//! A signature only one library serializes links there under every policy, even from a producer
+//! whose manifest lists no edge to it. Each backend decides which link its program uses. The
+//! provider names no target or release.
 
 use crate::fx_hash::{HashMap, HashSet};
 use crate::metadata::klib_ir::KlibIrSignature;
@@ -44,6 +45,14 @@ impl KlibSignatureLink {
             self,
             Self::FirstLibraryAfterInlineExpansion | Self::FirstLibraryExceptInline
         )
+    }
+
+    /// Whether the program's linker resolves a reference against every library of the program.
+    /// kotlinc's KLIB linker does for Kotlin/Native and Kotlin/Wasm alike: a reference whose
+    /// producer's manifest lists no `depends` edge to the owner still reaches the one library that
+    /// serializes the signature.
+    pub(in super::super) fn uses_whole_program_owners(self) -> bool {
+        self != Self::DeclaringModule
     }
 }
 

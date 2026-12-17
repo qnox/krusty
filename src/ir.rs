@@ -98,7 +98,7 @@ pub use generic_signature::{
 mod coroutine_runtime;
 mod inline_copies;
 mod range_runtime;
-pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineRuntime};
+pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
 pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
@@ -891,16 +891,15 @@ pub enum IrExpr {
     AbsentArgument {
         ty: Ty,
     },
-    /// Invoke a function value (`f(args)` where `f: (A,…) -> R`) via the `FunctionN.invoke` interface
-    /// method. Arguments are boxed to `Object`; the `Object` result is cast/unboxed to `ret`.
-    /// `params` retains the semantic Kotlin parameter types through backend carrier lowering so an
-    /// adapter can distinguish equal carriers with different wrappers (`UInt` versus `Int`) without
-    /// rediscovering the signature from the expression that produced `func`.
+    /// Invoke a function value via `FunctionN.invoke` (or `owner.invoke` when recorded).
+    /// `params` retains semantic Kotlin parameter types through carrier lowering so adapters
+    /// distinguish equal carriers (`UInt` vs `Int`); the `Object` result narrows to `ret`.
     InvokeFunction {
         func: ExprId,
         args: Vec<ExprId>,
         params: Vec<Ty>,
         ret: Ty,
+        owner: Option<TypeName>,
     },
     /// A not-null assertion: yields `operand`, throwing if it is null. `check` says whether the
     /// source wrote it (`operand!!`) or it guards a Java value committed to a declared non-null
@@ -1059,6 +1058,10 @@ pub struct IrCtorArg {
 pub enum IrEnclosure {
     /// A function body, or a local function's own function.
     Function(FunId),
+    /// The body of an `@IntroducedAt` overload of an inline function: its own method, named like
+    /// the function and taking the parameters the overload keeps. `wrapper` indexes the function's
+    /// [`FunctionFacts::version_wrappers`].
+    VersionWrapper { function: FunId, wrapper: u32 },
     /// A suspend lambda's body. Whether the lambda is a scope of its own is the backend's: one it
     /// realizes as a class of its own encloses what the body declares, and otherwise the body's
     /// declarations belong to the scope the lambda is written in (see
