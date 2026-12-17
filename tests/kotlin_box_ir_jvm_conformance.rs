@@ -1732,7 +1732,15 @@ fn kotlin_codegen_box_conformance() {
                         .and_then(|stem| stem.to_str())
                         .unwrap_or("File")
                         .to_string();
-                    let owned_reference = owned.then(|| {
+                    // A program naming a key that fixes a JVM kotlinc defect has no `OK` from
+                    // kotlinc to require; the box lane checks that the program without its keys
+                    // fails as kotlinc does, and this lane that the fixed program answers `OK`.
+                    let jvm_defect = owned
+                        && krusty::kotlin_version::QuirkFixes::changes_answer_on(
+                            &src,
+                            krusty::kotlin_version::KotlincPlatform::Jvm,
+                        );
+                    let owned_reference = (owned && !jvm_defect).then(|| {
                         box_reference_classes::checked_prepared_box(&src, &stem)
                             .unwrap_or_else(|error| panic!("required JVM oracle: {error}"))
                     });

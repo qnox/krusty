@@ -271,6 +271,9 @@ fn command_line<'a>(
         ));
     }
     options.inline_scopes_numbers = configuration.inline_scopes_numbers;
+    // The quirks the program names fixed (`// FIX_KOTLINC_DEFECTS:`) are not kotlinc arguments.
+    let fixes = krusty::kotlin_version::QuirkFixes::from_test_directives(case).map_err(harness)?;
+    options.language_settings.features = options.language_settings.features.with_fixes(fixes);
     if configuration.language_version.is_some() || configuration.api_version.is_some() {
         let language_version = configuration
             .language_version
