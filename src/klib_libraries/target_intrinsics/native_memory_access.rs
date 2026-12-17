@@ -10,21 +10,19 @@ use crate::metadata::klib_ir::tree::{
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 
-use super::ir_string_annotation;
-
-/// Whether `function` is a `nativeMemUtils` member shaped `(NativePointed): X` or
-/// `(NativePointed, X): Unit` for one scalar `X`, with its `@TypedIntrinsic` read or write kind.
+/// Whether `function` is a member of `kotlinx.cinterop.nativeMemUtils` shaped `(NativePointed): X`
+/// or `(NativePointed, X): Unit` for one scalar `X`. This is the rule
+/// `DependencyCallableSignature::native_memory_access` applies to the provider's types: the
+/// owner object and the declared shape, nothing else, so one declaration has one answer in both
+/// views. Only bodyless members reach it (see the class admission that asks).
 pub(crate) fn is_native_memory_access_ir(arena: &KlibIrArena, function: &KlibIrFunction) -> bool {
-    use crate::metadata::function_flags::{IS_EXTERNAL, IS_INLINE, IS_SUSPEND};
     let KlibIrSignature::Public(signature) = &function.base.symbol.signature else {
         return false;
     };
-    let [class, name] = signature.declaration().segments() else {
+    let [class, _name] = signature.declaration().segments() else {
         return false;
     };
-    if function.body.is_some()
-        || function.constructor
-        || function.base.flags & (IS_EXTERNAL | IS_INLINE | IS_SUSPEND) != IS_EXTERNAL
+    if function.constructor
         || !function.type_parameters.is_empty()
         || function.extension_receiver.is_some()
         || !function.context_parameters.is_empty()
@@ -33,55 +31,31 @@ pub(crate) fn is_native_memory_access_ir(arena: &KlibIrArena, function: &KlibIrF
     {
         return false;
     }
-    let Some(kind) = ir_string_annotation(
-        arena,
-        &function.base.annotations,
-        &["kotlin", "native", "internal"],
-        &["TypedIntrinsic", "<init>"],
-    ) else {
-        return false;
-    };
-    let parameters = &function.regular_parameters;
-    // The 128-bit vector access is the same member family. No target here realizes it, so a call
-    // of it stays a frontend-visible decline, but it does not take the object's other, realized
-    // accesses with it.
-    match (kind, name.as_str()) {
-        ("INTEROP_READ_PRIMITIVE", "getVector") => {
-            return matches!(function.regular_parameters.as_slice(), [mem]
-                if is_class(arena, mem.ty, "kotlinx", "cinterop", "NativePointed"))
-                && is_class(
-                    arena,
-                    function.return_type,
-                    "kotlinx",
-                    "cinterop",
-                    "Vector128",
-                );
-        }
-        ("INTEROP_WRITE_PRIMITIVE", "putVector") => {
-            return matches!(function.regular_parameters.as_slice(), [mem, value]
-                if is_class(arena, mem.ty, "kotlinx", "cinterop", "NativePointed")
-                    && is_class(arena, value.ty, "kotlinx", "cinterop", "Vector128"))
-                && is_class(arena, function.return_type, "kotlin", "", "Unit");
-        }
-        _ => {}
-    }
     let shape = |id| ir_type_shape(arena, id);
-    let parameters: Vec<_> = parameters
+    let parameters: Vec<_> = function
+        .regular_parameters
         .iter()
         .map(|parameter| shape(parameter.ty))
         .collect();
-    // The `TypedIntrinsic` kind agrees with the direction the declared shape has.
-    matches!(
-        (
-            NativeMemoryAccess::of_shape(&parameters, shape(function.return_type)),
-            kind
-        ),
-        (Some(NativeMemoryAccess::Read(_)), "INTEROP_READ_PRIMITIVE")
-            | (
-                Some(NativeMemoryAccess::Write(_)),
-                "INTEROP_WRITE_PRIMITIVE"
-            )
-    )
+    // The 128-bit vector access is the same member family. No target here realizes it, so a call
+    // of it stays a frontend-visible decline, but it does not take the object's other, realized
+    // accesses with it.
+    let vector = |id| is_class(arena, id, "kotlinx", "cinterop", "Vector128");
+    let is_vector_access = match function.regular_parameters.as_slice() {
+        [mem] => is_pointed(arena, mem.ty) && vector(function.return_type),
+        [mem, value] => {
+            is_pointed(arena, mem.ty)
+                && vector(value.ty)
+                && shape(function.return_type) == NativeMemoryType::Unit
+        }
+        _ => false,
+    };
+    is_vector_access
+        || NativeMemoryAccess::of_shape(&parameters, shape(function.return_type)).is_some()
+}
+
+fn is_pointed(arena: &KlibIrArena, id: KlibIrTypeId) -> bool {
+    is_class(arena, id, "kotlinx", "cinterop", "NativePointed")
 }
 
 /// The recognizer's view of one serialized type.
