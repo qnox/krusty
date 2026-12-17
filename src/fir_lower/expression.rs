@@ -909,7 +909,35 @@ impl BodyLowering<'_> {
                 suspend,
                 owner,
             } => {
-                let callee = self.expression(*callee)?;
+                // `receiver.(callable)(arguments)` invokes the extension function value with the
+                // receiver as its leading operand, as kotlinc does; the bound wrapper exists only
+                // where the binding itself is a value.
+                let binding = match self.body.expr(*callee).map(|callee| &callee.kind) {
+                    Some(FirExprKind::ExtensionFunctionBinding {
+                        receiver,
+                        callable,
+                        target_parameters,
+                        receiver_parameter,
+                        ..
+                    }) => Some((
+                        *receiver,
+                        *callable,
+                        target_parameters.clone(),
+                        *receiver_parameter,
+                    )),
+                    _ => None,
+                };
+                let direct = match &binding {
+                    Some((_, callable, ..)) => *callable,
+                    None => *callee,
+                };
+                let callee = self.expression(direct)?;
+                let bound_receiver = match &binding {
+                    Some((receiver, ..)) => {
+                        Some(self.expression_with_conversion(receiver.value, receiver.conversion)?)
+                    }
+                    None => None,
+                };
                 let mut values = context_arguments
                     .iter()
                     .map(|receiver| {
@@ -917,13 +945,24 @@ impl BodyLowering<'_> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 values.extend(self.call_argument_values(arguments)?);
+                let mut parameters = parameter_types
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect::<Vec<_>>();
+                if let (Some(receiver), Some((_, _, target, position))) = (bound_receiver, &binding)
+                {
+                    let position = usize::try_from(*position)
+                        .map_err(|_| FirLoweringFailure::MissingExpression(direct))?;
+                    if position > values.len() {
+                        return Err(FirLoweringFailure::MissingExpression(direct));
+                    }
+                    values.insert(position, receiver);
+                    parameters = target.iter().map(|parameter| parameter.get()).collect();
+                }
                 let invoke = self.ir.add_expr(IrExpr::InvokeFunction {
                     func: callee,
                     args: values,
-                    params: parameter_types
-                        .iter()
-                        .map(|parameter| parameter.get())
-                        .collect(),
+                    params: parameters,
                     ret: expression.ty.get(),
                     owner: *owner,
                 });
