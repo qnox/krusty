@@ -342,6 +342,9 @@ impl BodyLowering<'_> {
             FirExprKind::Call(call) => {
                 let source_line = self.body.expression_debug_lines(expression_id).source;
                 let lowered = self.checked_call(call, source_line)?;
+                if self.body.is_enhanced_result(expression_id) {
+                    self.ir.enhanced_result_calls.insert(lowered);
+                }
                 let declared_result = match call.target {
                     crate::fir::FirCallTarget::Module(target) => self
                         .index

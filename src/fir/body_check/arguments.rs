@@ -1080,29 +1080,6 @@ impl BodyFirChecker<'_> {
         Ok(checked)
     }
 
-    /// A Java result enhanced to a not-null scalar (`ArrayList<Int>.get`, overriding
-    /// `List<E>.get(): E`) keeps `EnhancedNullability`, which kotlinc's type mapper reads as the
-    /// wrapper: `hashCode` called on it dispatches through the boxed reference like on a platform
-    /// `Int!` receiver, not through the primitive's intrinsic. Other members unbox it as usual.
-    pub(super) fn keep_enhanced_scalar_receiver_boxed(
-        &mut self,
-        receiver: ExprId,
-        value: crate::fir::FirExprId,
-    ) {
-        if !self.info.enhanced_values.contains(&receiver) {
-            return;
-        }
-        let Some(expression) = self.body.expr_mut(value) else {
-            return;
-        };
-        let ty = expression.ty.get();
-        if ty.is_jvm_scalar() && !ty.is_nullable() && !ty.is_platform_nullable() {
-            if let Ok(enhanced) = ResolvedTy::new(Ty::enhanced_flexible(ty)) {
-                expression.ty = enhanced;
-            }
-        }
-    }
-
     /// An operator convention's explicit `receiver` (`map[k] = v`, `list += x`, `map + pair`) is the
     /// argument of the selected extension's receiver parameter. A Java value the checker committed
     /// to that non-null parameter is guarded like a written extension call's receiver.
