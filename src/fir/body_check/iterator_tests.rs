@@ -247,8 +247,9 @@ fn unsigned_down_to_forms_a_checked_uint_range_loop() {
     assert!(unsigned_compare.is_some());
 }
 
-/// The `next` target a plain loop over `iterable` selects on the iterable's own class, or `None`
-/// when the checked loop keeps the protocol as selected.
+/// Whether a plain loop over `iterable` selects `next` on the iterable's own source class: the
+/// header's receiver `next` is a different target than the protocol's `next`, which stays the
+/// `Iterator` member. `None` when the checked loop keeps the protocol as selected.
 fn receiver_next_of(declarations: &str, iterable: &str) -> Option<()> {
     let (body, _) = checked_function_body_with_platform(
         &format!(
@@ -262,13 +263,22 @@ fn receiver_next_of(declarations: &str, iterable: &str) -> Option<()> {
         panic!("function body must be a FIR block")
     };
     let FirStatementKind::Loop {
-        header: FirLoopHeader::Iterator { receiver_next, .. },
+        header:
+            FirLoopHeader::Iterator {
+                receiver_next,
+                next,
+                ..
+            },
         ..
     } = &body.statement(statements[0]).unwrap().kind
     else {
         panic!("loop over an iterator must keep its iterator protocol")
     };
-    receiver_next.as_ref().map(|_| ())
+    let receiver_next = receiver_next.as_ref()?;
+    // The protocol's `next` is selected on `Iterator<T>`; the receiver's is selected on the
+    // iterable's own classifier, so the two targets are never the same declaration.
+    assert_ne!(receiver_next.target, next.target);
+    Some(())
 }
 
 #[test]
