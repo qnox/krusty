@@ -6,6 +6,7 @@ mod continuations;
 
 pub(crate) use continuations::{continuation_class_name, continuation_ordinal, name_continuation};
 
+use krusty::ir::local_class_names::push_declaration_tail;
 use krusty::ir::{
     ClassId, EnclosingDeclaration, IrEnclosure, IrFile, IrLocalClassNameProvenance,
     IrLocalClassOwner, IrModuleSource,
@@ -86,50 +87,6 @@ fn declaration_path(
     };
     push_declaration_tail(&mut path, provenance, &provenance.parents);
     path
-}
-
-fn push_declaration_tail(
-    path: &mut String,
-    provenance: &IrLocalClassNameProvenance,
-    parents: &[EnclosingDeclaration],
-) {
-    for parent in parents {
-        path.push('.');
-        push_declaration_name(path, parent);
-    }
-    path.push('.');
-    match provenance.ordinal {
-        Some(_) => path.push_str("<no name provided>"),
-        None => path.push_str(
-            provenance
-                .segments
-                .last()
-                .expect("a named local class carries its source name"),
-        ),
-    }
-}
-
-/// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
-/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a source lambda, or the source name.
-fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
-    match declaration {
-        EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
-            path.push_str(name)
-        }
-        EnclosingDeclaration::Getter(property) => {
-            path.push_str("<get-");
-            path.push_str(property);
-            path.push('>');
-        }
-        EnclosingDeclaration::Setter(property) => {
-            path.push_str("<set-");
-            path.push_str(property);
-            path.push('>');
-        }
-        EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
-        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
-        EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
-    }
 }
 
 fn interface_companion_keeps_initializer(ir: &IrFile, outer: TypeName, companion: ClassId) -> bool {
@@ -250,6 +207,20 @@ pub(crate) fn realize_copied_lambda_class_names(
         })
         .collect::<Vec<_>>();
     ir.lambda_class_names.extend(lambdas);
+    let references = ir
+        .callable_reference_provenance
+        .iter()
+        .filter(|(expression, _)| !ir.callable_reference_names.contains_key(expression))
+        .map(|(&expression, provenance)| {
+            let name = provenance_name(provenance, &facade, ir, &mut physical);
+            let path = declaration_path(provenance, &facade, ir);
+            (expression, name, path)
+        })
+        .collect::<Vec<_>>();
+    for (expression, name, path) in references {
+        ir.callable_reference_names.insert(expression, name);
+        ir.declaration_paths.insert(name, path);
+    }
 }
 
 /// Classes declared in a lifted lambda sort under its lifted declaration name. Their classfile
@@ -294,9 +265,9 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             });
     let mut updated = HashMap::<TypeName, String>::default();
     for (class, provenance, enclosure) in local_classes.into_iter().chain(references) {
-        // The source naming table also carries lambda classes. A lambda's own name is resolved
-        // separately from the declarations in its body.
-        if lambda_classes.contains_key(&class) {
+        // A lambda lifted to a method has no JVM class of its own; a class-backed or suspend
+        // lambda does, and sorts under the lifted declarations enclosing it.
+        if lambda_classes.get(&class).is_some_and(Option::is_some) {
             continue;
         }
         let lexical_owner = match provenance.lexical_owner {

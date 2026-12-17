@@ -138,6 +138,8 @@ impl BodyGraph {
                 if !visited.insert(identity.clone()) {
                     continue;
                 }
+                // The references of the body's tree are bound now, so lowering only looks them up.
+                source.bind_klib_body_references(&identity);
                 let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
                 classifier_roots.extend(bodies.type_classifiers_in_body(&identity).iter().copied());
                 classifier_roots.extend(emitted.hierarchy_roots.iter().copied());
@@ -188,6 +190,12 @@ impl BodyGraph {
                 let Some((external, realization)) =
                     source.external_callable_by_dependency(&identity)
                 else {
+                    // A constructor of a class private to its library has no provider declaration:
+                    // its delegation to a public superclass constructor is the one edge to that
+                    // declaration, which the class's initialization walks read from.
+                    pending.extend(crate::klib_lowering::delegated_superclass_constructor(
+                        bodies, &identity,
+                    ));
                     continue;
                 };
                 if realization.dependency_callable.as_ref() != Some(&identity) {

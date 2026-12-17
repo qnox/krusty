@@ -85,9 +85,26 @@ pub(super) fn realize(
                 && target_mentions_vc
                 && b.kind != krusty::ir::BridgeKind::PropertyGetter
             {
+                let mut mangle_params = b.concrete_params.clone();
+                if mangle_params.len() == 1
+                    && mangle_params[0].is_nullable()
+                    && b.barrier_plan.as_ref().is_some_and(|plan| {
+                        plan.parameters.iter().any(|parameter| {
+                            parameter.parameter == 0
+                                && matches!(
+                                    parameter.check,
+                                    krusty::ir::CollectionBarrierCheck::Instance {
+                                        admits_null: false
+                                    }
+                                )
+                        })
+                    })
+                {
+                    mangle_params[0] = mangle_params[0].non_null();
+                }
                 let mangled = vc_mangle(
                     &target,
-                    &b.concrete_params,
+                    &mangle_params,
                     &b.concrete_ret,
                     callable_under,
                     false,
