@@ -46,6 +46,24 @@ impl SymbolSource for JvmLibraries {
         self.cp.external_callable(identity)
     }
 
+    fn republishes_holder(
+        &self,
+        declaring: TypeName,
+        republisher: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> bool {
+        self.cp
+            .external_callable(identity)
+            .is_some_and(|realization| {
+                interface_holders::republishes_holder(
+                    &self.cp,
+                    declaring,
+                    republisher,
+                    &realization.callable,
+                )
+            })
+    }
+
     fn external_property(
         &self,
         identity: crate::fir::ExternalPropertyId,
