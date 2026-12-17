@@ -42281,6 +42281,21 @@ impl<'a> Checker<'a> {
                                     ) {
                                         return self.set(e, ty);
                                     }
+                                    // No constructor adapts to the expected function shape: the
+                                    // reference keeps its natural type and the enclosing check
+                                    // reports the mismatch.
+                                    if expected.is_some_and(|ty| ty.non_null().is_fun()) {
+                                        if let Some(ty) = self.constructor_reference(
+                                            scope,
+                                            e,
+                                            None,
+                                            Ty::obj_name(internal),
+                                            ConstructorReferenceOuter::Expression(r),
+                                        ) {
+                                            self.misfit_callable_references.insert(e);
+                                            return self.set(e, ty);
+                                        }
+                                    }
                                 }
                             }
                             InheritedNestedClassifier::Ambiguous => {
@@ -42367,6 +42382,55 @@ impl<'a> Checker<'a> {
                     extension_selection,
                 ) {
                     return self.set(e, ty);
+                }
+                // Every candidate rejects the expected function shape: the reference is still
+                // resolved without it, and the enclosing check reports the mismatch.
+                if let Some(levels) = expected_function
+                    .and(Some(&extension_candidates))
+                    .and_then(ReferenceCandidateLevels::of)
+                {
+                    match self.report_misfit_callable_reference(e, &name, &levels) {
+                        MisfitReference::Reported => return self.set(e, Ty::Error),
+                        MisfitReference::Natural => {
+                            if let Some(ty) = member_candidates
+                                .as_ref()
+                                .and_then(|candidates| {
+                                    self.select_bound_callable_ref(candidates, None)
+                                })
+                                .and_then(|selection| {
+                                    self.record_bound_callable_ref(
+                                        e,
+                                        CallableReferenceBinding::Bound,
+                                        rty,
+                                        selection,
+                                        None,
+                                    )
+                                })
+                            {
+                                self.misfit_callable_references.insert(e);
+                                return self.set(e, ty);
+                            }
+                            let natural = self.select_extension_callable_ref(
+                                &extension_candidates,
+                                extension_receiver,
+                                None,
+                                CallableReferenceBinding::Bound,
+                            );
+                            if let Some(ty) = self.record_extension_callable_ref_selection(
+                                e,
+                                ReferenceReceiver::Expression {
+                                    ty: extension_receiver,
+                                    expression: r,
+                                },
+                                &name,
+                                None,
+                                natural,
+                            ) {
+                                self.misfit_callable_references.insert(e);
+                                return self.set(e, ty);
+                            }
+                        }
+                    }
                 }
                 // No member, extension, or nested-classifier rung applied. When NOTHING by this
                 // name exists on the receiver type, kotlinc reports the name itself as
