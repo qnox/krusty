@@ -21,7 +21,7 @@ use super::declaration_facts::{self, PropertyFact, RootFact, TreeFacts};
 use super::symbols::{KlibFileLocalOrigin, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use super::tree::{
     KlibIrArena, KlibIrClass, KlibIrClassId, KlibIrFileEntry, KlibIrFunction, KlibIrFunctionId,
-    KlibIrMember,
+    KlibIrMember, KlibIrProperty,
 };
 use super::tree_decoding::{decode_declaration, ir_file_header, top_level_signature, Msg};
 use super::tree_source::TreeSource;
@@ -415,6 +415,43 @@ impl KlibIrModuleTrees {
         self.file_annotations
             .get(self.slots[entry.tree as usize].file as usize)
             .map(Vec::as_slice)
+    }
+
+    /// The exact property group declaring this getter. The getter is matched by its indexed
+    /// declaration and occupied slot, not by the spelling of an accessor's function.
+    pub(crate) fn property_declaring_getter(
+        &self,
+        getter: &crate::metadata::id_signature::KlibAccessorIdSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrProperty)> {
+        let identity = KlibIrSignature::Accessor(getter.clone());
+        let entry = self.function_entry(&identity)?;
+        let (arena, function) = self.resolve_function(entry, &identity)?;
+        let group = KlibIrSignature::Public(getter.property().clone());
+        let declares = |property: &KlibIrProperty| {
+            property.base.symbol.kind == KlibIrSymbolKind::Property
+                && property.base.symbol.signature == group
+                && property
+                    .getter
+                    .is_some_and(|id| std::ptr::eq(arena.function(id), function))
+        };
+        let tree = self.tree(entry.tree as usize)?;
+        if let KlibIrMember::Property(property) = &tree.declaration {
+            return declares(property).then_some((&tree.arena, property));
+        }
+        let mut found = None;
+        for (class_arena, class, declared) in self.classes_declaring_function(&identity) {
+            if !std::ptr::eq(class_arena, arena) || !std::ptr::eq(declared, function) {
+                continue;
+            }
+            for member in &class.members {
+                if let KlibIrMember::Property(property) = member {
+                    if declares(property) && found.replace((class_arena, property)).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// The exact function root declared under a file-local slot. Accessor slots and nested
