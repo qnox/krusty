@@ -12,6 +12,12 @@ pub(super) fn member_operation(
 ) -> Option<IrIntrinsic> {
     match operation {
         krusty::libraries::CompilerIntrinsic::StringGet => Some(IrIntrinsic::StringGet),
+        // `toString` of a primitive or `Any?` is the string a template makes of its operand.
+        krusty::libraries::CompilerIntrinsic::NullableAnyToString => {
+            Some(IrIntrinsic::NullableAnyToString {
+                inline_dependency: None,
+            })
+        }
         // The stdlib's comparison over the carrier of an unsigned class orders the unsigned
         // values those carriers hold.
         krusty::libraries::CompilerIntrinsic::UnsignedCompare { carrier } => {
@@ -49,6 +55,15 @@ pub(super) fn call_frame(
                 Ok(())
             } else {
                 Err("an authenticated unsigned comparison with a mismatched call frame".into())
+            }
+        }
+        IrIntrinsic::NullableAnyToString { .. } => {
+            let member = params.is_empty() && extension.is_none();
+            let extension_form = params.len() == 1 && extension == Some(0);
+            if (member || extension_form) && ret == Ty::String && defaults.is_empty() {
+                Ok(())
+            } else {
+                Err("an authenticated `toString` with a mismatched call frame".into())
             }
         }
         _ => string_get_frame(params, ret, defaults, extension),
