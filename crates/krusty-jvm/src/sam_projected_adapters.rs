@@ -83,12 +83,9 @@ fn spill_checked_widened_parameters(
     };
     let mut blocks = Vec::new();
     let mut free = widened.iter().map(|(slot, _)| slot + 1).max().unwrap_or(0);
-    let mut pending = vec![root];
-    let mut seen = std::collections::HashSet::new();
-    while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
-            continue;
-        }
+    // Only this implementation's own value namespace: a nested lambda's body numbers its slots
+    // independently.
+    for expression in krusty::ir::value_namespace_expressions(ir, root) {
         match &ir.exprs[expression as usize] {
             IrExpr::GetValue(index)
             | IrExpr::SetValue { var: index, .. }
@@ -103,7 +100,6 @@ fn spill_checked_widened_parameters(
             }
             _ => {}
         }
-        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     for (block, assertion, result) in blocks {
         let IrExpr::NotNullAssert {
