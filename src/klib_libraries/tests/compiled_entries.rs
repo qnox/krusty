@@ -128,12 +128,12 @@ fn mismatched_compiled_entry_is_a_provider_error() {
         plain.params[0] = KotlinType::class("kotlin/String");
         vec![vec![plain]]
     });
-    let error = super::super::inventory::sign_packages(fragments, &mut Default::default())
+    let error = super::super::inventory::load_packages(fragments, &mut Default::default())
         .err()
         .expect("the only serialized Plain cannot authenticate the metadata declaration");
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration Plain in package `fixture.compose`: no unclaimed IR function of its declaration shape matches its compiled signature"
+        "cannot load KLIB declaration Plain in package `fixture.compose`: no unclaimed IR function of its declaration shape matches its compiled signature"
     );
 }
 
@@ -148,9 +148,9 @@ fn an_external_declaration_can_share_a_path_with_unclaimed_ir() {
         external.is_external = true;
         vec![vec![external]]
     });
-    let signed = super::super::inventory::sign_packages(fragments, &mut Default::default())
+    let loaded = super::super::inventory::load_packages(fragments, &mut Default::default())
         .expect("the metadata explicitly declares a target-supplied implementation");
-    assert_eq!(signed.len(), 1);
+    assert_eq!(loaded.len(), 1);
 }
 
 #[test]
@@ -258,9 +258,9 @@ fn same_path_entries_are_claimed_across_package_fragments() {
         metadata_only.params[0] = KotlinType::class("kotlin/String");
         vec![vec![metadata_only], vec![compiled]]
     });
-    let signed = super::super::inventory::sign_packages(fragments, &mut Default::default())
+    let loaded = super::super::inventory::load_packages(fragments, &mut Default::default())
         .expect("the other fragment owns the only compiled Plain");
-    assert_eq!(signed.len(), 2);
+    assert_eq!(loaded.len(), 2);
 }
 
 #[test]
