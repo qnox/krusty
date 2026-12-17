@@ -15,7 +15,7 @@
 
 use crate::bridge_adaptations::ValueClassAdapter;
 use krusty::ir::IrFile;
-use krusty::jvm::method_descriptors::{jvm_declared_ty, jvm_tys};
+use krusty::jvm::method_descriptors::{jvm_declared_ty, jvm_tys, jvm_value_ty};
 use krusty::types::Ty;
 
 /// A stub's JVM name, physical parameters and physical result.
@@ -89,9 +89,10 @@ pub(crate) fn mangled_substituted_name(
     super::vc_mangle(name, parameters, result, ir, false, false)
 }
 
-/// The JVM type of `ty` after value-class erasure. A non-null `Token(Int)` is `int`; a nullable
-/// one stays the box, because the carrier cannot hold the outer null.
+/// The JVM type of a parameter `ty` after value-class erasure. A non-null `Token(Int)` is `int`; a
+/// nullable one stays the box, because the carrier cannot hold the outer null. `Unit` is the
+/// `kotlin.Unit` singleton in a value position.
 pub(crate) fn erased_jvm_type(ir: &IrFile, ty: Ty) -> Ty {
     let under = super::representation::known_underlyings(ir);
-    jvm_declared_ty(&super::erase(&ty, &under))
+    jvm_value_ty(&super::erase(&ty, &under))
 }

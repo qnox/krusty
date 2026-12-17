@@ -348,3 +348,15 @@ fn an_adapted_renamed_override_inherits_the_realized_final_bridge_like_kotlinc()
         ],
     );
 }
+
+/// A `Unit` element is the `kotlin.Unit` singleton in the materialized `contains` parameter, never
+/// the `void` that would make the descriptor `(V)Z` and keep the class from loading.
+#[test]
+fn a_unit_element_collection_materializes_its_parameters_like_kotlinc() {
+    common::assert_classes_identical_to_kotlinc(
+        "AbstractUnitElements",
+        "abstract class Units : Collection<Unit>
+",
+        &["Units"],
+    );
+}
