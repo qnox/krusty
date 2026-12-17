@@ -68,18 +68,8 @@ if command -v just >/dev/null 2>&1; then
     done < <(just plugin-corpora)
   fi
 else
-  # Without `just` the reference compiler and the Kotlin/Native distribution are still provisioned
-  # (by the same scripts the recipes call), so tests that need either never see them missing.
-  # The box corpus and plugin corpora need `just`; a run that reads them requires it.
-  v="${KRUSTY_LANGUAGE_VERSION:-$(scripts/max-kotlin-version.sh)}"
-  if [ -z "${KRUSTY_KOTLINC:-}" ]; then
-    kotlinc_launcher="$(scripts/provision-kotlinc.sh "$v" "$PWD/target/cache/kotlinc/$v")"
-    export KRUSTY_KOTLINC="$kotlinc_launcher"
-  fi
-  if [ -z "${KRUSTY_KOTLIN_NATIVE:-}" ]; then
-    kotlin_native_root="$(scripts/kotlin-native.sh "$v" "$PWD/target/cache/kotlin-native")"
-    export KRUSTY_KOTLIN_NATIVE="$kotlin_native_root"
-  fi
+  # Without `just` the reference toolchain is still provisioned; see the script for what stays `just`-only.
+  source scripts/provision-reference-toolchain.sh
 fi
 
 # Default to the fast-iteration `gate` profile (unoptimized → seconds-long rebuilds, but with

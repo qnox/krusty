@@ -77,6 +77,7 @@ smoke-selection-tests:
 versioning-tests:
     bash scripts/test-versioning.sh
     bash scripts/test-sort-kotlin-versions.sh
+    bash scripts/test-reference-toolchain.sh
     bash scripts/test-install-maven.sh
     bash scripts/test-check-intellij-patch.sh
     bash scripts/test-provision-jdks.sh
