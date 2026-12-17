@@ -9727,8 +9727,9 @@ impl<'a> Checker<'a> {
                         _ => 0,
                     };
                     if ctx_count > 0 && ctx_count <= sig.params.len() {
-                        let ctx_types = &sig.params[..ctx_count];
-                        if let Some(sources) = self.select_context_arguments(scope, ctx_types) {
+                        if let Some(sources) = self
+                            .select_local_call_context_arguments(scope, call, ctx_count, &mut sig)
+                        {
                             let value_count = sig.params.len() - ctx_count;
                             let missing_required = arg_names.is_none()
                                 && args.len() < value_count

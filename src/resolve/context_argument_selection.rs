@@ -97,6 +97,82 @@ impl super::Checker<'_> {
             })
     }
 
+    /// Resolve a local call's leading context parameters, then bind any generic formal that the
+    /// value arguments left open from the types of the selected context arguments
+    /// (`context(c: C) fun <C : Slot<X>> read(): X`). `sig` is specialized in place.
+    pub(super) fn select_local_call_context_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        context_count: usize,
+        sig: &mut super::Signature,
+    ) -> Option<Vec<ResolvedContextArgument>> {
+        let matched = self
+            .select_context_arguments_with_types(scope, &sig.params[..context_count])
+            .ok()?;
+        let (sources, actual_types): (Vec<_>, Vec<_>) = matched.into_iter().unzip();
+        self.bind_open_formals_from_context_arguments(scope, call, &actual_types, sig);
+        Some(sources)
+    }
+
+    fn bind_open_formals_from_context_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        context_actual_types: &[Ty],
+        sig: &mut super::Signature,
+    ) {
+        let Some(generic) = sig.generic_sig.clone() else {
+            return;
+        };
+        let explicit = self.resolved_explicit_type_args(scope, call);
+        let mut bindings = crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
+        let mut specialized = crate::symbol_resolver::GSigBinds::default();
+        for (declared, actual) in generic
+            .params
+            .iter()
+            .copied()
+            .zip(sig.params.iter().copied())
+            .chain(std::iter::once((generic.ret, sig.ret)))
+        {
+            crate::symbol_resolver::unify_ty(declared, actual, &mut specialized);
+        }
+        for (formal, actual) in specialized {
+            if !matches!(
+                actual.non_null().kind(),
+                TyKind::TyParam(name, _) if name == formal
+            ) {
+                bindings.entry(formal).or_insert(actual);
+            }
+        }
+        if generic
+            .formals
+            .iter()
+            .all(|formal| bindings.contains_key(formal.as_str()))
+        {
+            return;
+        }
+        let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &self.fed_source(),
+            &generic,
+            context_actual_types
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(parameter, actual)| (parameter, actual, true)),
+            None,
+        );
+        for (formal, actual) in inferred {
+            bindings.entry(formal).or_insert(actual);
+        }
+        sig.params = generic
+            .params
+            .iter()
+            .map(|parameter| crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings))
+            .collect();
+        sig.ret = crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, &bindings);
+    }
+
     pub(super) fn select_context_arguments_with_types(
         &self,
         scope: &CheckerScope<'_>,
