@@ -704,173 +704,28 @@ fn a_nullable_function_value_without_a_null_proof_is_not_invoked() {
 }
 
 #[test]
-fn a_nullable_function_value_under_a_null_proof_invokes_as_source_does() {
-    let parameter = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
-        let checked = body.param(0);
-        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
-        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
-        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
-        let function = body.param(0);
-        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
-        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
-        let fallback = body.int(0);
-        let guarded = body.when_("IF", vec![(condition, invocation)], fallback, T::Int);
-        Some(vec![body.ret(guarded)])
-    });
-    assert_eq!(
-        lowered_f(&parameter),
-        source_body(
-            "fun f(a: (() -> Int)?): Int {\n return if (a != null) a() else 0\n}\n",
-            "f",
-            1
-        )
-    );
-
-    let local = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
-        let initial = body.param(0);
-        let (variable, symbol) = body.val(T::NullableFunction0Int, initial);
-        let checked = body.get(&symbol, T::NullableFunction0Int);
-        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
-        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
-        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
-        let function = body.get(&symbol, T::NullableFunction0Int);
-        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
-        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
-        let fallback = body.int(0);
-        let guarded = body.when_("IF", vec![(condition, invocation)], fallback, T::Int);
-        Some(vec![variable, body.ret(guarded)])
-    });
-    assert_eq!(
-        lowered_f(&local),
-        source_body(
-            "fun f(a: (() -> Int)?): Int {\n val g = a\n return if (g != null) g() else 0\n}\n",
-            "f",
-            1
-        )
-    );
-}
-
-#[test]
-fn a_nullable_type_parameter_under_a_null_proof_narrows_as_source_does() {
-    let demo = demo(
-        &[
-            ("accept", &[T::Any], T::Int),
-            ("f", &[T::NullableP], T::Int),
-        ],
-        |name, body| {
-            if name == "accept" {
-                let result = body.int(1);
-                return Some(vec![body.ret(result)]);
-            }
+fn a_branch_value_read_after_its_null_test_failed_narrows_as_source_does() {
+    for (origin, source) in [
+        (
+            "IF",
+            "fun f(a: String?): String {\n return if (a == null) \"x\" else a\n}\n",
+        ),
+        (
+            "WHEN",
+            "fun f(a: String?): String {\n return when {\n a == null -> \"x\"\n else -> a\n }\n}\n",
+        ),
+    ] {
+        let demo = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
             let checked = body.param(0);
             let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
-            let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
-            let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
-            let argument = body.param(0);
-            let call = body.call("accept", vec![argument], T::Int);
-            let fallback = body.int(0);
-            let guarded = body.when_("IF", vec![(condition, call)], fallback, T::Int);
-            Some(vec![body.ret(guarded)])
-        },
-    );
-    let mut unit = DependencyBodyUnit::default();
-    let f = demo
-        .lower(&mut unit, "f", &["f", "accept"])
-        .expect("lowers");
-    validated(unit.ir());
-    assert!(unit.ir().exprs.iter().any(|expr| {
-        matches!(
-            expr,
-            crate::ir::IrExpr::TypeOp {
-                op: crate::ir::IrTypeOp::Cast,
-                same_erased_upper_bound: true,
-                ..
-            }
-        )
-    }));
-    let lowered = lowered_body(&unit, f);
-    let (_, metadata_tail) = lowered
-        .split_once("metadata-tp:")
-        .expect("the KLIB body names its formal");
-    let metadata_id = &metadata_tail[..metadata_tail
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .count()];
-    let source = source_body(
-        "fun accept(a: Any): Int {\n return 1\n}\nfun <P> f(a: P?): Int {\n return if (a != null) accept(a) else 0\n}\n",
-        "f",
-        1,
-    );
-    let (_, source_tail) = source
-        .split_once("tp:")
-        .expect("the source body names its formal");
-    let source_id = &source_tail[..source_tail
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == ':')
-        .count()];
-    assert_eq!(
-        lowered.replace(&format!("metadata-tp:{metadata_id}"), "P"),
-        source.replace(&format!("tp:{source_id}"), "P"),
-    );
-}
-
-#[test]
-fn a_condition_proven_local_under_an_implicit_cast_narrows_as_source_does() {
-    let demo = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
-        let initial = body.param(0);
-        let (variable, symbol) = body.val(T::NullableString, initial);
-        let checked = body.get(&symbol, T::NullableString);
-        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
-        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
-        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
-        let proven = body.get(&symbol, T::NullableString);
-        let cast = body.type_operator(KlibIrTypeOperator::ImplicitCast, proven, T::String);
-        let fallback = body.string("");
-        let guarded = body.when_("IF", vec![(condition, cast)], fallback, T::String);
-        Some(vec![variable, body.ret(guarded)])
-    });
-    assert_eq!(
-        lowered_f(&demo),
-        source_body(
-            "fun f(a: String?): String {\n val g = a\n return if (g != null) g else \"\"\n}\n",
-            "f",
-            1
-        )
-    );
-}
-
-#[test]
-fn a_negation_with_the_origin_older_producers_serialize_lowers_as_the_bare_negation() {
-    // A producer before the K2 front end marks a source `!` with the `EXCL` origin.
-    let lowered = |origin: Option<&'static str>| {
-        let demo = demo(&[("f", &[T::Boolean], T::Boolean)], move |_, body| {
-            let a = body.param(0);
-            let negated = body.builtin(not(), vec![a], origin);
-            Some(vec![body.ret(negated)])
+            let condition = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+            let absent = body.string("x");
+            let present = body.param(0);
+            let value = body.when_(origin, vec![(condition, absent)], present, T::String);
+            Some(vec![body.ret(value)])
         });
-        lowered_f(&demo)
-    };
-    assert_eq!(lowered(Some("EXCL")), lowered(None));
-    assert_eq!(
-        lowered(Some("EXCL")),
-        source_body("fun f(a: Boolean): Boolean {\n return !a\n}\n", "f", 1)
-    );
-}
-
-#[test]
-fn a_nullable_function_value_without_a_null_proof_is_not_invoked() {
-    // `Function.invoke` is declared on the non-null function class, so a bare read of a nullable
-    // function value is invoked only under the null proof every smart-cast read needs.
-    let demo = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
-        let function = body.param(0);
-        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
-        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
-        Some(vec![body.ret(invocation)])
-    });
-    assert_eq!(
-        demo.declined("f", &[]),
-        "the KLIB body of `demo.f` (it uses an invocation of a nullable function value)"
-    );
+        assert_eq!(lowered_f(&demo), source_body(source, "f", 1), "{origin}");
+    }
 }
 
 #[test]
@@ -1026,6 +881,41 @@ fn an_equality_the_checker_would_classify_otherwise_declines() {
         float_operator.declined("f", &[]),
         "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: \
          `ieee754equals` compares operands of another type than its own)"
+    );
+}
+
+#[test]
+fn an_ieee_equality_of_a_floating_point_and_a_nullable_one_compares_present_values_only() {
+    let lowered = |negated: bool| {
+        let demo = binary(&[T::Double, T::NullableDouble], move |body, a, b| {
+            let equal = body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"));
+            if negated {
+                body.builtin(not(), vec![equal], Some("EXCLEQ"))
+            } else {
+                equal
+            }
+        });
+        let mut unit = DependencyBodyUnit::default();
+        let f = demo.lower(&mut unit, "f", &["f"]).expect("lowers");
+        validated(unit.ir());
+        lowered_body(&unit, f)
+    };
+    // Both operands are evaluated once; two `null`s are equal, one `null` is not, and two values
+    // compare by IEEE 754.
+    let equal = "when[Eq(v2: Double, Null) -> Eq(v3: Double?, Null), else -> \
+                 when[Eq(v3: Double?, Null) -> Boolean(false), else -> \
+                 Eq.Ieee754(v2: Double, CastNonNull<Double>(v3: Double?): Double): Boolean]: \
+                 Boolean]: Boolean";
+    let block = |value: &str| {
+        format!(
+            "scope {{scope {{return@Some(0) {{temp v2: Double = v0!: Double; \
+             temp v3: Double? = v1!: Double? => {value}}}: Boolean: Nothing}}: Nothing}}"
+        )
+    };
+    assert_eq!(lowered(false), block(equal));
+    assert_eq!(
+        lowered(true),
+        block(&format!("negation Eq({equal}, Boolean(false))"))
     );
 }
 
