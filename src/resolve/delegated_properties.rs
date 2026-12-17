@@ -614,6 +614,30 @@ impl DelegateGetValueTarget {
         }
     }
 
+    fn first_value_param(&self) -> Option<Ty> {
+        match self {
+            Self::Member { params, .. } | Self::MemberExtension { params, .. } => {
+                params.first().copied()
+            }
+            Self::Extension { callable, .. } => callable.params.get(1).copied(),
+        }
+    }
+
+    /// Refine `delegate_ty` when a convention target's first value parameter (`host` / `thisRef`)
+    /// or specialized receiver fixes a type parameter still open on the delegate expression.
+    fn refine_delegate_receiver(&self, delegate_ty: Ty, actual_first_arg: Ty) -> Option<Ty> {
+        if !actual_first_arg.mentions_error() {
+            if let Some(param0) = self.first_value_param() {
+                if let Some(refined) = refined_delegate_ty(param0, actual_first_arg, delegate_ty)
+                    .filter(|refined| *refined != delegate_ty && !refined.mentions_error())
+                {
+                    return Some(refined);
+                }
+            }
+        }
+        refinable_applied_receiver(delegate_ty, self.applied_receiver())
+    }
+
     fn receiver_constrained_by_result(&self, expected: Ty) -> Option<Ty> {
         let Self::Member {
             declared_receiver,
@@ -623,11 +647,56 @@ impl DelegateGetValueTarget {
         else {
             return None;
         };
-        let mut bindings = crate::symbol_resolver::GSigBinds::default();
-        crate::symbol_resolver::unify_inferred_ty(*declared_ret, expected, &mut bindings);
-        (!bindings.is_empty())
-            .then(|| crate::symbol_resolver::ty_subst_keep_unbound(*declared_receiver, &bindings))
+        constrain_declared_receiver(*declared_receiver, *declared_ret, expected)
     }
+
+    fn receiver_constrained_by_value(&self, value: Ty) -> Option<Ty> {
+        if value.mentions_error() {
+            return None;
+        }
+        let (declared_receiver, value_param) = match self {
+            Self::Member {
+                declared_receiver,
+                declared_params,
+                ..
+            } => (*declared_receiver, *declared_params.get(2)?),
+            Self::Extension { callable, .. } => {
+                let generic = callable.generic_sig.as_deref()?;
+                (generic.receiver?, *generic.params.get(2)?)
+            }
+            Self::MemberExtension { .. } => return None,
+        };
+        constrain_declared_receiver(declared_receiver, value_param, value)
+    }
+}
+
+fn constrain_declared_receiver(declared_receiver: Ty, declared_slot: Ty, actual: Ty) -> Option<Ty> {
+    let mut bindings = crate::symbol_resolver::GSigBinds::default();
+    crate::symbol_resolver::unify_inferred_ty(declared_slot, actual, &mut bindings);
+    (!bindings.is_empty())
+        .then(|| crate::symbol_resolver::ty_subst_keep_unbound(declared_receiver, &bindings))
+}
+
+fn refined_delegate_ty(pattern: Ty, actual: Ty, target: Ty) -> Option<Ty> {
+    let mut bindings = crate::symbol_resolver::GSigBinds::default();
+    crate::symbol_resolver::unify_ty(pattern, actual, &mut bindings);
+    (!bindings.is_empty()).then(|| crate::symbol_resolver::ty_subst_keep_unbound(target, &bindings))
+}
+
+fn refinable_applied_receiver(delegate_ty: Ty, receiver: Option<Ty>) -> Option<Ty> {
+    let receiver = receiver?;
+    if receiver == delegate_ty
+        || receiver.mentions_error()
+        || receiver.obj_internal() != delegate_ty.obj_internal()
+    {
+        return None;
+    }
+    if delegate_ty.type_args().is_empty() && !receiver.type_args().is_empty() {
+        return Some(receiver);
+    }
+    refined_delegate_ty(delegate_ty, receiver, delegate_ty)
+        .filter(|refined| *refined == receiver)
+        .map(|_| receiver)
 }
 
 /// The names of the delegated-property conventions.
@@ -1599,24 +1668,17 @@ impl Checker<'_> {
         let stored_ty = provide_target
             .as_ref()
             .map_or(delegate_ty, |target| target.ret());
-        if let Some(applied_receiver) = target.applied_receiver().filter(|receiver| {
-            if *receiver == delegate_ty
-                || receiver.obj_internal() != stored_ty.obj_internal()
-                || stored_ty.obj_internal() != delegate_ty.obj_internal()
-            {
-                return false;
-            }
-            if delegate_ty.type_args().is_empty() && !receiver.type_args().is_empty() {
-                return true;
-            }
-            let mut bindings = crate::symbol_resolver::GSigBinds::default();
-            crate::symbol_resolver::unify_ty(delegate_ty, *receiver, &mut bindings);
-            !bindings.is_empty()
-                && crate::symbol_resolver::ty_subst_keep_unbound(delegate_ty, &bindings)
-                    == *receiver
-        }) {
-            if applied_receiver != delegate_ty && receiver_expectation != Some(applied_receiver) {
-                return DelegateGetValueAttempt::RetryWithReceiver(applied_receiver);
+        if let Some(refined) = provide_target
+            .as_ref()
+            .and_then(|provide| provide.refine_delegate_receiver(delegate_ty, provide_ref))
+            .or_else(|| {
+                (stored_ty.obj_internal() == delegate_ty.obj_internal())
+                    .then(|| target.refine_delegate_receiver(delegate_ty, this_ref))
+                    .flatten()
+            })
+        {
+            if refined != delegate_ty && receiver_expectation != Some(refined) {
+                return DelegateGetValueAttempt::RetryWithReceiver(refined);
             }
         }
         let ret = target.ret();
@@ -1639,9 +1701,7 @@ impl Checker<'_> {
                     return DelegateGetValueAttempt::RetryWithReceiver(refined);
                 }
             }
-            let mut bindings = crate::symbol_resolver::GSigBinds::default();
-            crate::symbol_resolver::unify_ty(ret, expected, &mut bindings);
-            let refined = crate::symbol_resolver::ty_subst_keep_unbound(delegate_ty, &bindings);
+            let refined = refined_delegate_ty(ret, expected, delegate_ty).unwrap_or(delegate_ty);
             let refined = match refined.kind() {
                 TyKind::Obj(name, arguments) if arguments.contains(&ret) => Ty::obj_args_name(
                     name,
@@ -1661,7 +1721,7 @@ impl Checker<'_> {
             let refined = self.refine_delegate_receiver_to_bounds(refined);
             crate::trace_compiler!(
                 "fir",
-                "refine delegate from getValue result delegate={delegate:?} ret={ret:?} expected={expected:?} bindings={bindings:?} receiver={delegate_ty:?} refined={refined:?}",
+                "refine delegate from getValue result delegate={delegate:?} ret={ret:?} expected={expected:?} receiver={delegate_ty:?} refined={refined:?}",
             );
             // `getValue`'s result only has to be a subtype of the property's type. A read-only
             // delegate whose result already is one keeps the type its own call fixed (an argument
@@ -1743,7 +1803,7 @@ impl Checker<'_> {
     ) -> Option<()> {
         let mut site = site;
         self.note_failed_property_syntax(scope, &mut site, property_ty.mentions_error());
-        let delegate_ty = self.expr_types[delegate.0 as usize];
+        let mut delegate_ty = self.expr_types[delegate.0 as usize];
         crate::trace_compiler!(
             "fir",
             "resolve delegate setValue delegate={delegate:?} receiver={delegate_ty:?} this_ref={this_ref:?} property={property_ty:?}",
@@ -1759,11 +1819,12 @@ impl Checker<'_> {
             );
             return None;
         };
+        let has_provide = self.delegate_provide_targets.contains_key(&delegate);
         let stored_ty = match self.delegate_provide_targets.get(&delegate) {
             Some(target) => target.ret(),
             None => delegate_ty,
         };
-        let target = match self.select_delegate_operator(
+        let mut target = match self.select_delegate_operator(
             scope,
             delegate,
             stored_ty,
@@ -1798,6 +1859,88 @@ impl Checker<'_> {
                 return None;
             }
         };
+        if has_provide {
+            if let Some(expected_stored) = target
+                .receiver_constrained_by_value(property_ty)
+                .filter(|ty| !ty.mentions_error())
+            {
+                let inferred = {
+                    let source = self.fed_source();
+                    self.delegate_provide_targets
+                        .get(&delegate)
+                        .and_then(|provide| {
+                            let unbound = provide.unbound_own_type_parameters();
+                            if unbound.is_empty() {
+                                return None;
+                            }
+                            let preserved_ret = provide.preserved_unbound_ret(&source);
+                            let inferred = provide.infer_unbound_against_expected(
+                                &source,
+                                &unbound,
+                                preserved_ret,
+                                expected_stored,
+                            );
+                            (!inferred.is_empty()).then_some(inferred)
+                        })
+                };
+                if let Some(inferred) = inferred {
+                    let mut provide = self
+                        .delegate_provide_targets
+                        .get(&delegate)
+                        .cloned()
+                        .expect("provideDelegate target checked above");
+                    let mut get_value = self.delegate_getvalue_targets.get(&delegate).cloned();
+                    {
+                        let source = self.fed_source();
+                        provide.apply_inferred_bindings(&source, &inferred);
+                        if let Some(gv) = get_value.as_mut() {
+                            gv.substitute_receiver_bindings(&source, &inferred);
+                        }
+                    }
+                    let refined_stored_ty = provide.ret();
+                    self.delegate_provide_targets.insert(delegate, provide);
+                    if let Some(gv) = get_value {
+                        self.delegate_getvalue_targets.insert(delegate, gv);
+                    }
+                    if let DelegateOperatorSelection::Selected(reselected) = self
+                        .select_delegate_operator(
+                            scope,
+                            delegate,
+                            refined_stored_ty,
+                            "setValue",
+                            &[this_ref, kproperty, property_ty],
+                            None,
+                        )
+                    {
+                        target = reselected;
+                    }
+                }
+            }
+        } else {
+            let refined = refinable_applied_receiver(delegate_ty, target.applied_receiver())
+                .or_else(|| {
+                    self.unbound_call_result_signature(delegate)
+                        .is_some()
+                        .then(|| target.receiver_constrained_by_value(property_ty))
+                        .flatten()
+                        .filter(|expected| !expected.mentions_error() && *expected != delegate_ty)
+                });
+            if let Some(applied) = refined {
+                delegate_ty = self.expr_expected(scope, delegate, applied);
+                if let DelegateOperatorSelection::Selected(reselected) = self
+                    .select_delegate_operator(
+                        scope,
+                        delegate,
+                        delegate_ty,
+                        "setValue",
+                        &[this_ref, kproperty, property_ty],
+                        None,
+                    )
+                {
+                    target = reselected;
+                }
+            }
+        }
         crate::trace_compiler!("fir", "selected delegate setValue target={target:?}");
         self.mark_delegate_dispatch_used(scope, delegate, &target);
         self.delegate_setvalue_targets.insert(delegate, *target);
@@ -2238,5 +2381,79 @@ mod selection_sizes {
         assert_eq!(size_of::<super::DelegateOperatorSelection>(), 72);
         assert_eq!(size_of::<super::OrdinaryDelegateSelection>(), 32);
         assert_eq!(size_of::<super::DelegateConventionSelection>(), 32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::{Expr, ExprId};
+    use crate::diag::DiagSink;
+    use crate::frontend::PlatformProvider;
+    use crate::libraries::EmptySymbolSource;
+    use crate::types::Ty;
+
+    #[test]
+    fn setvalue_refines_return_only_provide_delegate_and_explicit_delegate_call() {
+        let kproperty_stub = "\
+package kotlin.reflect
+interface KProperty<out V>
+";
+        let main = "\
+import kotlin.reflect.KProperty
+class Delegate<T>(val data: T)
+operator fun Delegate<*>.getValue(receiver: Any?, p: KProperty<*>): String = \"OK\"
+operator fun <T> Delegate<T>.setValue(receiver: Any?, p: KProperty<*>, value: T) {}
+operator fun <T> String.provideDelegate(receiver: Any?, p: Any): Delegate<T> = Delegate(this as T)
+var test3: String by \"OK3\"
+var test4: String by \"OK4\".provideDelegate(null, \"\")
+";
+        let mut diagnostics = DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set(
+            &[kproperty_stub, main],
+            PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+            &mut diagnostics,
+        );
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let file = &analysis.files[1];
+        let info = analysis.types[1].as_ref().expect("checked main TypeInfo");
+
+        let ok3 = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(expr, Expr::StringLit(s) if s.as_str() == Some("OK3"))
+                    .then_some(ExprId(index as u32))
+            })
+            .expect("OK3 delegate");
+        let provide_target = info.delegate_provide(ok3).expect("provideDelegate target");
+        assert!(
+            provide_target.unbound_own_type_parameters().is_empty(),
+            "expected all provideDelegate type parameters to be bound, got {provide_target:?}"
+        );
+        assert_eq!(
+            provide_target.ret(),
+            Ty::obj_args("Delegate", &[Ty::String])
+        );
+
+        let test4_call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Member { name, .. } if name == "provideDelegate")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("explicit provideDelegate call");
+        assert_eq!(
+            info.selected_generic_calls
+                .get(&test4_call)
+                .map(|selected| selected.arguments()),
+            Some([Some(Ty::String)].as_slice())
+        );
     }
 }
