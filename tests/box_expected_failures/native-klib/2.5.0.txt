@@ -164,8 +164,6 @@ nothingValue/nothingValueException.kt
 operatorConventions/kt44647.kt
 primitiveTypes/equalsHashCodeToString.kt
 primitiveTypes/kt3517.kt
-primitiveTypes/kt79977.kt
-primitiveTypes/kt79977_withIncrementalCompilation.kt
 primitiveTypes/numberToChar/abstractMethodInSuperinterface.kt
 privateConstructors/inline.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt

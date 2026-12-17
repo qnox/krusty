@@ -233,3 +233,13 @@ fn declared_and_inferred_external_nothing_calls_retain_bottom_completion() {
              }\n",
         );
 }
+
+/// A `Nothing` operand passed to primitive parameters loads and verifies. The whole program is the
+/// shared `tests/box_regressions/NothingOperandToPrimitiveParameters.kt`, which every backend runs.
+#[test]
+fn a_nothing_operand_reaches_primitive_parameters_without_a_verify_error() {
+    run_both(
+        include_str!("box_regressions/NothingOperandToPrimitiveParameters.kt"),
+        "nothing_operand_to_primitives",
+    );
+}

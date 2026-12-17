@@ -52,7 +52,7 @@ pub(super) fn type_parameter_identity(
 /// A function joined with the identity its library serialized it under and its validated
 /// parameter identities.
 #[derive(Clone)]
-pub(super) struct SignedFunction {
+pub(super) struct LoadedFunction {
     pub(super) declaration: KotlinFunction,
     pub(super) signature: KlibPublicIdSignature,
     pub(super) parameters: FunctionParameterIdentities,
@@ -88,7 +88,7 @@ pub(super) struct SignedFunction {
 /// A property joined with the identities its library serialized it and its accessors under, and
 /// its validated parameter identities.
 #[derive(Clone)]
-pub(super) struct SignedProperty {
+pub(super) struct LoadedProperty {
     /// Archive authority retained before an accessor's exact external identity is published.
     pub(super) compiler_builtin_owner: bool,
     pub(super) declaration: KotlinProperty,
@@ -136,7 +136,7 @@ impl std::fmt::Display for KlibLibraryError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "cannot sign KLIB declaration {} in package `{}`: {}",
+            "cannot load KLIB declaration {} in package `{}`: {}",
             self.declaration,
             self.package.join("."),
             self.detail
@@ -176,18 +176,18 @@ pub(super) fn pair_package_functions(
     )
 }
 
-/// Sign one top-level function of the package with exactly these segments and validate its
+/// Load one top-level function of the package with exactly these segments and validate its
 /// parameter identities.
-pub(super) fn sign_package_function(
+pub(super) fn load_package_function(
     package: &[String],
     declaration: KotlinFunction,
     internal_friend: bool,
     module: Option<&str>,
     native_interop_library: bool,
     compiled: Option<CompiledEntry>,
-) -> Result<SignedFunction, KlibLibraryError> {
+) -> Result<LoadedFunction, KlibLibraryError> {
     let path = declaration.name.clone();
-    let mut signed = sign_function(
+    let mut loaded = load_function(
         top_level(package, native_interop_library),
         &path,
         declaration,
@@ -195,29 +195,29 @@ pub(super) fn sign_package_function(
         internal_friend,
         compiled,
     )?;
-    signed.module = module.map(str::to_owned);
-    Ok(signed)
+    loaded.module = module.map(str::to_owned);
+    Ok(loaded)
 }
 
-/// Sign one top-level property of the package with exactly these segments, together with its
+/// Load one top-level property of the package with exactly these segments, together with its
 /// accessors, and validate its parameter identities and compile-time value.
-pub(super) fn sign_package_property(
+pub(super) fn load_package_property(
     package: &[String],
     declaration: KotlinProperty,
     internal_friend: bool,
     module: Option<&str>,
     native_interop_library: bool,
-) -> Result<SignedProperty, KlibLibraryError> {
+) -> Result<LoadedProperty, KlibLibraryError> {
     let path = declaration.name.clone();
-    let mut signed = sign_property(
+    let mut loaded = load_property(
         top_level(package, native_interop_library),
         &path,
         declaration,
         None,
         internal_friend,
     )?;
-    signed.module = module.map(str::to_owned);
-    Ok(signed)
+    loaded.module = module.map(str::to_owned);
+    Ok(loaded)
 }
 
 fn top_level(package: &[String], native_interop_library: bool) -> MetadataContainer<'_> {
@@ -228,19 +228,19 @@ fn top_level(package: &[String], native_interop_library: bool) -> MetadataContai
     }
 }
 
-/// Sign one function in `container`, reported as `path` when it cannot be signed.
+/// Load one function in `container`, reported as `path` when it cannot be loaded.
 ///
 /// Metadata marks static exactly the declarations named through a classifier with no value
 /// operand: a `companion { … }` block member and a companion extension. A companion extension's
 /// written receiver names its classifier and is no parameter of its body.
-pub(super) fn sign_function(
+pub(super) fn load_function(
     container: MetadataContainer<'_>,
     path: &str,
     declaration: KotlinFunction,
     enclosing: Option<&TypeParameterIdentities>,
     internal_friend: bool,
     compiled: Option<CompiledEntry>,
-) -> Result<SignedFunction, KlibLibraryError> {
+) -> Result<LoadedFunction, KlibLibraryError> {
     let package = container.package;
     let signature = package_function_signature(container, &declaration)
         .map_err(|error| unsignable(package, path, error))?;
@@ -260,7 +260,7 @@ pub(super) fn sign_function(
     }
     .map_err(|error| unsignable(package, path, error))?;
     let type_parameters = type_parameter_identities(&signature, &declaration.formals, enclosing);
-    Ok(SignedFunction {
+    Ok(LoadedFunction {
         declaration,
         signature,
         parameters,
@@ -276,15 +276,15 @@ pub(super) fn sign_function(
     })
 }
 
-/// Sign one property in `container` together with its accessors, reported as `path` when it
-/// cannot be signed. As for functions, a static property's written receiver is no parameter.
-pub(super) fn sign_property(
+/// Load one property in `container` together with its accessors, reported as `path` when it
+/// cannot be loaded. As for functions, a static property's written receiver is no parameter.
+pub(super) fn load_property(
     container: MetadataContainer<'_>,
     path: &str,
     declaration: KotlinProperty,
     enclosing: Option<&TypeParameterIdentities>,
     internal_friend: bool,
-) -> Result<SignedProperty, KlibLibraryError> {
+) -> Result<LoadedProperty, KlibLibraryError> {
     let package = container.package;
     let fail = |error: &dyn std::fmt::Display| unsignable(package, path, error);
     let signature =
@@ -327,7 +327,7 @@ pub(super) fn sign_property(
             )
         })
         .flatten();
-    Ok(SignedProperty {
+    Ok(LoadedProperty {
         compiler_builtin_owner: false,
         getter_member,
         setter_member,
