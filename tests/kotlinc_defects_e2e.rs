@@ -904,6 +904,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NativePrimitiveBoundAfterInterfaceBoundCrashes => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NullablePrimitiveUnboxTraps => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: NULL_ARRAY_ELEMENT_UNBOX,
@@ -1300,6 +1310,7 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
             common::kotlin_native_box_run_with(source, &arguments).map(|run| match run {
                 common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
                 common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
+                common::NativeBoxRun::Rejected => Outcome::Rejected,
             })
         }
         // The Wasm lane's own test links a module graph's program from kotlinc-wasm's KLIBs.
