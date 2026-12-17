@@ -105,7 +105,7 @@ fn compile_java_parameters(
     let stems = vec![source_name.to_string()];
     let inputs = vec![SourceInput::kotlin(source).with_file_stem(source_name)];
     let outputs = common::on_compiler_thread(|| {
-        let classpath = common::cached_classpath(cp_jars, jdk_modules);
+        let classpath = common::fresh_classpath(cp_jars, jdk_modules);
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
