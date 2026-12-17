@@ -22,7 +22,9 @@ use super::class_initialization::{record_initializer, InitializationStep};
 use super::class_storage::{member_field, stored_field};
 use super::constructor_calls::{require_constructor_kind, ConstructorDeclaration};
 use super::decline::KlibBodyDeclineReason;
-use super::function_lowering::{local_initializer_header, local_member_header, FunctionHeader};
+use super::function_lowering::{
+    local_initializer_header, local_member_header, FunctionHeader, LocalInitializerInstance,
+};
 use super::klib_types::{semantic_type_in, KlibTypeParameters};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
@@ -44,7 +46,7 @@ use crate::metadata::semantic::{
 use crate::types::{Ty, TyKind, TypeName, TypeVariance, Visibility};
 
 mod constructor_delegation;
-pub(super) use constructor_delegation::initializing_constructor;
+pub(super) use constructor_delegation::{initializing_constructor, SecondaryDelegation};
 
 /// The module and file-local signature that identify one declaration inside one library.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -136,10 +138,22 @@ pub(super) struct LocalSecondaryInitialize<'a> {
     pub(super) fields: LocalMemberFields<'a>,
     pub(super) index: usize,
     pub(super) arguments: Vec<Option<KlibIrExprId>>,
+    /// The class's instance initializer, which a constructor that delegates to the superclass runs
+    /// between the delegation and its own statements. A `this(...)` delegation runs none.
+    pub(super) initialization: Option<LocalInstanceInitialization<'a>>,
+}
+
+/// The instance initializer of a class without a primary constructor, as one of its constructors
+/// that leaves the class runs it.
+pub(super) struct LocalInstanceInitialization<'a> {
+    pub(super) receiver_symbol: &'a KlibIrSymbol,
+    pub(super) fields: Vec<LocalStoredField<'a>>,
+    pub(super) steps: Vec<InitializationStep<'a>>,
 }
 
 /// Where a lowering reads the library that owns the body, and how it checks a root delegation.
 /// The prepared class borrows only the library; the module name and the root check do not.
+#[derive(Clone, Copy)]
 pub(super) struct LocalClassSource<'bodies, 'call> {
     pub(super) bodies: &'bodies KlibDeclarationBodies,
     pub(super) declarations: &'bodies dyn crate::symbol_source::SymbolSource,
@@ -470,6 +484,9 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) class_type_parameters: Vec<String>,
     /// The declared bounds of each class type parameter, in its order.
     pub(super) class_type_parameter_bounds: Vec<Vec<Ty>>,
+    /// Whether the class declares a primary constructor. One without runs the instance
+    /// initializer in each of its constructors that delegates to the superclass.
+    pub(super) has_primary: bool,
     pub(super) constructor_symbol: &'a KlibIrSymbol,
     /// The serialized declaration of the class.
     pub(super) declaring: &'a KlibIrSymbol,
@@ -1212,8 +1229,15 @@ fn prepare_class<'a>(
     {
         return Err(unsupported("a non-public enum"));
     }
-    let delegation =
-        superclass_delegation(arena, &class.base.symbol, function, source.validate_root)?;
+    // A class of secondary constructors only has no primary one: each of its constructors that
+    // leaves the class delegates to the superclass and runs the instance initializer itself.
+    let primary = constructor_delegation::primary_constructor(arena, class)?;
+    let delegation = match primary {
+        Some(primary) => {
+            superclass_delegation(arena, &class.base.symbol, primary, source.validate_root)?
+        }
+        None => None,
+    };
     // An object's private constructor creates its one instance, which no call constructs again.
     let object = class_kind(class.base.flags) == TypeKind::Object;
     if object
@@ -1285,7 +1309,14 @@ fn prepare_class<'a>(
         mut params,
         mut defaults,
         arguments: mut ctor_args,
-    } = constructor_parameters(arena, function, &types, &resolve)?;
+    } = match primary {
+        Some(primary) => constructor_parameters(arena, primary, &types, &resolve)?,
+        None => ConstructorParameters {
+            params: Vec::new(),
+            defaults: Vec::new(),
+            arguments: Vec::new(),
+        },
+    };
     let value = value_class_storage(class, function, object, &fields, &params)?;
     if value {
         ctor_args = vec![value_ctor_arg(fields[0].name.clone(), params[0])];
@@ -1340,13 +1371,17 @@ fn prepare_class<'a>(
         (None, None) => None,
         _ => return Err(mismatch("an inner class constructor has no outer instance")),
     };
-    let superclass = local_superclass(
-        source,
-        LocalDelegation {
-            delegation,
-            superclass,
-        },
-    )?;
+    let superclass_name = superclass;
+    let superclass = match primary {
+        Some(_) => local_superclass(
+            source,
+            LocalDelegation {
+                delegation,
+                superclass,
+            },
+        )?,
+        None => None,
+    };
     let class_type_parameters = formals
         .iter()
         .map(|formal| match formal.kind() {
@@ -1356,9 +1391,12 @@ fn prepare_class<'a>(
         .collect::<Result<Vec<_>, _>>()?;
     let init_header = local_initializer_header(
         function,
-        receiver,
-        self_type,
-        outer_instance.map(|_| params[0]),
+        primary.is_some(),
+        LocalInitializerInstance {
+            receiver,
+            receiver_ty: self_type,
+            outer: outer_instance.map(|_| params[0]),
+        },
         arena,
         &types,
         &resolve,
@@ -1387,7 +1425,9 @@ fn prepare_class<'a>(
         arena,
         class,
         constructor_delegation::SecondaryScope {
-            primary: function,
+            source,
+            superclass: superclass_name,
+            primary,
             declaration: &declaration,
             self_type,
             outer: outer_instance.map(|_| init_header.params()[0]),
@@ -1417,6 +1457,7 @@ fn prepare_class<'a>(
         formals,
         class_type_parameters,
         class_type_parameter_bounds,
+        has_primary: primary.is_some(),
         constructor_symbol: &function.base.symbol,
         declaring: &class.base.symbol,
         arena,
@@ -2376,6 +2417,15 @@ fn superclass_delegation<'a>(
             "an ordinary class does not delegate to a superclass and initialize its own instance",
         ));
     }
+    classify_super_access(access, validate_root)
+}
+
+/// The delegation to the superclass `access` writes: `None` when it reaches `Any`'s constructor
+/// with nothing to pass, which runs no code.
+pub(super) fn classify_super_access<'a>(
+    access: &'a KlibIrMemberAccess,
+    validate_root: &dyn Fn(&KlibPublicIdSignature) -> Result<(), KlibBodyDeclineReason>,
+) -> Result<Option<&'a KlibIrMemberAccess>, KlibBodyDeclineReason> {
     let root = match &access.symbol.signature {
         KlibIrSignature::Public(signature) => {
             super::ir_builtins::root_constructor(signature, || validate_root(signature))?
