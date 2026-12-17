@@ -403,16 +403,16 @@ impl Realizer<'_> {
     fn has_side_effects(&self, expression: ExprId) -> bool {
         match self.ir.expr(expression) {
             IrExpr::Const(_) | IrExpr::GetValue(_) => false,
-            // A coercion from a type variable (bounded by `Int`) to its bound reads the same local;
-            // one that converts a number (`Byte` read as `Int`) is a call kotlinc stores first.
+            // A coercion from a type variable (bounded by `Int`) to its bound reads the same local.
+            // Any other coercion (a number widened, a smart cast) is stored first, as kotlinc does.
             IrExpr::TypeOp {
                 op: IrTypeOp::ImplicitCoercion,
                 arg,
                 ..
-            } if !self
+            } if self
                 .ir
                 .checked_type(*arg)
-                .is_some_and(|ty| ty.is_numeric_or_char() || ty.is_unsigned()) =>
+                .is_some_and(|ty| ty.is_ty_param()) =>
             {
                 self.has_side_effects(*arg)
             }
