@@ -56,3 +56,18 @@ fn a_library_export_the_runtime_does_not_reference_is_no_root() {
         "a symbol no library exports to the runtime roots nothing"
     );
 }
+
+#[test]
+fn a_library_function_exported_without_a_symbol_roots_under_its_own_name() {
+    let Some(root) = super::distribution_root() else {
+        return;
+    };
+    let libraries =
+        super::stdlib(&root).with_runtime_exports(symbols(&["makePermanentWeakReferenceImpl"]));
+    let roots = libraries.runtime_export_roots();
+    assert_eq!(
+        exported_symbols(&libraries, &roots),
+        ["makePermanentWeakReferenceImpl"],
+        "the weak-reference factory names no symbol, so the function's own name is it"
+    );
+}
