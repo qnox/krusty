@@ -464,45 +464,6 @@ impl KlibIrModuleTrees {
         (entry.locator == Locator::Root).then(|| self.resolve_function(entry, signature))?
     }
 
-    /// The exact property group declaring this getter. The getter is matched by its indexed
-    /// declaration and occupied slot, not by the spelling of an accessor's function.
-    pub(crate) fn property_declaring_getter(
-        &self,
-        getter: &crate::metadata::id_signature::KlibAccessorIdSignature,
-    ) -> Option<(&KlibIrArena, &super::tree::KlibIrProperty)> {
-        let identity = KlibIrSignature::Accessor(getter.clone());
-        let entry = self.function_entry(&identity)?;
-        let (arena, function) = self.resolve_function(entry, &identity)?;
-        let group = KlibIrSignature::Public(getter.property().clone());
-        let declares = |arena: &KlibIrArena, property: &super::tree::KlibIrProperty| {
-            property.base.symbol.kind == KlibIrSymbolKind::Property
-                && property.base.symbol.signature == group
-                && property
-                    .getter
-                    .is_some_and(|id| std::ptr::eq(arena.function(id), function))
-        };
-        let tree = self.tree(entry.tree as usize)?;
-        if let KlibIrMember::Property(property) = &tree.declaration {
-            return declares(&tree.arena, property).then_some((&tree.arena, property));
-        }
-        let mut found = None;
-        for (class_arena, class, declared) in self.classes_declaring_function(&identity) {
-            if !std::ptr::eq(class_arena, arena) || !std::ptr::eq(declared, function) {
-                continue;
-            }
-            for member in &class.members {
-                if let KlibIrMember::Property(property) = member {
-                    if declares(class_arena, property)
-                        && found.replace((class_arena, property)).is_some()
-                    {
-                        return None;
-                    }
-                }
-            }
-        }
-        found
-    }
-
     /// The original source file of a function indexed under `signature`, including a prepared
     /// function whose body lives in the prepared component's synthetic file.
     pub fn function_source_file(&self, signature: &KlibIrSignature) -> Option<&KlibIrFileEntry> {
