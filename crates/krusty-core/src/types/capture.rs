@@ -45,7 +45,28 @@ impl Flow {
     }
 }
 
+/// The upper bound of a capture of `out upper` on a formal declared with `formal_bound`: kotlinc
+/// intersects the projection with the formal's declared bounds, so a value of the capture is also
+/// a member of each of them (`out W` on `T : X, T : Z` reads as `W & X & Z`). A declaration
+/// publishes the projection itself (`W`), which the intersection records as its approximation. An
+/// undeclared bound adds nothing.
+fn out_upper_of(upper: Ty, formal_bound: Ty) -> Ty {
+    if formal_bound == Ty::nullable(Ty::obj("kotlin/Any")) || formal_bound.mentions_capture() {
+        return upper;
+    }
+    let bounds = match formal_bound.kind() {
+        TyKind::Intersection(parts) => parts.as_slice().to_vec(),
+        _ => vec![formal_bound],
+    };
+    let parts = std::iter::once(upper).chain(bounds).collect::<Vec<_>>();
+    Ty::intersection_approximated_to(&parts, Some(upper))
+}
+
 impl Ty {
+    pub(super) fn out_upper(upper: Ty, formal_bound: Ty) -> Ty {
+        out_upper_of(upper, formal_bound)
+    }
+
     /// This type with every capture replaced by what the position reads of it: a capture on its
     /// own (a value's type) reads as its upper bound, and as a classifier argument it becomes the
     /// use-site projection it was made from (`MutableList<Cap(*)>` is `MutableList<*>`). A capture
