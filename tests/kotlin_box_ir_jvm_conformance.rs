@@ -1906,8 +1906,27 @@ fn kotlin_codegen_box_conformance() {
                             })
                             .map(|reference| box_byte_score::qualified_from_reference(&reference))
                     });
+                    // krusty reproduces kotlinc's bytes by default. A program that names a quirk fix
+                    // compares the classes krusty emits without its keys, since the fixed classes
+                    // are meant to differ from kotlinc's broken ones.
+                    let unfixed = (jvm_defect && (score_on || byte_diff_on)).then(|| {
+                        compile_box_case(
+                            &krusty::kotlin_version::QuirkFixes::without_test_directives(&src),
+                            &stem,
+                            &compile_cp,
+                            jdk_modules,
+                            &|_| {},
+                        )
+                        .ok()
+                    });
+                    let byte_classes = if jvm_defect { unfixed.flatten() } else { None };
+                    let byte_classes = if jvm_defect {
+                        byte_classes.as_ref()
+                    } else {
+                        compiled.as_ref()
+                    };
                     if let (true, Some(compiled), Some(reference)) =
-                        (byte_diff_on, compiled.as_ref(), reference.as_ref())
+                        (byte_diff_on, byte_classes, reference.as_ref())
                     {
                         let outcome = byte_diff_classes(
                             &src,
@@ -1920,8 +1939,7 @@ fn kotlin_codegen_box_conformance() {
                     let case_score = match reference.as_ref() {
                         Some(reference) if score_on => {
                             let box_passed = matches!(test_result, TestResult::Pass);
-                            let krusty = compiled
-                                .as_ref()
+                            let krusty = byte_classes
                                 .map(CompiledClasses::qualified)
                                 .unwrap_or_default();
                             box_byte_score::score_case(
