@@ -2295,6 +2295,60 @@ fn logical_descriptor(callable: &krusty::backend::BackendCallableFact) -> String
     krusty::jvm::names::method_descriptor(&parameters, callable.physical_ret)
 }
 
+/// A receiver whose own type is the platform or enhanced wrapper is called through that reference:
+/// the conversions to the declared scalar above the producer's own result conversion only cast to
+/// the wrapper, as they do for a platform `Int!`, and never unbox a value `Object.hashCode` then
+/// boxes again.
+fn keep_receiver_boxed(ir: &mut IrFile, call: usize) {
+    let IrExpr::Call {
+        dispatch_receiver: Some(receiver),
+        ..
+    } = &ir.exprs[call]
+    else {
+        return;
+    };
+    let mut above = Vec::new();
+    let mut node = *receiver;
+    loop {
+        let enhanced = ir.enhanced_result_calls.contains(&node)
+            || ir
+                .logical_type(node)
+                .is_some_and(|ty| ty.is_platform_nullable());
+        let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = &ir.exprs[node as usize]
+        else {
+            break;
+        };
+        above.push(node);
+        if enhanced {
+            break;
+        }
+        node = *arg;
+    }
+    for coercion in above {
+        let IrExpr::TypeOp {
+            arg, type_operand, ..
+        } = &ir.exprs[coercion as usize]
+        else {
+            continue;
+        };
+        let (arg, scalar) = (*arg, *type_operand);
+        if !scalar.is_jvm_scalar() {
+            continue;
+        }
+        if let Some(wrapper) = krusty::jvm::jvm_class_map::wrapper_type_name(scalar) {
+            ir.exprs[coercion as usize] = IrExpr::type_op(
+                krusty::ir::IrTypeOp::Cast,
+                arg,
+                krusty::types::Ty::obj_name(wrapper),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2466,59 +2520,5 @@ mod tests {
         ));
         assert!(ir.inline_call_sites.contains(&inner));
         assert!(!ir.inline_call_sites.contains(&call));
-    }
-}
-
-/// A receiver whose own type is the platform or enhanced wrapper is called through that reference:
-/// the conversions to the declared scalar above the producer's own result conversion only cast to
-/// the wrapper, as they do for a platform `Int!`, and never unbox a value `Object.hashCode` then
-/// boxes again.
-fn keep_receiver_boxed(ir: &mut IrFile, call: usize) {
-    let IrExpr::Call {
-        dispatch_receiver: Some(receiver),
-        ..
-    } = &ir.exprs[call]
-    else {
-        return;
-    };
-    let mut above = Vec::new();
-    let mut node = *receiver;
-    loop {
-        let enhanced = ir.enhanced_result_calls.contains(&node)
-            || ir
-                .logical_type(node)
-                .is_some_and(|ty| ty.is_platform_nullable());
-        let IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::ImplicitCoercion,
-            arg,
-            ..
-        } = &ir.exprs[node as usize]
-        else {
-            break;
-        };
-        above.push(node);
-        if enhanced {
-            break;
-        }
-        node = *arg;
-    }
-    for coercion in above {
-        let IrExpr::TypeOp {
-            arg, type_operand, ..
-        } = &ir.exprs[coercion as usize]
-        else {
-            continue;
-        };
-        let (arg, scalar) = (*arg, *type_operand);
-        if !scalar.is_jvm_scalar() {
-            continue;
-        }
-        if let Some(wrapper) = krusty::jvm::jvm_class_map::wrapper_type_name(scalar) {
-            ir.exprs[coercion as usize] = IrExpr::type_op(
-                krusty::ir::IrTypeOp::Cast,
-                arg,
-                krusty::types::Ty::obj_name(wrapper),
-            );
-        }
     }
 }
