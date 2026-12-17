@@ -403,12 +403,16 @@ impl Realizer<'_> {
     fn has_side_effects(&self, expression: ExprId) -> bool {
         match self.ir.expr(expression) {
             IrExpr::Const(_) | IrExpr::GetValue(_) => false,
-            // An implicit cast of an operand that has none changes the type it is read at, not
-            // what evaluating it does: a value of a type variable bounded by `Int` is the local.
-            IrExpr::TypeOp { op, arg, .. }
-                if matches!(op, IrTypeOp::ImplicitCoercion)
-                    || (matches!(op, IrTypeOp::Cast)
-                        && !self.ir.written_casts.contains(&expression)) =>
+            // A coercion from a type variable (bounded by `Int`) to its bound reads the same local;
+            // one that converts a number (`Byte` read as `Int`) is a call kotlinc stores first.
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if !self
+                .ir
+                .checked_type(*arg)
+                .is_some_and(|ty| ty.is_numeric_or_char() || ty.is_unsigned()) =>
             {
                 self.has_side_effects(*arg)
             }
