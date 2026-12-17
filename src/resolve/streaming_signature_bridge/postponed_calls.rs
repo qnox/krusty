@@ -536,8 +536,7 @@ impl ProductionSignatureSemantics<'_> {
             let Some(&parameter) = parameters.get(slot) else {
                 continue;
             };
-            expectations[source] = Self::argument_expectation(
-                &arguments[source],
+            expectations[source] = arguments[source].call_argument_expectation(
                 parameter,
                 integer_literal_bounds,
                 refresh_typed_postponed,
@@ -584,52 +583,13 @@ impl ProductionSignatureSemantics<'_> {
             if call_sig.vararg_index == Some(parameter) && !whole_vararg {
                 expected = expected.array_read_elem().unwrap_or(expected);
             }
-            expectations[source] = Self::argument_expectation(
-                argument,
+            expectations[source] = argument.call_argument_expectation(
                 expected,
                 integer_literal_bounds,
                 refresh_typed_postponed,
             );
         }
         Some(expectations.into_boxed_slice())
-    }
-
-    fn argument_expectation(
-        argument: &crate::fir::SigCallArgumentProbe<'_>,
-        expected: Ty,
-        integer_literal_bounds: &crate::fir::IntegerLiteralBounds,
-        refresh_typed_postponed: bool,
-    ) -> Option<crate::fir::CallArgumentExpectation> {
-        let contextual_call = matches!(
-            argument,
-            crate::fir::SigCallArgumentProbe::Typed(argument) if argument.contextual_call
-        );
-        let postponed_reference = matches!(
-            argument,
-            crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. }
-        );
-        let postponed_callable = postponed_reference
-            || matches!(
-                argument,
-                crate::fir::SigCallArgumentProbe::PostponedLambda { .. }
-            );
-        let typed_refresh = refresh_typed_postponed && argument.is_typed();
-        if !contextual_call && !postponed_callable && !typed_refresh {
-            return None;
-        }
-        let ty = (contextual_call || expected.non_null().is_fun())
-            .then(|| crate::fir::ResolvedTy::new(expected).ok())
-            .flatten()?;
-        Some(
-            if postponed_reference && !integer_literal_bounds.is_empty() {
-                crate::fir::CallArgumentExpectation::with_integer_literal_bounds(
-                    ty,
-                    integer_literal_bounds.clone(),
-                )
-            } else {
-                crate::fir::CallArgumentExpectation::plain(ty)
-            },
-        )
     }
 
     /// Normalize selected declaration parameters into the callable shapes used to materialize
