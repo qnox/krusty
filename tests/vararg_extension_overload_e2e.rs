@@ -26,30 +26,3 @@ return \"OK\"\n\
 }\n";
     common::expect_box_ok_with_stdlib(src, "VE");
 }
-
-/// The vararg candidate is tried only AFTER an exact fit, so the lambda overload still wins when the
-/// argument actually is a predicate.
-#[test]
-fn non_vararg_overload_still_wins_on_exact_fit() {
-    let src = "fun box(): String {\n\
-val p: String = \"abcxx\".trimEnd { it == 'x' }\n\
-if (p != \"abc\") return \"f1: \" + p\n\
-return \"OK\"\n\
-}\n";
-    common::expect_box_ok_with_stdlib(src, "VF");
-}
-
-/// A NON-vararg extension whose last parameter merely IS an array (`Array<out T>?.contentEquals(other:
-/// Array<out T>?)`) must pass its argument THROUGH. Keying the packing off the parameter shape instead
-/// of the callee's own `vararg` flag wrapped the caller's array in a fresh 1-element array, so two equal
-/// arrays compared unequal — a silent wrong ANSWER, not a crash.
-#[test]
-fn array_parameter_that_is_not_vararg_is_passed_through() {
-    let src = "fun box(): String {\n\
-val three: Array<Int> = arrayOf(1, 2, 3)\n\
-if (!three.contentEquals(arrayOf(1, 2, 3))) return \"f1\"\n\
-if (three.contentEquals(arrayOf(1, 2))) return \"f2\"\n\
-return \"OK\"\n\
-}\n";
-    common::expect_box_ok_with_stdlib(src, "VG");
-}

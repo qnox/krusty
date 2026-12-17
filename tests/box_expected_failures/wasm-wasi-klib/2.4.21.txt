@@ -35,7 +35,6 @@ bridges/test23.kt
 bridges/test24.kt
 bridges/test3.kt
 bridges/test5.kt
-builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/enumValueOfMethod.kt
@@ -82,9 +81,6 @@ coroutines/inlineClasses/resume/boxUnboxInsideCoroutine_nonLocalReturn.kt
 coroutines/inlineClasses/resumeWithException/boxUnboxInsideCoroutine_nonLocalReturn.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/intrinsicSemantics/intercepted.kt
-coroutines/intrinsicSemantics/releaseIntercepted.kt
-coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/kt21080.kt
 coroutines/kt45377.kt
 coroutines/kt51530.kt
@@ -139,8 +135,6 @@ inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
-inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
-inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/kt25771.kt
 inlineClasses/kt27140Generic.kt
