@@ -440,51 +440,25 @@ kt_char kt_string_get(KRef self, kt_int index) {
             return (kt_char)(unsigned char)self->as.string.bytes[index];
         }
     }
+    kt_boolean split = 0;
+    kt_int at = kt_string_offset(self, index, &split);
+    if (at < 0) {
+        return 0;
+    }
     kt_int byte_length = 0;
     const char *bytes = kt_text_of(self, &byte_length);
-    kt_int unit = 0;
-    kt_int at = 0;
-    uint64_t *cursor = NULL;
-    if (self != NULL && self->header.type == &kt_type_string) {
-        cursor = &((KString *)self)->cursor;
-        uint64_t resumed = __atomic_load_n(cursor, __ATOMIC_RELAXED);
-        if ((kt_int)(uint32_t)resumed <= index) {
-            unit = (kt_int)(uint32_t)resumed;
-            at = (kt_int)(resumed >> 32);
-        }
+    if (at >= byte_length) {
+        kt_text_index_out_of_bounds(self, index, kt_string_length(self));
+        return 0;
     }
-    while (at < byte_length) {
-        unsigned char lead = (unsigned char)bytes[at];
-        kt_int width = lead < 0x80u ? 1 : lead < 0xE0u ? 2 : lead < 0xF0u ? 3 : 4;
-        kt_int units = width == 4 ? 2 : 1;
-        if (index < unit + units) {
-            if (cursor != NULL) {
-                __atomic_store_n(cursor, ((uint64_t)(uint32_t)at << 32) | (uint32_t)unit,
-                                 __ATOMIC_RELAXED);
-            }
-            uint32_t code = lead;
-            if (width == 2) {
-                code = ((uint32_t)(lead & 0x1Fu) << 6) | ((unsigned char)bytes[at + 1] & 0x3Fu);
-            } else if (width == 3) {
-                code = ((uint32_t)(lead & 0x0Fu) << 12) |
-                       (((uint32_t)(unsigned char)bytes[at + 1] & 0x3Fu) << 6) |
-                       ((unsigned char)bytes[at + 2] & 0x3Fu);
-            } else if (width == 4) {
-                code = ((uint32_t)(lead & 0x07u) << 18) |
-                       (((uint32_t)(unsigned char)bytes[at + 1] & 0x3Fu) << 12) |
-                       (((uint32_t)(unsigned char)bytes[at + 2] & 0x3Fu) << 6) |
-                       ((unsigned char)bytes[at + 3] & 0x3Fu);
-                /* Above the BMP: the pair Kotlin stores, high unit first. */
-                uint32_t rest = code - 0x10000u;
-                return (kt_char)(index == unit ? 0xD800u + (rest >> 10) : 0xDC00u + (rest & 0x3FFu));
-            }
-            return (kt_char)code;
-        }
-        unit += units;
-        at += width;
+    kt_int width = 0;
+    uint32_t code = kt_code_point_at(bytes, at, &width);
+    if (width == 4) {
+        /* Above the BMP: the pair Kotlin stores, high unit first. */
+        uint32_t rest = code - 0x10000u;
+        return (kt_char)(split ? 0xDC00u + (rest & 0x3FFu) : 0xD800u + (rest >> 10));
     }
-    kt_text_index_out_of_bounds(self, index, unit);
-    return 0;
+    return (kt_char)code;
 }
 
 KUnits kt_units_of(KRef self) {
@@ -572,7 +546,7 @@ kt_int kt_string_compare_to(KRef a, KRef b) {
    whitespace, reversal — are about CHARACTERS, and a character above U+FFFF is one of those and
    two of the other. Decoding once per character rather than per unit is what keeps a surrogate
    pair from being split by an operation that has no business splitting it. */
-static uint32_t kt_code_point_at(const char *bytes, kt_int at, kt_int *width) {
+uint32_t kt_code_point_at(const char *bytes, kt_int at, kt_int *width) {
     unsigned char lead = (unsigned char)bytes[at];
     if (lead < 0x80u) {
         *width = 1;
@@ -664,13 +638,40 @@ kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
             }
             return index;
         }
-        /* Other text resumes from the place the last lookup stopped when that lies at or before
-           `index`, as `kt_string_get` does, so ascending lookups walk the text once in total. */
+        /* Other text starts from the nearest of three known places: the start, the end, and the
+           place the last lookup stopped, which it may walk forward or BACK from. A scan in either
+           direction therefore walks the text once in total (see `kt_string_get`). */
         cursor = &((KString *)self)->cursor;
         uint64_t resumed = __atomic_load_n(cursor, __ATOMIC_RELAXED);
-        if ((kt_int)(uint32_t)resumed <= index) {
-            unit = (kt_int)(uint32_t)resumed;
-            at = (kt_int)(resumed >> 32);
+        kt_int near_unit = (kt_int)(uint32_t)resumed;
+        kt_int near_at = (kt_int)(resumed >> 32);
+        kt_int from_cursor = index > near_unit ? index - near_unit : near_unit - index;
+        if (from_cursor > index && index >= 0) {
+            near_unit = 0;
+            near_at = 0;
+            from_cursor = index;
+        }
+        if (units - index < from_cursor && index <= units) {
+            near_unit = units;
+            near_at = byte_length;
+        }
+        unit = near_unit;
+        at = near_at;
+        /* Back to the character whose first unit is at or before `index`. */
+        while (unit > index) {
+            at--;
+            while (at > 0 && ((unsigned char)bytes[at] & 0xC0u) == 0x80u) {
+                at--;
+            }
+            unsigned char lead = (unsigned char)bytes[at];
+            unit -= lead >= 0xF0u ? 2 : 1;
+        }
+        if (unit < index && at < byte_length && (unsigned char)bytes[at] >= 0xF0u
+            && index == unit + 1) {
+            *split = 1;
+            __atomic_store_n(cursor, ((uint64_t)(uint32_t)at << 32) | (uint32_t)unit,
+                             __ATOMIC_RELAXED);
+            return at;
         }
     }
     while (at < byte_length) {
@@ -958,12 +959,7 @@ kt_boolean kt_string_ends_with(KRef self, KRef suffix) {
         if (suffix_length > length) {
             return 0;
         }
-        KUnits text = kt_units_of(self);
-        kt_char skipped = 0;
-        for (kt_int unit = 0; unit < length - suffix_length; unit++) {
-            (void)kt_units_next(&text, &skipped);
-        }
-        return kt_units_begin_with(text, kt_units_of(suffix));
+        return kt_units_begin_with(kt_units_from(self, length - suffix_length), kt_units_of(suffix));
     }
     return tail <= byte_length && kt_bytes_match(bytes, byte_length - tail, wanted, tail);
 }
@@ -1001,16 +997,10 @@ kt_boolean kt_string_contains(KRef self, KRef other) {
    bytes, because an offset may fall between the halves of a surrogate pair. */
 kt_boolean kt_string_range_equals(KRef self, kt_int self_offset, KRef other, kt_int other_offset,
                                   kt_int length) {
-    KUnits left = kt_units_of(self);
-    KUnits right = kt_units_of(other);
+    KUnits left = kt_units_from(self, self_offset);
+    KUnits right = kt_units_from(other, other_offset);
     kt_char x = 0;
     kt_char y = 0;
-    for (kt_int unit = 0; unit < self_offset; unit++) {
-        (void)kt_units_next(&left, &x);
-    }
-    for (kt_int unit = 0; unit < other_offset; unit++) {
-        (void)kt_units_next(&right, &y);
-    }
     for (kt_int unit = 0; unit < length; unit++) {
         if (!kt_units_next(&left, &x) || !kt_units_next(&right, &y) || x != y) {
             return 0;
@@ -1185,11 +1175,8 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size) {
 KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
                              kt_int size) {
     kt_char *out = (kt_char *)((KArray *)kt_array_storage(destination) + 1) + destination_offset;
-    KUnits units = kt_units_of(text);
+    KUnits units = kt_units_from(text, start);
     kt_char unit = 0;
-    for (kt_int skipped = 0; skipped < start; skipped++) {
-        (void)kt_units_next(&units, &unit);
-    }
     for (kt_int at = 0; at < size; at++) {
         (void)kt_units_next(&units, &unit);
         out[at] = unit;

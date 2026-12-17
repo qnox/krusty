@@ -100,10 +100,6 @@ kt_int kt_string_index_of_char(KRef self, kt_char ch, kt_int from) {
 /* Kotlin/Native's `Kotlin_String_lastIndexOfChar`: the last unit offset at or before `from` holding
    `ch`, or -1; a negative `from` finds nothing, and one past the end starts at the last unit. */
 kt_int kt_string_last_index_of_char(KRef self, kt_char ch, kt_int from) {
-    KUnits units = kt_units_of(self);
-    kt_char unit = 0;
-    kt_int at = 0;
-    kt_int found = -1;
     if (from < 0) {
         return -1;
     }
@@ -119,11 +115,43 @@ kt_int kt_string_last_index_of_char(KRef self, kt_char ch, kt_int from) {
         }
         return -1;
     }
-    while (at <= from && kt_units_next(&units, &unit)) {
-        if (unit == ch) {
-            found = at;
-        }
-        at++;
+    /* Walk BACK from `from`, so a search that starts near the end costs what it covers; a
+       caller that repeats it for each match steps through the text once in total. */
+    if (from >= length) {
+        from = length - 1;
     }
-    return found;
+    if (from < 0) {
+        return -1;
+    }
+    kt_boolean split = 0;
+    kt_int at = kt_string_offset(self, from, &split);
+    if (at < 0) {
+        return -1;
+    }
+    const char *bytes = kt_units_of(self).bytes;
+    kt_int unit = split ? from - 1 : from;
+    /* `at` and `unit` name the character `from` falls in and its first unit. */
+    for (;;) {
+        kt_int width = 0;
+        uint32_t code = kt_code_point_at(bytes, at, &width);
+        if (width == 4) {
+            uint32_t rest = code - 0x10000u;
+            if (unit + 1 <= from && (kt_char)(0xDC00u + (rest & 0x3FFu)) == ch) {
+                return unit + 1;
+            }
+            if ((kt_char)(0xD800u + (rest >> 10)) == ch) {
+                return unit;
+            }
+        } else if ((kt_char)code == ch) {
+            return unit;
+        }
+        if (at == 0) {
+            return -1;
+        }
+        at--;
+        while (at > 0 && ((unsigned char)bytes[at] & 0xC0u) == 0x80u) {
+            at--;
+        }
+        unit -= (unsigned char)bytes[at] >= 0xF0u ? 2 : 1;
+    }
 }

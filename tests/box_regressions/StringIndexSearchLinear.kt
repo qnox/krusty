@@ -25,5 +25,33 @@ fun box(): String {
     if ("hello".indexOf("lo", 1) != 3 || "hello".indexOf('z') != -1 || "hello".lastIndexOf('l') != 3) {
         return "fail ascii search"
     }
+
+    // Lookups behind the last one, and from the end, cost the distance walked, not the position.
+    val big = StringBuilder()
+    for (i in 0 until 40000) big.append("ключ😀;")
+    val bigText = big.toString()
+    var from = bigText.length
+    var count = 0
+    while (true) {
+        val at = bigText.lastIndexOf(";", from)
+        if (at < 0) break
+        if (bigText.substring(at - 6, at + 1) != "ключ😀;" && at >= 6) return "fail back substring"
+        count++
+        from = at - 1
+    }
+    if (count != 40000) return "fail lastIndexOf walk: $count"
+    var scanned = 0
+    for (i in bigText.length - 1 downTo 0) {
+        if (bigText[i] == ';') scanned++
+    }
+    if (scanned != 40000) return "fail descending scan: $scanned"
+    var matched = 0
+    for (i in 0 until 40000) {
+        if (bigText.regionMatches(i * 7, "ключ😀;", 0, 7)) matched++
+    }
+    if (matched != 40000) return "fail regionMatches: $matched"
+    if (!bigText.endsWith("ключ😀;") || bigText.toCharArray(bigText.length - 7).size != 7) return "fail tail"
+    if (text.lastIndexOf("б") != 5 || text.lastIndexOf("б😀") != 5) return "fail lastIndexOf string"
+    if (text.substring(4, 8) != "cб😀" || text.substring(2, 8) != "😀cб😀") return "fail backwards substring"
     return "OK"
 }
