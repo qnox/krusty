@@ -437,6 +437,7 @@ impl DeserializeBody<'_> {
                     dispatch_receiver: None,
                     args: vec![],
                 });
+                ir.set_logical_type(read, super::child_serializer_cache::lazy_cache_ty());
                 stmts.push(ir.add_expr(IrExpr::Variable {
                     index: local,
                     ty: super::child_serializer_cache::lazy_cache_ty(),

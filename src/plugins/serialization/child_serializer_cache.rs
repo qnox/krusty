@@ -58,6 +58,9 @@ pub(super) fn load_cache_statement(
         dispatch_receiver: None,
         args: vec![],
     });
+    // The accessor's result is the cache array: say so, so a backend that asks for the type of
+    // this call (Native, Wasm) is not left to rebuild it from the callee.
+    ir.set_logical_type(read, lazy_cache_ty());
     ir.add_expr(IrExpr::Variable {
         index: local,
         ty: lazy_cache_ty(),
@@ -668,6 +671,30 @@ mod tests {
             !crate::jvm::emission_readiness::jvm_can_emit(&ir),
             "and that residual must make the file undecidable rather than emit a broken cache"
         );
+    }
+
+    /// The accessor read that loads the cache states its result type. A backend that asks for the
+    /// type of a call (Native, Wasm) must find the cache array there, not rebuild it from the callee.
+    #[test]
+    fn the_cache_accessor_read_carries_the_cache_type() {
+        let element = Ty::obj_args("kotlin/collections/List", &[Ty::String]);
+        let (mut ir, class_id, _) = holder(element);
+        let serialized = ir.classes[class_id as usize].fq_name_id();
+        let plan = super::ChildSerializerCachePlan {
+            static_index: 0,
+            accessor: Some(0),
+            cached: vec![true],
+        };
+
+        let declaration = super::load_cache_statement(&mut ir, &plan, 1, serialized);
+
+        let IrExpr::Variable {
+            init: Some(read), ..
+        } = ir.expr(declaration).clone()
+        else {
+            panic!("the cache load declares its local with the accessor read as initializer");
+        };
+        assert_eq!(ir.checked_type(read), Some(super::lazy_cache_ty()));
     }
 
     /// The companion case: every cached slot derives, so the cache is built and the file emits.
