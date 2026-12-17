@@ -160,10 +160,11 @@ pub fn realize_with(
                 _ => {}
             }
         }
-        // A resolved read of a `lateinit` static is guarded where it is read.
+        // A resolved read of a `lateinit` static is guarded where it is read. A target that has no
+        // guard node to emit (JavaScript) keeps the plain storage read.
         let replacement = match replacement {
             IrExpr::GetStatic(index)
-                if members != MemberAccess::Semantic && ir.statics[index as usize].is_lateinit =>
+                if members == MemberAccess::Resolved && ir.statics[index as usize].is_lateinit =>
             {
                 let name = ir.statics[index as usize].name.clone();
                 let operand = ir.add_expr(IrExpr::GetStatic(index));
