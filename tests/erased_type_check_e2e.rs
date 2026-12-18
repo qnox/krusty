@@ -11,50 +11,6 @@
 
 use super::common;
 
-const ACCEPTED: &str = "import kotlin.coroutines.Continuation\n\
-import kotlin.coroutines.SuspendFunction1\n\
-import kotlin.coroutines.EmptyCoroutineContext\n\
-import kotlin.coroutines.startCoroutine\n\
-\n\
-interface Base<out T> { val value: T }\n\
-class Impl<T>(override val value: T) : Base<T>\n\
-class Pair2<A, B>(val first: A, val second: B)\n\
-\n\
-fun narrowed(b: Base<String>) = b is Impl<String>\n\
-fun starred(x: Any) = x is Impl<*>\n\
-fun readable(x: Any) = x is Base<Any?>\n\
-fun nullable(b: Base<String>?) = b is Impl<String>?\n\
-fun afterCast(x: Any): Boolean {\n\
-    x as Base<String>\n\
-    return x is Impl<String>\n\
-}\n\
-fun <T : Any> notNull(x: T?) = x is T\n\
-inline fun <reified T> reified(x: Any?) = x is T\n\
-fun partial(x: Pair2<String, *>) = x is Pair2<String, *>\n\
-\n\
-fun suspendAfterCast(f: suspend (Int) -> Int): Boolean {\n\
-    @Suppress(\"UNCHECKED_CAST\")\n\
-    f as Function2<Int, Continuation<Int>, Any?>\n\
-    return f is SuspendFunction1<Int, Any?> && f is Function2<Int, Continuation<Int>, Any?>\n\
-}\n\
-\n\
-fun box(): String {\n\
-    var result = 0\n\
-    val f: suspend (Int) -> Int = { it + 1 }\n\
-    suspend { f(41) }.startCoroutine(Continuation(EmptyCoroutineContext) { result = it.getOrThrow() })\n\
-    val checks = listOf(\n\
-        narrowed(Impl(\"a\")), starred(Impl(1)), readable(Impl(2)), nullable(null),\n\
-        afterCast(Impl(\"b\")), notNull<String>(\"c\"), reified<String>(\"d\"),\n\
-        partial(Pair2(\"e\", 1)), suspendAfterCast(f), result == 42,\n\
-    )\n\
-    return if (checks.all { it }) \"OK\" else checks.toString()\n\
-}\n";
-
-#[test]
-fn a_type_test_the_operand_proves_runs_like_kotlinc() {
-    common::expect_box_same_as_kotlinc(ACCEPTED, "ErasedTypeCheckAccepted");
-}
-
 /// The accepted checks as declarations, compiled to kotlinc's bytes. A smart-cast operand is tested
 /// unnarrowed: kotlinc's implicit cast writes no `checkcast` before an `instanceof`.
 const ACCEPTED_DECLARATIONS: &str = "import kotlin.coroutines.Continuation\n\
@@ -87,30 +43,6 @@ fn a_type_test_the_operand_proves_compiles_to_kotlincs_classes() {
         ACCEPTED_DECLARATIONS,
         &["Base", "Impl", "Pair2", "ErasedTypeCheckDeclarationsKt"],
     );
-}
-
-/// A reflective suspend reference smart cast to its `KFunction2` view keeps its declared
-/// `KSuspendFunction1` type, so testing that type with a covariantly wider result is an upcast.
-const REFLECTIVE: &str = "import kotlin.coroutines.Continuation\n\
-import kotlin.coroutines.SuspendFunction1\n\
-import kotlin.reflect.KFunction2\n\
-import kotlin.reflect.KSuspendFunction1\n\
-\n\
-class Counter(val base: Int) {\n\
-    suspend fun add(x: Int) = base + x\n\
-}\n\
-\n\
-fun reflective(ref: KSuspendFunction1<Int, Int>): Boolean {\n\
-    @Suppress(\"UNCHECKED_CAST\")\n\
-    ref as KFunction2<Int, Continuation<Int>, Any?>\n\
-    return ref is KSuspendFunction1<Int, Any?> && ref is SuspendFunction1<Int, Any?>\n\
-}\n\
-\n\
-fun box(): String = if (reflective(Counter(1)::add)) \"OK\" else \"FAIL\"\n";
-
-#[test]
-fn a_smart_cast_reflective_suspend_reference_keeps_its_declared_type() {
-    common::expect_box_same_as_kotlinc(REFLECTIVE, "ErasedTypeCheckReflective");
 }
 
 /// The reflective check as a declaration, compiled to kotlinc's bytes: `KSuspendFunction1<A, R>` is

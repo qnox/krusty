@@ -22,7 +22,6 @@ callableReferenceArrayConstructorArguments.kt
 cloneable.kt
 collectionStubs/abstractMapRedefiningGetAny.kt
 collectionStubs/abstractStubSignatures/iterable.kt
-collectionStubs/abstractStubSignatures/mutableList.kt
 collectionStubs/abstractStubSignatures/mutableMapEntry.kt
 collectionStubs/abstractStubSignatures/specializedGenericMap.kt
 collectionStubs/abstractStubSignatures/stringGenericMap.kt
@@ -112,9 +111,6 @@ sam/reusedSamWrapperClasses.kt
 sam/severalProxyFunsInInit.kt
 sam/wrapperInlinedFromAnotherClass.kt
 specialBridges/abstractIterables.kt
-specialBridges/abstractMutableCollectionOfPrimitive.kt
-specialBridges/abstractMutableListOfPrimitive.kt
-specialBridges/abstractMutableLists.kt
 specialBridges/kt48945.kt
 specialBridges/removeAtTwoSpecialBridges.kt
 specialBridges/signatures/implementsJavaMap.kt
