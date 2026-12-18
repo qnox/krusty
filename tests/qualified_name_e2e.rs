@@ -488,6 +488,18 @@ fn deep_qualified_classpath_nested_package() {
     );
 }
 
+#[test]
+fn qualified_kotlin_builtin_type() {
+    common::expect_box_ok_with_stdlib(
+        "fun box(): String {\n\
+         \x20 val a: kotlin.String = \"OK\"\n\
+         \x20 val b: kotlin.collections.List<kotlin.String> = listOf(a)\n\
+         \x20 return b[0]\n\
+         }\n",
+        "FqnKotlinBuiltin",
+    );
+}
+
 // ------------------------------------------------------------------ rejection
 
 #[test]

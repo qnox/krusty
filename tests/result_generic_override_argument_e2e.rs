@@ -10,7 +10,15 @@
 
 use super::common;
 
-const SRC: &str = include_str!("box_regressions/aResultPassedToAGenericOverrideRuns.kt");
+const SRC: &str = "interface Sink<T> {\n\
+    \x20   fun take(x: T): Any?\n\
+    }\n\
+    fun reboxed(r: Result<Any?>): Any? = r\n\
+    class Keep : Sink<Result<Any?>> {\n\
+    \x20   override fun take(x: Result<Any?>): Any? = reboxed(x)\n\
+    }\n\
+    fun pass(): Any? = Keep().take(Result.success(\"OK\"))\n\
+    fun box(): String = if (pass() is Result<*>) \"OK\" else \"fail\"\n";
 
 fn compare(class: &str, method: &str) {
     let built = common::compare_with_kotlinc_plugin(
@@ -43,9 +51,24 @@ fn the_override_does_not_null_check_its_boxed_result() {
     compare("Keep", "public java.lang.Object take(java.lang.Object)");
 }
 
+#[test]
+fn a_result_passed_to_a_generic_override_runs() {
+    common::expect_box_same_as_kotlinc(SRC, "ResultGenericOverride");
+}
+
 /// The override shares its name with an overload declared before it. Only the override the bridge
 /// delegates to receives the box; the overload keeps its own `int` parameter.
-const OVERLOADED: &str = include_str!("box_regressions/anOverloadedResultOverrideRuns.kt");
+const OVERLOADED: &str = "interface Sink<T> {\n\
+    \x20   fun take(x: T): Any?\n\
+    }\n\
+    fun reboxed(r: Result<Any?>): Any? = r\n\
+    class Keep : Sink<Result<Any?>> {\n\
+    \x20   fun take(x: Int): Any? = x\n\
+    \x20   override fun take(x: Result<Any?>): Any? = reboxed(x)\n\
+    }\n\
+    fun pass(): Any? = Keep().take(Result.success(\"OK\"))\n\
+    fun count(): Any? = Keep().take(7)\n\
+    fun box(): String = if (pass() is Result<*> && count() == 7) \"OK\" else \"fail\"\n";
 
 #[test]
 fn only_the_bridged_overload_receives_the_box() {
@@ -70,4 +93,9 @@ fn only_the_bridged_overload_receives_the_box() {
             "{method}"
         );
     }
+}
+
+#[test]
+fn an_overloaded_result_override_runs() {
+    common::expect_box_same_as_kotlinc(OVERLOADED, "ResultGenericOverrideOverload");
 }

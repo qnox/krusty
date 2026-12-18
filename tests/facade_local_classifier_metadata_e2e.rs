@@ -104,8 +104,21 @@ fun box(): String = "OK"
     );
 }
 
-const ANONYMOUS_RESULT_GETTERS: &str =
-    include_str!("box_regressions/anonymousFactoryInferredGettersRunLikeKotlinc.kt");
+const ANONYMOUS_RESULT_GETTERS: &str = r#"
+interface Token<T>
+private fun copy() = object : Token<Number> {}
+val callback get() = { copy() }
+class GetterOwner {
+    val callback get() = { copy() }
+    fun callback() = { copy() }
+}
+fun box(): String {
+    callback()
+    GetterOwner().callback()
+    GetterOwner().callback()()
+    return "OK"
+}
+"#;
 
 fn assert_complete_abi_and_metadata(classes: &common::ClassSets) {
     let inventory = |classes: &std::collections::BTreeMap<String, Vec<u8>>| {

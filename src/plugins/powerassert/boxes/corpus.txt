@@ -5,7 +5,7 @@ plugin = powerassert
 directive = WITH_POWER_ASSERT
 plugin-jar = maven-kotlin:org.jetbrains.kotlin:kotlin-power-assert-compiler-plugin-embeddable
 plugin-option = org.jetbrains.kotlin.powerassert:function=kotlin.require
-expected-text = .box.txt
+check = output
 upstream = plugins/power-assert/power-assert-compiler/testData/codegen
 upstream = plugins/power-assert/power-assert-compiler/testData/codegen/annotated
 upstream = plugins/power-assert/power-assert-compiler/testData/codegen/arithmetic

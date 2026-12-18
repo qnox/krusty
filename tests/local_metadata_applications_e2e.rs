@@ -34,19 +34,101 @@ fun box(): String = "OK"
     );
 }
 
-const ANONYMOUS_RESULT_EXPOSURE: &str = include_str!(
-    "box_regressions/anonymousFactoryExposurePolicyPreservesPrivateAndLocalMembers.kt"
-);
+const ANONYMOUS_RESULT_EXPOSURE: &str = r#"
+interface Token<T> { fun value(): T }
+interface Marker
+open class Base<T>(val stored: T)
+private fun <T> copy(value: T) = object : Token<T> {
+    override fun value(): T = value
+    val extra: T = value
+}
+private inline fun inlineCopy(value: Int) = object : Token<Int> {
+    override fun value(): Int = value
+}
+private fun noParentCopy() = object { val extra = "OK" }
+private fun multipleCopy() = object : Token<Int>, Marker {
+    override fun value(): Int = 7
+}
+private fun baseCopy() = object : Base<Int>(7), Marker {}
+fun exposed() = copy(7)
+fun exposedInline() = inlineCopy(7)
+fun noParent() = noParentCopy()
+fun multipleParents(): Any = multipleCopy()
+fun baseParent(): Base<Int> = baseCopy()
+fun direct() = object : Token<Int> { override fun value(): Int = 7 }
+fun localMember(): String {
+    class Local { fun create() = object { val extra = "OK" } }
+    return Local().create().extra
+}
+fun box(): String = if (copy(7).extra == 7 && exposed().value() == 7 &&
+    exposedInline().value() == 7 && direct().value() == 7 && localMember() == "OK")
+    "OK" else "value"
+"#;
 
-const ANONYMOUS_RESULT_BOUNDS: &str =
-    include_str!("box_regressions/anonymousFactoryBoundsAndNestedResultsRunLikeKotlinc.kt");
+const ANONYMOUS_RESULT_BOUNDS: &str = r#"
+interface Token<T>
+interface Bounded<T : Number>
+class Box<T>(val item: T)
+private fun <T> Token<T>.copy() = object : Token<T> {}
+private fun <T : Number> Bounded<T>.copy() = object : Bounded<T> {}
+private fun functionCopy() = object : () -> String {
+    override fun invoke(): String = "OK"
+}
+fun bounded(value: Bounded<*>) = value.copy()
+fun writtenStar(value: Token<*>) = value
+fun nested(value: Token<Number>) = listOf(value.copy())
+fun invariantNested(value: Token<Number>) = Box(value.copy())
+fun callback(value: Token<Number>) = { value.copy() }
+fun functionParent() = functionCopy()
+fun box(): String {
+    val value = object : Token<Number> {}
+    val boundedValue = object : Bounded<Int> {}
+    bounded(boundedValue)
+    writtenStar(value)
+    callback(value)()
+    invariantNested(value).item
+    return if (nested(value).size == 1 && functionParent()() == "OK") "OK" else "size"
+}
+"#;
 
-const ANONYMOUS_RESULT_VARIANCE: &str = include_str!(
-    "box_regressions/anonymousFactoryNegativeAndNestedParentPositionsRunLikeKotlinc.kt"
-);
+const ANONYMOUS_RESULT_VARIANCE: &str = r#"
+interface Token<T>
+class Sink<in T>
+class Box<T>
+interface Holder<T>
+interface Parent<T>
+private fun <T> copy(value: T) = object : Token<T> {}
+private fun <T> consumer(value: T): (T) -> String = { "OK" }
+private fun <T> boxedConsumer(value: T): (Box<T>) -> String = { "OK" }
+private fun <T> twice(value: T): ((T) -> String) -> String = { it(value) }
+private fun <T> sink(value: T) = Sink<T>()
+private fun <T> Holder<T>.nestedCopy() = object : Parent<MutableList<in T>> {}
+fun input() = consumer(copy(7))
+fun boxedInput() = boxedConsumer(copy(7))
+fun twiceInput() = twice(copy(7))
+fun contravariantContainer() = sink(copy(7))
+fun invariantParent(value: Holder<Number>) = value.nestedCopy()
+fun starParent(value: Holder<*>) = value.nestedCopy()
+fun outParent(value: Holder<out Number>) = value.nestedCopy()
+fun inParent(value: Holder<in Number>) = value.nestedCopy()
+fun box(): String = (twiceInput()) { "OK" }
+"#;
 
-const ANONYMOUS_RESULT_NESTED_CAPTURES: &str =
-    include_str!("box_regressions/anonymousFactoryNestedProjectedPayloadsRunLikeKotlinc.kt");
+const ANONYMOUS_RESULT_NESTED_CAPTURES: &str = r#"
+interface Token<T>
+class Carrier<T>(val value: T)
+private fun <T> innerCopy(value: T) = object : Token<T> {}
+private fun <T> Carrier<T>.outView(): Carrier<out T> = this
+private fun <T> Carrier<T>.inView(): Carrier<in T> = this
+private fun <T> Carrier<T>.copy() = object : Token<T> {}
+fun outResult() = Carrier(innerCopy(7)).outView().copy()
+fun inResult() = Carrier(innerCopy(7)).inView().copy()
+fun box(): String {
+    outResult()
+    inResult()
+    return "OK"
+}
+"#;
 
 fn assert_complete_abi_and_metadata(classes: &common::ClassSets) {
     let inventory = |classes: &std::collections::BTreeMap<String, Vec<u8>>| {

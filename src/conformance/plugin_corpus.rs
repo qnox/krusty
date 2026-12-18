@@ -21,9 +21,8 @@
 //! | `klib-runtime` | `[<repository>:]<group>:<artifact>:<version>`: the Native and Wasm KLIB form of the runtime. A repository publishes it per target as `<artifact>-linuxx64`, `<artifact>-wasm-js` and `<artifact>-wasm-wasi`; JVM and JS have none, and a library no repository publishes for a target (the Compose runtime has no `wasm-wasi` KLIB) is a target its cases name through `// TARGET_BACKEND:`. The repository is `maven` (Maven Central, the default) or `google` (Google's Maven repository). Repeatable |
 //! | `upstream` | a `JetBrains/kotlin` directory holding the plugin's cases, read at the tag `v<Kotlin version>`; repeatable |
 //! | `support` | a `JetBrains/kotlin` source file every case compiles with, as another file of its module; repeatable |
-//! | `expected-text` | a file-name suffix such as `.box.txt`: a case whose upstream file `<case><suffix>` exists has a `box()` that returns diagnostic text, and the runner wraps it so `box()` returns `"OK"` exactly when that text equals the file's content |
 //! | `stubs` | a directory of Java sources, relative to the descriptor, compiled into a runtime the cases link against |
-//! | `check` | what a case must do: `box` (the default) compiles and runs `box()`; `classes` compiles to exactly the classes the reference compiler emits, for upstream cases that are code-generation dumps with no `box()` |
+//! | `check` | what a case must do: `box` (the default) compiles and runs `box()`; `classes` compiles to exactly the classes the reference compiler emits, for upstream cases that are code-generation dumps with no `box()`; `output` runs `box()` under krusty and under the reference compiler and requires the same returned text |
 //! | `kotlin` | the inclusive Kotlin release bracket `<min>..<max>`, either end optional |
 //!
 //! An artifact is one source or several joined by `|` (the first that provisions wins):
@@ -260,6 +259,10 @@ pub enum CaseCheck {
     Box,
     /// Compile to exactly the classes the reference compiler and plugin emit, byte for byte.
     Classes,
+    /// Compile with krusty and with the reference compiler and plugin, run `box()` in each, and
+    /// require the same returned text; like `Box`, a passing case also records whether its classes are byte-identical to the reference's. For upstream cases whose `box()` returns a diagnostic
+    /// message rather than `"OK"`.
+    Output,
 }
 
 /// The Maven repository that publishes a runtime's KLIB.
@@ -321,8 +324,6 @@ pub struct PluginCorpus {
     pub klib_runtime: Vec<KlibRuntime>,
     pub upstream: Vec<String>,
     pub support: Vec<String>,
-    /// The file-name suffix of a case's expected `box()` text, beside the case (`.box.txt`).
-    pub expected_text: Option<String>,
     pub stubs: Option<String>,
     pub check: CaseCheck,
     pub kotlin: KotlinBracket,
@@ -339,7 +340,6 @@ impl PluginCorpus {
         let mut klib_runtime = Vec::new();
         let mut upstream = Vec::new();
         let mut support = Vec::new();
-        let mut expected_text = None;
         let mut stubs = None;
         let mut check_text = None;
         let mut kotlin = None;
@@ -373,7 +373,6 @@ impl PluginCorpus {
                 "stubs" => once(&mut stubs, key, value)?,
                 "check" => once(&mut check_text, key, value)?,
                 "support" => support.push(value.to_string()),
-                "expected-text" => once(&mut expected_text, key, value)?,
                 "plugin-option" => {
                     let (plugin_id, option) = value
                         .split_once(':')
@@ -402,7 +401,12 @@ impl PluginCorpus {
         let check = match check_text.as_deref() {
             None | Some("box") => CaseCheck::Box,
             Some("classes") => CaseCheck::Classes,
-            Some(other) => return Err(format!("`check = {other}` is neither `box` nor `classes`")),
+            Some("output") => CaseCheck::Output,
+            Some(other) => {
+                return Err(format!(
+                    "`check = {other}` is none of `box`, `classes` and `output`"
+                ))
+            }
         };
         let plugin = plugin.ok_or("a descriptor names no `plugin`")?;
         if plugin_jar.is_none() && native_plugin_jar.is_some() {
@@ -424,7 +428,6 @@ impl PluginCorpus {
             klib_runtime,
             upstream,
             support,
-            expected_text,
             stubs,
             check,
             kotlin: kotlin.unwrap_or_default(),
@@ -654,7 +657,6 @@ mod tests {
                 }],
                 upstream: vec!["plugins/demo/testData/box".into()],
                 support: vec!["plugins/demo/testData/lib.kt".into()],
-                expected_text: None,
                 stubs: Some("stubs".into()),
                 check: CaseCheck::Classes,
                 kotlin: KotlinBracket {
@@ -732,7 +734,7 @@ mod tests {
         );
         assert_eq!(
             refused("plugin = a\ncheck = bytes\n"),
-            "`check = bytes` is neither `box` nor `classes`"
+            "`check = bytes` is none of `box`, `classes` and `output`"
         );
         assert_eq!(
             refused("plugin = a\nkotlin = 2.4.0\n"),
