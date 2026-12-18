@@ -156,7 +156,10 @@ fn callable_receiver(argument: &IrCtorArg) -> bool {
     matches!(
         argument.capture_identity,
         None | Some(ClassCaptureIdentity::Receiver(_))
-    ) && matches!(argument.ty.kind(), TyKind::Obj(_, _) | TyKind::Fun(_))
+    ) && matches!(
+        argument.ty.kind(),
+        TyKind::Obj(_, _) | TyKind::Fun(_) | TyKind::TyParam(..)
+    )
 }
 
 // The classifier of an enclosing receiver that has no checked declaration and no capture

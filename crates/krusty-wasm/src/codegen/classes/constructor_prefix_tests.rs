@@ -1162,6 +1162,16 @@ fn proven_context_lambda_and_callable_receivers_are_ordinary_references() {
     function_value.classes[class as usize].fields[field as usize].ty = function;
     assert_eq!(check_supported(&function_value, class), Ok(()));
 
+    // A generic extension's `this@f` of type `T : Any` is an erased reference too.
+    let mut type_parameter = copy_transport(&unchecked);
+    let bound = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+    let field = type_parameter.classes[class as usize].ctor_args[parameter as usize]
+        .field_index
+        .unwrap();
+    type_parameter.classes[class as usize].ctor_args[parameter as usize].ty = bound;
+    type_parameter.classes[class as usize].fields[field as usize].ty = bound;
+    assert_eq!(check_supported(&type_parameter, class), Ok(()));
+
     let mut unregistered = copy_transport(&callable);
     unregistered
         .class_capture_identities
