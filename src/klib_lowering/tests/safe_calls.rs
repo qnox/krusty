@@ -137,19 +137,18 @@ fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one
         )
     );
     assert_eq!(unit.ir().safe_calls.len(), 1);
-    // The receiver is itself a stable parameter, so the selector reads it non-null as `a?.not()`
-    // smart-casts `a` there.
+    // The receiver is itself a stable parameter, so the selector reads it non-null, as
+    // `x?.let { x... }` smart-casts `x` there; the read is the parameter, not the temporary.
     let mut unit = DependencyBodyUnit::default();
     let parameter = fixture(Defect::SelectorReadsParameter);
     let function = parameter.lower(&mut unit, "f", &[]).unwrap();
     validated(unit.ir());
     assert_eq!(
         lowered_body(&unit, function),
-        source_body_with_stdlib(
-            "fun f(a: Boolean?): Boolean? {\n return a?.not()\n}\n",
-            "f",
-            1
-        )
+        "scope {scope {return@Some(0) {temp v1: Boolean? = v0!: Boolean? => exhaustive:Boolean? \
+         when[Eq(v1, Null) -> Null, else -> ImplicitCoercion<Boolean?>(negation \
+         Eq(ImplicitCoercion<Boolean>(v0!: Boolean?): Boolean, Boolean(false)): Boolean)]: \
+         Boolean?}: Boolean?: Nothing}: Nothing}"
     );
 }
 
