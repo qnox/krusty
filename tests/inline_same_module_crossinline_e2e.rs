@@ -127,14 +127,11 @@ fn an_objects_own_outer_instance_is_renamed_beside_a_lambdas_captured_one() {
 // `tests/kotlinc_defects_e2e.rs`). With the defect fixed, the copy skips every name the class
 // holds and takes `this$0$inline_fun$2`.
 const OWN_OUTER_INSTANCE_NAME_TAKEN: &str =
-    include_str!("kotlinc_defects/inlineObjectOuterInstanceNameTaken.kt");
+    include_str!("box_regressions/aRenamedOuterInstanceSkipsEveryFieldNameTheObjectDeclares.kt");
 
 #[test]
 fn a_renamed_outer_instance_skips_every_field_name_the_object_declares() {
-    let source = format!(
-        "// FIX_KOTLINC_DEFECTS: InlineObjectRenamedFieldRepeatsADeclaredName\n{OWN_OUTER_INSTANCE_NAME_TAKEN}"
-    );
-    common::expect_box_ok_with_stdlib(&source, "OwnOuterInstanceNameTaken");
+    common::expect_box_ok_with_stdlib(OWN_OUTER_INSTANCE_NAME_TAKEN, "OwnOuterInstanceNameTaken");
 }
 
 const CONSTRUCTOR_LAMBDAS: &str =
