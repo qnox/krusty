@@ -65,6 +65,10 @@ struct KObject {
 typedef struct KString {
     KObject object;
     uint64_t cursor;
+    /* A table of checkpoints (see `kt_string_checkpoints`) that bounds the walk of any lookup on
+       non-ASCII text, or NULL until a lookup far from every other known place builds it. It is a
+       reference the collector traces, written once with release ordering when complete. */
+    KRef checkpoints;
 } KString;
 
 #if defined(__linux__)
