@@ -1172,6 +1172,43 @@ fn proven_context_lambda_and_callable_receivers_are_ordinary_references() {
     type_parameter.classes[class as usize].fields[field as usize].ty = bound;
     assert_eq!(check_supported(&type_parameter, class), Ok(()));
 
+    // A type parameter bounded by a scalar class is read at that scalar, not held as a reference.
+    let mut scalar_bounded = copy_transport(&unchecked);
+    let owner = scalar_bounded.add_fun(krusty::ir::IrFunction {
+        name: "boxed".to_owned(),
+        params: Vec::new(),
+        ret: Ty::Unit,
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    let parameter_declaration = krusty::ir::IrTypeParameter {
+        name: "S".to_owned(),
+        semantic_name: "S".to_owned(),
+        erased_upper_bound: krusty::ir::erased_upper_bound(&[(Ty::Int, false)]),
+        bounds: vec![(Ty::Int, false)],
+        variance: krusty::types::TypeVariance::Invariant,
+        reified: false,
+        captured_from_enclosing: false,
+    };
+    let bounded = parameter_declaration.ty();
+    scalar_bounded.signatures.insert(
+        owner,
+        krusty::ir::IrGenericSig {
+            type_params: vec![parameter_declaration],
+            params: Vec::new(),
+            ret: None,
+            supers: Vec::new(),
+        },
+    );
+    let field = scalar_bounded.classes[class as usize].ctor_args[parameter as usize]
+        .field_index
+        .unwrap();
+    scalar_bounded.classes[class as usize].ctor_args[parameter as usize].ty = bounded;
+    scalar_bounded.classes[class as usize].fields[field as usize].ty = bounded;
+    assert_eq!(check_supported(&scalar_bounded, class), expected);
+
     let mut unregistered = copy_transport(&callable);
     unregistered
         .class_capture_identities
