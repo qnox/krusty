@@ -238,17 +238,8 @@ fn specialize_recorded_facts(
     // A value typed by an ordinary type parameter stays erased in the copy, as in kotlinc's
     // inlined bytecode: only a reified parameter is fixed at run time. A scalar, `Unit` or `Nothing`
     // argument changes how a value is held, so only a reference argument keeps the erasure.
-    // Only the operations that merge or reinterpret a value keep it: a selected call's result is
-    // authenticated against its checked type.
-    let keeps_value = match ir.expr(expression) {
-        IrExpr::TypeOp { .. } | IrExpr::When { .. } => true,
-        IrExpr::Block {
-            value: Some(value), ..
-        } => matches!(ir.expr(*value), IrExpr::TypeOp { .. } | IrExpr::When { .. }),
-        _ => false,
-    };
     let specialize_value_ty = |ty: &mut Ty| {
-        if !keeps_value || !keeps_erased_type_parameter(*ty, bindings, runtime) {
+        if !keeps_erased_type_parameter(*ty, bindings, runtime) {
             specialize_ty(ty, bindings);
         }
     };
