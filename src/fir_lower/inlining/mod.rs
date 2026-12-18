@@ -1706,10 +1706,10 @@ impl BodyLowering<'_> {
             formal_slots.push(slot);
         }
         let operand_declarations = operand_declarations.unwrap_or(declarations.len());
-        // A suspend lambda's `invoke` takes the caller's continuation as its last operand, and the
-        // splice binds it as it binds the others, to a continuation parameter of the lambda's own.
-        if !indexed_parameters
-            && matches!(binding, LambdaParameterBinding::Declared { .. })
+        // A suspend lambda or suspend-adapted callable reference's `invoke` takes the caller's
+        // continuation as its last operand, and the splice binds it as it binds the others, to a
+        // continuation parameter of its own.
+        if matches!(binding, LambdaParameterBinding::Declared { .. })
             && self.ir.suspend_funs.contains(&impl_fn)
         {
             let continuation = self.ir.add_expr(IrExpr::CurrentContinuation);

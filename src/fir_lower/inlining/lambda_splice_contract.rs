@@ -136,6 +136,9 @@ pub(super) fn preflight(
             next_temporary = next_temporary.checked_add(1)?;
         }
     }
+    if ir.suspend_funs.contains(&implementation) {
+        next_temporary = next_temporary.checked_add(1)?;
+    }
     let formal_count = u32::try_from(parameter_types.len()).ok()?;
     let local_count = local_count(ir, inline_body, formal_count, next_temporary)?;
     next_temporary.checked_add(local_count)

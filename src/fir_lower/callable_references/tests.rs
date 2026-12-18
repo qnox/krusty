@@ -305,6 +305,54 @@ fn a_suspend_function_type_reference_template_counts_the_continuation() {
 }
 
 #[test]
+fn spliced_suspend_callable_reference_binds_current_continuation() {
+    let ir = lower_single_source(
+        r#"
+            fun sink(): Unit {}
+            fun tagged(value: String): Unit {}
+            suspend inline fun invokeZero(fn: suspend () -> Unit) { fn() }
+            suspend inline fun invokeOne(fn: suspend (String) -> Unit, value: String) { fn(value) }
+            suspend fun caller() {
+                invokeZero(::sink)
+                invokeOne(::tagged, "OK")
+            }
+        "#,
+        "SplicedSuspendReferenceContinuation",
+    );
+
+    let caller = ir
+        .functions
+        .iter()
+        .find(|function| function.name == "caller")
+        .expect("caller function");
+    let body = caller.body.expect("caller body");
+    let mut continuation_bindings = Vec::new();
+    let mut pending = vec![body];
+    while let Some(expression) = pending.pop() {
+        if let IrExpr::Variable {
+            init: Some(init), ..
+        } = *ir.expr(expression)
+        {
+            if matches!(ir.expr(init), IrExpr::CurrentContinuation)
+                && matches!(
+                    ir.debug_local_provenance(expression),
+                    Some(crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 0 })
+                )
+            {
+                assert!(ir.invocation_operand_bindings.contains(&expression));
+                continuation_bindings.push(expression);
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    assert_eq!(
+        continuation_bindings.len(),
+        2,
+        "each spliced suspend-adapted callable reference must bind CurrentContinuation"
+    );
+}
+
+#[test]
 fn direct_suspend_source_reference_becomes_suspend_wrapper() {
     let ir = lower_source_from_set(
         &[
