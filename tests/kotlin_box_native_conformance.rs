@@ -411,6 +411,25 @@ fn native_library_private_class_delegation_leaves_superclass_defaults() {
 }
 
 #[test]
+fn native_library_property_delegated_to_an_atomic_runs() {
+    let source = include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt");
+    let stem = "atomicfuDependencyDelegatedProperty";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let modules = krusty::conformance::split_modules(source).expect("valid module test shape");
+    let units = krusty::conformance::module_units(&modules);
+    assert_eq!(
+        lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+        Outcome::Pass,
+        "a property delegated to an atomic must run through the atomic plugin"
+    );
+}
+
+#[test]
 fn native_library_class_with_vararg_constructor_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyClassWithVarargConstructor.kt");
