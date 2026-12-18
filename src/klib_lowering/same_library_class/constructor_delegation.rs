@@ -227,8 +227,15 @@ fn prepare_secondary<'a>(
             .chain(parameters.defaults)
             .collect(),
     );
-    let (access, statements) = super::super::constructor_calls::secondary_body(arena, function)?
-        .ok_or_else(|| unsupported("a secondary constructor without a block body"))?;
+    let (prefix, access, statements) =
+        super::super::constructor_calls::secondary_body(arena, function)?
+            .ok_or_else(|| unsupported("a secondary constructor without a block body"))?;
+    // The temporaries of a reordered delegation are not prepared for a local class's constructors.
+    if !prefix.is_empty() {
+        return Err(unsupported(
+            "a reordered delegation of a local class's secondary constructor",
+        ));
+    }
     let constructor = LocalConstructor {
         declaration,
         target: slots[&function.base.symbol].0,
