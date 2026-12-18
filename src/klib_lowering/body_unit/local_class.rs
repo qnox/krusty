@@ -613,6 +613,11 @@ impl<'s> Linker<'_, 's> {
                 "a continuation bound `{name:?}` has no exact serialized class declaration"
             ))
         };
+        // `Any` roots the hierarchy: the class every bound defaults to, never an interface, and
+        // declared by no library the bodies are read from.
+        if name == crate::types::type_name("kotlin/Any") {
+            return Ok(false);
+        }
         let bodies = self.sources.bodies;
         let class = match types.bound_classifier(name).ok_or_else(missing)? {
             KlibIrSignature::Public(signature) => match bodies.public_class(module, signature) {

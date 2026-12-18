@@ -10,7 +10,7 @@ package lib
 
 import kotlinx.atomicfu.atomic
 
-class Holder<T> {
+class Holder<T : Any> {
     private var items: List<T>? by atomic(null)
 
     fun add(item: T) {
