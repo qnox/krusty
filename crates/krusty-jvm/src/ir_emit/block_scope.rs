@@ -1320,7 +1320,14 @@ impl Emitter<'_> {
                     .last()
                     .and_then(|frame| frame.default)
                 {
-                    self.mark_callee_signature_line(default, code);
+                    // A default on the signature's own line leaves no line to return from.
+                    let apart = self
+                        .ir
+                        .source_line(default)
+                        .is_some_and(|line| self.callee_signature_line(default) != Some(line));
+                    if apart {
+                        self.mark_callee_signature_line(default, code);
+                    }
                 }
             }
             return;
@@ -1369,17 +1376,20 @@ impl Emitter<'_> {
         if code.is_dead() {
             return;
         }
-        let Some(function) = self
-            .ir
-            .inline_copy_provenance(statement)
-            .and_then(|frames| frames.last())
-            .map(|frame| frame.function)
-        else {
-            return;
-        };
-        if let Some(line) = self.ir.function_position(function).header_line() {
+        if let Some(line) = self.callee_signature_line(statement) {
             self.mark_expression_line(statement, line, code);
         }
+    }
+
+    /// The source line of the signature of the innermost inline function `statement` was copied
+    /// from.
+    fn callee_signature_line(&self, statement: u32) -> Option<u32> {
+        let function = self
+            .ir
+            .inline_copy_provenance(statement)
+            .and_then(|frames| frames.first())
+            .map(|frame| frame.function)?;
+        self.ir.function_position(function).header_line()
     }
 
     /// The callee's line where the stub stored a default lambda that the expansion splices: the
