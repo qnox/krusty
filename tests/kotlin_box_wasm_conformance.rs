@@ -2635,6 +2635,14 @@ fn wasm_links_a_library_with_annotation_class_declarations_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_with_parameter_annotations_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryParameterAnnotations.kt"),
+        "wasmLibraryParameterAnnotations",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_with_annotation_scalar_arguments_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryAnnotationScalarArguments.kt"),
