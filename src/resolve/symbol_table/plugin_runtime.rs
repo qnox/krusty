@@ -148,6 +148,24 @@ fn same_declared_type(declared: Ty, required: Ty) -> bool {
             }
             _ => false,
         }
+        || same_declared_arguments(declared, required)
+}
+
+/// Two parameterized class types of one classifier whose arguments each name the same declared type.
+fn same_declared_arguments(declared: Ty, required: Ty) -> bool {
+    match (declared.obj_parts(), required.obj_parts()) {
+        (Some((declared_class, declared_args)), Some((required_class, required_args))) => {
+            declared_class == required_class
+                && declared.is_nullable() == required.is_nullable()
+                && !declared_args.is_empty()
+                && declared_args.len() == required_args.len()
+                && declared_args
+                    .iter()
+                    .zip(required_args)
+                    .all(|(declared, required)| same_declared_type(*declared, *required))
+        }
+        _ => false,
+    }
 }
 
 /// The getters of the member properties `owner` declares under `name`.
@@ -309,6 +327,24 @@ mod tests {
             1,
             "selecting never queries the provider"
         );
+    }
+
+    #[test]
+    fn a_type_variable_inside_a_declared_argument_is_named_by_its_bound() {
+        let required = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let declared = Ty::ty_param("Other", Ty::nullable(Ty::obj("kotlin/Any")));
+        assert!(same_declared_type(
+            Ty::obj_args("example/Strategy", &[declared]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+        assert!(!same_declared_type(
+            Ty::obj_args("example/Strategy", &[Ty::String]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+        assert!(!same_declared_type(
+            Ty::obj_args("example/Other", &[declared]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
     }
 
     #[test]

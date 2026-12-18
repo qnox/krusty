@@ -3,7 +3,7 @@
 use super::element_serializer::unsupported_element_serializer;
 use super::{
     build_field_serializer_instance, class_ty, contextual_serializer_for, decode_element_method,
-    is_nullable, value_class_underlying, virtual_iface,
+    is_nullable, value_class_underlying,
 };
 use crate::ir::{ClassId, ExprId, IrConst, IrExpr, IrFile, IrTypeOp};
 use crate::kt_string::KtString;
@@ -101,25 +101,12 @@ impl ElementDecode<'_> {
         } else {
             "decodeSerializableElement"
         };
-        let raw = ir.add_expr(IrExpr::Call {
-            callee: Box::new(virtual_iface(
-                "kotlinx/serialization/encoding/CompositeDecoder",
-                method,
-                "(Lkotlinx/serialization/descriptors/SerialDescriptor;ILkotlinx/serialization/DeserializationStrategy;Ljava/lang/Object;)Ljava/lang/Object;",
-            )),
-            dispatch_receiver: Some(cdk),
-            args: vec![dk, idxc, inst, prev],
-        });
-        // The previous value is the element's own boxed local; declaring the runtime parameters
-        // keeps a value-class element boxed for the `Object` slot instead of unboxing it there.
-        ir.call_declared_params.insert(
-            raw,
-            Box::new([
-                class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
-                Ty::Int,
-                class_ty("kotlinx/serialization/DeserializationStrategy"),
-                Ty::nullable(class_ty("kotlin/Any")),
-            ]),
+        let raw = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
+            ir,
+            super::runtime_bindings::COMPOSITE_DECODER,
+            method,
+            cdk,
+            vec![dk, idxc, inst, prev],
         );
         ir.add_expr(IrExpr::type_op(
             IrTypeOp::Cast,

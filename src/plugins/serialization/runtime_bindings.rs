@@ -141,6 +141,55 @@ fn codec_signatures() -> Vec<(&'static str, &'static str, Vec<Ty>, Ty)> {
         ));
         signatures.push((COMPOSITE_DECODER, decode, vec![descriptor(), Ty::Int], ty));
     }
+    let element = strategy_type_variable();
+    let bounded = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+    let strategy = |name: &str, argument: Ty| Ty::obj_args(name, &[argument]);
+    signatures.extend([
+        (
+            COMPOSITE_ENCODER,
+            "encodeSerializableElement",
+            vec![
+                descriptor(),
+                Ty::Int,
+                strategy(SERIALIZATION_STRATEGY, element),
+                element,
+            ],
+            Ty::Unit,
+        ),
+        (
+            COMPOSITE_ENCODER,
+            "encodeNullableSerializableElement",
+            vec![
+                descriptor(),
+                Ty::Int,
+                strategy(SERIALIZATION_STRATEGY, bounded),
+                Ty::nullable(bounded),
+            ],
+            Ty::Unit,
+        ),
+        (
+            COMPOSITE_DECODER,
+            "decodeSerializableElement",
+            vec![
+                descriptor(),
+                Ty::Int,
+                strategy(DESERIALIZATION_STRATEGY, element),
+                Ty::nullable(element),
+            ],
+            element,
+        ),
+        (
+            COMPOSITE_DECODER,
+            "decodeNullableSerializableElement",
+            vec![
+                descriptor(),
+                Ty::Int,
+                strategy(DESERIALIZATION_STRATEGY, Ty::nullable(bounded)),
+                Ty::nullable(bounded),
+            ],
+            Ty::nullable(bounded),
+        ),
+    ]);
     signatures
 }
 
