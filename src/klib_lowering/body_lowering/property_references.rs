@@ -193,6 +193,7 @@ impl BodyLowering<'_> {
             .map(|parameter| resolved(*parameter))
             .collect::<Lowered<Vec<_>>>()?;
         let target = FirPropertyTarget::External {
+            declaring_receiver: None,
             property: linked.property,
             // The receiver a reference binds or leaves to `get`: the class's, or the extension's.
             receiver: linked

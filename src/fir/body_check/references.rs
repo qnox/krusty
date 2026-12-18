@@ -1545,6 +1545,7 @@ impl BodyFirChecker<'_> {
                 .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
         };
         Ok(FirPropertyTarget::External {
+            declaring_receiver: None,
             property,
             receiver: receiver.map(resolved).transpose()?,
             parameters: parameters
