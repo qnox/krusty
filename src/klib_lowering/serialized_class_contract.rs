@@ -15,6 +15,21 @@ use crate::metadata::semantic::{
 };
 use crate::types::TypeName;
 
+/// Whether `module` serializes the class `signature` as one a compiler plugin added to the
+/// library's IR. Library metadata never declares such a class, so no provider records it and its
+/// serialized declaration is its one contract.
+pub(crate) fn is_plugin_added_class(
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    signature: &KlibPublicIdSignature,
+) -> bool {
+    bodies
+        .class_header(module, signature)
+        .ok()
+        .flatten()
+        .is_some_and(|(_, class)| class.base.generated_by_plugin())
+}
+
 /// The contract of the non-generic class `signature` that `module` serializes as `classifier`,
 /// or `None` when no one such class is serialized or it has type parameters.
 pub(crate) fn serialized_class_contract(
