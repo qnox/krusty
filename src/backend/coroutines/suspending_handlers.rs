@@ -18,7 +18,6 @@ use crate::fx_hash::HashSet;
 use crate::ir::{for_each_child, ExprId, IrCatch, IrConst, IrExpr, IrFile, IrTypeOp};
 use crate::types::{wk, Ty};
 
-use super::control_flow::expr_contains_owned_loop_jump;
 use super::suspension_points::expr_calls_suspend;
 use super::value_namespace::{max_value_index, temporary_initializer};
 use super::CoroutineRepresentation;
@@ -117,7 +116,7 @@ impl Rewriter<'_> {
         region: ExprId,
         finally: ExprId,
     ) -> Option<Vec<ExprId>> {
-        if expr_contains_owned_loop_jump(ir, region) {
+        if jumps_out_of(ir, region, &mut Vec::new()) {
             return None;
         }
         let returns = statement_returns(ir, region);
@@ -170,6 +169,30 @@ impl Rewriter<'_> {
                     stmts: leaving,
                     value: None,
                 };
+            }
+            // A handler that runs inside the region means an exception cancelled the transfer in
+            // flight (a nested `finally` threw), so the recorded return no longer stands.
+            for attempt in tries_in(ir, region) {
+                let IrExpr::Try { mut catches, .. } = ir.exprs[attempt as usize].clone() else {
+                    continue;
+                };
+                for catch in &mut catches {
+                    let zero = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+                    let cancel = ir.add_expr(IrExpr::SetValue {
+                        var: flag,
+                        value: zero,
+                    });
+                    catch.body = ir.add_expr(IrExpr::Block {
+                        stmts: vec![cancel, catch.body],
+                        value: None,
+                    });
+                }
+                if let IrExpr::Try {
+                    catches: stored, ..
+                } = &mut ir.exprs[attempt as usize]
+                {
+                    *stored = catches;
+                }
             }
             exit = Some((flag, value));
         }
@@ -351,4 +374,48 @@ fn all_returns(ir: &IrFile, expression: ExprId) -> usize {
             total
         }
     }
+}
+
+/// Whether `expression` holds a `break` or `continue` whose loop lies outside it. `inside` holds
+/// the labels of the loops entered on the way down (`None` for an unlabeled one).
+fn jumps_out_of(ir: &IrFile, expression: ExprId, inside: &mut Vec<Option<String>>) -> bool {
+    match &ir.exprs[expression as usize] {
+        IrExpr::Break { label } | IrExpr::Continue { label } => match label {
+            None => inside.is_empty(),
+            Some(label) => !inside.iter().any(|entered| entered.as_ref() == Some(label)),
+        },
+        IrExpr::Lambda { .. } => false,
+        node => {
+            let entered = if let IrExpr::While { label, .. } = node {
+                inside.push(label.clone());
+                true
+            } else {
+                false
+            };
+            let mut found = false;
+            for_each_child(&ir.exprs, expression, &mut |child| {
+                found = found || jumps_out_of(ir, child, inside);
+            });
+            if entered {
+                inside.pop();
+            }
+            found
+        }
+    }
+}
+
+/// Every `try` of `expression`, other than a lambda's own.
+fn tries_in(ir: &IrFile, expression: ExprId) -> Vec<ExprId> {
+    let mut found = Vec::new();
+    let mut pending = vec![expression];
+    while let Some(node) = pending.pop() {
+        if matches!(ir.exprs[node as usize], IrExpr::Lambda { .. }) {
+            continue;
+        }
+        if matches!(ir.exprs[node as usize], IrExpr::Try { .. }) {
+            found.push(node);
+        }
+        for_each_child(&ir.exprs, node, &mut |child| pending.push(child));
+    }
+    found
 }
