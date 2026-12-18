@@ -8,8 +8,8 @@ use crate::ast::{BinOp, ClassDecl, ClassInit, Expr, ExprId, File, FunBody, Stmt,
 use crate::types::Ty;
 
 use super::catch_flow::TryBodyWrites;
-use super::scope::{Ns, PathRoot, ScopeKind};
-use super::{local_class_capture_expressions, Checker, CheckerScope};
+use super::scope::{DeclinedFlowNarrowing, Ns, PathRoot, ScopeKind};
+use super::{local_class_capture_expressions, Checker, CheckerScope, NarrowPath};
 
 /// Resolve a loop's writes to the exact bindings visible at its entry. Definite replacements are
 /// separate from compound assignments: Kotlin retains saved Boolean implications across both the
@@ -436,6 +436,14 @@ pub(super) fn collect_all_reassigned(file: &File, expression: ExprId, out: &mut 
 /// condition is inside its loop. A `continue` or `return` does not leave to the code after the
 /// loop. The break counts even when it is not reachable and even from a lambda or local declaration:
 /// kotlinc does not smart-cast past it.
+/// The facts a loop's condition proves where the loop is left, and how it was left.
+struct LoopConditionExit<'a> {
+    narrowings: (&'a [(NarrowPath, Ty)], &'a [DeclinedFlowNarrowing]),
+    left_by_break: bool,
+    /// Whether Kotlin/Native's unchecked `as?` defect applies to a breaking exit of this loop kind.
+    native_break_publishes: bool,
+}
+
 fn body_breaks_this_loop(file: &File, body: ExprId, label: Option<&str>) -> bool {
     expression_breaks_loop(file, body, label, 0)
 }
@@ -573,23 +581,53 @@ impl Checker<'_> {
         // Kotlin/Native still answers `(x as? String)` with that value
         // (`WhileBreakPublishesFalseEdge`) and does not publish the fact, so `x.length` stays
         // unresolved there as it does on the JVM and on Kotlin/Wasm.
-        let break_exits = body_breaks_this_loop(self.file, body, label.as_deref());
-        if break_exits {
-            if self.while_break_publishes_false_edge() {
-                let (casts, _) = self.condition_narrowings(scope, cond, false);
-                for (path, ty) in casts {
-                    scope.note_defect_cast(path, ty);
-                }
-            }
+        let (casts, declined) = self.condition_narrowings(scope, cond, false);
+        let published = self.publish_condition_exit(
+            scope,
+            cond,
+            LoopConditionExit {
+                narrowings: (&casts, &declined),
+                left_by_break: body_breaks_this_loop(self.file, body, label.as_deref()),
+                native_break_publishes: self.while_break_publishes_false_edge(),
+            },
+        );
+        if !published {
             // The body may have replaced the value the condition read. The same exit clear that
             // drops a narrowing of a written root drops this unpublished fact.
             self.clear_loop_exit(scope, LoopParts::Independent(&[cond, body]), &checked);
-            return;
         }
-        let (casts, declined) = self.condition_narrowings(scope, cond, false);
+    }
+
+    /// What the code after a loop may assume from the condition that ends it. A loop is left
+    /// through its condition only when the condition is false, on the value it just read, so the
+    /// false edge's narrowings hold afterwards (`while (e != null && e !is Header)` leaves `e` a
+    /// `Header?`). A `break` leaves on whatever the body had, so nothing is published then:
+    /// `while (x !is String) { break }` does not make `x` a `String`.
+    ///
+    /// Returns whether the false edge was published; a loop that was left by `break` leaves its
+    /// exit clear to the caller.
+    fn publish_condition_exit(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        cond: ExprId,
+        exit: LoopConditionExit<'_>,
+    ) -> bool {
+        let (casts, declined) = exit.narrowings;
+        if exit.left_by_break {
+            // Kotlin/Native still answers `(x as? String)` with the value
+            // (`WhileBreakPublishesFalseEdge`) and does not publish the fact, so `x.length` stays
+            // unresolved there as it does on the JVM and on Kotlin/Wasm.
+            if exit.native_break_publishes {
+                for (path, ty) in casts {
+                    scope.note_defect_cast(path.clone(), *ty);
+                }
+            }
+            return false;
+        }
         let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::Or, .. });
-        self.apply_narrowings(scope, &casts, &declined, compound);
+        self.apply_narrowings(scope, casts, declined, compound);
         self.apply_condition_exclusions(scope, cond, false);
+        true
     }
 
     /// Record `x as T` / `x as? T` and return the target the expression has. A safe cast whose
@@ -670,6 +708,7 @@ impl Checker<'_> {
         // Unlike a while body, a do-while block and its condition share one lexical scope:
         // `do { val x = ... } while (x)` is legal Kotlin. Keep that scope alive through
         // condition checking instead of rebuilding declarations from typed syntax.
+        let mut exit_narrowings = None;
         let (_, writes) = self.try_body_written_bindings(|checker| {
             let do_scope = scope.child(ScopeKind::Block);
             let body_shape = checker.file.expr(body).clone();
@@ -690,6 +729,10 @@ impl Checker<'_> {
             }
             let ct = checker.expr(&do_scope, cond);
             checker.expect_assignable(Ty::Boolean, ct, checker.span(cond), "do-while condition");
+            // The loop is left only when the condition is false, on the value it just read, so
+            // `do { p = next() } while (p == null)` leaves `p` non-null. Read it in the scope the
+            // condition was checked in: a do-while body's declarations are visible to it.
+            exit_narrowings = Some(checker.condition_narrowings(&do_scope, cond, false));
             checker.loop_depth -= 1;
             if label.is_some() {
                 checker.loop_labels.pop();
@@ -704,6 +747,23 @@ impl Checker<'_> {
                 entry_reads: &entry_reads,
             }),
         );
+        if let Some((casts, declined)) = exit_narrowings {
+            // A `break` in the body, or inside the condition itself, can leave before the
+            // condition has finished reading its operands. Kotlin/Native's
+            // `WhileBreakPublishesFalseEdge` is established for `while` only, so a do-while does
+            // not record the unchecked-`as?` defect.
+            let breaks = body_breaks_this_loop(self.file, body, label.as_deref())
+                || body_breaks_this_loop(self.file, cond, label.as_deref());
+            self.publish_condition_exit(
+                scope,
+                cond,
+                LoopConditionExit {
+                    narrowings: (&casts, &declined),
+                    left_by_break: breaks,
+                    native_break_publishes: false,
+                },
+            );
+        }
     }
 
     pub(super) fn check_loop_body(

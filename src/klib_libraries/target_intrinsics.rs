@@ -26,6 +26,8 @@ use super::declaration_signatures::LoadedFunction;
 mod atomic_array_elements;
 mod char_array_text;
 mod ir_annotation_arguments;
+mod native_memory_access;
+pub(crate) use native_memory_access::is_native_memory_access_ir;
 mod package_facts;
 mod runtime_bindings;
 pub(crate) use runtime_bindings::{
