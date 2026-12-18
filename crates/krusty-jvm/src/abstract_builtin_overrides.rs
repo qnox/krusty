@@ -7,11 +7,15 @@
 //! class inherits such a member as an abstract fake override, kotlinc's bridge lowering
 //! materializes it: an abstract method under its Kotlin JVM signature with the class's substituted
 //! types (`abstract boolean contains(String)`, `abstract int getSize()`), followed by the final
-//! special bridge under the JVM signature that calls it. A class below a superclass that reaches
-//! the builtin inherits what that superclass already wrote, so only the first class writes them.
+//! special bridge under the JVM signature that calls it. A scalar substituted for the builtin's
+//! generic return keeps that slot's reference representation (`abstract Integer removeAt(int)` of
+//! `MutableList<Int>`), the same wrapper an explicit override of the slot declares. A class below
+//! a superclass that reaches the builtin inherits what that superclass already wrote, so only the
+//! first class writes them.
 //! The plans remain backend facts; common IR never carries a fake override.
 
 use crate::backend::SkipReason;
+use crate::override_results::scalar_over_reference;
 use crate::read_only_collection_stubs::{
     builtin_extends, classifier_closure, overridden_declaration_policy, parameter_descriptor,
     stub_barrier, StubBarrier,
@@ -61,7 +65,10 @@ impl AbstractBuiltinOverrides {
                 let result = member.physical_result();
                 match &member.bridge {
                     SpecialBridge::Renamed { jvm_name, .. } => {
-                        vec![(jvm_name.clone(), method_descriptor(&parameters, result))]
+                        vec![(
+                            jvm_name.clone(),
+                            method_descriptor(&parameters, member.renamed_bridge_result()),
+                        )]
                     }
                     SpecialBridge::TypeSafe {
                         erased: (erased_parameters, erased_result),
@@ -92,6 +99,9 @@ pub(super) struct AbstractBuiltinOverride {
     pub(super) parameter_names: Vec<String>,
     /// The declaration's result type, substituted in the class's context.
     pub(super) result: Ty,
+    /// The substituted result is a scalar standing over the builtin's reference return slot, so
+    /// the JVM method returns the scalar's wrapper.
+    pub(super) boxed_result: bool,
     pub(super) boxed_int_parameter: bool,
     pub(super) bridge: SpecialBridge,
 }
@@ -105,8 +115,30 @@ impl AbstractBuiltinOverride {
         parameters
     }
 
+    /// The result the generic signature is written from: the wrapper when the builtin slot is a
+    /// reference the substitution made scalar.
+    pub(super) fn signature_result(&self) -> Ty {
+        represented_result(self.result, self.boxed_result)
+    }
+
     pub(super) fn physical_result(&self) -> Ty {
+        jvm_declared_ty(&self.signature_result())
+    }
+
+    /// The final renamed bridge returns the substituted result's own JVM form. When the abstract
+    /// method boxes that result, the bridge unboxes the call (`final int remove(int)` calls
+    /// `Integer removeAt(int)`).
+    pub(super) fn renamed_bridge_result(&self) -> Ty {
         jvm_declared_ty(&self.result)
+    }
+}
+
+/// The JVM-facing result: `result`, or its wrapper when `boxed`.
+fn represented_result(result: Ty, boxed: bool) -> Ty {
+    if boxed {
+        Ty::nullable(result)
+    } else {
+        result
     }
 }
 
@@ -408,6 +440,10 @@ fn materialization(
         .map(|ty| ty_subst(*ty, &bindings))
         .collect();
     let result = ty_subst(declared.ret, &bindings);
+    // The builtin slot returns a reference (`E` erases to `Object`). A scalar substitution still
+    // occupies that slot, so the method returns the wrapper (`Integer removeAt(int)`), which is
+    // what an explicit override of the same slot declares.
+    let boxed_result = scalar_over_reference(result, declared.ret);
     let erased_parameters = jvm_tys(
         &declared
             .params
@@ -422,7 +458,7 @@ fn materialization(
         MappedBuiltinMemberKind::Property => property_getter_name(&member.source_name),
     };
     let own_parameters = jvm_tys(&parameters);
-    let own_result = jvm_declared_ty(&result);
+    let own_result = jvm_declared_ty(&represented_result(result, boxed_result));
     let mut boxed_int_parameter = false;
     let bridge = if member.physical_name != name {
         let own_descriptor = method_descriptor(&own_parameters, own_result);
@@ -467,6 +503,7 @@ fn materialization(
         parameters,
         parameter_names: member.parameter_names.clone(),
         result,
+        boxed_result,
         boxed_int_parameter,
         bridge,
     })

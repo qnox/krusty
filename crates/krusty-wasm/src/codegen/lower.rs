@@ -1133,6 +1133,11 @@ impl<'a> Body<'a> {
         if param == Ty::Unit {
             let unit = self.runtime.unit_object(self.module);
             self.code.global_get(unit);
+        } else if param == Ty::Nothing {
+            // A `Nothing` parameter keeps its reference slot (see `parameter_carrier_of`), and its
+            // argument produced no value. The call that reads it is unreachable, but it must
+            // still be well typed.
+            self.code.ref_null(NULL);
         }
     }
 
