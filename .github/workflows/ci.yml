@@ -1023,8 +1023,12 @@ jobs:
       - *install-just
       # Kotlin's CLI corpus names JDK 8, 11, 17 and 21 homes; kotlin_cli_jvm_conformance finds them
       # through the JAVA_HOME_<release>_X64 variables this exports and fails a case it cannot run.
-      # The last version listed stays JAVA_HOME.
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      # The last version listed stays JAVA_HOME. Only the JVM row's tests (the CLI corpus, the
+      # JDK_KIND box cases and the diagnostics corpus) name an older release; the Native and Wasm
+      # rows run on JDK 25 alone, so they skip four downloads and installs.
+      - name: install JDKs 8, 11, 17, 21 and 25
+        if: matrix.target == 'jvm'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           java-version: |
@@ -1033,6 +1037,12 @@ jobs:
             17.0.21+0.3.1
             21.0.13+0.3.1
             25.0.5+0.3.1
+      - name: install JDK 25
+        if: matrix.target != 'jvm'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 25.0.5+0.3.1
       # Every row and the ci job restore one kotlinc entry per version, named by that version.
       - name: restore kotlinc ${{ matrix.version }}
         id: kotlinc

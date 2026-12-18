@@ -136,3 +136,30 @@ fn aggregate_passes_only_when_every_merge_gate_succeeded() {
         }
     }
 }
+
+/// The older JDKs serve only the JVM row's corpora, so every other target row installs JDK 25 alone.
+#[test]
+fn only_the_jvm_conformance_row_installs_the_older_jdks() {
+    let workflow = workflow();
+    let conformance = job(&workflow, "conformance");
+    let setups: Vec<&str> = conformance
+        .split("\n      - ")
+        .filter(|step| step.contains("actions/setup-java@"))
+        .collect();
+    assert_eq!(setups.len(), 2, "one JDK step per row kind: {setups:#?}");
+    let jvm = setups
+        .iter()
+        .find(|step| step.contains("if: matrix.target == 'jvm'"))
+        .expect("a JVM-only JDK step");
+    for release in ["8.0.", "11.0.", "17.0.", "21.0.", "25.0."] {
+        assert!(jvm.contains(release), "the JVM row installs {release}");
+    }
+    let other = setups
+        .iter()
+        .find(|step| step.contains("if: matrix.target != 'jvm'"))
+        .expect("a step for the other targets");
+    assert!(other.contains("25.0.5"), "the other rows install JDK 25");
+    for release in ["8.0.", "11.0.", "17.0.", "21.0."] {
+        assert!(!other.contains(release), "the other rows skip {release}");
+    }
+}
