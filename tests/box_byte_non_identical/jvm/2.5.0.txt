@@ -937,7 +937,6 @@ multiplatform/k2/basic/nameBasedDestructuringShortForm.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
 multiplatform/k2/defaultArguments/inlineFunctionWithDefaultLambda.kt
-multiplatform/k2/defaultArguments/kt23739.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
 multiplatform/k2/hmpp/expectRefinement.kt
 multiplatform/k2/kt66970.kt
