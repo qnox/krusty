@@ -1051,7 +1051,7 @@ fn prepared_getter_only_property(
     };
     let mut getter = getter;
     if let Some(site) = getter_site {
-        getter.annotations = super::annotation_ir::prepare(site, facts)?;
+        getter.annotations = super::annotation_ir::prepare(site, ir, facts)?;
     }
     let annotations = member_annotations(ir, class, property, id, false, facts)?;
     let mut prepared = getter_only_property(
