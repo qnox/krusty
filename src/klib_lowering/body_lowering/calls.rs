@@ -672,13 +672,12 @@ impl BodyLowering<'_> {
             }
             Some("NOT_IN") => {
                 let expression = self.arena.expr(operand);
-                // A `!in` negates the `contains` call the membership is.
+                // A `!in` negates the `contains` call the membership is. Earlier producers mark that nested
+                // call `IN`, with `NOT_IN` on the outer negation.
                 // A prepared body has an inline `contains` already inlined: the membership is then
                 // the value of the inline-arguments block that holds the inlined call.
                 let negates_membership = match &expression.kind {
-                    KlibIrExprKind::Call { access, .. } => {
-                        access.origin.as_deref() == Some("NOT_IN")
-                    }
+                    KlibIrExprKind::Call { access, .. } => is_membership_call(access),
                     KlibIrExprKind::Block {
                         origin, statements, ..
                     } => {
@@ -1024,6 +1023,41 @@ impl BodyLowering<'_> {
         self.linked_call_with_operands(linked, operands, dispatch, Some(access))
     }
 
+    /// Check that a reference's explicit type arguments satisfy the complete declared bounds of
+    /// the generic declaration `linked` it forwards to.
+    pub(super) fn check_declared_bounds(
+        &self,
+        linked: &LinkedCallee,
+        access: &KlibIrMemberAccess,
+    ) -> Lowered<()> {
+        let formals = &linked.type_parameters;
+        let Some(bounds) = linked.type_parameter_bounds.as_ref().filter(|bounds| {
+            bounds.len() == formals.len() && formals.len() == access.type_arguments.len()
+        }) else {
+            return Err(mismatch(
+                "a reference has no complete declaration type application",
+            ));
+        };
+        let bindings = self
+            .bind_type_arguments(formals, access, &crate::fx_hash::HashMap::default(), None)?
+            .bindings;
+        for (formal, bounds) in formals.iter().zip(bounds) {
+            for bound in bounds {
+                let expected = crate::types::ty_subst_formals(*bound, formals, &bindings);
+                if !self.linker.constructor_bound(
+                    self.header.type_parameters(),
+                    bindings[formal],
+                    expected,
+                ) {
+                    return Err(mismatch(
+                        "a reference's type argument violates its declaration bound",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A call of `linked` with the operands its call site supplies, dispatched as `dispatch`.
     /// `access` is the serialized call whose type arguments an expanded inline callee binds; a
     /// call the lowering synthesizes has none.
@@ -1045,10 +1079,7 @@ impl BodyLowering<'_> {
             (*params, *ret) = (operands.params, operands.ret);
             // The `contains` call an `in` or `!in` wrote keeps its serialized operator origin, as
             // checked FIR lowering gives the source's.
-            if matches!(
-                access.and_then(|access| access.origin.as_deref()),
-                Some("IN" | "NOT_IN")
-            ) {
+            if access.is_some_and(is_membership_call) {
                 *operator = Some(crate::ir::IrCallOperator::In);
             }
         }
@@ -1871,7 +1902,12 @@ impl BodyLowering<'_> {
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver
     /// `lowered` applies to it through its hierarchy.
     fn class_arguments(&self, lowered: ExprId, declared: Ty) -> Lowered<Ty> {
-        let actual = self.lowered_type(lowered);
+        self.dispatch_class_application(self.lowered_type(lowered), declared)
+    }
+
+    /// The class `declared` names, applied to the type arguments the dispatch receiver
+    /// `actual` applies to it through its hierarchy.
+    pub(super) fn dispatch_class_application(&self, actual: Ty, declared: Ty) -> Lowered<Ty> {
         let owner = declared
             .kotlin_class_internal()
             .ok_or_else(|| mismatch("a generic member's receiver is not a class"))?;
@@ -2320,6 +2356,10 @@ pub(super) fn arguments(access: &KlibIrMemberAccess) -> Vec<Option<KlibIrExprId>
             .chain(values.iter().copied())
             .collect(),
     }
+}
+
+fn is_membership_call(access: &KlibIrMemberAccess) -> bool {
+    matches!(access.origin.as_deref(), Some("IN" | "NOT_IN"))
 }
 
 /// The two operands of a built-in binary operator answering `ty`, which must be `Boolean`.

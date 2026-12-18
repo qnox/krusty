@@ -316,6 +316,11 @@ pub trait SymbolSource {
         None
     }
 
+    /// Bind the references of the serialized tree declaring `identity`, and of its prepared-inline
+    /// copy, when the checked body graph reaches that body, so that lowering only looks the
+    /// bindings up. A source that serializes no dependency bodies binds nothing.
+    fn bind_klib_body_references(&self, _identity: &crate::libraries::KlibDependencyCallable) {}
+
     /// `+PreciseSimplificationToFlexibleLowerConstraint` for the file this source is checking.
     /// A library or module source has no file, so the constraint keeps its ordinary shape.
     fn precise_flexible_lower_constraint(&self) -> bool {
