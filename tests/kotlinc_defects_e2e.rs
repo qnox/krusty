@@ -897,7 +897,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         }),
         Quirk::InlineObjectRenamedFieldRepeatsADeclaredName => Some(Defect {
             fixed_on: &[],
-            source: include_str!("kotlinc_defects/inlineObjectOuterInstanceNameTaken.kt"),
+            source: include_str!("box_regressions/aRenamedOuterInstanceSkipsEveryFieldNameTheObjectDeclares.kt"),
             java: &[],
             separate_fragments: false,
             with_defect: Outcome::Answer(
