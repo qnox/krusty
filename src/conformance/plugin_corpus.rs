@@ -17,6 +17,7 @@
 //! | `plugin-jar` | the reference compiler's plugin jar, an [artifact](Artifact) |
 //! | `native-plugin-jar` | the reference compiler's plugin jar on Kotlin/Native, an [artifact](Artifact), where `plugin-jar` does not load there: kotlinc-native runs on the relocated (`-embeddable`) compiler, so a plugin built against the unrelocated IntelliJ classes of the distribution fails to link. Defaults to `plugin-jar` |
 //! | `plugin-option` | `<plugin id>:<option>=<value>`, passed as `-P plugin:<id>:<option>`; repeatable |
+//! | `directive-option` | `<DIRECTIVE> \| <plugin id>:<option>`: each `// <DIRECTIVE>: <value>` line of a case passes `-P plugin:<id>:<option>=<value>`; repeatable |
 //! | `runtime` | a jar the case compiles and runs against, an [artifact](Artifact); repeatable |
 //! | `klib-runtime` | `[<repository>:]<group>:<artifact>:<version>`: the Native and Wasm KLIB form of the runtime. A repository publishes it per target as `<artifact>-linuxx64`, `<artifact>-wasm-js` and `<artifact>-wasm-wasi`; JVM and JS have none, and a library no repository publishes for a target (the Compose runtime has no `wasm-wasi` KLIB) is a target its cases name through `// TARGET_BACKEND:`. The repository is `maven` (Maven Central, the default) or `google` (Google's Maven repository). Repeatable |
 //! | `upstream` | a `JetBrains/kotlin` directory holding the plugin's cases, read at the tag `v<Kotlin version>`; repeatable |
@@ -214,6 +215,15 @@ pub struct PluginOption {
     pub option: String,
 }
 
+/// A plugin option a case sets through a directive: each `// <directive>: <value>` line adds
+/// `-P plugin:<id>:<option>=<value>` to the case's compile, under krusty and the reference alike.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectiveOption {
+    pub directive: String,
+    pub plugin_id: String,
+    pub option: String,
+}
+
 /// The inclusive Kotlin release bracket a plugin's corpus covers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KotlinBracket {
@@ -320,6 +330,7 @@ pub struct PluginCorpus {
     pub plugin_jar: Option<Artifact>,
     pub native_plugin_jar: Option<Artifact>,
     pub options: Vec<PluginOption>,
+    pub directive_options: Vec<DirectiveOption>,
     pub runtime: Vec<Artifact>,
     pub klib_runtime: Vec<KlibRuntime>,
     pub upstream: Vec<String>,
@@ -336,6 +347,7 @@ impl PluginCorpus {
         let mut directive = None;
         let mut plugin_jar = None;
         let mut options = Vec::new();
+        let mut directive_options = Vec::new();
         let mut runtime = Vec::new();
         let mut klib_runtime = Vec::new();
         let mut upstream = Vec::new();
@@ -373,6 +385,21 @@ impl PluginCorpus {
                 "stubs" => once(&mut stubs, key, value)?,
                 "check" => once(&mut check_text, key, value)?,
                 "support" => support.push(value.to_string()),
+                "directive-option" => {
+                    let malformed = || {
+                        format!(
+                            "directive option `{value}` is not `<DIRECTIVE> | <plugin id>:<option>`"
+                        )
+                    };
+                    let (directive, target) = value.split_once('|').ok_or_else(malformed)?;
+                    let (plugin_id, option) =
+                        target.trim().split_once(':').ok_or_else(malformed)?;
+                    directive_options.push(DirectiveOption {
+                        directive: directive.trim().to_string(),
+                        plugin_id: plugin_id.to_string(),
+                        option: option.to_string(),
+                    });
+                }
                 "plugin-option" => {
                     let (plugin_id, option) = value
                         .split_once(':')
@@ -424,6 +451,7 @@ impl PluginCorpus {
             plugin_jar,
             native_plugin_jar,
             options,
+            directive_options,
             runtime,
             klib_runtime,
             upstream,
@@ -639,6 +667,7 @@ mod tests {
                     plugin_id: "demo.id".into(),
                     option: "flag=true".into()
                 }],
+                directive_options: Vec::new(),
                 runtime: vec![Artifact {
                     sources: vec![
                         ArtifactSource::Maven {
@@ -847,6 +876,35 @@ mod tests {
         assert_eq!(
             PluginCorpus::parse("plugin = a\nnative-plugin-jar = dist:x.jar\n").unwrap_err(),
             "plugin `a` has a `native-plugin-jar` but no `plugin-jar`"
+        );
+    }
+
+    #[test]
+    fn a_directive_option_names_the_directive_and_the_plugin_option_it_sets() {
+        let corpus = PluginCorpus::parse(
+            "plugin = demo\nplugin-jar = dist:demo.jar\ndirective-option = FUNCTION | demo.id:function\n",
+        )
+        .unwrap();
+        assert_eq!(
+            corpus.directive_options,
+            [DirectiveOption {
+                directive: "FUNCTION".into(),
+                plugin_id: "demo.id".into(),
+                option: "function".into(),
+            }]
+        );
+        assert_eq!(
+            PluginCorpus::parse("plugin = demo\ndirective-option = FUNCTION demo.id:function\n")
+                .unwrap_err(),
+            "directive option `FUNCTION demo.id:function` is not `<DIRECTIVE> | <plugin id>:<option>`"
+        );
+        assert_eq!(
+            named("powerassert").directive_options,
+            [DirectiveOption {
+                directive: "FUNCTION".into(),
+                plugin_id: "org.jetbrains.kotlin.powerassert".into(),
+                option: "function".into(),
+            }]
         );
     }
 

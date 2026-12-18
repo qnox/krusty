@@ -239,7 +239,19 @@ fn case_cli_arguments(
     }
     // A plugin corpus's directive loads that plugin, with the options its descriptor names.
     for corpus in super::plugin_corpus::enabled_by(src) {
-        arguments.extend(corpus.compiler_arguments(compiler, target.compilation_target())?);
+        let plugin_arguments = corpus.compiler_arguments(compiler, target.compilation_target())?;
+        let loads_plugin = !plugin_arguments.is_empty();
+        arguments.extend(plugin_arguments);
+        if loads_plugin {
+            for option in &corpus.directive_options {
+                for value in values(src, &option.directive) {
+                    arguments.extend([
+                        "-P".to_string(),
+                        format!("plugin:{}:{}={value}", option.plugin_id, option.option),
+                    ]);
+                }
+            }
+        }
     }
     Ok(arguments)
 }

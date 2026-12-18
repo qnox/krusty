@@ -4,7 +4,7 @@
 plugin = powerassert
 directive = WITH_POWER_ASSERT
 plugin-jar = maven-kotlin:org.jetbrains.kotlin:kotlin-power-assert-compiler-plugin-embeddable
-plugin-option = org.jetbrains.kotlin.powerassert:function=kotlin.require
+directive-option = FUNCTION | org.jetbrains.kotlin.powerassert:function
 check = output
 upstream = plugins/power-assert/power-assert-compiler/testData/codegen
 upstream = plugins/power-assert/power-assert-compiler/testData/codegen/annotated
@@ -25,3 +25,10 @@ upstream = plugins/power-assert/power-assert-compiler/testData/codegen/operator
 upstream = plugins/power-assert/power-assert-compiler/testData/codegen/parameters
 upstream = plugins/power-assert/power-assert-compiler/testData/codegen/property
 support = plugins/power-assert/power-assert-compiler/testData/helpers/utils.kt
+support = plugins/power-assert/power-assert-compiler/testData/helpers/InfixDispatch.kt
+support = plugins/power-assert/power-assert-compiler/testData/helpers/InfixExtension.kt
+runtime = maven-kotlin:org.jetbrains.kotlin:kotlin-power-assert-runtime-jvm
+runtime = maven:org.junit.jupiter:junit-jupiter-api:5.10.2
+runtime = maven:org.junit.platform:junit-platform-commons:1.10.2
+runtime = maven:org.opentest4j:opentest4j:1.3.0
+runtime = maven:org.apiguardian:apiguardian-api:1.1.2
