@@ -1303,7 +1303,10 @@ pub(super) fn ordinary_roots<'a>(
         if bodies.function_has_body(selected.identity()) != Some(true) {
             continue;
         }
-        if callees
+        // The constructor's delegation chain is admitted with the declarations it reaches, as the
+        // closure admits it.
+        let chain = superclass_realizations(platform, bodies, selected.identity());
+        if with_realized_declarations(callees.clone(), &chain)
             .constructor_initialization_callees(selected.identity(), bodies)
             .map_err(|reason| format!("an invalid superclass constructor root: {reason:?}"))?
             .is_some()
@@ -1581,7 +1584,7 @@ fn derive_ordinary_class_constructors(
 /// The realizations of the superclass constructors a class's primary constructor `identity`
 /// delegates through. Admitting the class's initialization admits theirs, which reads their
 /// declarations, so a closure records them first.
-fn superclass_realizations(
+pub(super) fn superclass_realizations(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
@@ -1605,7 +1608,7 @@ fn superclass_realizations(
 }
 
 /// `facts` with the declarations of `realizations`.
-fn with_realized_declarations<'a>(
+pub(super) fn with_realized_declarations<'a>(
     mut facts: crate::klib_lowering::KlibCalleeFacts<'a>,
     realizations: &'a [crate::libraries::ExternalCallableRealization],
 ) -> crate::klib_lowering::KlibCalleeFacts<'a> {

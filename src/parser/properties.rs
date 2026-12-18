@@ -42,6 +42,7 @@ impl Parser<'_> {
         is_abstract: bool,
     ) -> PropDecl {
         let lateinit_span = declaration_modifiers::span(self, modifiers, "lateinit");
+        let const_span = declaration_modifiers::span(self, modifiers, "const");
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
         let context_params = std::mem::take(&mut self.pending_context_params);
@@ -310,6 +311,7 @@ impl Parser<'_> {
             override_span: None,
             is_lateinit: lateinit_span.is_some(),
             lateinit_span,
+            const_span,
             is_external: accessor_external,
             is_expect: false,
             is_actual: false,

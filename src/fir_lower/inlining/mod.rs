@@ -342,9 +342,11 @@ impl BodyLowering<'_> {
                 }
                 // A named function, or a lambda without a checked nameless root context, must
                 // retain its source spelling. Never invent one when that provenance is absent.
-                Some(crate::ir::IrEnclosure::Function(_) | crate::ir::IrEnclosure::Lambda(_)) => {
-                    return None
-                }
+                Some(
+                    crate::ir::IrEnclosure::Function(_)
+                    | crate::ir::IrEnclosure::VersionWrapper { .. }
+                    | crate::ir::IrEnclosure::Lambda(_),
+                ) => return None,
             },
         };
         let caller_declaration = crate::fir::DeclarationId::from_raw(self.body.owner().raw());
@@ -1462,10 +1464,11 @@ impl BodyLowering<'_> {
 
     /// Evaluate each operand of a reference invoked in place where the adapted call reads it.
     ///
-    /// kotlinc gives such an invocation no temporaries: the operands are the call's own
-    /// arguments, evaluated in order. That holds only while `body` reads every operand exactly
-    /// once and in the order they were written, so evaluating at the read changes nothing.
-    /// Returns `false`, having changed nothing, when it does not.
+    /// kotlinc keeps literal constant operands of a directly-invoked callable reference in place at
+    /// their single read so they follow the call's line and stack order without taking a local.
+    /// Non-constant, non-stable operands bind to unnamed temporaries before the adapted call so
+    /// temporary elimination governs stack placement. That holds only while `body` reads every
+    /// in-place operand once, in order; returns `false` without modifying anything when not.
     fn place_in_place_operands(&mut self, body: ExprId, operands: &[(u32, ExprId, Ty)]) -> bool {
         fn reads(
             ir: &crate::ir::IrFile,
@@ -1492,8 +1495,16 @@ impl BodyLowering<'_> {
         {
             return false;
         }
+        let body_line = self.ir.source_line(body);
         for (&(_, read), &(_, value, _)) in found.iter().zip(operands) {
             let logical = self.ir.logical_type(value);
+            // Multi-line direct-invoke calls mark the reference/call line on the constant at its
+            // placed read rather than the argument's original source line.
+            if let Some(line) = self.ir.source_line(read).or(body_line) {
+                self.ir.set_source_line(value, line);
+            } else {
+                self.ir.take_source_line(value);
+            }
             self.ir.exprs[read as usize] = IrExpr::Block {
                 stmts: Vec::new(),
                 value: Some(value),
@@ -1607,12 +1618,12 @@ impl BodyLowering<'_> {
                 slot
             } else {
                 // A reference passed to an inline function names its parameters `pN` and keeps
-                // them as locals. One invoked in place has no such frame: kotlinc calls what it
-                // adapts with the operands as they are evaluated.
+                // them as locals. One invoked in place binds unnamed temporaries for evaluated
+                // or mutable operands so kotlinc's temporary pass decides what stays in locals.
                 let reference_parameter = (indexed_parameters && !in_place)
                     .then(|| (parameter as usize).checked_sub(capture_count))
                     .flatten();
-                let source_name = if reference_parameter.is_some() {
+                let source_name = if indexed_parameters {
                     None
                 } else {
                     (parameter as usize >= capture_count)
@@ -1625,20 +1636,25 @@ impl BodyLowering<'_> {
                         .flatten()
                 };
                 match (self.ir.expr(value), &source_name, binding) {
-                    // An operand of a reference invoked in place is read once by the call it
-                    // adapts: it waits for that read instead of taking a local.
-                    (expression, None, _)
-                        if in_place
-                            && indexed_parameters
-                            && !matches!(expression, IrExpr::GetValue(_)) =>
-                    {
+                    // A literal constant operand of a reference invoked in place stays at its
+                    // single read in the adapted call instead of taking a local.
+                    (IrExpr::Const(_), None, _) if in_place && indexed_parameters => {
                         let slot = self.allocate_temporary();
                         in_place_operands.push((slot, value, ty));
                         slot
                     }
                     // A callable-reference parameter is `pN` even when the argument already
                     // lives in a slot. Reusing that slot would drop the local kotlinc writes.
-                    (IrExpr::GetValue(slot), None, _) if reference_parameter.is_none() => *slot,
+                    // Directly-invoked references only reuse stable (`val`/parameter) reads,
+                    // binding mutable `var` reads to a snapshot temporary before later arguments
+                    // evaluate.
+                    (IrExpr::GetValue(slot), None, _)
+                        if reference_parameter.is_none()
+                            && (!(in_place && indexed_parameters)
+                                || self.ir.stable_value_read(value).is_some()) =>
+                    {
+                        *slot
+                    }
                     (IrExpr::GetValue(slot), _, LambdaParameterBinding::Remapped) => *slot,
                     (_, _, LambdaParameterBinding::Remapped) => return None,
                     _ => {
@@ -1650,11 +1666,14 @@ impl BodyLowering<'_> {
                             named: source_name.is_some(),
                         });
                         self.ir.call_operand_bindings.insert(declaration);
+                        if in_place && indexed_parameters {
+                            self.ir.argument_evaluation_bindings.insert(declaration);
+                        }
                         // An unused (`_`) parameter is bound as any other lambda parameter: the
                         // inliner hands it over as an `Object` and the store casts it back, though
                         // no name is recorded for it.
                         let is_lambda_parameter =
-                            parameter as usize >= capture_count && reference_parameter.is_none();
+                            parameter as usize >= capture_count && !indexed_parameters;
                         if let Some(name) = source_name {
                             self.ir.value_names.insert(declaration, name);
                         }
@@ -1714,7 +1733,13 @@ impl BodyLowering<'_> {
             );
             declarations.push(declaration);
         }
-        if matches!(binding, LambdaParameterBinding::Declared { .. }) {
+        if matches!(
+            binding,
+            LambdaParameterBinding::Declared {
+                callee: Some(_),
+                ..
+            }
+        ) {
             self.ir
                 .invocation_operand_bindings
                 .extend(declarations[operand_declarations..].iter().copied());
@@ -1811,6 +1836,7 @@ impl BodyLowering<'_> {
                     named: false,
                 });
                 self.ir.call_operand_bindings.insert(declaration);
+                self.ir.argument_evaluation_bindings.insert(declaration);
                 declarations.push(declaration);
             }
         }
@@ -1825,9 +1851,13 @@ impl BodyLowering<'_> {
             value: Some(body),
         };
         // The closing `nop` is the lambda literal's last line (its `}`), which is otherwise a
-        // line that already holds the call and the nop cleanup would delete.
-        if let Some(end) = self.ir.end_line(func) {
-            self.ir.set_end_line(invocation, end);
+        // line that already holds the call and the nop cleanup would delete. Direct-invoke
+        // expansions open no lambda frame and emit no closing-brace `nop`, so they keep the
+        // invocation's own closing line.
+        if !in_place {
+            if let Some(end) = self.ir.end_line(func) {
+                self.ir.set_end_line(invocation, end);
+            }
         }
         // The spliced body's own calls are the suspension points now, not the invocation.
         self.ir.suspend_calls.remove(&invocation);
