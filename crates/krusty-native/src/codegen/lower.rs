@@ -153,6 +153,8 @@ fn isa_for(
         ("opt_level", "speed"),
         ("enable_verifier", if verify { "true" } else { "false" }),
         ("use_colocated_libcalls", "true"),
+        // A throwable's stack is found by following frame pointers: there is no unwinder.
+        ("preserve_frame_pointers", "true"),
     ] {
         flags
             .set(name, value)
