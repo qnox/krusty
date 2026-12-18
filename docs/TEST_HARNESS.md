@@ -429,9 +429,9 @@ updated entries via `scripts/kotlinc-cache-delta.py`, and queue runs upload incr
 merged into master's caches by `.github/workflows/kotlinc-cache.yml` regardless of job outcome.
 The outer key names only the Kotlin version: a change to how references are planned, invoked, or
 laid out bumps `REF_CACHE_SALT` in `tests/box_reference_classes.rs`, which re-keys every entry,
-while any other harness edit keeps the cache. A read refreshes an entry's `OK`/`REJECTED` marker
-time, and `scripts/kotlinc-cache-delta.py` drops entries unread for a week, so the cache
-tracks the current suite instead of growing with every input it ever compiled. The Native and Wasm
+while any other harness edit keeps the cache. A read refreshes the time of an entry's marker
+(`OK`, or `REJECTED`, `REFUSED` or `NO_VERDICT` for a failure that is the case's own), and
+`scripts/kotlinc-cache-delta.py` drops entries unread for a week, so the cache tracks the current suite instead of growing with every input it ever compiled. The Native and Wasm
 rows keep their own copy (`box-reference-classes-<target>-<version>-…`) for the JVM oracles of their
 focused tests. A row without one starts from the JVM row's cache, and only the entries that row read
 or compiled are pruned/saved or uploaded as deltas. Each entry additionally uses the recorded-byte archive's process-memoized content
