@@ -4,9 +4,8 @@
 //! constructor's whole parameter list: an element the source omits is an absent argument, except
 //! an omitted `vararg`, which is an empty array. Every retention is recorded, `SOURCE` included.
 
-use super::body_tree::{BodyExprId, BodyKind, CallTarget, FunctionBody};
+use super::body_tree::{BodyExprId, BodyKind, CallTarget, FunctionBody, ModuleFunctions};
 use super::inline_ir::BodyFacts;
-use crate::backend::BackendClassifierSource;
 use crate::ir::{AnnoValue, AppliedAnnotation, DeclarationAnnotations, IrConst};
 use crate::metadata::semantic::KotlinType;
 use crate::types::Ty;
@@ -18,6 +17,21 @@ pub(super) struct PreparedAnnotation {
     pub(super) call: BodyExprId,
 }
 
+impl PreparedAnnotation {
+    /// Whether the application's constructor call links to the module's other files.
+    fn links(&self, module: &ModuleFunctions) -> bool {
+        self.body.links(module)
+    }
+}
+
+/// Whether every application in `annotations` links to the module's other files: an annotation
+/// class another file of the module declares is called through the signature that file publishes.
+pub(super) fn all_link(annotations: &[PreparedAnnotation], module: &ModuleFunctions) -> bool {
+    annotations
+        .iter()
+        .all(|annotation| annotation.links(module))
+}
+
 /// The applications of `annotations`, or `None` when one of them is not an application this
 /// writer records exactly: the declaration is then left unserialized.
 pub(super) fn prepare(
@@ -27,7 +41,7 @@ pub(super) fn prepare(
     annotations
         .declared_applications()
         .iter()
-        .map(|application| prepare_application(application, facts.classifiers))
+        .map(|application| prepare_application(application, facts))
         .collect()
 }
 
@@ -103,10 +117,10 @@ pub(super) fn prepare_field(
 
 fn prepare_application(
     application: &AppliedAnnotation,
-    classifiers: &dyn BackendClassifierSource,
+    facts: &BodyFacts<'_>,
 ) -> Option<PreparedAnnotation> {
     let mut body = FunctionBody::default();
-    let call = application_call(&mut body, application, classifiers)?;
+    let call = application_call(&mut body, application, facts)?;
     Some(PreparedAnnotation { body, call })
 }
 
@@ -114,11 +128,11 @@ fn prepare_application(
 fn application_call(
     body: &mut FunctionBody,
     application: &AppliedAnnotation,
-    classifiers: &dyn BackendClassifierSource,
+    facts: &BodyFacts<'_>,
 ) -> Option<BodyExprId> {
+    let classifiers = facts.classifiers;
     let fact = classifiers.classifier(application.internal)?;
     let constructor = fact.annotation_constructor.as_ref()?;
-    let class = &fact.klib_identity.as_ref()?.signature;
     // Without a written form there is no telling which elements the application states.
     let written = application.written_order.as_ref()?;
     let parameters = constructor
@@ -126,8 +140,20 @@ fn application_call(
         .iter()
         .map(|(_, ty)| element_type(*ty))
         .collect::<Option<Vec<_>>>()?;
-    let signature =
-        super::class_ir::constructor_signature_with_vararg(class, &parameters, constructor.vararg);
+    // A dependency's annotation class carries the identity its provider published. One this module
+    // declares is signed by the file that declares it, which may be a file written later.
+    let target = match fact.klib_identity.as_ref() {
+        Some(identity) => CallTarget::Public(super::class_ir::constructor_signature_with_vararg(
+            &identity.signature,
+            &parameters,
+            constructor.vararg,
+        )),
+        None => CallTarget::ModuleConstructor {
+            class: application.internal,
+            parameters,
+            vararg: constructor.vararg,
+        },
+    };
     let mut arguments = Vec::with_capacity(constructor.elements.len());
     for (index, (name, ty)) in constructor.elements.iter().enumerate() {
         let stated = application
@@ -136,8 +162,8 @@ fn application_call(
             .position(|(element, _)| element == &**name)
             .filter(|position| written.iter().any(|at| usize::from(*at) == *position));
         let argument = match (stated, constructor.vararg == Some(index)) {
-            (Some(position), _) => value(body, *ty, &application.values[position].1, classifiers)?,
-            (None, true) => vararg(body, *ty, &[], classifiers)?,
+            (Some(position), _) => value(body, *ty, &application.values[position].1, facts)?,
+            (None, true) => vararg(body, *ty, &[], facts)?,
             (None, false) => body.push(*ty, BodyKind::Absent),
         };
         arguments.push(argument);
@@ -145,7 +171,7 @@ fn application_call(
     Some(body.push(
         Ty::obj_args_name(application.internal, &[]),
         BodyKind::ConstructorCall {
-            target: CallTarget::Public(signature),
+            target,
             constructor_type_arguments: 0,
             type_arguments: Vec::new(),
             arguments,
@@ -159,7 +185,7 @@ fn value(
     body: &mut FunctionBody,
     ty: Ty,
     argument: &AnnoValue,
-    classifiers: &dyn BackendClassifierSource,
+    facts: &BodyFacts<'_>,
 ) -> Option<BodyExprId> {
     let declared = ty.non_null();
     match argument {
@@ -196,9 +222,9 @@ fn value(
         AnnoValue::Annotation(nested)
             if declared.kotlin_class_internal() == Some(nested.internal) =>
         {
-            application_call(body, nested, classifiers)
+            application_call(body, nested, facts)
         }
-        AnnoValue::Array(elements) => vararg(body, declared, elements, classifiers),
+        AnnoValue::Array(elements) => vararg(body, declared, elements, facts),
         _ => None,
     }
 }
@@ -208,12 +234,12 @@ fn vararg(
     body: &mut FunctionBody,
     ty: Ty,
     elements: &[AnnoValue],
-    classifiers: &dyn BackendClassifierSource,
+    facts: &BodyFacts<'_>,
 ) -> Option<BodyExprId> {
-    let element = reference_array_element(ty)?;
+    let element = array_element(ty)?;
     let elements = elements
         .iter()
-        .map(|argument| Some((value(body, element, argument, classifiers)?, false)))
+        .map(|argument| Some((value(body, element, argument, facts)?, false)))
         .collect::<Option<Vec<_>>>()?;
     Some(body.push(ty, BodyKind::Vararg { element, elements }))
 }
@@ -222,6 +248,9 @@ fn vararg(
 fn constant_matches(constant: &IrConst, ty: Ty) -> bool {
     match constant {
         IrConst::Boolean(_) => ty == Ty::Boolean,
+        IrConst::Byte(_) => ty == Ty::Byte,
+        IrConst::Short(_) => ty == Ty::Short,
+        IrConst::Float(_) => ty == Ty::Float,
         IrConst::Int(_) => ty == Ty::Int,
         IrConst::Long(_) => ty == Ty::Long,
         IrConst::Double(_) => ty == Ty::Double,
@@ -230,9 +259,10 @@ fn constant_matches(constant: &IrConst, ty: Ty) -> bool {
     }
 }
 
-/// The element type of the reference array type `ty` (`Array<out E>`, or `Array<E>`).
-fn reference_array_element(ty: Ty) -> Option<Ty> {
-    if !ty.is_reference_array() {
+/// The element type of the signed primitive array type `ty` (`IntArray`), or of the reference array
+/// type `ty` (`Array<out E>`, or `Array<E>`).
+fn array_element(ty: Ty) -> Option<Ty> {
+    if ty.is_unsigned_array() {
         return None;
     }
     let element = ty.array_elem()?;
