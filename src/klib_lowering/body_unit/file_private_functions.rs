@@ -77,6 +77,8 @@ impl Linker<'_, '_> {
                 .declare_with_types(ir, &identity, None, arena, declaration, types)
                 .map_err(callee_declined)?,
         };
+        self.file_private_identities
+            .insert(function, identity.clone());
         let parameter_defaults = parameter_defaults(declaration);
         let declared = &ir.functions[function as usize];
         Ok(LinkedCallee {
