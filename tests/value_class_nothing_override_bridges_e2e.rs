@@ -10,37 +10,7 @@
 
 use super::common;
 
-const SOURCE: &str = r#"@JvmInline value class Inlined(val value: Int)
-interface A {
-    val property: Inlined?
-    val property2: Inlined
-    fun foo(): Inlined?
-    fun foo2(): Inlined
-}
-class B : A {
-    override val property: Nothing? = null
-    override val property2: Nothing
-        get() = throw Throwable("OK")
-    override fun foo(): Nothing? = null
-    override fun foo2(): Nothing = throw Throwable("OK")
-}
-fun box(): String {
-    val a: A = B()
-    if (a.property != null) return "property"
-    if (a.foo() != null) return "foo"
-    try {
-        return "property2 returned " + a.property2.value
-    } catch (e: Throwable) {
-        if (e.message != "OK") return "property2 threw " + e
-    }
-    try {
-        return "foo2 returned " + a.foo2().value
-    } catch (e: Throwable) {
-        if (e.message != "OK") return "foo2 threw " + e
-    }
-    return "OK"
-}
-"#;
+const SOURCE: &str = include_str!("box_regressions/nothingOverridesOfValueClassMembersRun.kt");
 
 /// Both compilers' methods of `class`, disassembled verbosely with constant-pool indices
 /// normalized away (two pools interned in different orders describe the same members).
@@ -50,7 +20,7 @@ fn disassembled(class: &str) -> (String, String) {
     std::fs::create_dir_all(&kotlinc).expect("kotlinc output directory");
     std::fs::create_dir_all(&krusty).expect("krusty output directory");
     let source = dir.join("NothingOverrideBridges.kt");
-    std::fs::write(&source, SOURCE).expect("source file");
+    std::fs::write(&source, &common::portable_sources::for_jvm(SOURCE)).expect("source file");
     let (status, stderr) = common::kotlinc_compile(&[
         "-d".to_string(),
         kotlinc.to_string_lossy().into_owned(),
@@ -59,7 +29,7 @@ fn disassembled(class: &str) -> (String, String) {
     .expect("reference kotlinc is provisioned");
     assert_eq!(status, 0, "kotlinc failed: {stderr}");
     let classes = common::compile_in_process_metadata_cp(
-        SOURCE,
+        &common::portable_sources::for_jvm(SOURCE),
         "NothingOverrideBridges",
         &[common::stdlib_jar()],
     )
@@ -102,11 +72,6 @@ fn a_nothing_override_declares_kotlincs_mangled_bridges() {
 fn an_abstract_value_class_accessor_signs_its_carrier() {
     let (reference, actual) = disassembled("A");
     assert_eq!(actual, reference);
-}
-
-#[test]
-fn nothing_overrides_of_value_class_members_run() {
-    common::expect_box_same_as_kotlinc(SOURCE, "NothingOverrideBridgesBox");
 }
 
 #[test]

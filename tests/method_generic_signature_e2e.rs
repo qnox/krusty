@@ -4,27 +4,17 @@
 
 use super::common;
 
-const SIGNATURES: &str = "class Tag<T>(val label: T)\n\
-@JvmInline value class Slot(val tag: Tag<String>)\n\
-class Holder(val tags: Array<Tag<String>>, val plain: Array<String>)\n\
-fun <T> apply(tag: Tag<T>, step: (Tag<T>) -> Tag<T>): Tag<T> = step(tag)\n\
-fun box(): String {\n\
-    val tag = apply(Tag(\"OK\")) { seen: Tag<String> -> seen }\n\
-    val holder = Holder(arrayOf(tag), arrayOf(\"x\"))\n\
-    return Slot(holder.tags[0]).tag.label\n\
-}\n";
-
-#[test]
-fn signature_shapes_run() {
-    common::expect_box_ok_with_stdlib(SIGNATURES, "Signatures");
-}
+const SIGNATURES: &str = include_str!("box_regressions/signatureShapesRun.kt");
 
 #[test]
 fn generic_signatures_match_kotlinc() {
-    let krusty = common::expect_classes_with_stdlib(SIGNATURES, "Signatures");
+    let krusty = common::expect_classes_with_stdlib(
+        &common::portable_sources::for_jvm(SIGNATURES),
+        "Signatures",
+    );
     let dir = common::scratch_dir().expect("scratch directory");
     let path = dir.join("Signatures.kt");
-    std::fs::write(&path, SIGNATURES).expect("write source");
+    std::fs::write(&path, &common::portable_sources::for_jvm(SIGNATURES)).expect("write source");
     let out = dir.join("ref");
     let (code, stderr) = common::kotlinc_compile(&[
         "-d".to_string(),
