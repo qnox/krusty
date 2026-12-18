@@ -995,9 +995,9 @@ fn unpublished_class_contract(
         .filter(|class| crate::klib_lowering::is_private_class_member(bodies, identity, class))
 }
 
-/// The contract of the class `signature` that `module` serializes as `classifier`: the provider's
-/// record, or for a class a compiler plugin added to the library's IR, which no provider records,
-/// its one serialized declaration. The one source of an IR-only class's contract.
+/// The contract of the class `signature` that `module` serializes as `classifier`. A class a
+/// compiler plugin added to the library's IR is declared by its serialized declaration alone; any
+/// other class is declared by the library's metadata, which a provider records.
 fn class_contract(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
@@ -1005,9 +1005,11 @@ fn class_contract(
     signature: &crate::metadata::id_signature::KlibPublicIdSignature,
     classifier: crate::types::TypeName,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
-    platform.klib_body_class_contract(classifier).or_else(|| {
+    if crate::klib_lowering::is_plugin_added_class(bodies, module, signature) {
         crate::klib_lowering::serialized_class_contract(bodies, module, signature, classifier)
-    })
+    } else {
+        platform.klib_body_class_contract(classifier)
+    }
 }
 
 /// The materialized class declaring `identity`, a private member called from a member of `caller`.
