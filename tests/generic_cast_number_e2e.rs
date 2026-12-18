@@ -9,10 +9,15 @@ use super::common;
 
 #[test]
 fn a_generic_long_asserted_as_int_is_one() {
-    common::expect_box_same_as_kotlinc(
-        include_str!("box_regressions/aGenericLongAssertedAsIntIsOne.kt"),
-        "GenericCastNumber",
-    );
+    let source = r#"
+        @Suppress("UNCHECKED_CAST")
+        fun <T> f() = 1L as T
+        fun box(): String {
+            val x: Int = f()!!
+            return if (x == 1) "OK" else "fail: $x"
+        }
+    "#;
+    common::expect_box_same_as_kotlinc(source, "GenericCastNumber");
 }
 
 #[test]
