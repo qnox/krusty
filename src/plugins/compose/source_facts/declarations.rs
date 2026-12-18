@@ -27,7 +27,8 @@ pub(super) struct Declaration {
     pub(super) signature_span: crate::diag::Span,
     pub(super) source_order: u32,
     pub(super) context_count: usize,
-    pub(super) has_vararg: bool,
+    /// The vararg parameter's index among `params` and its whole source range.
+    pub(super) vararg: Option<(usize, crate::diag::Span)>,
     pub(super) inline: bool,
     pub(super) suspend: bool,
     pub(super) generic: bool,
@@ -52,7 +53,13 @@ impl Declaration {
             signature_span: declaration.signature_span,
             source_order: declaration.source_order,
             context_count: declaration.context_count,
-            has_vararg: declaration.vararg_index.is_some(),
+            vararg: declaration.vararg_index.map(|index| {
+                let span = declaration
+                    .parameter_spans
+                    .get(index)
+                    .expect("a vararg parameter retains its source range");
+                (index, *span)
+            }),
             inline: declaration.inline,
             suspend: declaration.suspend,
             generic: !declaration.type_params.is_empty(),
@@ -100,7 +107,19 @@ impl Declaration {
             signature_span: ir.facts(function).signature_span?,
             source_order: ir.facts(function).source_order?,
             context_count: parameters.context_count,
-            has_vararg: parameters.vararg.is_some(),
+            vararg: parameters.vararg.map(|vararg| {
+                let spans = ir
+                    .facts(function)
+                    .parameter_spans
+                    .as_deref()
+                    .expect("a member function retains its parameters' source ranges");
+                (
+                    vararg.index,
+                    *spans
+                        .get(vararg.index)
+                        .expect("a vararg parameter retains its source range"),
+                )
+            }),
             inline: ir.inline_fns.contains(&function),
             suspend: false,
             member: Some(MemberOf {
@@ -120,8 +139,6 @@ impl Declaration {
     ) -> Option<&'static str> {
         if self.context_count != 0 {
             Some("a composable function with a context parameter")
-        } else if self.has_vararg {
-            Some("a composable function with a vararg parameter")
         } else if let Some(&Err(what)) = stabilities
             .iter()
             .filter(|_| !self.bodiless)

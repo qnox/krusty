@@ -22,6 +22,7 @@ mod flags;
 mod inventory_args;
 mod multiplatform_declarations;
 mod nested_classifiers;
+mod parameter_spans;
 pub(crate) mod property_flags;
 mod source_classifiers;
 mod type_use_annotations;
@@ -35,7 +36,8 @@ use executable_owners::local_executable_owner;
 pub use flags::{HeaderParameterFlags, HeaderTypeFlags, HeaderTypeParameterFlags};
 use inventory_args::{header_arenas, stub_build, ClassStubKind, HeaderArenas, StubBuild};
 use nested_classifiers::{
-    bind_parser_identity, classifier_identity, companion_declarations, nested_classifier_owners,
+    bind_parser_identity, classifier_identity, companion_block_lexical_owners,
+    companion_declarations, nested_classifier_owners,
 };
 use type_use_annotations::HeaderTypeUseAnnotationArena;
 pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
@@ -123,6 +125,8 @@ pub struct HeaderParameter {
     pub context_kind: crate::types::ContextParameterKind,
     pub flags: HeaderParameterFlags,
     pub span: Span,
+    /// The whole parameter as written, the range kotlinc gives the parameter's IR.
+    pub declaration_span: Span,
     /// Declaration annotations attached to the value parameter.
     pub annotations: HeaderTypeRange,
     /// Annotations written on the parameter's declared type.
@@ -742,28 +746,6 @@ struct ExtractedFileStubs {
 /// Declarations whose source position is inside a classifier they are not anchored under: each
 /// `companion { … }` block member, keyed to the classifier whose block declared it.
 pub(super) type LexicalOwners = crate::fx_hash::HashMap<DeclarationId, DeclarationId>;
-
-/// [`LexicalOwners`] of one parsed file, in the identity space `identities` binds it to.
-fn companion_block_lexical_owners(
-    file: &File,
-    identities: &ParserDeclarationIdentities,
-) -> LexicalOwners {
-    let mut owners = LexicalOwners::default();
-    for &declaration in &file.decls {
-        let Decl::Class(class) = file.decl(declaration) else {
-            continue;
-        };
-        let Some(&classifier) = identities.get(&declaration) else {
-            continue;
-        };
-        for member in &class.companion_block_members {
-            if let Some(&member) = identities.get(&member.declaration) {
-                owners.insert(member, classifier);
-            }
-        }
-    }
-    owners
-}
 
 #[derive(Clone, Copy)]
 enum LocalClassProvenanceOwnership {
@@ -1831,6 +1813,7 @@ pub fn extract_file_header_syntax(
                 context_kind: parameter.context_kind,
                 flags: HeaderParameterFlags::of_value_parameter(parameter),
                 span: parameter.ty.span,
+                declaration_span: parameter.span,
                 annotations,
                 type_annotations,
                 annotation_class_literals,
@@ -1873,6 +1856,7 @@ pub fn extract_file_header_syntax(
                 } else {
                     parameter.span
                 },
+                declaration_span: parameter.span,
                 annotations,
                 type_annotations,
                 annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
