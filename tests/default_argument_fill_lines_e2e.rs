@@ -7,26 +7,7 @@
 
 use super::common;
 
-const SOURCE: &str = r#"fun k(s: String) = s
-
-fun f(
-    b: String =
-        k(
-            "q"
-        ),
-): String = b
-
-class C {
-    fun g(
-        b: String =
-            k(
-                "q"
-            ),
-    ): String = b
-}
-
-fun box(): String = if (f() == "q" && C().g() == "q") "OK" else "fail"
-"#;
+const SOURCE: &str = include_str!("box_regressions/fillRuns.kt");
 
 #[test]
 fn fill_opens_on_the_default_expression() {
@@ -35,9 +16,4 @@ fn fill_opens_on_the_default_expression() {
         SOURCE,
         &["DefaultFillLinesKt", "C"],
     );
-}
-
-#[test]
-fn fill_runs() {
-    common::expect_box_ok_with_stdlib(SOURCE, "DefaultFillLines");
 }
