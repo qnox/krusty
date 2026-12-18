@@ -15,14 +15,16 @@ const REJECTED_MARKER: &str = "REJECTED";
 /// The cache marker of a refused command line: the module's name, kotlinc's exit status, then its
 /// complete output.
 const REFUSED_MARKER: &str = "REFUSED";
-/// The cache marker of a case that itself keeps the reference from a verdict: the reason, whole.
-const NO_VERDICT_MARKER: &str = "NO_VERDICT";
+/// The cache marker of a case whose Java javac refuses: the module's name, then the runner's
+/// complete answer.
+const JAVAC_REFUSED_MARKER: &str = "JAVAC_REFUSED";
 const LEGACY_FAILURE_MARKER: &str = "FAILED";
 
 /// Every marker a cached failure is published under. A reader that predates a marker finds no
 /// entry there and compiles the case itself, so adding one never changes what an older harness
 /// reads.
-pub(super) const FAILURE_MARKERS: [&str; 3] = [REJECTED_MARKER, REFUSED_MARKER, NO_VERDICT_MARKER];
+pub(super) const FAILURE_MARKERS: [&str; 3] =
+    [REJECTED_MARKER, REFUSED_MARKER, JAVAC_REFUSED_MARKER];
 
 /// Why a reference compile produced no class inventory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,8 +48,12 @@ pub enum ReferenceFailure {
         code: i32,
         diagnostics: String,
     },
-    /// The case itself keeps the reference from a verdict: javac refuses its Java, or its shape or
-    /// a directive is one the oracle does not model.
+    /// javac exited with its `ERROR` status on the case's Java: it refuses those sources, so the
+    /// reference gives no verdict on the case. `output` is the runner's complete answer.
+    JavacRefused { module: String, output: String },
+    /// The reference gave no verdict for a reason that is not kotlinc's own: the case's shape or a
+    /// directive is one the oracle does not model, or javac ended without judging the sources (a
+    /// system error, an abnormal end, a failure of its runner).
     NoVerdict(String),
     /// The harness could not observe the reference at all: a missing tool or JDK, its
     /// configuration, a scratch directory, or a transport failure. Never a property of the case.
@@ -89,6 +95,10 @@ impl fmt::Display for ReferenceFailure {
                     summary.trim()
                 )
             }
+            ReferenceFailure::JavacRefused { module, output } => write!(
+                formatter,
+                "reference module {module}: javac rejected the Java sources\n{output}"
+            ),
             ReferenceFailure::NoVerdict(reason) | ReferenceFailure::Harness(reason) => {
                 formatter.write_str(reason)
             }
@@ -156,16 +166,27 @@ pub(super) fn kotlinc_outcome(
     }
 }
 
+/// The prefix the pooled runner answers with when javac exits with its `ERROR` status, which is
+/// its refusal of the sources. Every other failure of the runner carries another prefix.
+const JAVAC_SOURCE_ERROR: &str = "ERROR:javac:";
+
 /// Classify one javac invocation of `module` through the pooled runner: `None` is a runner that
-/// never answered, `OK` a compile, and anything else javac's own refusal.
+/// never answered, `OK` a compile, javac's `ERROR` status its refusal of the sources, and anything
+/// else a javac that ended without judging them.
 pub(super) fn javac_outcome(module: &str, outcome: Option<String>) -> Result<(), ReferenceFailure> {
-    match outcome.as_deref() {
+    match outcome {
         None => Err(ReferenceFailure::Harness(format!(
             "reference module {module}: javac unavailable"
         ))),
-        Some("OK") => Ok(()),
+        Some(output) if output == "OK" => Ok(()),
+        Some(output) if output.starts_with(JAVAC_SOURCE_ERROR) => {
+            Err(ReferenceFailure::JavacRefused {
+                module: module.to_string(),
+                output,
+            })
+        }
         Some(output) => Err(ReferenceFailure::NoVerdict(format!(
-            "reference module {module}: javac rejected the Java sources\n{output}"
+            "reference module {module}: javac ended without a verdict\n{output}"
         ))),
     }
 }
@@ -196,15 +217,21 @@ fn parse_failure(marker: &str, record: &str) -> Option<ReferenceFailure> {
                 diagnostics: diagnostics.to_string(),
             })
         }
-        NO_VERDICT_MARKER => Some(ReferenceFailure::NoVerdict(record.to_string())),
+        JAVAC_REFUSED_MARKER => {
+            let (module, output) = record.split_once('\n')?;
+            Some(ReferenceFailure::JavacRefused {
+                module: module.to_string(),
+                output: output.to_string(),
+            })
+        }
         _ => None,
     }
 }
 
 /// Record `failure` in `cache` when it is a property of the case and its command line: a
-/// rejection, a refused command line, or a case that keeps the reference from a verdict (javac
-/// refusing its Java). Each is the same on every run of the same inputs. An internal error or
-/// crash of kotlinc and a harness failure stay uncached, so the next run observes them again.
+/// rejection, a refused command line, or javac refusing the case's Java. Each is the same on every
+/// run of the same inputs. An internal error or crash of kotlinc, a javac that ended without
+/// judging the sources, and a harness failure stay uncached, so the next run observes them again.
 pub(super) fn store_failure(cache: &Path, failure: &ReferenceFailure) {
     let (marker, record) = match failure {
         ReferenceFailure::Rejected {
@@ -216,8 +243,12 @@ pub(super) fn store_failure(cache: &Path, failure: &ReferenceFailure) {
             code,
             diagnostics,
         } => (REFUSED_MARKER, format!("{module}\n{code}\n{diagnostics}")),
-        ReferenceFailure::NoVerdict(reason) => (NO_VERDICT_MARKER, reason.clone()),
-        ReferenceFailure::KotlincNoVerdict { .. } | ReferenceFailure::Harness(_) => return,
+        ReferenceFailure::JavacRefused { module, output } => {
+            (JAVAC_REFUSED_MARKER, format!("{module}\n{output}"))
+        }
+        ReferenceFailure::KotlincNoVerdict { .. }
+        | ReferenceFailure::NoVerdict(_)
+        | ReferenceFailure::Harness(_) => return,
     };
     remove_legacy_failure(cache);
     if std::fs::create_dir_all(cache).is_ok() {
@@ -334,14 +365,36 @@ mod tests {
                 "reference module main: javac unavailable".to_string()
             ))
         );
+    }
+
+    #[test]
+    fn javac_s_error_status_is_its_refusal_and_any_other_failure_is_no_verdict() {
+        let refused = "ERROR:javac:Main.java:1: error: ';' expected\n1 error\n";
+        let failure = javac_outcome("main", Some(refused.to_string()))
+            .expect_err("a refusal is not a compile");
         assert_eq!(
-            javac_outcome("main", Some("Main.java:1: error: ';' expected".to_string())),
-            Err(ReferenceFailure::NoVerdict(
-                "reference module main: javac rejected the Java sources\n\
-                 Main.java:1: error: ';' expected"
-                    .to_string()
-            ))
+            failure,
+            ReferenceFailure::JavacRefused {
+                module: "main".to_string(),
+                output: refused.to_string(),
+            }
         );
+        assert_eq!(
+            failure.to_string(),
+            format!("reference module main: javac rejected the Java sources\n{refused}")
+        );
+        for unjudged in [
+            "ERROR:javac-status:3:java.lang.OutOfMemoryError: Java heap space\n",
+            "ERROR:javac-status:4:An exception has occurred in the compiler\n",
+            "ERROR:java.io.IOException: No space left on device",
+        ] {
+            assert_eq!(
+                javac_outcome("main", Some(unjudged.to_string())),
+                Err(ReferenceFailure::NoVerdict(format!(
+                    "reference module main: javac ended without a verdict\n{unjudged}"
+                )))
+            );
+        }
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -387,23 +440,37 @@ mod tests {
     fn a_javac_refusal_is_cached_and_reads_back_whole() {
         let cache = scratch("javac");
         let refusal = javac_outcome(
-            "main",
-            Some("Main.java:1: error: ';' expected\n1 error\n".to_string()),
+            "lib",
+            Some("ERROR:javac:Main.java:1: error: ';' expected\n1 error\n".to_string()),
         )
         .unwrap_err();
         store_failure(&cache, &refusal);
         assert_eq!(
             load_failure(&cache),
             Some((
-                "NO_VERDICT",
-                ReferenceFailure::NoVerdict(
-                    "reference module main: javac rejected the Java sources\n\
-                     Main.java:1: error: ';' expected\n1 error\n"
-                        .to_string()
-                )
+                "JAVAC_REFUSED",
+                ReferenceFailure::JavacRefused {
+                    module: "lib".to_string(),
+                    output: "ERROR:javac:Main.java:1: error: ';' expected\n1 error\n".to_string(),
+                }
             ))
         );
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn a_javac_that_ended_without_judging_the_sources_is_never_cached() {
+        let cache = scratch("javac_unjudged");
+        for unjudged in [
+            "ERROR:javac-status:3:java.lang.OutOfMemoryError: Java heap space\n",
+            "ERROR:java.io.IOException: No space left on device",
+        ] {
+            store_failure(
+                &cache,
+                &javac_outcome("main", Some(unjudged.to_string())).unwrap_err(),
+            );
+            assert!(!cache.exists(), "{unjudged} must not be cached");
+        }
     }
 
     #[test]
