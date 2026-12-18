@@ -1021,6 +1021,41 @@ impl BodyLowering<'_> {
         self.linked_call_with_operands(linked, operands, dispatch, Some(access))
     }
 
+    /// Check that a reference's explicit type arguments satisfy the complete declared bounds of
+    /// the generic declaration `linked` it forwards to.
+    pub(super) fn check_declared_bounds(
+        &self,
+        linked: &LinkedCallee,
+        access: &KlibIrMemberAccess,
+    ) -> Lowered<()> {
+        let formals = &linked.type_parameters;
+        let Some(bounds) = linked.type_parameter_bounds.as_ref().filter(|bounds| {
+            bounds.len() == formals.len() && formals.len() == access.type_arguments.len()
+        }) else {
+            return Err(mismatch(
+                "a reference has no complete declaration type application",
+            ));
+        };
+        let bindings = self
+            .bind_type_arguments(formals, access, &crate::fx_hash::HashMap::default(), None)?
+            .bindings;
+        for (formal, bounds) in formals.iter().zip(bounds) {
+            for bound in bounds {
+                let expected = crate::types::ty_subst_formals(*bound, formals, &bindings);
+                if !self.linker.constructor_bound(
+                    self.header.type_parameters(),
+                    bindings[formal],
+                    expected,
+                ) {
+                    return Err(mismatch(
+                        "a reference's type argument violates its declaration bound",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A call of `linked` with the operands its call site supplies, dispatched as `dispatch`.
     /// `access` is the serialized call whose type arguments an expanded inline callee binds; a
     /// call the lowering synthesizes has none.

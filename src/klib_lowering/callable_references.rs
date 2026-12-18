@@ -145,6 +145,19 @@ pub(super) fn declaration_reference<'a>(
     {
         return None;
     }
+    // A generic function private to its file is reflected only from the exact serialized forms:
+    // every type argument written, no receiver, origin or dispatch slot.
+    let private_generic = matches!(target.signature, KlibIrSignature::FileLocal { .. })
+        && !access.type_arguments.is_empty();
+    if private_generic
+        && (!bound_values.is_empty()
+            || origin.is_some()
+            || access.origin.is_some()
+            || access.type_arguments.iter().any(Option::is_none)
+            || call.ty != Some(function.return_type))
+    {
+        return None;
+    }
     let receiver = bound_values.first().map(|operand| BoundReceiver {
         operand: *operand,
         parameter: &function.regular_parameters[0],
@@ -173,9 +186,10 @@ pub(super) fn declaration_reference<'a>(
             dispatch_receiver: Some(value),
             extension_receiver: None,
             values,
-        } if all
-            .first()
-            .is_some_and(|first| reads_parameter(arena, *value, first)) =>
+        } if !private_generic
+            && all
+                .first()
+                .is_some_and(|first| reads_parameter(arena, *value, first)) =>
         {
             (values, &all[1..], Some(true))
         }
@@ -187,7 +201,7 @@ pub(super) fn declaration_reference<'a>(
     for (value, parameter) in values.iter().zip(parameters) {
         let value = (*value)?;
         if !reads_parameter(arena, value, parameter)
-            || constructor && arena.expr(value).ty != Some(parameter.ty)
+            || (constructor || private_generic) && arena.expr(value).ty != Some(parameter.ty)
         {
             return None;
         }
