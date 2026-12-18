@@ -2105,7 +2105,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             && call_sig.param_defaults.is_empty()
             && call_sig.vararg_index.is_none()
         {
-            return Ok(Self::postponed_expectations(
+            return Ok(crate::fir::postponed_expectations(
                 arguments,
                 &slots,
                 &parameters,
@@ -2113,7 +2113,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 refresh_typed_postponed,
             ));
         }
-        crate::resolve::signature_call_expectations::postponed_call_expectations(
+        crate::fir::postponed_call_expectations(
             arguments,
             &parameters,
             &call_sig,

@@ -20,6 +20,7 @@ use super::{
 use demand_resolution::resolve_signature;
 
 mod arena_ranges;
+mod call_argument_expectations;
 mod call_arguments;
 mod call_result_constraints;
 mod cycle_decision;
@@ -34,6 +35,10 @@ mod selected_result_publication;
 mod selections;
 mod signature_state;
 pub use arena_ranges::{CallArgumentRange, OperandRange, SubstitutionRange};
+pub use call_argument_expectations::{
+    function_value_call_expectations, postponed_call_expectations, postponed_expectations,
+    probe_argument_names,
+};
 pub use call_arguments::*;
 pub use call_result_constraints::SignatureCallResultConstraint;
 pub use classifier_headers::ResolvedClassifierHeader;

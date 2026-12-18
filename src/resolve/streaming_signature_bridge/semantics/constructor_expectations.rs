@@ -192,7 +192,7 @@ impl ProductionSignatureSemantics<'_> {
             };
             Some((parameters, source_indices.into_iter().map(Some).collect()))
         })?;
-        Ok(Self::postponed_expectations(
+        Ok(crate::fir::postponed_expectations(
             arguments,
             &slots,
             &parameters,

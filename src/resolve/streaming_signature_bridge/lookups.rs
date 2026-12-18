@@ -1458,7 +1458,7 @@ impl ProductionSignatureSemantics<'_> {
             shape.argument_parameters,
         );
         let slots = (0..arguments.len()).map(Some).collect::<Vec<_>>();
-        Some(Self::postponed_expectations(
+        Some(crate::fir::postponed_expectations(
             arguments,
             &slots,
             &shape.argument_parameters,
@@ -1483,7 +1483,7 @@ impl ProductionSignatureSemantics<'_> {
                 "member call expectations receiver={receiver:?} spelling={} parameters={parameters:?} slots={slots:?}",
                 call.spelling,
             );
-            return Ok(Some(Self::postponed_expectations(
+            return Ok(Some(crate::fir::postponed_expectations(
                 call.arguments,
                 &slots,
                 &parameters,
@@ -1526,7 +1526,7 @@ impl ProductionSignatureSemantics<'_> {
             if let Some((parameters, slots, inlined)) =
                 self.receiver_member_level_expectations(receiver, call)?
             {
-                return Ok(Self::postponed_expectations(
+                return Ok(crate::fir::postponed_expectations(
                     arguments,
                     &slots,
                     &parameters,
