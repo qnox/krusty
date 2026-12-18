@@ -945,3 +945,63 @@ fn wasm_official_dependency_file_private_class_inherited_property_runs() {
         "DependencyFilePrivateClassInheritedProperty",
     );
 }
+
+/// Kotlin/Wasm 2.0.0 writes negated range membership as a negation of positive membership.
+#[test]
+fn wasm_legacy_dependency_negates_a_positive_membership_call() {
+    let source = include_str!("fixtures/klib_legacy_negated_membership/Main.kt");
+    let producer = include_str!("fixtures/klib_legacy_negated_membership/Producer.kt");
+    let archive = include_bytes!("fixtures/klib_legacy_negated_membership/membership.klib");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, "legacyNegatedMembership") {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let work = crate::common::scratch_dir().expect("allocate the membership fixture directory");
+    let producer_path = work.join("Producer.kt");
+    let consumer_path = work.join("Main.kt");
+    let library_path = work.join("membership.klib");
+    std::fs::write(&producer_path, producer).expect("write the reference producer");
+    std::fs::write(&consumer_path, source).expect("write the reference consumer");
+    std::fs::write(&library_path, archive).expect("write the Kotlin/Wasm 2.0.0 archive");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program(
+        backend.compilation_target(),
+        &work,
+        &[producer_path, consumer_path],
+    )
+    .expect("the exact Wasm reference compiler is provisioned")
+    .expect("the membership reference program runs");
+    assert_eq!(reference, "OK\n");
+
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_dependency_consumer(library_path, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let mut node = Command::new("node");
+    node.arg("--no-warnings")
+        .arg(work.join("box.mjs"))
+        .current_dir(&work);
+    let run = crate::reference_recording_support::run_program_bounded(node);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), reference.as_bytes());
+    std::fs::remove_dir_all(work).expect("remove the membership fixture directory");
+}
