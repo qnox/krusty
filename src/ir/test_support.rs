@@ -28,6 +28,7 @@ pub fn blank_class(fq: &str) -> IrClass {
         type_params: Vec::new(),
         captured_type_params: Vec::new(),
         supertypes: Vec::new(),
+        interfaces_before_superclass: 0,
         properties: Vec::new(),
         fields: Vec::new(),
         field_annotations: Vec::new(),
