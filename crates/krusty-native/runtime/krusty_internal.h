@@ -65,6 +65,10 @@ struct KObject {
 typedef struct KString {
     KObject object;
     uint64_t cursor;
+    /* A table of checkpoints (see `kt_string_checkpoints`) that bounds the walk of any lookup on
+       non-ASCII text, or NULL until a lookup far from every other known place builds it. It is a
+       reference the collector traces, written once with release ordering when complete. */
+    KRef checkpoints;
 } KString;
 
 #if defined(__linux__)
@@ -184,6 +188,9 @@ typedef struct KUnits {
 KUnits kt_units_of(KRef self);
 /* The next unit, or zero when the text is exhausted. */
 kt_boolean kt_units_next(KUnits *units, kt_char *out);
+kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split);
+KUnits kt_units_from(KRef self, kt_int index);
+uint32_t kt_code_point_at(const char *bytes, kt_int at, kt_int *width);
 
 /* Whether a value is one of the runtime's ranges or progressions, and whether one is empty in the
    direction it walks. Defined with the ranges in `krusty_rt.c`. */
