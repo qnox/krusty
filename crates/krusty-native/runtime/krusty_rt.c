@@ -313,9 +313,10 @@ KByteArray *kt_bytes_new(kt_int length) {
     return (KByteArray *)kt_array_new(&kt_type_byte_array, length);
 }
 
-static const uint32_t kt_string_references[] = {offsetof(KObject, as.string.storage)};
+static const uint32_t kt_string_references[] = {offsetof(KObject, as.string.storage),
+                                                offsetof(KString, checkpoints)};
 
-KT_TYPE_WITH(kt_type_string, "kotlin.", "String", sizeof(KString), 1, kt_string_references, kt_text_interfaces)
+KT_TYPE_WITH(kt_type_string, "kotlin.", "String", sizeof(KString), 2, kt_string_references, kt_text_interfaces)
 KT_TYPE_WITH(kt_type_byte, "kotlin.", "Byte", sizeof(KObject), 0, NULL, kt_number_interfaces)
 KT_TYPE_WITH(kt_type_short, "kotlin.", "Short", sizeof(KObject), 0, NULL, kt_number_interfaces)
 KT_TYPE_WITH(kt_type_int, "kotlin.", "Int", sizeof(KObject), 0, NULL, kt_number_interfaces)
@@ -350,6 +351,7 @@ KRef kt_string_of(KRef storage, const char *bytes, kt_int byte_length) {
     object->as.string.byte_length = byte_length;
     object->as.string.units_plus_one = 0;
     ((KString *)object)->cursor = 0;
+    ((KString *)object)->checkpoints = NULL;
     return object;
 }
 
@@ -382,6 +384,10 @@ kt_int kt_string_length(KRef self) {
     if (string && self->as.string.units_plus_one != 0) {
         return self->as.string.units_plus_one - 1;
     }
+    bool builder = self != NULL && self->header.type == &kt_type_string_builder;
+    if (builder && ((KStringBuilder *)self)->units_plus_one != 0) {
+        return ((KStringBuilder *)self)->units_plus_one - 1;
+    }
     kt_int byte_length = 0;
     const char *bytes = kt_text_of(self, &byte_length);
     kt_int units = 0;
@@ -396,6 +402,9 @@ kt_int kt_string_length(KRef self) {
        leave that one uncached rather than overflowing while encoding the zero sentinel. */
     if (string && units < INT32_MAX) {
         self->as.string.units_plus_one = units + 1;
+    }
+    if (builder && units < INT32_MAX) {
+        ((KStringBuilder *)self)->units_plus_one = units + 1;
     }
     return units;
 }
@@ -608,6 +617,47 @@ static KRef kt_string_slice(KRef self, kt_int from, kt_int to) {
 
 static kt_int kt_render_char(kt_char unit, char *buffer);
 
+/* Units between two checkpoints of a string's table. A lookup on non-ASCII text walks at most this
+   many units from a checkpoint, however far it is from the start, the end and the last lookup. */
+#define KT_CHECKPOINT_SPAN 128
+
+/* The checkpoint table of `self`, built on first use. Entry `k` is the (unit, byte) pair of the
+   first character starting at or after unit `k * KT_CHECKPOINT_SPAN`, each half an int32 in a heap
+   byte array: one pair per span, so about 6% of the units. The text is immutable and a table is
+   complete before it is published, so two threads that both build one publish equal tables. */
+static KRef kt_string_checkpoints(KRef self, const char *bytes, kt_int byte_length, kt_int units) {
+    KString *string = (KString *)self;
+    KRef built = __atomic_load_n(&string->checkpoints, __ATOMIC_ACQUIRE);
+    if (built != NULL) {
+        return built;
+    }
+    kt_int entries = units / KT_CHECKPOINT_SPAN + 1;
+    KByteArray *table = kt_bytes_new(entries * 8);
+    /* The allocation may collect; the text is read through `bytes`, which `self` keeps alive. */
+    char *out = kt_bytes_of(table);
+    kt_int next = 0;
+    kt_int unit = 0;
+    kt_int at = 0;
+    while (next < entries) {
+        if (at >= byte_length) {
+            unit = units;
+            at = byte_length;
+        }
+        if (unit >= next * KT_CHECKPOINT_SPAN) {
+            int32_t pair[2] = {unit, at};
+            memcpy(out + (size_t)next * 8, pair, 8);
+            next++;
+            continue;
+        }
+        unsigned char lead = (unsigned char)bytes[at];
+        kt_int width = lead < 0x80u ? 1 : lead < 0xE0u ? 2 : lead < 0xF0u ? 3 : 4;
+        unit += width == 4 ? 2 : 1;
+        at += width;
+    }
+    __atomic_store_n(&string->checkpoints, (KRef)table, __ATOMIC_RELEASE);
+    return (KRef)table;
+}
+
 /* The BYTE offset of the character in which UTF-16 unit `index` falls; `index` equal to the length
    answers the end of the text. When `index` is the SECOND unit of a character above U+FFFF — a
    bound between the halves of its surrogate pair — the offset is that character's and `*split` is
@@ -627,7 +677,9 @@ kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
     kt_int unit = 0;
     kt_int at = 0;
     uint64_t *cursor = NULL;
-    if (self != NULL && self->header.type == &kt_type_string) {
+    bool is_string = self != NULL && self->header.type == &kt_type_string;
+    bool is_builder = self != NULL && self->header.type == &kt_type_string_builder;
+    if (is_string || is_builder) {
         /* All-ASCII text, which the cached length tells apart (see `kt_string_length`), has one
            byte per unit: the offset is the index itself. */
         kt_int units = kt_string_length(self);
@@ -641,7 +693,7 @@ kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
         /* Other text starts from the nearest of three known places: the start, the end, and the
            place the last lookup stopped, which it may walk forward or BACK from. A scan in either
            direction therefore walks the text once in total (see `kt_string_get`). */
-        cursor = &((KString *)self)->cursor;
+        cursor = is_string ? &((KString *)self)->cursor : &((KStringBuilder *)self)->cursor;
         uint64_t resumed = __atomic_load_n(cursor, __ATOMIC_RELAXED);
         kt_int near_unit = (kt_int)(uint32_t)resumed;
         kt_int near_at = (kt_int)(resumed >> 32);
@@ -654,6 +706,20 @@ kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
         if (units - index < from_cursor && index <= units) {
             near_unit = units;
             near_at = byte_length;
+        }
+        kt_int distance = from_cursor < units - index ? from_cursor : units - index;
+        if (is_string && index <= units && distance > KT_CHECKPOINT_SPAN) {
+            /* Far from every known place: start from the checkpoint at or before `index`. */
+            KRef table = kt_string_checkpoints(self, bytes, byte_length, units);
+            const char *entries = kt_bytes_of((KByteArray *)table);
+            kt_int slot = index / KT_CHECKPOINT_SPAN;
+            int32_t pair[2];
+            memcpy(pair, entries + (size_t)slot * 8, 8);
+            if (pair[0] > index && slot > 0) {
+                memcpy(pair, entries + (size_t)(slot - 1) * 8, 8);
+            }
+            near_unit = pair[0];
+            near_at = pair[1];
         }
         unit = near_unit;
         at = near_at;
@@ -1360,12 +1426,6 @@ KRef kt_string_plus(KRef a, KRef b) {
    and a builder is not: hand out a view and the next `append` rewrites text a program already
    holds. */
 
-typedef struct KStringBuilder {
-    KObjectHeader header;
-    KRef storage;
-    kt_int byte_length;
-} KStringBuilder;
-
 static const uint32_t kt_string_builder_offsets[] = {offsetof(KStringBuilder, storage)};
 
 static KRef kt_string_builder_to_string(KRef self);
@@ -1421,6 +1481,8 @@ KRef kt_string_builder_with_capacity(kt_int capacity) {
     KStringBuilder *builder =
         (KStringBuilder *)kt_gc_allocate(&kt_type_string_builder, sizeof(KStringBuilder));
     builder->byte_length = 0;
+    builder->units_plus_one = 0;
+    builder->cursor = 0;
     /* Stored before the array is allocated, so a collection triggered by that allocation never
        traces an uninitialized field. */
     builder->storage = NULL;
@@ -1503,6 +1565,26 @@ static void kt_string_builder_reserve(KRef self, kt_int additional) {
     builder->storage = replacement;
 }
 
+/* An append added `added` units to a builder whose count was known: extend it. A count that would
+   reach INT32_MAX units cannot be encoded with the sentinel (see `kt_string_length`), so it is left
+   unknown instead. */
+static void kt_builder_units_grew(KStringBuilder *builder, kt_int added) {
+    if (builder->units_plus_one == 0) {
+        return;
+    }
+    if (added > INT32_MAX - builder->units_plus_one) {
+        builder->units_plus_one = 0;
+        return;
+    }
+    builder->units_plus_one += added;
+}
+
+/* The text was replaced or cut rather than appended to: what was known about it is stale. */
+static void kt_builder_text_replaced(KStringBuilder *builder) {
+    builder->units_plus_one = 0;
+    builder->cursor = 0;
+}
+
 /* `sb.setLength(n)`, by UTF-16 UNIT as Kotlin counts. Shorter truncates; longer pads with NUL, as
    Java's own does. A length between the halves of a surrogate pair keeps the HIGH half, as
    Kotlin's builder does: the text is cut to the character's start and the lone half written in its
@@ -1524,6 +1606,7 @@ void kt_string_builder_set_length(KRef self, kt_int length) {
             at += kt_render_char((kt_char)(0xD800u + (rest >> 10)), bytes + at);
         }
         builder->byte_length = at;
+        kt_builder_text_replaced(builder);
         return;
     }
     kt_int padding = length - units;
@@ -1532,6 +1615,7 @@ void kt_string_builder_set_length(KRef self, kt_int length) {
     memset(kt_bytes_of((KByteArray *)builder->storage) + builder->byte_length, 0,
            (size_t)padding);
     builder->byte_length += padding;
+    kt_builder_text_replaced(builder);
 }
 
 /* Whether `bytes` is the three-byte encoding of a surrogate code unit, and which half: `ED A0..AF`
@@ -1595,6 +1679,7 @@ KRef kt_string_builder_reverse(KRef self) {
         }
     }
     builder->byte_length = written;
+    kt_builder_text_replaced(builder);
     return self;
 }
 
@@ -1608,8 +1693,17 @@ static void kt_string_builder_append_bytes(KRef self, const char *bytes, kt_int 
     KStringBuilder *builder = (KStringBuilder *)self;
     char *storage = kt_bytes_of((KByteArray *)builder->storage);
     kt_int at = builder->byte_length;
+    kt_int appended_units = 0;
+    for (kt_int index = 0; index < length; index++) {
+        unsigned char byte = (unsigned char)bytes[index];
+        if ((byte & 0xC0u) != 0x80u) {
+            appended_units += byte >= 0xF0u ? 2 : 1;
+        }
+    }
     if (length >= 3 && at >= 3 && kt_is_encoded_surrogate(bytes, 0xB0u) &&
         kt_is_encoded_surrogate(storage + at - 3, 0xA0u)) {
+        /* The joined pair rewrites the tail the cursor may stand after. */
+        builder->cursor = 0;
         at -= 3;
         kt_encode_surrogate_pair(storage + at, bytes, storage + at);
         at += 4;
@@ -1618,6 +1712,7 @@ static void kt_string_builder_append_bytes(KRef self, const char *bytes, kt_int 
     }
     memcpy(storage + at, bytes, (size_t)length);
     builder->byte_length = at + length;
+    kt_builder_units_grew(builder, appended_units);
 }
 
 KRef kt_string_builder_append(KRef self, KRef value) {
@@ -1653,6 +1748,7 @@ KRef kt_string_builder_append_line(KRef self, KRef value) {
     KStringBuilder *builder = (KStringBuilder *)self;
     kt_bytes_of((KByteArray *)builder->storage)[builder->byte_length] = '\n';
     builder->byte_length += 1;
+    kt_builder_units_grew(builder, 1);
     return self;
 }
 
@@ -1675,6 +1771,7 @@ KRef kt_string_builder_append_new_line(KRef self) {
     KStringBuilder *builder = (KStringBuilder *)self;
     kt_bytes_of((KByteArray *)builder->storage)[builder->byte_length] = '\n';
     builder->byte_length += 1;
+    kt_builder_units_grew(builder, 1);
     return self;
 }
 
