@@ -33,6 +33,29 @@ fn a_serialized_class_contract_is_the_one_its_provider_records() {
     }
 }
 
+/// An ordinary class serializes no primary constructor, so its serialized declaration is not a
+/// contract: the one a provider records carries the primary that the serialized one cannot.
+#[test]
+fn an_ordinary_serialized_class_has_no_contract() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let recorded = libraries
+        .klib_body_class_contract(type_name("kotlin/NotImplementedError"))
+        .expect("a recorded class contract");
+    assert_eq!(recorded.kind, crate::libraries::TypeKind::Class);
+    assert_eq!(
+        crate::klib_lowering::serialized_class_contract(
+            libraries.declaration_bodies(),
+            &recorded.module,
+            &recorded.signature,
+            recorded.classifier,
+        ),
+        None
+    );
+}
+
 /// A generic class has formals the serialized declaration alone does not bind.
 #[test]
 fn a_generic_serialized_class_has_no_contract() {
@@ -107,6 +130,8 @@ fn only_a_class_a_compiler_plugin_added_is_read_from_its_serialized_declaration(
             KlibPublicIdSignature::classifier(type_name(&format!("demo/{name}"))),
         ));
         declaration.origin = origin.to_owned();
+        // `OBJECT`, the kind a plugin's singleton class has.
+        declaration.flags = 5 << 6;
         let class = arena.push_class(KlibIrClass {
             base: declaration,
             name: name.to_owned(),
@@ -132,21 +157,16 @@ fn only_a_class_a_compiler_plugin_added_is_read_from_its_serialized_declaration(
     );
     let signature =
         |name: &str| KlibPublicIdSignature::classifier(type_name(&format!("demo/{name}")));
-    assert!(!crate::klib_lowering::is_plugin_added_class(
-        &demo.bodies,
-        "demo",
-        &signature("Declared")
-    ));
-    assert!(crate::klib_lowering::is_plugin_added_class(
-        &demo.bodies,
-        "demo",
-        &signature("Added")
-    ));
-    assert!(!crate::klib_lowering::is_plugin_added_class(
-        &demo.bodies,
-        "demo",
-        &signature("Absent")
-    ));
+    let plugin_added = |name: &str| {
+        demo.bodies
+            .class_header("demo", &signature(name))
+            .ok()
+            .flatten()
+            .map(|(_, class)| class.base.generated_by_plugin())
+    };
+    assert_eq!(plugin_added("Declared"), Some(false));
+    assert_eq!(plugin_added("Added"), Some(true));
+    assert_eq!(plugin_added("Absent"), None);
     let contract = crate::klib_lowering::serialized_class_contract(
         &demo.bodies,
         "demo",

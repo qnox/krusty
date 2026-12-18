@@ -3,7 +3,9 @@
 //! A compiler plugin can add a class to a library's IR that the library's metadata never
 //! publishes, as the Compose compiler does for a file's `ComposableSingletons` object. No provider
 //! records such a class, so its contract is read from the one serialized declaration instead.
-//! Only a non-generic class is read: its formals are the empty list a provider would record.
+//! Only a non-generic object or enum is read: its formals are the empty list a provider would
+//! record, and its one constructor is its primary. No other class kind serializes which of its
+//! constructors is the primary, so no other kind has a contract here.
 
 use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::{KlibBodyClassContract, KlibBodyClassParameters, TypeKind};
@@ -15,23 +17,9 @@ use crate::metadata::semantic::{
 };
 use crate::types::TypeName;
 
-/// Whether `module` serializes the class `signature` as one a compiler plugin added to the
-/// library's IR. Library metadata never declares such a class, so no provider records it and its
-/// serialized declaration is its one contract.
-pub(crate) fn is_plugin_added_class(
-    bodies: &KlibDeclarationBodies,
-    module: &str,
-    signature: &KlibPublicIdSignature,
-) -> bool {
-    bodies
-        .class_header(module, signature)
-        .ok()
-        .flatten()
-        .is_some_and(|(_, class)| class.base.generated_by_plugin())
-}
-
 /// The contract of the non-generic class `signature` that `module` serializes as `classifier`,
-/// or `None` when no one such class is serialized or it has type parameters.
+/// or `None` when no one such class is serialized, it has type parameters, or it is not an object
+/// or an enum.
 pub(crate) fn serialized_class_contract(
     bodies: &KlibDeclarationBodies,
     module: &str,
@@ -43,31 +31,29 @@ pub(crate) fn serialized_class_contract(
         return None;
     }
     let kind = class_kind(class.base.flags);
-    // A class that declares its own instances has one constructor, its primary. No other
-    // class kind serializes which of its constructors is the primary.
-    let primary_constructor = (kind == TypeKind::Object || kind == TypeKind::Enum)
-        .then(|| {
-            let mut constructors = class
-                .members
-                .iter()
-                .filter_map(|member| match member {
-                    KlibIrMember::Function(function) => Some(arena.function(*function)),
-                    _ => None,
-                })
-                .filter(|function| function.constructor);
-            let (Some(constructor), None) = (constructors.next(), constructors.next()) else {
-                return None;
-            };
-            match &constructor.base.symbol.signature {
-                crate::metadata::klib_ir::KlibIrSignature::Public(primary) => Some((
-                    primary.clone(),
-                    declaration_visibility(constructor.base.flags),
-                )),
-                _ => None,
-            }
+    // A class that declares its own instances has one constructor, its primary.
+    if kind != TypeKind::Object && kind != TypeKind::Enum {
+        return None;
+    }
+    let mut constructors = class
+        .members
+        .iter()
+        .filter_map(|member| match member {
+            KlibIrMember::Function(function) => Some(arena.function(*function)),
+            _ => None,
         })
-        .flatten();
-    let (primary_constructor, primary_constructor_visibility) = match primary_constructor {
+        .filter(|function| function.constructor);
+    let primary = match (constructors.next(), constructors.next()) {
+        (Some(constructor), None) => match &constructor.base.symbol.signature {
+            crate::metadata::klib_ir::KlibIrSignature::Public(primary) => Some((
+                primary.clone(),
+                declaration_visibility(constructor.base.flags),
+            )),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (primary_constructor, primary_constructor_visibility) = match primary {
         Some((signature, visibility)) => (Some(signature), Some(visibility)),
         None => (None, None),
     };
