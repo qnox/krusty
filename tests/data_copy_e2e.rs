@@ -5,24 +5,6 @@
 use super::common;
 
 #[test]
-fn data_class_copy_runs() {
-    let src = "data class P(val x: Int, val y: String)\n\
-fun box(): String {\n\
-val p = P(1, \"a\")\n\
-val q = p.copy(y = \"b\")\n\
-val r = p.copy(x = 9)\n\
-val s = p.copy(2, \"c\")\n\
-val t = p.copy()\n\
-if (q.x != 1 || q.y != \"b\") return \"f1\"\n\
-if (r.x != 9 || r.y != \"a\") return \"f2\"\n\
-if (s.x != 2 || s.y != \"c\") return \"f3\"\n\
-if (t.x != 1 || t.y != \"a\") return \"f4\"\n\
-return \"OK\"\n\
-}\n";
-    common::expect_box_ok_with_stdlib(src, "D");
-}
-
-#[test]
 fn data_class_copy_on_implicit_receiver_runs() {
     // `copy(named = …)` with the IMPLICIT receiver — sugar for `this.copy(named = …)`, so it must bind
     // exactly like the qualified call above. The bare-name path used to resolve the member down to

@@ -711,3 +711,28 @@ fn the_line_of_dropped_dead_code_goes_with_it() {
         true,
     );
 }
+
+#[test]
+fn dead_jump_arrivals_go_with_dropped_dead_code() {
+    let (mut method, labels) = body(
+        "(I)I",
+        1,
+        &[
+            At(0),
+            Var(ILOAD, 0),
+            Jump(IFEQ, 1),
+            Op(ICONST_1),
+            Op(IRETURN),
+            At(1),
+            Op(ICONST_2),
+            Op(IRETURN),
+        ],
+    );
+    method.dead_arrival_labels.push(labels[1]);
+
+    let result =
+        eliminate_as(&mut method, "T", GotoThreading::ToTheBranchTaken).expect("elimination");
+
+    assert!(result.changed);
+    assert!(method.dead_arrival_labels.is_empty());
+}

@@ -30,6 +30,8 @@ mod box_lane;
 mod box_lane_klib_route;
 #[path = "box_lane_profile.rs"]
 mod box_lane_profile;
+#[path = "box_plugin_host.rs"]
+mod box_plugin_host;
 #[path = "box_ratchet.rs"]
 mod box_ratchet;
 #[path = "box_reference_classes.rs"]

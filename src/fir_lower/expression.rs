@@ -80,6 +80,7 @@ impl BodyLowering<'_> {
         let builtin_call = (folded.is_none() && concatenation.is_none())
             .then(|| super::builtin_calls::builtin_call(self.body, expression))
             .flatten();
+        let mut immediate_splice = false;
         let lowered = match &expression.kind {
             _ if concatenation.is_some() => {
                 let parts = concatenation.expect("guarded by the arm");
@@ -618,66 +619,7 @@ impl BodyLowering<'_> {
             }
             FirExprKind::Unary { operation, operand } => {
                 let operand = self.expression(*operand)?;
-                match operation {
-                    FirUnaryOperation::Negate => self.ir.add_expr(IrExpr::PrimitiveNeg {
-                        operand,
-                        ty: expression.ty.get(),
-                    }),
-                    FirUnaryOperation::Identity => operand,
-                    FirUnaryOperation::BooleanNot => self.ir.add_negation(operand),
-                    FirUnaryOperation::Increment | FirUnaryOperation::Decrement => {
-                        // kotlinc's `inc`/`dec` intrinsic adds a signed delta: `dec` is `+ -1`.
-                        let result = expression.ty.get();
-                        let delta: i8 = match operation {
-                            FirUnaryOperation::Increment => 1,
-                            _ => -1,
-                        };
-                        let delta = self.ir.add_expr(IrExpr::Const(match result.non_null() {
-                            crate::types::Ty::Long | crate::types::Ty::ULong => {
-                                IrConst::Long(delta.into())
-                            }
-                            crate::types::Ty::Float => IrConst::Float(delta.into()),
-                            crate::types::Ty::Double => IrConst::Double(delta.into()),
-                            _ => IrConst::Int(delta.into()),
-                        }));
-                        // The addition is the signed one Kotlin promotes the operand to, at the
-                        // carrier the delta above was built for; the coercion below narrows it
-                        // back to the operator's own result (`Char.inc(): Char`).
-                        let sum = match result.non_null() {
-                            Ty::Long | Ty::ULong => Ty::Long,
-                            sum @ (Ty::Float | Ty::Double) => sum,
-                            _ => Ty::Int,
-                        };
-                        let updated = self.ir.add_arithmetic(IrBinOp::Add, operand, delta, sum);
-                        self.ir.add_expr(IrExpr::type_op(
-                            IrTypeOp::ImplicitCoercion,
-                            updated,
-                            result,
-                        ))
-                    }
-                    FirUnaryOperation::BitwiseNot => {
-                        // `inv` xors with every bit set in the carrier. `ULong` is that `long`
-                        // carrier, the same width `Long.inv` already uses. The mask is code of
-                        // the member's body, not of the source: it has no position.
-                        let carrier = expression.ty.get().canonical_semantic().non_null();
-                        let all_bits = self.ir.add_expr(IrExpr::Const(
-                            if matches!(carrier, crate::types::Ty::Long | crate::types::Ty::ULong) {
-                                IrConst::Long(-1)
-                            } else {
-                                IrConst::Int(-1)
-                            },
-                        ));
-                        let mask = all_bits as usize;
-                        self.ir
-                            .settle_positions(mask..mask + 1, crate::ir::IrNodePosition::default());
-                        self.ir.add_arithmetic(
-                            IrBinOp::BitXor,
-                            operand,
-                            all_bits,
-                            expression.ty.get(),
-                        )
-                    }
-                }
+                self.lower_unary_op(*operation, operand, expression.ty.get())
             }
             FirExprKind::Equality {
                 operation,
@@ -730,18 +672,13 @@ impl BodyLowering<'_> {
                     | FirBinaryOperation::ShiftRight
                     | FirBinaryOperation::UnsignedShiftRight => {
                         let rhs = self.expression(*rhs)?;
-                        let op = lower_binary_operation(*operation);
-                        if op.yields_boolean() {
-                            self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
-                        } else {
-                            self.ir.add_checked_arithmetic(
-                                op,
-                                lhs,
-                                rhs,
-                                expression.ty.get(),
-                                *zero_divisor,
-                            )
-                        }
+                        self.lower_binary_op(
+                            *operation,
+                            lhs,
+                            rhs,
+                            expression.ty.get(),
+                            *zero_divisor,
+                        )
                     }
                 }
             }
@@ -772,6 +709,23 @@ impl BodyLowering<'_> {
             {
                 self.floating_equality(expression_id, *operation, *lhs, *rhs, comparison.get())?
             }
+            FirExprKind::NullableNumericComparison {
+                operation,
+                lhs,
+                rhs,
+                lhs_primitive,
+                rhs_primitive,
+                comparison,
+            } if lhs_primitive.get() == rhs_primitive.get() => {
+                let operand = lhs_primitive.get();
+                let promoted = (comparison.get() != operand).then_some(comparison.get());
+                self.lower_promoted_structural_equality(
+                    *operation,
+                    operand,
+                    promoted,
+                    [(*lhs, true), (*rhs, true)],
+                )?
+            }
             FirExprKind::NullablePrimitiveComparison {
                 operation,
                 nullable,
@@ -786,32 +740,12 @@ impl BodyLowering<'_> {
                 let operand = primitive_ty.get();
                 let promoted =
                     Ty::promote(operand, operand).filter(|promoted| *promoted != operand);
-                let (first, second) = if *nullable_first {
-                    (*nullable, *primitive)
+                let sides = if *nullable_first {
+                    [(*nullable, true), (*primitive, false)]
                 } else {
-                    (*primitive, *nullable)
+                    [(*primitive, false), (*nullable, true)]
                 };
-                let mut operands = Vec::with_capacity(2);
-                for source in [first, second] {
-                    let value = self.expression(source)?;
-                    operands.push(match promoted {
-                        None => value,
-                        Some(promoted) if source == *nullable => {
-                            self.safe_numeric_conversion(source, value, operand, promoted)?
-                        }
-                        Some(promoted) => self.ir.add_expr(IrExpr::type_op(
-                            IrTypeOp::ImplicitCoercion,
-                            value,
-                            promoted,
-                        )),
-                    });
-                }
-                self.ir.add_expr(IrExpr::Equality {
-                    op: lower_binary_operation(*operation),
-                    mode: crate::types::EqualityMode::Structural,
-                    lhs: operands[0],
-                    rhs: operands[1],
-                })
+                self.lower_promoted_structural_equality(*operation, operand, promoted, sides)?
             }
             FirExprKind::NullableNumericComparison {
                 operation,
@@ -973,8 +907,37 @@ impl BodyLowering<'_> {
                 parameter_types,
                 result,
                 suspend,
+                owner,
             } => {
-                let callee = self.expression(*callee)?;
+                // `receiver.(callable)(arguments)` invokes the extension function value with the
+                // receiver as its leading operand, as kotlinc does; the bound wrapper exists only
+                // where the binding itself is a value.
+                let binding = match self.body.expr(*callee).map(|callee| &callee.kind) {
+                    Some(FirExprKind::ExtensionFunctionBinding {
+                        receiver,
+                        callable,
+                        target_parameters,
+                        receiver_parameter,
+                        ..
+                    }) => Some((
+                        *receiver,
+                        *callable,
+                        target_parameters.clone(),
+                        *receiver_parameter,
+                    )),
+                    _ => None,
+                };
+                let direct = match &binding {
+                    Some((_, callable, ..)) => *callable,
+                    None => *callee,
+                };
+                let callee = self.expression(direct)?;
+                let bound_receiver = match &binding {
+                    Some((receiver, ..)) => {
+                        Some(self.expression_with_conversion(receiver.value, receiver.conversion)?)
+                    }
+                    None => None,
+                };
                 let mut values = context_arguments
                     .iter()
                     .map(|receiver| {
@@ -982,19 +945,32 @@ impl BodyLowering<'_> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 values.extend(self.call_argument_values(arguments)?);
+                let mut parameters = parameter_types
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect::<Vec<_>>();
+                if let (Some(receiver), Some((_, _, target, position))) = (bound_receiver, &binding)
+                {
+                    let position = usize::try_from(*position)
+                        .map_err(|_| FirLoweringFailure::MissingExpression(direct))?;
+                    if position > values.len() {
+                        return Err(FirLoweringFailure::MissingExpression(direct));
+                    }
+                    values.insert(position, receiver);
+                    parameters = target.iter().map(|parameter| parameter.get()).collect();
+                }
                 let invoke = self.ir.add_expr(IrExpr::InvokeFunction {
                     func: callee,
                     args: values,
-                    params: parameter_types
-                        .iter()
-                        .map(|parameter| parameter.get())
-                        .collect(),
+                    params: parameters,
                     ret: expression.ty.get(),
+                    owner: *owner,
                 });
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());
                 } else {
-                    super::inlining::splice_immediate_lambda(self, invoke, origin)?;
+                    immediate_splice =
+                        super::inlining::splice_immediate_lambda(self, invoke, origin)?;
                 }
                 invoke
             }
@@ -1471,21 +1447,14 @@ impl BodyLowering<'_> {
                 // a class for it: a spliced lambda's inline-depth marker is spelled after it.
                 if let IrExpr::Lambda { impl_fn, .. } = self.ir.exprs[lambda as usize] {
                     let provenance = self.generated_class_name_provenance(expression_id);
-                    if let Some(origin) = self.ir.lambda_origins.get_mut(&impl_fn) {
-                        origin.class_provenance = provenance;
-                    }
                     // The checker published the declarations. Lowering does not look them up by name.
                     // Class-strategy `toString()` reads them from the lambda class's metadata,
                     // including a non-suspend lambda. A suspend lambda's class reads the same record.
                     let recorded =
                         super::generics::type_parameters_by_identity(self.index, type_parameters);
-                    self.ir.record_lambda_type_parameters(impl_fn, recorded);
                     let closure = self.lambda_closure_type_parameters(body);
-                    self.ir
-                        .record_lambda_closure_type_parameters(impl_fn, closure);
-                    self.ir.record_lambda_class_provenance(
-                        impl_fn,
-                        crate::ir::type_reflection::LambdaClassProvenance::SourceFunction,
+                    super::local_callables::record_lambda_provenance(
+                        self.ir, impl_fn, provenance, recorded, closure,
                     );
                 }
                 lambda
@@ -1519,12 +1488,28 @@ impl BodyLowering<'_> {
                 self.ir.builtin_calls.insert(lowered, call);
             }
         }
-        self.stamp_expression(debug, lowered, first_generated);
+        if immediate_splice {
+            self.ir.clear_position(lowered);
+            if debug.end != 0 {
+                self.ir.set_end_line(lowered, debug.end);
+            }
+            self.settle_inline_expansion_positions(first_generated);
+        } else {
+            self.stamp_expression(debug, lowered, first_generated);
+        }
         if let Some(line) = factory_line {
             self.ir.set_factory_line(lowered, line);
         }
         self.record_expression_origins(first_generated, lowered, origin);
-        if ends_inlined_call {
+        if immediate_splice {
+            self.ir.fir_origins.insert(
+                lowered,
+                crate::ir::IrNodeOrigin::Synthetic {
+                    cause: origin,
+                    kind: crate::fir::SyntheticOriginKind::DirectInvokeBlock,
+                },
+            );
+        } else if ends_inlined_call {
             self.ir.fir_origins.insert(
                 lowered,
                 crate::ir::IrNodeOrigin::Synthetic {
@@ -1651,7 +1636,7 @@ impl BodyLowering<'_> {
     /// Preserve the checked semantic conversion from a declaration's result to its call-site
     /// substitution. Whether that conversion crosses a physical ABI boundary is target-owned; the
     /// JVM records its answer after generic erasure.
-    fn declaration_result(
+    pub(super) fn declaration_result(
         &mut self,
         call: ExprId,
         declared: Option<Ty>,
@@ -1764,16 +1749,37 @@ impl BodyLowering<'_> {
         let first_conversion = self.ir.exprs.len();
         let (converted, generated_class) =
             self.converted_operand(expression, source_type, conversion)?;
-        // fir2ir builds an implicit conversion at the offsets of the value it converts.
-        self.ir
-            .settle_positions_of(first_conversion..self.ir.exprs.len(), expression);
         if let Some(class) = generated_class {
             // The checker named the class a function-value conversion compiles to on its value.
+            // fir2ir builds the adapter at the converted expression's source position before
+            // direct-invoke optimization clears the inner block's offsets.
             if let Some(line) = self.ir.source_line(expression) {
+                self.ir
+                    .settle_positions_of(first_conversion..self.ir.exprs.len(), expression);
                 self.ir.set_source_line(converted, line);
                 self.ir.set_source_line(class, line);
+            } else {
+                let debug = self.body.expression_debug_lines(value);
+                let line = (debug.source != 0).then_some(debug.source);
+                self.ir.settle_positions(
+                    first_conversion..self.ir.exprs.len(),
+                    crate::ir::IrNodePosition {
+                        start_line: (debug.start != 0).then_some(debug.start),
+                        source_line: line,
+                        end_line: (debug.end != 0).then_some(debug.end),
+                        ..crate::ir::IrNodePosition::default()
+                    },
+                );
+                if let Some(line) = line {
+                    self.ir.set_source_line(converted, line);
+                    self.ir.set_source_line(class, line);
+                }
             }
             self.record_generated_class_provenance(value, class as usize);
+        } else {
+            // fir2ir builds an implicit conversion at the offsets of the value it converts.
+            self.ir
+                .settle_positions_of(first_conversion..self.ir.exprs.len(), expression);
         }
         Ok(converted)
     }
@@ -1818,9 +1824,9 @@ impl BodyLowering<'_> {
         let converted = match conversion.kind {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
-            | FirConversionKind::NumericClassConversion { to } => self.ir.add_expr(
-                IrExpr::type_op(IrTypeOp::ImplicitCoercion, expression, to.get()),
-            ),
+            | FirConversionKind::NumericClassConversion { to } => {
+                self.lower_numeric_conversion(expression, to.get())
+            }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
                     && !matches!(
@@ -1849,12 +1855,12 @@ impl BodyLowering<'_> {
                 same_erased_upper_bound,
             } => self.ir.add_expr(
                 IrExpr::type_op(
-                    // A smart cast to `Nothing?` records that the value is null: the read keeps
-                    // its own representation, and kotlinc emits no cast for it.
-                    if to.get().is_reference() && to.get().non_null() != Ty::Nothing {
-                        IrTypeOp::Cast
-                    } else {
+                    // A flow-selected view of a reified type parameter is an implicit cast: only
+                    // an explicit `as T` carries `reifiedOperationMarker`.
+                    if self.is_reified_type_parameter(to.get()) {
                         IrTypeOp::ImplicitCoercion
+                    } else {
+                        IrTypeOp::smart_cast(to.get())
                     },
                     expression,
                     to.get(),
@@ -2176,6 +2182,37 @@ impl BodyLowering<'_> {
             expression,
             target,
         ))
+    }
+
+    /// Lower structural equality over two operands whose `Byte`/`Short` values are promoted to
+    /// `Int` (`is_nullable = true` via safe call, `false` via direct primitive widening).
+    fn lower_promoted_structural_equality(
+        &mut self,
+        operation: FirBinaryOperation,
+        operand: Ty,
+        promoted: Option<Ty>,
+        sides: [(FirExprId, bool); 2],
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let mut operands = Vec::with_capacity(2);
+        for (source, is_nullable) in sides {
+            let value = self.expression(source)?;
+            operands.push(match promoted {
+                None => value,
+                Some(promoted) if is_nullable => {
+                    self.safe_numeric_conversion(source, value, operand, promoted)?
+                }
+                Some(promoted) => {
+                    self.ir
+                        .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, promoted))
+                }
+            });
+        }
+        Ok(self.ir.add_expr(IrExpr::Equality {
+            op: lower_binary_operation(operation),
+            mode: crate::types::EqualityMode::Structural,
+            lhs: operands[0],
+            rhs: operands[1],
+        }))
     }
 
     /// kotlinc's safe conversion of a nullable numeric operand to its comparison type:
@@ -2570,11 +2607,14 @@ impl BodyLowering<'_> {
         origin: crate::fir::OriginId,
     ) -> Result<ExprId, FirLoweringFailure> {
         let owner = crate::fir::DeclarationId::from_raw(self.body.owner().raw());
-        let constructor_owner = self
-            .index
-            .declaration_anchor(owner)
-            .filter(|anchor| anchor.kind == crate::fir::DeclarationKind::Constructor)
-            .and_then(|anchor| anchor.owner);
+        let constructor_owner = (!self.in_interface_delegation_initializer)
+            .then(|| {
+                self.index
+                    .declaration_anchor(owner)
+                    .filter(|anchor| anchor.kind == crate::fir::DeclarationKind::Constructor)
+                    .and_then(|anchor| anchor.owner)
+            })
+            .flatten();
         let direct_constructor_outer = constructor_owner
             .filter(|classifier| path.first() == Some(classifier))
             .and_then(|classifier| self.ir.checked_classifier_classes.get(&classifier).copied())
@@ -2632,6 +2672,86 @@ impl BodyLowering<'_> {
             });
         }
         Ok(receiver)
+    }
+
+    pub(super) fn lower_unary_op(
+        &mut self,
+        operation: FirUnaryOperation,
+        operand: ExprId,
+        result: Ty,
+    ) -> ExprId {
+        match operation {
+            FirUnaryOperation::Negate => self.ir.add_expr(IrExpr::PrimitiveNeg {
+                operand,
+                ty: result,
+            }),
+            FirUnaryOperation::Identity => operand,
+            FirUnaryOperation::BooleanNot => self.ir.add_negation(operand),
+            FirUnaryOperation::Increment | FirUnaryOperation::Decrement => {
+                // kotlinc's `inc`/`dec` intrinsic adds a signed delta: `dec` is `+ -1`.
+                let delta: i8 = match operation {
+                    FirUnaryOperation::Increment => 1,
+                    _ => -1,
+                };
+                let delta = self.ir.add_expr(IrExpr::Const(match result.non_null() {
+                    crate::types::Ty::Long | crate::types::Ty::ULong => IrConst::Long(delta.into()),
+                    crate::types::Ty::Float => IrConst::Float(delta.into()),
+                    crate::types::Ty::Double => IrConst::Double(delta.into()),
+                    _ => IrConst::Int(delta.into()),
+                }));
+                // The addition is the signed one Kotlin promotes the operand to, at the carrier
+                // the delta above was built for; the coercion below narrows it back to the
+                // operator's own result (`Char.inc(): Char`).
+                let sum = match result.non_null() {
+                    Ty::Long | Ty::ULong => Ty::Long,
+                    sum @ (Ty::Float | Ty::Double) => sum,
+                    _ => Ty::Int,
+                };
+                let updated = self.ir.add_arithmetic(IrBinOp::Add, operand, delta, sum);
+                self.ir
+                    .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, updated, result))
+            }
+            FirUnaryOperation::BitwiseNot => {
+                // `inv` xors with every bit set in the carrier. `ULong` is that `long` carrier, the
+                // same width `Long.inv` already uses. The mask is code of the member's body, not of
+                // the source: it has no position.
+                let carrier = result.canonical_semantic().non_null();
+                let all_bits = self.ir.add_expr(IrExpr::Const(
+                    if matches!(carrier, crate::types::Ty::Long | crate::types::Ty::ULong) {
+                        IrConst::Long(-1)
+                    } else {
+                        IrConst::Int(-1)
+                    },
+                ));
+                let mask = all_bits as usize;
+                self.ir
+                    .settle_positions(mask..mask + 1, crate::ir::IrNodePosition::default());
+                self.ir
+                    .add_arithmetic(IrBinOp::BitXor, operand, all_bits, result)
+            }
+        }
+    }
+
+    pub(super) fn lower_binary_op(
+        &mut self,
+        operation: FirBinaryOperation,
+        lhs: ExprId,
+        rhs: ExprId,
+        result: Ty,
+        zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
+    ) -> ExprId {
+        let op = lower_binary_operation(operation);
+        if op.yields_boolean() {
+            self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
+        } else {
+            self.ir
+                .add_checked_arithmetic(op, lhs, rhs, result, zero_divisor)
+        }
+    }
+
+    pub(super) fn lower_numeric_conversion(&mut self, operand: ExprId, to: Ty) -> ExprId {
+        self.ir
+            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, to))
     }
 }
 

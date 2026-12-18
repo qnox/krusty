@@ -263,6 +263,8 @@ pub struct DependencyBodyUnit {
     /// Private members of value classes and file-private functions, which only this unit's bodies
     /// call, each with its own formals and their bounds: no provider records them.
     private_members: HashMap<KlibDependencyCallable, OwnFormals>,
+    /// The identity each function private to its file was linked from, by the function it declared.
+    file_private_identities: HashMap<FunId, KlibDependencyCallable>,
     /// The dispatch receiver type of each class member this unit emits, its `this`.
     member_receivers: HashMap<KlibDependencyCallable, Ty>,
     /// File-local classes materialized for bodies of their own library, keyed by that library.
@@ -323,6 +325,7 @@ impl Default for DependencyBodyUnit {
             authenticated_singleton_dispatches: HashMap::default(),
             authenticated_singleton_classifiers: HashMap::default(),
             private_members: HashMap::default(),
+            file_private_identities: HashMap::default(),
             member_receivers: HashMap::default(),
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
@@ -751,7 +754,10 @@ impl DependencyBodyUnit {
     pub fn callable_functions(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {
-        self.functions
+        // In function order: the map's own order is randomized per process, and every target
+        // symbol or slot allocated while walking this iterator would inherit it.
+        let mut callable = self
+            .functions
             .iter()
             .filter(|(identity, function)| {
                 !self.private_members.contains_key(*identity)
@@ -759,13 +765,19 @@ impl DependencyBodyUnit {
                     && !self.ir.js_externals.contains_key(*function)
             })
             .map(|(identity, &function)| (identity, function))
+            .collect::<Vec<_>>();
+        callable.sort_unstable_by_key(|&(_, function)| function);
+        callable.into_iter()
     }
 
     /// Actual constructor initializers materialized in this unit, including abstract classes.
     pub(crate) fn initializing_constructors(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, MaterializedClassConstructor)> {
-        self.constructors.iter().map(|(identity, constructor)| {
+        // In initializer order, for the reason `callable_functions` is in function order.
+        let mut constructors = self.constructors.iter().collect::<Vec<_>>();
+        constructors.sort_unstable_by_key(|(_, constructor)| constructor.initializer);
+        constructors.into_iter().map(|(identity, constructor)| {
             (
                 identity,
                 MaterializedClassConstructor {
@@ -833,9 +845,12 @@ impl DependencyBodyUnit {
 
     /// The library and backing field of each top-level property this unit stores.
     pub(crate) fn materialized_statics(&self) -> impl Iterator<Item = (&str, &KlibIrSymbol)> + '_ {
-        self.statics
-            .keys()
-            .map(|(module, field)| (module.as_str(), field))
+        // In slot order, for the reason `callable_functions` is in function order.
+        let mut statics = self.statics.iter().collect::<Vec<_>>();
+        statics.sort_unstable_by_key(|(_, slot)| **slot);
+        statics
+            .into_iter()
+            .map(|((module, field), _)| (module.as_str(), field))
     }
 
     /// Classes owned by this closed unit, keyed by their authenticated constructor.
@@ -955,6 +970,7 @@ impl DependencyBodyUnit {
             authenticated_singleton_dispatches: &mut self.authenticated_singleton_dispatches,
             authenticated_singleton_classifiers: &mut self.authenticated_singleton_classifiers,
             private_members: &mut self.private_members,
+            file_private_identities: &mut self.file_private_identities,
             member_receivers: &mut self.member_receivers,
             local_classes: &mut self.local_classes,
             local_functions: &mut self.local_functions,
@@ -1007,6 +1023,7 @@ struct Linker<'u, 's> {
     authenticated_singleton_dispatches: &'u mut HashMap<KlibDependencyCallable, Ty>,
     authenticated_singleton_classifiers: &'u mut HashMap<KlibDependencyCallable, TypeName>,
     private_members: &'u mut HashMap<KlibDependencyCallable, OwnFormals>,
+    file_private_identities: &'u mut HashMap<FunId, KlibDependencyCallable>,
     member_receivers: &'u mut HashMap<KlibDependencyCallable, Ty>,
     local_classes: &'u mut HashMap<
         super::same_library_class::LocalIdentity,
@@ -1365,8 +1382,8 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.link_constructor_of_local_class(ir, callee)
     }
 
-    fn inherited_getter(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
-        fake_overrides::inherited_getter(self, callee)
+    fn inherited_local_member(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
+        fake_overrides::inherited_local_member(self, callee)
     }
 
     fn inherited_member(&self, callee: &KlibIrSignature) -> Option<KlibIrSignature> {
@@ -1430,6 +1447,41 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 "a file-private call names two top-level declarations".to_owned(),
             )),
         }
+    }
+
+    fn reflect_local_formals(
+        &mut self,
+        ir: &mut IrFile,
+        function: FunId,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let identity = self
+            .file_private_identities
+            .get(&function)
+            .cloned()
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "a reference names a function that was not linked as private to its file"
+                        .to_owned(),
+                )
+            })?;
+        let (arena, declaration) = self
+            .sources
+            .bodies
+            .function(&identity)
+            .ok_or(KlibBodyDeclineReason::Unjoined)?;
+        if declaration.type_parameters.is_empty() || ir.signatures.contains_key(&function) {
+            return Ok(());
+        }
+        let (types, _, _) =
+            super::function_lowering::file_private_formals(&identity, arena, declaration)?;
+        inline_functions::sign_type_parameters(
+            ir,
+            function,
+            declaration,
+            &types,
+            None,
+            &mut |name| self.is_interface(name),
+        )
     }
 
     fn is_subtype(
@@ -2617,6 +2669,13 @@ impl<'s> Linker<'_, 's> {
             }
         }
         let declared = declare_function(ir, &header);
+        // The runtime calls a function the library exports to it back through that symbol.
+        if let Some(symbol) = crate::klib_libraries::runtime_export_symbol(arena, function) {
+            ir.runtime_bindings.insert(
+                declared,
+                crate::ir::RuntimeBinding::Export(symbol.to_owned()),
+            );
+        }
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
         callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
         self.functions.insert(identity.clone(), declared);

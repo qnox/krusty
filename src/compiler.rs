@@ -25,7 +25,8 @@ use crate::diag::{DiagSink, Span};
 use crate::frontend::StreamingSourceSetAnalysis;
 pub use artifact_origin::ArtifactOrigin;
 pub(crate) use checked_body_observer::{
-    CheckedBodyObserver, NoObserver, ObservedBody, ObservedModule, ObservedSource,
+    CheckedBodyObserver, NoObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule,
+    ObservedSource,
 };
 use diagnostic_recovery::recover_pass_two_diagnostics;
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
@@ -157,6 +158,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
 ) {
     let analysis = analysis.into();
     let module_name = analysis.session().module_name().to_owned();
+    let platform = analysis.symbols.shared_semantic_platform();
     let mut state = B::State::default();
     let mut dependency_support = dependency_body_emission::DependencySupportState::default();
     let mut target = TargetEmission {
@@ -184,6 +186,8 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             artifacts: &mut *sink,
         },
     );
+    let mut failures = DependencyDecodeFailures::default();
+    failures.report(&*platform, diags);
     if let Some((mut module, index)) = checked.filter(|_| !diags.has_errors()) {
         match mode {
             ModuleTransformMode::None => {}
@@ -216,6 +220,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             target_emission::emit_program(vec![module], &mut target, diags, sink);
         }
     }
+    failures.report(&*platform, diags);
     if !diags.has_errors() {
         backend.check_module(&state, diags);
     }
@@ -224,6 +229,30 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             .finalize(state, &module_name)
             .into_iter()
             .for_each(|artifact| sink(ArtifactOrigin::Module, artifact));
+    }
+}
+
+/// A dependency decodes a declaration the first time a compilation asks for it, so a declaration
+/// that does not decode is found while the module is lowered or emitted. It is reported once, as
+/// soon as it is known to a check, whichever of the checks that is.
+#[derive(Default)]
+pub(crate) struct DependencyDecodeFailures {
+    reported: bool,
+}
+
+impl DependencyDecodeFailures {
+    pub(crate) fn report(
+        &mut self,
+        platform: &dyn crate::frontend::FrontendPlatform,
+        diags: &mut DiagSink,
+    ) {
+        if self.reported {
+            return;
+        }
+        if let Some(failure) = platform.dependency_decode_failure() {
+            self.reported = true;
+            diags.error(Span::new(0, 0), failure);
+        }
     }
 }
 
@@ -559,6 +588,12 @@ fn emit_analyzed_into<B: Backend>(
                     return;
                 }
             };
+            checked_bodies.observe_declaration_unit(ObservedDeclarationUnit {
+                index: &index,
+                file: &active_file,
+                declarations: &active,
+                source: source_id,
+            });
             metadata_handoff::accept_active_debug_metadata(
                 &index,
                 &active_file,
@@ -830,6 +865,63 @@ fn emit_analyzed_into<B: Backend>(
                     for artifact in outputs {
                         artifacts(ArtifactOrigin::Source(raw_source), artifact);
                     }
+                }
+            },
+        );
+    } else if backend.emits_dependency_support()
+        && !retains_module
+        && before_target.is_none()
+        && checked_bodies.is_none()
+    {
+        // A target that emits the whole program at once still checks and lowers each file on its
+        // own: the pool runs the files, and the module keeps them in source order for emission.
+        let jobs = kotlin_sources
+            .map(|(raw_source, default_arguments)| {
+                (
+                    raw_source,
+                    default_arguments,
+                    source_report(diags, raw_source),
+                )
+            })
+            .collect::<Vec<_>>();
+        let threads = reparse_sources.session().worker_threads();
+        crate::worker_pool::run_in_order(
+            crate::worker_pool::PoolSize::new(threads),
+            jobs,
+            || (),
+            |_, (raw_source, default_arguments, mut report)| {
+                let mut kept = None;
+                let origins = lower_source(SourceJob {
+                    raw_source,
+                    default_arguments,
+                    report: &mut report,
+                    before_target: None,
+                    checked_bodies: None,
+                    take: &mut |file, _| {
+                        kept = Some(target_emission::RetainedSourceFile::detach(
+                            raw_source, file,
+                        ));
+                    },
+                });
+                (raw_source, report, kept, origins)
+            },
+            |_, (raw_source, mut report, kept, origins)| {
+                diags.set_file(raw_source as u32);
+                // A file that starts after the module has failed is checked and never kept.
+                // This one started without knowing, so it is dropped here.
+                let module_failed = diags.has_errors();
+                absorb_checked_source(diags, &mut report);
+                if module_failed {
+                    return;
+                }
+                if let Some(mut emitted) = report.emitted {
+                    diags.absorb(&mut emitted);
+                }
+                if let Some(file) = kept {
+                    retained.retain_detached(file);
+                }
+                if let Some(origins) = origins {
+                    retained.keep_origins(raw_source, origins);
                 }
             },
         );

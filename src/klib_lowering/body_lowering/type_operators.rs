@@ -183,7 +183,29 @@ impl BodyLowering<'_> {
             return Ok(proven);
         }
         let arg = self.expression(argument)?;
+        if let Some(cast) = self.cast_between_primitives(arg, target, ty) {
+            return Ok(cast);
+        }
         self.implicit_cast_of(arg, target, ty)
+    }
+
+    /// An implicit cast of a primitive value to another primitive. Kotlin has no conversion
+    /// between two primitives, so the cast proves the value is the other type from a test the
+    /// declaring compilation made: an inline expansion for `T = Float` keeps the branch `is
+    /// Double -> -(value as Double)` of the generic body, which its serialized copy types as an
+    /// implicit cast of the `Float` to `Double`. The branch cannot run, and the cast reads the
+    /// value as `Any?` and checks it at the target, as the cast of a `T` it came from does.
+    fn cast_between_primitives(&mut self, arg: ExprId, target: Ty, ty: Ty) -> Option<ExprId> {
+        let actual = self.lowered_type(arg);
+        if actual.is_reference() || target.is_reference() || actual == target {
+            return None;
+        }
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let boxed = self.coercion(arg, any);
+        let cast = self
+            .ir
+            .add_expr(IrExpr::type_op(IrTypeOp::Cast, boxed, target));
+        Some(self.typed(cast, ty))
     }
 
     /// The lowered `arg` implicitly cast to `target`, typed `ty`; see [`Self::implicit_cast`].
@@ -202,16 +224,12 @@ impl BodyLowering<'_> {
             && !target.is_nullable()
             && (actual.non_null() == target || self.is_supertype_of(target, actual.non_null()));
         let op = if to_non_null {
-            if target.is_reference() && actual.is_reference() {
-                IrTypeOp::Cast
-            } else {
-                IrTypeOp::ImplicitCoercion
-            }
+            IrTypeOp::smart_cast(target)
         } else if actual.is_reference() && self.narrows(actual, target) {
             // A type parameter is no classifier to check: an inline expansion keeps the
             // declaration's parameter here while the call's substitution types the result, which a
             // coercion reads the value at and a checked cast to the parameter would leave erased.
-            if target.is_reference() && !target.is_nullable() && !target.is_ty_param() {
+            if target.is_reference() && !target.is_nullable() && !Self::is_type_parameter(target) {
                 IrTypeOp::Cast
             } else {
                 IrTypeOp::ImplicitCoercion
@@ -262,11 +280,21 @@ impl BodyLowering<'_> {
         self.types.binds_erasure(classifier)
     }
 
+    /// Whether `ty` names a type parameter, including `T & Any`.
+    fn is_type_parameter(ty: Ty) -> bool {
+        match ty.non_null().kind() {
+            TyKind::TyParam(..) => true,
+            TyKind::DefinitelyNotNull(inner) => inner.is_ty_param(),
+            _ => false,
+        }
+    }
+
     /// Whether a smart cast of a value of `actual` to `target` narrows it: `target` is a subtype
     /// of `actual`, of `actual`'s classifier at any type arguments (`Collection<*>` after
     /// `this is Collection<*>` on an `Iterable<T>`), or names the same classifier at other type
-    /// arguments. A value of a type parameter narrows to any type: its argument can be any
-    /// subtype of its bounds. So does a value of a function type, an interface any class can
+    /// arguments. A value of a type parameter narrows to any type, and a reference also narrows to
+    /// a type parameter: its instantiation can be any subtype of its bounds (as in
+    /// `if (value is T) value`). So does a value of a function type, an interface any class can
     /// implement besides its own supertypes (`this is BaseContinuationImpl` on a
     /// `suspend () -> T`), and a value of a class type cast to an interface. A value of an
     /// anonymous or local class this body lowered narrows as a value of one of its supertypes
@@ -274,10 +302,10 @@ impl BodyLowering<'_> {
     /// inline function's type parameters (`Sequence<Any?>` for `Sequence { }`), which the
     /// call's result then casts back to its declared type (`Sequence<T>`).
     fn narrows(&self, actual: Ty, target: Ty) -> bool {
-        if matches!(
-            actual.non_null().kind(),
-            TyKind::TyParam(..) | TyKind::Fun(..)
-        ) {
+        if Self::is_type_parameter(actual)
+            || Self::is_type_parameter(target)
+            || matches!(actual.non_null().kind(), TyKind::Fun(..))
+        {
             return true;
         }
         let classifier = |ty: Ty| match ty.non_null().kind() {

@@ -854,7 +854,7 @@ fn contextual_serializer_for(ir: &mut IrFile, is_contextual: bool, ty: &Ty) -> O
 /// deserialize bodies fall back to when the cached child serializer is unavailable. Its descriptor
 /// `kind` is CONTEXTUAL; the actual serializer is resolved from the `SerializersModule` at run time.
 fn build_contextual_serializer(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    let kclass = contextual_kclass(ir, classifier);
+    let kclass = cached_serializer::kclass_literal(ir, classifier);
     ir.new_external(
         "kotlinx/serialization/ContextualSerializer",
         "(Lkotlin/reflect/KClass;)V",
@@ -870,30 +870,12 @@ fn build_contextual_property_serializer(
     fallback: ExprId,
     type_arguments: ExprId,
 ) -> ExprId {
-    let kclass = contextual_kclass(ir, classifier);
+    let kclass = cached_serializer::kclass_literal(ir, classifier);
     ir.new_external(
         "kotlinx/serialization/ContextualSerializer",
         "(Lkotlin/reflect/KClass;Lkotlinx/serialization/KSerializer;[Lkotlinx/serialization/KSerializer;)V",
         vec![kclass, fallback, type_arguments],
     )
-}
-
-fn contextual_kclass(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    let classlit = ir.add_expr(IrExpr::ClassConst {
-        internal: Some(classifier),
-    });
-    let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlin/jvm/internal/Reflection"),
-            name: "getOrCreateKotlinClass".to_string(),
-            descriptor: "(Ljava/lang/Class;)Lkotlin/reflect/KClass;".to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![classlit],
-    });
-    declare_runtime_call(ir, call, &[class_ty("java/lang/Class")]);
-    call
 }
 
 /// The frontend-selected construction of `class_fq`'s `@Serializable(with = custom)` serializer
@@ -998,18 +980,7 @@ impl SerializationPlugin {
                 class_name.render(),
             );
         } else {
-            let classlit = ir.class_const_name(Some(class_name));
-            let kclass = ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::Static {
-                    owner: type_name("kotlin/jvm/internal/Reflection"),
-                    name: "getOrCreateKotlinClass".to_string(),
-                    descriptor: "(Ljava/lang/Class;)Lkotlin/reflect/KClass;".to_string(),
-                    inline: InlineKind::None,
-                }),
-                dispatch_receiver: None,
-                args: vec![classlit],
-            });
-            declare_runtime_call(ir, kclass, &[class_ty("java/lang/Class")]);
+            let kclass = cached_serializer::kclass_literal(ir, class_name);
             ir.new_external_name(custom, "(Lkotlin/reflect/KClass;)V", vec![kclass])
         };
         let ret = ir.add_expr(IrExpr::Return(Some(inst)));
