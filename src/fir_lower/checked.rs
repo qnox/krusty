@@ -1416,6 +1416,7 @@ impl BodyLowering<'_> {
                 Ok(expression)
             }
             FirPropertyTarget::External {
+                declaring_receiver,
                 property,
                 receiver,
                 parameters,
@@ -1442,6 +1443,7 @@ impl BodyLowering<'_> {
                     target: *property,
                     dispatch: dispatch.clone(),
                     receiver_ty: *receiver,
+                    declaring_receiver: *declaring_receiver,
                     parameters,
                     result: *result,
                     extension_receiver_parameter: *extension_receiver_parameter,
@@ -1500,6 +1502,7 @@ impl BodyLowering<'_> {
                 Ok(expression)
             }
             FirPropertyTarget::External {
+                declaring_receiver: _,
                 property,
                 receiver,
                 parameters,
@@ -1537,6 +1540,7 @@ impl BodyLowering<'_> {
                 let dispatch_receiver = self.receiver(dispatch_receiver)?;
                 let extension_receiver = self.receiver(extension_receiver)?;
                 self.external_property_access(super::source_calls::ExternalPropertyRequest {
+                    declaring_receiver: None,
                     target: *property,
                     dispatch: dispatch.clone(),
                     receiver_ty: *receiver,

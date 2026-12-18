@@ -2948,6 +2948,10 @@ pub enum ExprLowering {
         owner_storage: bool,
         /// Provider-published constant-value expression fact for this selected read.
         metadata_constant_read: bool,
+        /// The receiver applied as the property's generic declaring class when it names a proper
+        /// subclass of it (`Derived : Base<String>` reading `Base<T>.value`), as selected calls
+        /// publish it.
+        declaring_receiver: Option<Ty>,
     },
     /// A property-read `recv.name` resolved to an extension property. The complete selected property
     /// is retained for every provider; origin affects only local/cross-file/library linkage.
@@ -4501,6 +4505,7 @@ impl<'a> Checker<'a> {
                     source_member,
                     mut stable_declaration,
                     read_stability,
+                    declaring_receiver,
                     ..
                 } = *member;
                 if let Some(publication) = publication.as_ref() {
@@ -4531,6 +4536,7 @@ impl<'a> Checker<'a> {
                         compiler_intrinsic,
                         owner_storage: false,
                         metadata_constant_read,
+                        declaring_receiver,
                     },
                 );
                 if let Some(getter) = getter {

@@ -891,6 +891,7 @@ impl BodyDecoder<'_> {
                 self.ir,
                 self.owner,
                 ExternalPropertyRequest {
+                    declaring_receiver: None,
                     target: property_id,
                     dispatch: FirPropertyDispatch::Ordinary,
                     receiver_ty,
