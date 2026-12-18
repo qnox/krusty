@@ -731,6 +731,24 @@ fn specialize_checked_operation(
     }
 }
 
+/// Whether `ty` is itself an ordinary type parameter bound to a reference type narrower than its
+/// own bound: substituting that type would give the value a representation its erasure lacks.
+fn keeps_erased_type_parameter(
+    ty: Ty,
+    bindings: &HashMap<String, Ty>,
+    runtime: &HashMap<String, Ty>,
+) -> bool {
+    let TyKind::TyParam(name, upper) = ty.non_null().kind() else {
+        return false;
+    };
+    !runtime.contains_key(name.as_str())
+        && bindings.get(name.as_str()).is_some_and(|bound| {
+            bound.is_reference()
+                && !matches!(bound.non_null(), Ty::Unit | Ty::Nothing)
+                && bound.non_null() != upper.non_null()
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::specialize_inline_copy;
@@ -792,22 +810,4 @@ mod tests {
         assert_eq!(copy_kept.ret, Ty::String);
         assert_eq!(copy_kept.substitutions[0].value, Ty::String);
     }
-}
-
-/// Whether `ty` is itself an ordinary type parameter bound to a reference type narrower than its
-/// own bound: substituting that type would give the value a representation its erasure lacks.
-fn keeps_erased_type_parameter(
-    ty: Ty,
-    bindings: &HashMap<String, Ty>,
-    runtime: &HashMap<String, Ty>,
-) -> bool {
-    let TyKind::TyParam(name, upper) = ty.non_null().kind() else {
-        return false;
-    };
-    !runtime.contains_key(name.as_str())
-        && bindings.get(name.as_str()).is_some_and(|bound| {
-            bound.is_reference()
-                && !matches!(bound.non_null(), Ty::Unit | Ty::Nothing)
-                && bound.non_null() != upper.non_null()
-        })
 }
