@@ -10593,8 +10593,22 @@ impl<'a> Checker<'a> {
                 let ordinary_this_member_lambda_shape = ordinary_this_member_lambda_shape
                     .filter(|_| this_member_shaping.is_none())
                     .map(|(_, shape)| shape);
+                // A functional-interface parameter's postponed expectation is still the nominal
+                // interface, which the postponed lambda frame does not read as a function shape
+                // (it would lose the Unit coercion of the SAM's result); such a call keeps the
+                // member's own signature-based lambda shape.
                 let ordinary_this_member_postponed = ordinary_this_member_lambda_shape
                     .as_ref()
+                    .filter(|shape| {
+                        shape.signatures.iter().zip(&shape.expected_types).all(
+                            |(signature, expected)| {
+                                signature.is_none()
+                                    || expected.is_some_and(|expected| {
+                                        matches!(expected.non_null().kind(), TyKind::Fun(_))
+                                    })
+                            },
+                        )
+                    })
                     .and_then(|shape| shape.postponed.as_ref());
                 // The receiver whose invoke-operator property answered the sweep plans that invoke,
                 // so its parameter types shape the lambdas; an ambiguity there left none.
