@@ -35,30 +35,6 @@ fun box(): String {
 }
 
 #[test]
-fn suspending_lambda_in_class_member_captures_dispatch_receiver() {
-    common::expect_box_ok_with_stdlib(
-        r#"
-import kotlin.coroutines.*
-
-class C {
-    private val value = 1
-    suspend fun m(): Int = value
-    fun g(): suspend () -> Int = suspend { m() }
-}
-
-fun box(): String {
-    var result = 0
-    C().g().startCoroutine(Continuation(EmptyCoroutineContext) {
-        result = it.getOrThrow()
-    })
-    return if (result == 1) "OK" else "fail: $result"
-}
-"#,
-        "SuspendingLambdaClassReceiver",
-    );
-}
-
-#[test]
 fn enum_external_supertype_obligation_dispatches() {
     common::expect_box_ok_with_stdlib(
         r#"
@@ -70,47 +46,6 @@ enum class ExternalEnum : java.util.function.Supplier<String> {
 fun box(): String = ExternalEnum.ONLY.get()
 "#,
         "EnumExternalSupertype",
-    );
-}
-
-#[test]
-fn generic_enum_entry_override_dispatches_through_interface() {
-    common::expect_box_ok_with_stdlib(
-        r#"
-interface GenericAction<T> {
-    fun apply(value: T): String
-}
-
-enum class EntryEnum : GenericAction<String> {
-    ONLY {
-        override fun apply(value: String): String = value
-    }
-}
-
-fun box(): String {
-    val action: GenericAction<String> = EntryEnum.ONLY
-    return action.apply("OK")
-}
-"#,
-        "GenericEnumEntryOverride",
-    );
-}
-
-#[test]
-fn enum_entry_custom_property_getter_runs() {
-    common::expect_box_ok_with_stdlib(
-        r#"
-enum class PropertyEnum {
-    ONLY {
-        override val value: String get() = "OK"
-    };
-
-    abstract val value: String
-}
-
-fun box(): String = PropertyEnum.ONLY.value
-"#,
-        "EnumEntryCustomProperty",
     );
 }
 

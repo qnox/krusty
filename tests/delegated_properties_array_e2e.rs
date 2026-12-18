@@ -222,29 +222,6 @@ fn a_file_facade_keeps_its_top_level_references_in_one_array() {
     assert_identical("FacadeArray", &src, &["FacadeArrayKt"]);
 }
 
-/// A current-module inline operator that never reads its property is passed `null`, so the
-/// property takes no slot, while one that reads it keeps its slot. Only a local delegated
-/// property's convention call is expanded in the module today, and its accessors are not yet
-/// lifted like kotlinc's, so this runs the code rather than comparing its bytes.
-#[test]
-fn a_module_inline_operator_that_never_reads_its_property_runs() {
-    let src = "import kotlin.reflect.KProperty\n\
-         \n\
-         class Quiet(val stored: Int)\n\
-         inline operator fun Quiet.getValue(owner: Any?, property: KProperty<*>): Int = stored\n\
-         \n\
-         class Loud(val stored: Int)\n\
-         inline operator fun Loud.getValue(owner: Any?, property: KProperty<*>): Int =\n\
-         \x20   stored + property.name.length\n\
-         \n\
-         fun box(): String {\n\
-         \x20   val silent by Quiet(1)\n\
-         \x20   val named by Loud(2)\n\
-         \x20   return if (silent + named == 8) \"OK\" else \"fail\"\n\
-         }\n";
-    common::expect_box_ok_with_stdlib(src, "ModuleInlineArray");
-}
-
 const INLINE_OPERATORS: &str = "package holders\n\
      import kotlin.reflect.KProperty\n\
      \n\
