@@ -474,9 +474,10 @@ impl<'a> FileLowering<'a> {
         Ok(())
     }
 
-    /// Declare a type for every reference to a read-only property of a dependency class whose
-    /// getter this file emits: the object answers `get` through that getter, and `name` with the
-    /// property's declared spelling. One type per getter and boundness.
+    /// Declare a type for every reference to a property of a dependency class whose accessors
+    /// this file emits: the object answers `get` through the getter, `set` through the setter of a
+    /// mutable property, and `name` with the property's declared spelling. One type per getter
+    /// and boundness.
     pub(super) fn declare_emitted_property_references(&mut self) -> Result<(), Unsupported> {
         let mut emitted: HashMap<(FunId, bool), ReferenceItems> = HashMap::default();
         for index in 0..self.ir.exprs.len() {
@@ -489,6 +490,7 @@ impl<'a> FileLowering<'a> {
                         reflection_owner,
                         name,
                         getter,
+                        setter,
                         property_type,
                     },
                 dispatch_receiver,
@@ -497,9 +499,10 @@ impl<'a> FileLowering<'a> {
             else {
                 continue;
             };
-            let (name, getter, ty, bound) = (
+            let (name, getter, setter, ty, bound) = (
                 name.to_string(),
                 *getter,
+                *setter,
                 property_type.get(),
                 *dispatch_receiver,
             );
@@ -532,7 +535,7 @@ impl<'a> FileLowering<'a> {
                 name,
                 access,
                 ty,
-                mutable: false,
+                mutable: setter.is_some(),
                 bound,
                 contexts: 0,
                 arity,
