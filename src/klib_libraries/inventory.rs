@@ -523,6 +523,25 @@ impl PackageInventory {
             .flat_map(move |merged| merged.struct_member_accessor_signatures(module))
     }
 
+    /// The direct supertypes of every class of the Native interop library `module`, by the
+    /// identity each is serialized under. A supertype no library publishes is not listed.
+    pub(super) fn interop_class_supertypes(
+        &self,
+        module: &str,
+    ) -> Vec<(KlibPublicIdSignature, Vec<KlibPublicIdSignature>)> {
+        self.packages
+            .all_merged()
+            .flat_map(|merged| merged.interop_class_supertypes(module))
+            .map(|(class, supertypes)| {
+                let supertypes = supertypes
+                    .into_iter()
+                    .filter_map(|supertype| Some(self.classifier(supertype)?.signature.clone()))
+                    .collect();
+                (class.clone(), supertypes)
+            })
+            .collect()
+    }
+
     /// The package that serializes `identity`, after the file-private identity it may name.
     fn declaring_dependency(&self, identity: &KlibDependencyCallable) -> Option<&MergedPackage> {
         self.merged(declaring_package(&identity.declaration)?)

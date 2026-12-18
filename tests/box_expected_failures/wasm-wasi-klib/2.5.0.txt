@@ -136,7 +136,6 @@ inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInI
 inlineClasses/dnnInValue.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/kt25771.kt
-inlineClasses/kt27140Generic.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
@@ -213,7 +212,6 @@ traits/kt5393_property.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 unit/kt3634.kt
-unsignedTypes/generic.kt
 wasm-new-exception-handling/tryCatchFinallyWithHandleResult.kt
 wasm-new-exception-handling/tryCatchWithHandleResult.kt
 wasm-new-exception-handling/tryFinallyInsideInlineLambda.kt
