@@ -886,6 +886,7 @@ impl BodyFirChecker<'_> {
                 };
                 *then_branch = then_value;
                 *else_branch = else_value;
+                self.retype_guarded_conditional(value, target);
             }
             Expr::When { arms, .. } => {
                 let values = match &self
@@ -918,6 +919,7 @@ impl BodyFirChecker<'_> {
                 for (branch, guarded) in branches.iter_mut().zip(guarded) {
                     branch.result = guarded;
                 }
+                self.retype_guarded_conditional(value, target);
             }
             Expr::Elvis { rhs, .. } => {
                 let rhs_value = match &self
@@ -1016,6 +1018,20 @@ impl BodyFirChecker<'_> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Every branch of a guarded conditional now yields `target`, so the join is no longer the
+    /// platform type its unchecked branches gave it: kotlinc's expected type reaches each branch, and
+    /// the value leaves the conditional already unboxed.
+    fn retype_guarded_conditional(&mut self, value: crate::fir::FirExprId, target: ResolvedTy) {
+        let Some(expression) = self.body.expr_mut(value) else {
+            return;
+        };
+        if expression.ty.get().is_platform_nullable()
+            && expression.ty.get().non_null() == target.get().non_null()
+        {
+            expression.ty = target;
+        }
     }
 
     fn guard_platform_branch(

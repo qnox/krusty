@@ -71,7 +71,6 @@ kt10259_3.kt
 kt82651_before.kt
 localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
-mapGetOrDefault.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
