@@ -413,15 +413,7 @@ fun box(): String = with(Scope()) { Target()[1] }
 /// the fewest defaults wins: `mk()` is `mk(source)`, as kotlinc selects. Signature inference used to
 /// give up with "module signatures were not finalized".
 const FEWEST_OMITTED_DEFAULTS: &str =
-    "fun mk(id: String = \"\", source: Any? = null): String = \"two\"\n\
-fun mk(source: Any? = null): String = \"one\"\n\
-fun n() = mk()\n\
-fun box(): String = if (n() == \"one\") \"OK\" else n()\n";
-
-#[test]
-fn an_inferred_return_selects_the_overload_omitting_the_fewest_defaults() {
-    common::expect_box_same_as_kotlinc(FEWEST_OMITTED_DEFAULTS, "FewestOmittedDefaults");
-}
+    include_str!("box_regressions/anInferredReturnSelectsTheOverloadOmittingTheFewestDefaults.kt");
 
 #[test]
 fn an_inferred_return_over_omitted_defaults_is_byte_identical_to_kotlinc() {
@@ -453,21 +445,9 @@ fn an_inferred_return_over_equally_many_omitted_defaults_is_ambiguous() {
 /// Specificity of the parameters the supplied arguments map to outranks the defaults a declaration
 /// omits: `h(x = null)` binds `String?` over `Any?` even though that overload omits two defaults,
 /// both for an inferred return and in a body with a declared one.
-const SPECIFIC_OVER_FEWER_DEFAULTS: &str =
-    "fun f(a: Int = 0, b: Long = 0, x: String): String = \"O\"\n\
-fun f(c: Boolean = false, x: Any): String = \"f\"\n\
-fun g(a: Int = 0, x: String = \"\"): String = \"K\"\n\
-fun g(x: Any = 1): String = \"g\"\n\
-fun h(a: Int = 0, b: Int = 0, x: String?): String = \"\"\n\
-fun h(x: Any?): String = \"h\"\n\
-fun n() = f(x = \"\") + g(x = \"\") + h(x = null)\n\
-fun m(): String = h(x = null)\n\
-fun box(): String = n() + m()\n";
-
-#[test]
-fn an_inferred_return_prefers_the_more_specific_overload_to_fewer_omitted_defaults() {
-    common::expect_box_same_as_kotlinc(SPECIFIC_OVER_FEWER_DEFAULTS, "SpecificOverFewerDefaults");
-}
+const SPECIFIC_OVER_FEWER_DEFAULTS: &str = include_str!(
+    "box_regressions/anInferredReturnPrefersTheMoreSpecificOverloadToFewerOmittedDefaults.kt"
+);
 
 #[test]
 fn an_inferred_return_over_a_more_specific_overload_is_byte_identical_to_kotlinc() {
@@ -484,21 +464,8 @@ fn an_inferred_return_over_a_more_specific_overload_is_byte_identical_to_kotlinc
 /// A low-priority declaration leaves a family whose members map the arguments differently as it
 /// leaves any other: the ordinary declaration is selected in an inferred and a declared return,
 /// though the low-priority one's `String` parameter is more specific than its `Any`.
-const LOW_PRIORITY_UNDER_SEPARATE_MAPPINGS: &str = "@file:Suppress(\"INVISIBLE_REFERENCE\", \"INVISIBLE_MEMBER\")\n\
-@kotlin.internal.LowPriorityInOverloadResolution\n\
-fun choose(a: Int = 0, value: String): Int = 7\n\
-fun choose(b: Boolean = false, c: Long = 0, value: Any): String = \"normal\"\n\
-fun inferred() = choose(value = \"x\")\n\
-fun declared(): String = choose(value = \"x\")\n\
-fun box(): String = if (inferred() == \"normal\" && declared() == \"normal\") \"OK\" else \"fail\"\n";
-
-#[test]
-fn a_low_priority_overload_yields_under_separate_argument_mappings() {
-    common::expect_box_same_as_kotlinc(
-        LOW_PRIORITY_UNDER_SEPARATE_MAPPINGS,
-        "LowPriorityUnderSeparateMappings",
-    );
-}
+const LOW_PRIORITY_UNDER_SEPARATE_MAPPINGS: &str =
+    include_str!("box_regressions/aLowPriorityOverloadYieldsUnderSeparateArgumentMappings.kt");
 
 #[test]
 fn a_low_priority_overload_under_separate_mappings_is_byte_identical_to_kotlinc() {
@@ -514,25 +481,9 @@ fn a_low_priority_overload_under_separate_mappings_is_byte_identical_to_kotlinc(
 
 /// An extension family called on an implicit receiver, with no argument: the overload omitting
 /// the fewest defaults wins in an inferred return, inside a lambda, and in a declared one.
-const IMPLICIT_RECEIVER_FEWEST_DEFAULTS: &str = "interface Comp\n\
-fun <T : Comp> T.mk(id: String = \"\", source: Any? = null, arch: Int? = null): String = \"three\"\n\
-fun <T : Comp> T.mk(source: Any? = null): String = \"O\"\n\
-fun <T : Comp> T.inferred() = mk()\n\
-fun <T : Comp> T.deferred() = lazy { mk() }\n\
-fun Comp.declared(): String = mk()\n\
-object C : Comp\n\
-fun box(): String {\n\
-    val all = C.inferred() + C.deferred().value + C.declared()\n\
-    return if (all == \"OOO\") \"OK\" else all\n\
-}\n";
-
-#[test]
-fn an_implicit_receiver_call_selects_the_extension_omitting_the_fewest_defaults() {
-    common::expect_box_same_as_kotlinc(
-        IMPLICIT_RECEIVER_FEWEST_DEFAULTS,
-        "ImplicitReceiverFewestDefaults",
-    );
-}
+const IMPLICIT_RECEIVER_FEWEST_DEFAULTS: &str = include_str!(
+    "box_regressions/anImplicitReceiverCallSelectsTheExtensionOmittingTheFewestDefaults.kt"
+);
 
 #[test]
 fn an_implicit_receiver_call_over_omitted_defaults_is_byte_identical_to_kotlinc() {

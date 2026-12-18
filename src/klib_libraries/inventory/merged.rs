@@ -487,6 +487,25 @@ impl MergedPackage {
             .flatten()
     }
 
+    /// The classes of the Native interop library `module`, each with its direct supertypes. The
+    /// library serializes no IR for them, so a member one inherits is found through these.
+    pub(super) fn interop_class_supertypes<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = (&'a KlibPublicIdSignature, Vec<TypeName>)> + 'a {
+        self.classifiers
+            .values()
+            .filter(move |classifier| {
+                classifier.native_interop_library && classifier.module.as_deref() == Some(module)
+            })
+            .map(|classifier| {
+                (
+                    &classifier.signature,
+                    classifier.shape.supertypes.iter().collect(),
+                )
+            })
+    }
+
     /// The published function with this exact module-qualified serialized identity and its
     /// authoritative namespace placement.
     /// This is a reverse identity join for dependency-body linking, not a namespace/name lookup.
@@ -512,6 +531,16 @@ impl MergedPackage {
                     (
                         crate::libraries::CallablePlacement::Package(*package),
                         function,
+                    )
+                }
+                PublishedFunction::PrivateMember { classifier, index } => {
+                    let loaded = &self.classifiers[&classifier];
+                    (
+                        crate::libraries::CallablePlacement::Member {
+                            owner: classifier,
+                            owner_is_interface: loaded.shape.is_interface(),
+                        },
+                        &loaded.private_externals[index],
                     )
                 }
                 PublishedFunction::Shared(Store::Companion { classifier, index }) => {
