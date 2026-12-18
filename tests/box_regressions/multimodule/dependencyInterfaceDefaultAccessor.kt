@@ -50,6 +50,14 @@ fun describe(descriptor: Descriptor): String =
 // FILE: Main.kt
 import fixture.accessorcall.*
 
+// A consumer class that overrides the library default with an explicit accessor forwarding to a
+// delegate, and one that only inherits it.
+class Forwarding<T>(private val delegate: Derived<T>) : Derived<T> {
+    override val value: T? get() = delegate.value
+}
+
+class Inheriting<T> : Derived<T>
+
 fun box(): String {
     val inherited = inheritedDefault()
     if (inherited != null) return "fail inherited: $inherited"
@@ -61,5 +69,11 @@ fun box(): String {
     if (plain != "plain") return "fail plain: $plain"
     val nullable = describe(Nullable())
     if (nullable != "nullable?") return "fail nullable: $nullable"
+    val forwardedDefault = Forwarding(Default<String>()).value
+    if (forwardedDefault != null) return "fail forwarded default: $forwardedDefault"
+    val forwardedOverride = Forwarding(Override("OK")).value
+    if (forwardedOverride != "OK") return "fail forwarded override: $forwardedOverride"
+    val inheriting: Derived<String> = Inheriting()
+    if (inheriting.value != null) return "fail inheriting: ${inheriting.value}"
     return "OK"
 }
