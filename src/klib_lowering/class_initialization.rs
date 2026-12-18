@@ -21,6 +21,7 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{class_kind, KotlinModality};
 use crate::types::Ty;
 
+#[derive(Clone)]
 pub(super) enum InitializationStep<'a> {
     Field { index: u32, value: KlibIrExprId },
     Block(&'a [KlibIrStatement]),
@@ -227,9 +228,9 @@ impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
     }
 }
 
-/// The initialization of `class`, an object or an enum class, through its private primary
-/// constructor, which no provider records: the class's own declaration is the only creator of its
-/// instances, the object's one or the enum's entries.
+/// The initialization of `class`, an object or an enum class, through its exact primary
+/// constructor. The class's own declaration creates its instances, the object's one or the enum's
+/// entries.
 pub(super) fn declared_instances_plan<'a, 'b>(
     class: &'a crate::libraries::KlibBodyClassContract,
     bodies: &'b KlibDeclarationBodies,

@@ -11,24 +11,50 @@ impl BodyLowering<'_> {
         reference: super::super::callable_references::DeclarationReference<'_>,
         nominal: Ty,
     ) -> Lowered<ExprId> {
-        let TyKind::Obj(_, arguments) = nominal.kind() else {
-            return Err(mismatch(
-                "a declaration reference without its nominal function type",
-            ));
+        // A reflective application is nominal; a plain function type is already the function
+        // type, whose parameters and result are its application's arguments.
+        let (arguments, function_type) = match nominal.kind() {
+            TyKind::Obj(_, arguments) => {
+                if arguments.len() != reference.arity + 1 {
+                    return Err(mismatch(
+                        "a declaration reference with an inconsistent type application",
+                    ));
+                }
+                (
+                    arguments.to_vec(),
+                    Ty::fun(
+                        arguments[..reference.arity].to_vec(),
+                        arguments[reference.arity],
+                    ),
+                )
+            }
+            TyKind::Fun(signature)
+                if !signature.suspend
+                    && !signature.has_receiver
+                    && signature.context_count == 0
+                    && signature.params.len() == reference.arity =>
+            {
+                let mut arguments = signature.params.to_vec();
+                arguments.push(signature.ret);
+                (arguments, nominal)
+            }
+            _ => {
+                return Err(mismatch(
+                    "a declaration reference without its nominal function type",
+                ));
+            }
         };
-        if arguments.len() != reference.arity + 1 {
-            return Err(mismatch(
-                "a declaration reference with an inconsistent type application",
-            ));
-        }
-        let function_type = Ty::fun(
-            arguments[..reference.arity].to_vec(),
-            arguments[reference.arity],
-        );
         let function = self.arena.function(reference.invoke);
         let bound_count = usize::from(reference.receiver.is_some());
         let header =
             super::super::function_lowering::reference_header(self.arena, &reference, self.header)?;
+        if reference.receiver.is_some()
+            && self
+                .linker
+                .inherits_function_invocation(reference.target, reference.arity)
+        {
+            return self.function_invocation_reference(&reference, &header, function_type);
+        }
         let linked = self.linker.link_reference(self.ir, reference.target)?;
         let declared = &linked.call;
         let member = linked.kind == crate::libraries::ExternalCallableKind::Member;
@@ -48,7 +74,24 @@ impl BodyLowering<'_> {
         // A member takes its dispatch receiver apart from its parameters, in the wrapper's first
         // slot; a top-level function or extension declares every wrapper parameter itself.
         let (receiver_slot, declared_receiver, extension_receiver) = if member {
-            (1, header.params().first().copied(), None)
+            let mut receiver = header.params().first().copied();
+            if let (Some(actual), Some(selected)) = (receiver, declared.receiver) {
+                if reference.receiver.is_some()
+                    && kind_matches
+                    && actual.kotlin_class_internal() != selected.kotlin_class_internal()
+                {
+                    // The wrapper captures its original receiver. Apply the selected inherited
+                    // declaration at that receiver to check the forwarding call's exact types.
+                    receiver = Some(self.dispatch_class_application(actual, selected).map_err(
+                        |_| {
+                            KlibBodyDeclineReason::UnsupportedOperation(
+                                "an adapted, generic or receiver-bearing declaration reference",
+                            )
+                        },
+                    )?);
+                }
+            }
+            (1, receiver, None)
         } else {
             (0, None, reference.receiver.as_ref().map(|_| 0))
         };
@@ -59,7 +102,7 @@ impl BodyLowering<'_> {
             if declared.class_type_parameters.is_empty() {
                 (declared.params.clone(), declared.ret, declared.receiver)
             } else {
-                let Some(applied) = header.params().first().copied().filter(|_| member) else {
+                let Some(applied) = declared_receiver else {
                     return unsupported(
                         "an adapted, generic or receiver-bearing declaration reference",
                     );
@@ -195,6 +238,93 @@ impl BodyLowering<'_> {
                 function_type,
                 declaration_parameters,
                 declaration_result,
+                declaration_suspend: false,
+                adaptation: None,
+                adapter_input_types: Box::default(),
+                reflection_owner: None,
+                reflective_classifiers: None,
+            }))))
+    }
+
+    /// A reference to the invocation of a function value its bound receiver implements. The
+    /// receiver is invoked through the function type its class applies, and a `Unit` reference
+    /// discards the invocation's result.
+    fn function_invocation_reference(
+        &mut self,
+        reference: &super::super::callable_references::DeclarationReference<'_>,
+        header: &super::super::function_lowering::FunctionHeader,
+        function_type: Ty,
+    ) -> Lowered<ExprId> {
+        let Some(receiver) = &reference.receiver else {
+            return Err(mismatch(
+                "a function invocation reference without a receiver",
+            ));
+        };
+        let receiver_type = header.params()[0];
+        let Some(implemented) = self.implemented_function_type(receiver_type, reference.arity)
+        else {
+            return unsupported("an invocation reference of a receiver that is no function value");
+        };
+        let TyKind::Fun(target) = implemented.kind() else {
+            return Err(mismatch(
+                "a function invocation reference without its function type",
+            ));
+        };
+        if header.params()[1..] != target.params[..] {
+            return unsupported("an adapted function invocation reference");
+        }
+        let actual = self.ty(
+            self.arena.expr(receiver.operand),
+            "bound reference receiver",
+        )?;
+        let value = self.expression(receiver.operand)?;
+        let value = self
+            .upcast(value, actual, receiver_type)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        let bound_receiver = self.typed(value, receiver_type);
+        let adapter = super::super::function_lowering::declare_function(self.ir, header);
+        self.ir.lambda_own_params_from.insert(adapter, 1);
+        self.ir
+            .set_method_visibility(adapter, crate::types::Visibility::Private);
+        let function = self.arena.function(reference.invoke);
+        let KlibIrExprKind::Return { value, .. } = &self.arena.expr(reference.returned).kind else {
+            unreachable!("the shared reference admission proved a return")
+        };
+        let KlibIrExprKind::Call { access, .. } = &self.arena.expr(*value).kind else {
+            unreachable!("the shared reference admission proved a forwarding call")
+        };
+        let body = {
+            let mut lowering = BodyLowering::new(
+                self.arena,
+                LoweredFunction {
+                    symbol: &function.base.symbol,
+                    function: adapter,
+                },
+                header,
+                self.builtins,
+                self.ir,
+                self.linker,
+            )?;
+            let invocation =
+                lowering.function_invocation(access, reference.arity, target.ret, false)?;
+            lowering
+                .ir
+                .callable_reference_adapter_body(invocation, target.ret, header.result())
+        };
+        let body = self.typed(body, Ty::Nothing);
+        self.ir.callable_scopes.insert(body);
+        self.ir.functions[adapter as usize].body = Some(body);
+        Ok(self
+            .ir
+            .add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
+                target: IrCallableReferenceTarget::FunctionInvoke,
+                adapter,
+                captures: Vec::new(),
+                bound_receiver: Some(bound_receiver),
+                bound_contexts: 0,
+                function_type,
+                declaration_parameters: target.params.to_vec().into_boxed_slice(),
+                declaration_result: target.ret,
                 declaration_suspend: false,
                 adaptation: None,
                 adapter_input_types: Box::default(),

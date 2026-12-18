@@ -828,3 +828,27 @@ class Outer {
         &["Outer$Inner"],
     );
 }
+
+/// The wrapper that keeps no parameter of an inline function with a crossinline default lambda
+/// inlines the default: the object the declaration wraps around the lambda is regenerated inside the
+/// wrapper, as a class of the wrapper, and is part of the public inline ABI like the declaration's.
+#[test]
+fn an_inline_version_wrapper_regenerates_the_crossinline_object_of_its_default() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+
+fun invokeVersionedBlock(block: () -> String): String = block()
+
+inline fun crossinlineVersioned(
+    @IntroducedAt("1") crossinline block: () -> String = { "O" },
+): String = invokeVersionedBlock { block() }
+"#;
+    assert_classes_identical_on_2_5(
+        "CrossinlineVersionedDefault",
+        source,
+        &[
+            "CrossinlineVersionedDefaultKt$crossinlineVersioned$$inlined$crossinlineVersioned$default$1",
+            "CrossinlineVersionedDefaultKt$crossinlineVersioned$1",
+            "CrossinlineVersionedDefaultKt$crossinlineVersioned$2",
+        ],
+    );
+}
