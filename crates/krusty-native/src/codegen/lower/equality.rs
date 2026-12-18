@@ -137,7 +137,8 @@ impl BodyLowering<'_, '_, '_> {
         right: u32,
         ty: Ty,
     ) -> Result<Option<Value>, Unsupported> {
-        if self.carrier(ty) != Carrier::Ref {
+        // An address field is compared as the word it is, so it is read unboxed.
+        if self.carrier(ty) != Carrier::Ref || self.is_address_word(self.file.values.project(ty)) {
             let left = self.coerce(left, ty)?;
             let right = self.coerce(right, ty)?;
             if self.terminated {
