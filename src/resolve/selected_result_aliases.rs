@@ -67,9 +67,29 @@ impl<'a> SelectionInputs<'a> {
 #[derive(Default)]
 pub(in crate::resolve) struct SelectedResultAliases {
     aliases: RefCell<HashMap<OriginId, DeclaredResultAlias>>,
+    /// Value reads whose selection chose a property kotlinc treats as stable: the reads a
+    /// condition on a plain name (`items != null && items.size`) may narrow.
+    stable_reads: RefCell<crate::fx_hash::HashSet<OriginId>>,
 }
 
 impl SelectedResultAliases {
+    /// A value is being selected (again): neither its former alias nor its former stability
+    /// describes the new selection.
+    pub(in crate::resolve) fn begin_value_read(&self, origin: OriginId) {
+        self.record(origin, None);
+        self.stable_reads.borrow_mut().remove(&origin);
+    }
+
+    pub(in crate::resolve) fn record_stable_read(&self, origin: OriginId, stable: bool) {
+        if stable {
+            self.stable_reads.borrow_mut().insert(origin);
+        }
+    }
+
+    pub(in crate::resolve) fn is_stable_read(&self, origin: OriginId) -> bool {
+        self.stable_reads.borrow().contains(&origin)
+    }
+
     /// The selection at `origin` chose a declaration whose result is spelled through `alias`; a
     /// selection of a declaration without one forgets the former alias.
     pub(in crate::resolve) fn record(&self, origin: OriginId, alias: Option<DeclaredResultAlias>) {

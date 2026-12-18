@@ -599,6 +599,12 @@ pub(super) fn emitted_roots(ir: &IrFile, every_emitted_root: bool) -> Vec<ExprId
     let mut roots = Vec::new();
     for (function, declaration) in ir.functions.iter().enumerate() {
         roots.extend(declaration.body);
+        roots.extend(
+            ir.facts(function as FunId)
+                .version_wrappers
+                .iter()
+                .map(|wrapper| wrapper.body),
+        );
         if let Some(defaults) = ir
             .facts(function as FunId)
             .params
@@ -794,6 +800,7 @@ pub(super) fn realize(
     lambdas.dedup();
     let inline_default_classes = inline_default_class_contexts(ir, &lambdas);
     let inline_scopes = inline_scope::InlineScopes::new(ir);
+    let in_crossinline_literals = crate::inline_parameters::lambdas_in_crossinline_literals(ir);
     let compiled_callees = ir
         .compiled_inline_calls()
         .map(|(_, function)| function)
@@ -862,11 +869,20 @@ pub(super) fn realize(
             if !reified_class
                 && (delegate_source.is_some()
                     || inline_default.is_some()
-                    || (inline_scoped && !fused_in_inline)
                     || runtime_reified
                     || inline_anonymous
+                    // kotlinc writes the lambda of an inline function's body as a class of its
+                    // own, since the function's callers regenerate it. A copy another expansion
+                    // makes (a lambda inside a `crossinline` literal, which the callee's object
+                    // regeneration realizes, or a specialization of the function) reuses the
+                    // class its original gets, so realizing it here would declare it twice.
+                    || (inline_scoped
+                        && !fused_in_inline
+                        && (in_crossinline_literals.contains(&fid)
+                            || ir.specialized_functions.contains_key(&fid)))
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
+                        && !inline_scoped
                         && !target.suspend
                         && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
@@ -891,9 +907,7 @@ pub(super) fn realize(
                 ir,
                 fid,
                 every_emitted_root,
-                inline_scope
-                    .filter(|_| reified_class || fused_in_inline)
-                    .map(|scope| scope.node),
+                inline_scope.map(|scope| scope.node),
                 true,
                 None,
             ) {
@@ -910,7 +924,7 @@ pub(super) fn realize(
                         lambda_origin,
                         sam_reference,
                         sam: Some(target),
-                        scope: inline_scope.filter(|_| reified_class || fused_in_inline),
+                        scope: inline_scope,
                         ..ClassRole::default()
                     },
                 ),
@@ -931,10 +945,16 @@ pub(super) fn realize(
             continue;
         };
         let high_arity = krusty::jvm::names::uses_function_n(signature.params.len());
+        // A lambda written in a `crossinline` literal's body is a class: the literal is moved into
+        // an object the callee regenerates, which reaches the class and not a caller's method.
+        let in_crossinline_literal = in_crossinline_literals.contains(&fid)
+            && ir.functions[fid as usize].body.is_some()
+            && values.iter().all(|&node| !inline_call_argument(ir, node));
         if signature.suspend
             || (delegate_source.is_none()
                 && inline_default.is_none()
                 && !inline_scoped
+                && !in_crossinline_literal
                 && !class_lambdas
                 && !high_arity
                 && (!adapt_factory
@@ -1060,7 +1080,11 @@ pub(super) fn realize(
             fid,
             every_emitted_root,
             inline_scope.map(|scope| scope.node),
-            runtime_reified || inline_default.is_some() || inline_scoped || source_class_lambda,
+            runtime_reified
+                || inline_default.is_some()
+                || inline_scoped
+                || source_class_lambda
+                || in_crossinline_literal,
             class_name,
         ) {
             Ok((site, body, captures)) => {
@@ -1691,8 +1715,8 @@ fn declare_class(
         .map(|context| context.root_owner)
         .or(inline_scope.map(|scope| scope.owner));
     let public_inline = inline_owner.is_some();
-    let public_inline_abi = !ir.specialized_functions.contains_key(&fid)
-        && inline_owner.is_some_and(|owner| !ir.method_visibility(owner).is_private());
+    let public_inline_abi =
+        inline_owner.is_some_and(|owner| !ir.method_visibility(owner).is_private());
     let requires_reification = inline_owner.is_some_and(|owner| {
         type_requires_reification(ir, owner, site.function_type)
             || builds_reifying_lambda(ir, owner, fid, &mut Default::default())

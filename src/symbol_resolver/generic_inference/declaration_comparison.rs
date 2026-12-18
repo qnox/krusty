@@ -57,7 +57,23 @@ pub(crate) fn generic_declaration_accepts_parameters_of(
         .filter(|(name, _)| substituted.formals.iter().any(|formal| formal == *name))
         .map(|(name, ty)| (*name, *ty))
         .collect();
+    // A variable of the shape the specific side is matched against that no constraint reached
+    // stays open, and the open variable would admit anything: the specific side's rigid type
+    // parameter `A` is no `Pair<X, Y>`, so the shape rejects it instead of leaving `X` and `Y`
+    // unconstrained.
+    let unconstrained_shape_variable =
+        substituted
+            .receiver
+            .iter()
+            .chain(&substituted.params)
+            .any(|shape| {
+                substituted.formals.iter().any(|formal| {
+                    !solved.contains_key(formal.as_str())
+                        && crate::types::ty_mentions_param(*shape, std::slice::from_ref(formal))
+                })
+            });
     inferred.bound_violations.is_empty()
+        && !unconstrained_shape_variable
         && generic_bindings_satisfy_bounds(substituted, &solved, admits)
         && substituted
             .receiver

@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use super::*;
-use crate::klib_libraries::{KlibLibraries, KlibLibraryInput};
+use crate::klib_libraries::{EmittedBody, KlibLibraries, KlibLibraryInput};
 use crate::libraries::{ExternalCallableRealization, KlibDeclarationSignature};
 use crate::symbol_source::SymbolNamespace;
 use crate::types::type_name;
@@ -158,4 +160,258 @@ fn an_external_class_supplies_only_its_bodyless_methods_external_status() {
         .err(),
         Some(mismatch),
     );
+}
+
+#[test]
+fn a_serialized_caller_authenticates_each_global_function_it_calls() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
+    let bodies = libraries.declaration_bodies();
+    let mut operations = Vec::new();
+    for caller in [
+        "sum",
+        "greeting",
+        "flipped",
+        "recorded",
+        "narrow",
+        "counted",
+        "ran",
+        "mapped",
+        "described",
+        "absent",
+        "chars",
+        "longs",
+        "unsigned",
+        "wide",
+    ] {
+        let symbols =
+            libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), caller);
+        let [symbol] = symbols.callables.functions() else {
+            panic!("one checked caller `{caller}`");
+        };
+        let realization = libraries
+            .external_callable(symbol.callable.external_identity.unwrap())
+            .unwrap();
+        let emitted = crate::klib_lowering::emitted_body(
+            bodies,
+            realization.klib_body_callable().unwrap().identity(),
+        );
+        for identity in &emitted.callables {
+            let (_, realization) = libraries.external_callable_by_dependency(identity).unwrap();
+            if let Some(declaration) = authenticate(
+                &libraries,
+                bodies,
+                realization.klib_body_callable().unwrap(),
+            )
+            .unwrap()
+            {
+                operations.push((declaration.operation, declaration.name));
+            }
+        }
+    }
+    let function = |name: &str, parameters: Vec<IrJsExternalType>, result: IrJsExternalType| {
+        (
+            IrJsExternal {
+                operation: IrJsExternalOperation::GlobalCall { name: name.into() },
+                parameters,
+                result,
+            },
+            name.to_string(),
+        )
+    };
+    let int = IrJsExternalType::Kotlin(Ty::Int);
+    let string = IrJsExternalType::Kotlin(Ty::String);
+    let reference = IrJsExternalType::Reference { nullable: false };
+    let mut expected = vec![
+        function("hostSum", vec![int, int], int),
+        function("hostGreet", vec![string], string),
+        function(
+            "hostRenamedFlip",
+            vec![IrJsExternalType::Kotlin(Ty::Boolean)],
+            IrJsExternalType::Kotlin(Ty::Boolean),
+        ),
+        function(
+            "hostRecord",
+            vec![string],
+            IrJsExternalType::Kotlin(Ty::Unit),
+        ),
+        function("hostNarrow", vec![], IrJsExternalType::Kotlin(Ty::Byte)),
+        (
+            IrJsExternal {
+                operation: IrJsExternalOperation::Method {
+                    name: "total".into(),
+                },
+                parameters: vec![reference],
+                result: int,
+            },
+            "total".to_string(),
+        ),
+        function("hostCounter", vec![int], reference),
+        function(
+            "hostRun",
+            vec![IrJsExternalType::Function { nullable: false }],
+            IrJsExternalType::Kotlin(Ty::Unit),
+        ),
+        function(
+            "hostMap",
+            vec![int, IrJsExternalType::Function { nullable: false }],
+            int,
+        ),
+        function(
+            "hostDescribe",
+            vec![
+                IrJsExternalType::Kotlin(Ty::Boolean),
+                string,
+                IrJsExternalType::Function { nullable: false },
+            ],
+            string,
+        ),
+        function(
+            "hostMaybe",
+            vec![IrJsExternalType::Function { nullable: true }],
+            IrJsExternalType::Kotlin(Ty::Unit),
+        ),
+        function(
+            "hostChar",
+            vec![IrJsExternalType::Kotlin(Ty::Char)],
+            IrJsExternalType::Kotlin(Ty::Char),
+        ),
+        function(
+            "hostLong",
+            vec![IrJsExternalType::Kotlin(Ty::Long)],
+            IrJsExternalType::Kotlin(Ty::Long),
+        ),
+        function(
+            "hostUnsigned",
+            vec![
+                IrJsExternalType::Kotlin(Ty::UByte),
+                IrJsExternalType::Kotlin(Ty::UShort),
+                IrJsExternalType::Kotlin(Ty::UInt),
+                IrJsExternalType::Kotlin(Ty::ULong),
+            ],
+            IrJsExternalType::Kotlin(Ty::UInt),
+        ),
+        function(
+            "hostWide",
+            vec![IrJsExternalType::Function { nullable: false }],
+            IrJsExternalType::Kotlin(Ty::ULong),
+        ),
+    ];
+    // `recorded` calls `hostRecord` twice.
+    operations.dedup();
+    // The renamed declaration keeps its Kotlin name.
+    expected[2].1 = "renamedFlip".to_string();
+    assert_eq!(operations, expected);
+}
+
+#[test]
+fn an_external_returning_a_function_is_declined_until_it_has_an_adapter() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
+    let bodies = libraries.declaration_bodies();
+    let symbols = libraries.symbols(
+        SymbolNamespace::Package(type_name("fixture/host")),
+        "functionResult",
+    );
+    let [symbol] = symbols.callables.functions() else {
+        panic!("one checked caller");
+    };
+    let realization = libraries
+        .external_callable(symbol.callable.external_identity.unwrap())
+        .unwrap();
+    let emitted = crate::klib_lowering::emitted_body(
+        bodies,
+        realization.klib_body_callable().unwrap().identity(),
+    );
+    let mut declined = Vec::new();
+    for identity in &emitted.callables {
+        let Some((_, realization)) = libraries.external_callable_by_dependency(identity) else {
+            continue;
+        };
+        if let Err(reason) = authenticate(
+            &libraries,
+            bodies,
+            realization.klib_body_callable().unwrap(),
+        ) {
+            declined.push(reason);
+        }
+    }
+    assert_eq!(
+        declined,
+        vec![KlibBodyDeclineReason::UnsupportedOperation(
+            "a JavaScript external declaration that returns a function"
+        )]
+    );
+}
+
+#[test]
+fn the_private_external_callback_joins_to_the_exact_producer_slot() {
+    let libraries = host_fixture();
+    let bodies = libraries.declaration_bodies();
+    let emitted = fixture_body(&libraries, "sendPulse");
+    let identity = crate::libraries::KlibDependencyCallable {
+        module: "host".to_owned(),
+        declaration: KlibDeclarationSignature::FileLocal { file: 1, slot: 2 },
+    };
+    assert!(emitted.callables.contains(&identity));
+    assert!(libraries
+        .external_callable_by_dependency(&identity)
+        .is_none());
+    let declaration = authenticate_file_private_global(&libraries, bodies, &identity)
+        .unwrap()
+        .expect("an exact file-private JavaScript declaration");
+    assert_eq!(
+        declaration.operation,
+        IrJsExternal {
+            operation: IrJsExternalOperation::GlobalCall {
+                name: "registerPulse".into(),
+            },
+            parameters: vec![
+                IrJsExternalType::Function { nullable: false },
+                IrJsExternalType::Kotlin(Ty::Int),
+            ],
+            result: IrJsExternalType::Kotlin(Ty::Int),
+        }
+    );
+
+    let wrong_module = crate::libraries::KlibDependencyCallable {
+        module: "other".to_owned(),
+        ..identity
+    };
+    assert!(
+        authenticate_file_private_global(&libraries, bodies, &wrong_module)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_callback_taking_a_kotlin_argument_authenticates_as_a_function_operand() {
+    let libraries = host_fixture();
+    let emitted = fixture_body(&libraries, "sendPulseWithArgument");
+    let [identity] = emitted.callables.as_slice() else {
+        panic!("one serialized external call");
+    };
+    let declaration =
+        authenticate_file_private_global(&libraries, libraries.declaration_bodies(), identity)
+            .unwrap()
+            .expect("an exact file-private JavaScript declaration");
+    assert_eq!(
+        declaration.operation.parameters,
+        vec![IrJsExternalType::Function { nullable: false }],
+    );
+}
+
+fn fixture_body(libraries: &KlibLibraries, name: &str) -> Arc<EmittedBody> {
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), name);
+    let [caller] = symbols.callables.functions() else {
+        panic!("one checked caller");
+    };
+    let caller = libraries
+        .external_callable(caller.callable.external_identity.unwrap())
+        .unwrap();
+    let caller = caller.klib_body_callable().unwrap();
+    crate::klib_lowering::emitted_body(libraries.declaration_bodies(), caller.identity())
 }

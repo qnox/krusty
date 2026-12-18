@@ -62,6 +62,7 @@ impl BodyFirChecker<'_> {
                 LocalBinding {
                     value: variable,
                     ty: element_ty,
+                    declared_ty: element_ty,
                     mutable: false,
                     lateinit: false,
                 },

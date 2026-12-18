@@ -2551,32 +2551,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.checked_property_layout(self.file.ir.local_property_layouts.get(target))
     }
 
-    /// Whether this file holds a layout for `target` at `operation`: the property of a class it
-    /// declares, or of a copy it realizes of another file's local class.
-    pub(super) fn has_property_layout_at(
-        &self,
-        operation: krusty::ir::ExprId,
-        target: &krusty::fir::PropertyId,
-    ) -> bool {
-        self.file
-            .ir
-            .property_layout_at(operation, *target)
-            .is_ok_and(|layout| layout.is_some())
-    }
-
-    pub(super) fn checked_property_at(
-        &self,
-        operation: krusty::ir::ExprId,
-        target: &krusty::fir::PropertyId,
-    ) -> Result<CheckedProperty, Unsupported> {
-        let layout = self
-            .file
-            .ir
-            .property_layout_at(operation, *target)
-            .map_err(|_| "a malformed property specialization".to_owned())?;
-        self.checked_property_layout(layout.as_ref())
-    }
-
     fn checked_property_layout(
         &self,
         layout: Option<&krusty::ir::IrLocalPropertyLayout>,
@@ -2594,56 +2568,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             None => Err("a property with no recorded realization".into()),
         }
-    }
-
-    pub(super) fn property_read(
-        &mut self,
-        class: ClassId,
-        index: usize,
-        receiver: Option<u32>,
-    ) -> Result<Option<Value>, Unsupported> {
-        let Some(receiver) = receiver else {
-            let name = &self.file.ir.classes[class as usize].properties[index].name;
-            return Err(declined!("a receiver-less read of `{name}`"));
-        };
-        // A member of a value class receives the VALUE as `this`. Reading one of that class's
-        // properties therefore must not turn the value into an object merely because ordinary
-        // property dispatch starts from an object receiver.
-        let classifier = self.file.ir.classes[class as usize].fq_name;
-        if self.unboxed_value_receiver(receiver, classifier) {
-            let Some(value) = self.coerce(receiver, Ty::obj_name(classifier))? else {
-                return Ok(None);
-            };
-            return self.value_property_read_of(class, index, value);
-        }
-        if let Some(field) = self.file.ir.classes[class as usize].properties[index].backing_field {
-            let ty = self.file.ir.classes[class as usize].fields[field as usize].ty;
-            if let Some(value) = self.frame_field_read(receiver, class, field, ty)? {
-                return Ok(Some(value));
-            }
-        }
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(None);
-        };
-        self.property_read_of(class, index, object)
-    }
-
-    /// Read a value-class property when its receiver is already the unboxed value.
-    ///
-    /// A declared getter is an ordinary member whose Native signature takes that value directly.
-    /// The primary property without a getter is the value itself, converted from the declaration's
-    /// storage type to the property's checked result type. Virtual/interface reads do not arrive
-    /// here: their selected property belongs to the interface rather than to this value class and
-    /// continue through the boxed dispatch path.
-    fn value_property_read_of(
-        &mut self,
-        class: ClassId,
-        index: usize,
-        value: Value,
-    ) -> Result<Option<Value>, Unsupported> {
-        Ok(self
-            .value_property_read_typed(class, index, value)?
-            .map(|(value, _)| value))
     }
 
     /// [`Self::value_property_read_of`], with the type the produced value is carried at.
@@ -2778,32 +2702,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         self.load_field(object, class, field, ty)
             .map(|value| Some((value, ty)))
-    }
-
-    pub(super) fn property_write(
-        &mut self,
-        class: ClassId,
-        index: usize,
-        receiver: Option<u32>,
-        value: u32,
-    ) -> Result<(), Unsupported> {
-        let Some(receiver) = receiver else {
-            let name = &self.file.ir.classes[class as usize].properties[index].name;
-            return Err(declined!("a receiver-less write of `{name}`"));
-        };
-        let target_ty = self.written_property_ty(class, index)?;
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(());
-        };
-        let value = self.coerce(value, target_ty)?;
-        if self.terminated {
-            return Ok(());
-        }
-        let Some(value) = value else {
-            let name = &self.file.ir.classes[class as usize].properties[index].name;
-            return Err(declined!("a `Unit` value assigned to `{name}`"));
-        };
-        self.property_write_of(class, index, object, value)
     }
 
     /// The carrier a write of one of a class's properties must produce: the property's own type

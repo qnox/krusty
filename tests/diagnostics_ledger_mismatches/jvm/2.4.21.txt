@@ -200,7 +200,6 @@ compiler/testData/diagnostics/tests/annotations/kt1860-negative.kt
 compiler/testData/diagnostics/tests/annotations/kt1860-positive.kt
 compiler/testData/diagnostics/tests/annotations/kt1886annotationBody.kt
 compiler/testData/diagnostics/tests/annotations/kt54478.kt
-compiler/testData/diagnostics/tests/annotations/localAnnotationWithTarget.kt
 compiler/testData/diagnostics/tests/annotations/localImplicitTypeUnavailable.kt
 compiler/testData/diagnostics/tests/annotations/missingValOnParameter.kt
 compiler/testData/diagnostics/tests/annotations/nestedAliasWithNestedAnnotation.kt
@@ -1978,7 +1977,6 @@ compiler/testData/diagnostics/tests/expressionsInQaSelectorsReceiverConversion.k
 compiler/testData/diagnostics/tests/expresssions/CallBasedInExpressionGenerator.kt
 compiler/testData/diagnostics/tests/expresssions/access.kt
 compiler/testData/diagnostics/tests/expresssions/annotationWithReturn.kt
-compiler/testData/diagnostics/tests/expresssions/checkArguments.kt
 compiler/testData/diagnostics/tests/expresssions/genericDecorator.kt
 compiler/testData/diagnostics/tests/expresssions/genericDescriptor.kt
 compiler/testData/diagnostics/tests/expresssions/genericDiagnostic.kt
@@ -2117,7 +2115,6 @@ compiler/testData/diagnostics/tests/funInterfaceDeclaration.kt
 compiler/testData/diagnostics/tests/functionAsExpression/AutoLabels.kt
 compiler/testData/diagnostics/tests/functionAsExpression/ForbiddenNonLocalReturn.kt
 compiler/testData/diagnostics/tests/functionAsExpression/FunctionType.kt
-compiler/testData/diagnostics/tests/functionAsExpression/InferenceParametersTypes.kt
 compiler/testData/diagnostics/tests/functionAsExpression/MissingParameterTypes.kt
 compiler/testData/diagnostics/tests/functionAsExpression/NameDeprecation.kt
 compiler/testData/diagnostics/tests/functionAsExpression/NonSuspendAnonFuncAsInitializerOfSuspendFunctionType.kt
@@ -2296,7 +2293,6 @@ compiler/testData/diagnostics/tests/imports/ImportFromCurrentWithDifferentName.k
 compiler/testData/diagnostics/tests/imports/ImportFromCurrentWithDifferentNameComplex.kt
 compiler/testData/diagnostics/tests/imports/ImportFromObject.kt
 compiler/testData/diagnostics/tests/imports/ImportFunctionWithPackageName.kt
-compiler/testData/diagnostics/tests/imports/ImportObjectAndUseAsSupertype.kt
 compiler/testData/diagnostics/tests/imports/ImportObjectHidesCurrentPackage.kt
 compiler/testData/diagnostics/tests/imports/ImportOverloadFunctions.kt
 compiler/testData/diagnostics/tests/imports/ImportPrivateMember.kt
@@ -3521,7 +3517,6 @@ compiler/testData/diagnostics/tests/modifiers/suspendAnonymousFunction.kt
 compiler/testData/diagnostics/tests/moreThanOneOverriddenMissingK2.kt
 compiler/testData/diagnostics/tests/multifile/Annotations.kt
 compiler/testData/diagnostics/tests/multifile/TypeAliasExpansion.kt
-compiler/testData/diagnostics/tests/multifile/sealedStarImport.kt
 compiler/testData/diagnostics/tests/multifile/simpleStarImport.kt
 compiler/testData/diagnostics/tests/multimodule/AnonymousFunctionParametersOfInaccessibleTypes.kt
 compiler/testData/diagnostics/tests/multimodule/BoxedInaccessibleGenericTypeUsedByDependencies.kt
@@ -3948,7 +3943,6 @@ compiler/testData/diagnostics/tests/numbers/newLiteralOperatorsResolution_warnin
 compiler/testData/diagnostics/tests/numbers/numbersInSimpleConstraints.kt
 compiler/testData/diagnostics/tests/objectInnerClass.kt
 compiler/testData/diagnostics/tests/objects/Objects.kt
-compiler/testData/diagnostics/tests/objects/ObjectsInheritance.kt
 compiler/testData/diagnostics/tests/objects/ObjectsLocal.kt
 compiler/testData/diagnostics/tests/objects/ObjectsNested.kt
 compiler/testData/diagnostics/tests/objects/OpenInObject.kt

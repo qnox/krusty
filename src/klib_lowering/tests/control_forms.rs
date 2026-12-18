@@ -1455,3 +1455,39 @@ fn stdlib_star_projected_smart_cast_lowers_as_a_cast() {
     };
     assert_eq!((*type_operand, *source_receiver), (collection, collection));
 }
+
+#[test]
+fn a_composite_outside_a_loop_lowers_in_sequence_with_its_statements() {
+    // f(a): var x = a; <composite: empty>; <composite: var y = dec(x); x = y>; return y
+    let shapes: [Shape; 2] = [("dec", &[T::Int], T::Int), ("f", &[T::Int], T::Int)];
+    let demo = demo(&shapes, |name, body| {
+        if name == "dec" {
+            let a = body.param(0);
+            return Some(vec![body.ret(a)]);
+        }
+        let a = body.param(0);
+        let (declaration, x) = body.var(T::Int, a);
+        let empty = body.composite(vec![], T::Unit);
+        let read = body.get(&x, T::Int);
+        let decremented = body.call("dec", vec![read], T::Int);
+        let (inner, y) = body.var(T::Int, decremented);
+        let read = body.get(&y, T::Int);
+        let assignment = body.set(&x, read);
+        let declaring = body.composite(vec![inner, assignment], T::Unit);
+        let read = body.get(&y, T::Int);
+        Some(vec![
+            declaration,
+            KlibIrStatement::Expression(empty),
+            KlibIrStatement::Expression(declaring),
+            body.ret(read),
+        ])
+    });
+    // The source language cannot read a block's variable after the block, so the expected form is
+    // the lowered text itself: both composites stay blocks, and the later read names the
+    // variable the second one declared.
+    assert_eq!(
+        lowered_loop(&demo),
+        "scope {scope {val v1: Int = v0!: Int; {}: Unit; {val v2: Int = call dec(v1~: Int): Int; \
+         v1 = v2~: Int: Unit}: Unit; return@Some(0) v2~: Int: Nothing}: Nothing}"
+    );
+}
