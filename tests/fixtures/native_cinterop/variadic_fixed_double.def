@@ -1,0 +1,4 @@
+package = fixture.fixeddouble
+headers = variadic_fixed_double.h
+headerFilter = variadic_fixed_double.h
+linkerOpts = -lkrusty_fixed_double

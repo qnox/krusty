@@ -238,6 +238,16 @@ fn synthesize(
         }
     }
 
+    let preceding = members_of_preceding_interfaces(ir, classpath, class);
+    found.sort_by_key(|member| {
+        preceding
+            .iter()
+            .position(|(name, descriptor)| {
+                *name == member.method.name && *descriptor == member.method.descriptor
+            })
+            .unwrap_or(usize::MAX)
+    });
+
     let mut selection = BridgeSelection::default();
     for member in order_members(found) {
         let member = member_bridges(ir, class, classpath, override_results, member);
@@ -245,6 +255,49 @@ fn synthesize(
         selection.replaced_ordinary.extend(member.replaced_ordinary);
     }
     selection
+}
+
+/// The `(name, descriptor)` of every bridged member the interfaces listed before the superclass
+/// declare, in kotlinc's order: fake overrides follow the supertype declaration order, and a member
+/// keeps the place of the first supertype whose scope has it, whichever supertype implements it.
+fn members_of_preceding_interfaces(
+    ir: &IrFile,
+    classpath: &Classpath,
+    class: &IrClass,
+) -> Vec<(String, String)> {
+    let mut members: Vec<(String, String)> = Vec::new();
+    let interfaces = class
+        .supertypes
+        .iter()
+        .filter(|supertype| supertype.non_null().obj_internal() != Some(class.superclass))
+        .take(class.interfaces_before_superclass as usize);
+    for supertype in interfaces {
+        let Some(owner) = supertype.non_null().obj_internal() else {
+            continue;
+        };
+        let face = if classpath.builtin_class_gsig_name(owner).is_some() {
+            Some(*supertype)
+        } else {
+            ir.classifier_hierarchies
+                .get(&owner)
+                .into_iter()
+                .flatten()
+                .find(|entry| {
+                    classpath
+                        .builtin_class_gsig_name(entry.classifier)
+                        .is_some()
+                })
+                .map(|entry| entry.applied)
+        };
+        let Some(face) = face else { continue };
+        for member in builtin_bridge_members(classpath, face, SlotMapping::Kotlin) {
+            let key = (member.physical_name, member.descriptor);
+            if !members.contains(&key) {
+                members.push(key);
+            }
+        }
+    }
+    members
 }
 
 #[derive(Clone)]
