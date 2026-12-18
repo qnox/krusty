@@ -487,6 +487,7 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
                 },
                 _ => actions.push(Box::new(move |method| method.insns.remove(id))),
             }
+            try_high_water = try_high_water.max(live[position].1.first_unused_local());
             live.remove(position);
         } else if is_save_stack_before_try_marker(&node) {
             let values = frames_hook.spilled[index].clone().unwrap_or_default();
