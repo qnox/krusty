@@ -204,8 +204,8 @@ fn a_dependency_constructs_a_private_class_taking_a_private_class() {
 
 /// A property delegated to an atomic (`by atomic(...)`) passes itself to the atomic's accessors as
 /// an unbound `KProperty`, which designates no field. The library is built without the plugin, as
-/// ktor's is, and by kotlinc-native: krusty's own atomicfu plugin does not rewrite a delegated
-/// atomic yet, so the program is not a shared regression.
+/// ktor's is, and by kotlinc-native; krusty's own plugin lowers the same program as a shared
+/// regression.
 #[test]
 fn a_dependency_property_delegated_to_an_atomic_runs() {
     unplugged_consumer_runs(DELEGATED, &[]);
