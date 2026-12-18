@@ -47,7 +47,9 @@ pub(super) fn checked_call_result(
 /// which the inlined `Array(n) { ... }` constructor serializes as the `Array<String>` it is read
 /// as once its elements are stored), or an argument projected out (a star-captured `KClass<*>`
 /// passed for `getContextual<T>(KClass<T>)` leaves `KSerializer<out Any>?` for the applied
-/// `KSerializer<Any>?`). Neither changes the value's representation.
+/// `KSerializer<Any>?`), or an argument starred (the serialization plugin's `serializer(vararg)`
+/// answers its `KSerializer<*>` with the object's own `KSerializer<JsonNull>`). None changes the
+/// value's representation.
 fn writes_arguments_as_one_representation(applied: Ty, serialized: Ty) -> bool {
     if applied.is_nullable() != serialized.is_nullable() {
         return false;
@@ -66,6 +68,7 @@ fn writes_arguments_as_one_representation(applied: Ty, serialized: Ty) -> bool {
                 left == right
                     || (left.is_nullable() && left.non_null() == *right)
                     || matches!(right.kind(), TyKind::OutProjection(inner) if inner == *left)
+                    || matches!(right.kind(), TyKind::StarProjection(_))
             })
 }
 
@@ -227,5 +230,18 @@ mod tests {
             result(Ty::obj_args("fixture/Serializer", &[Ty::String]), projected),
             disagreement
         );
+        // A starred argument leaves the serialized result starred, whatever the applied argument.
+        let starred = Ty::obj_args(
+            "fixture/Serializer",
+            &[Ty::star_projection(Ty::nullable(any))],
+        );
+        let serializer = Ty::obj_args("fixture/Serializer", &[Ty::String]);
+        assert_eq!(result(serializer, starred), Ok(starred));
+        assert_eq!(result(Ty::nullable(serializer), starred), disagreement);
+        assert_eq!(
+            result(Ty::nullable(serializer), Ty::nullable(starred)),
+            Ok(Ty::nullable(starred)),
+        );
+        assert_eq!(result(serializer, Ty::nullable(starred)), disagreement);
     }
 }
