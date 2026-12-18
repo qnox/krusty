@@ -2067,6 +2067,9 @@ pub struct CodeBuilder {
     /// of the code that follows, so the line never describes an instruction a rewrite inserts
     /// right after the label.
     marker_ends: Vec<usize>,
+    /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
+    /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
+    inline_bracket_live: Vec<bool>,
 }
 
 impl CodeBuilder {
@@ -2102,6 +2105,7 @@ impl CodeBuilder {
             dead_line: Default::default(),
             inlined_bytecode: false,
             marker_ends: Vec::new(),
+            inline_bracket_live: Vec::new(),
         }
     }
 

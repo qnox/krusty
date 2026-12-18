@@ -56,7 +56,6 @@ compatqualDisable.args
 compatqualEnable.args
 compatqualWrong.args
 contextReceiversAndParametersAtTheSameTime.args
-contextSensitive.args
 dfaWarningExampleK2_23.args
 diagnosticTests/classAndFileClassClash.args
 diagnosticTests/classAndOtherFileClassClash.args
@@ -85,7 +84,6 @@ diagnosticTests/signatureClash.args
 diagnosticTests/singleJavaFileRoots.args
 diagnosticTests/wrongAnnotationArgumentInCtor.args
 errorSuppressionWarning.args
-explicitContextArguments.args
 expression1.args
 extraArgCommonChecks/extraArgumentPassedInObsoleteForm.args
 extraArgCommonChecks/extraBooleanArgOverrideReversed.args

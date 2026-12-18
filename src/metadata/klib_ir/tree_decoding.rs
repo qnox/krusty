@@ -100,10 +100,50 @@ impl KlibIrModuleTrees {
         &self,
         signature: &KlibIrSignature,
     ) -> Option<&[KlibIrSymbol]> {
-        let (tree, _) = *self.functions.get(signature)?;
+        let functions = match signature {
+            KlibIrSignature::FileLocal { .. } => &self.local_functions,
+            _ => &self.functions,
+        };
+        let (tree, _) = *functions.get(signature)?;
         self.file_annotations
             .get(self.files[tree] as usize)
             .map(Vec::as_slice)
+    }
+
+    /// The exact property group declaring this getter. The getter is matched by its indexed
+    /// declaration and occupied slot, not by the spelling of an accessor's function.
+    pub(crate) fn property_declaring_getter(
+        &self,
+        getter: &crate::metadata::id_signature::KlibAccessorIdSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrProperty)> {
+        let identity = KlibIrSignature::Accessor(getter.clone());
+        let (tree, function) = *self.functions.get(&identity)?;
+        let tree = &self.trees[tree];
+        let group = KlibIrSignature::Public(getter.property().clone());
+        let declares = |property: &KlibIrProperty| {
+            property.base.symbol.kind == KlibIrSymbolKind::Property
+                && property.base.symbol.signature == group
+                && property.getter == Some(function)
+        };
+        if let KlibIrMember::Property(property) = &tree.declaration {
+            return declares(property).then_some((&tree.arena, property));
+        }
+        let mut found = None;
+        for (arena, class, declared) in self.classes_declaring_function(&identity) {
+            if !std::ptr::eq(arena, &tree.arena)
+                || !std::ptr::eq(declared, arena.function(function))
+            {
+                continue;
+            }
+            for member in &class.members {
+                if let KlibIrMember::Property(property) = member {
+                    if declares(property) && found.replace((arena, property)).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// The original source file of a function indexed under `signature`, including a prepared
@@ -141,6 +181,18 @@ impl KlibIrModuleTrees {
         let tree = &self.trees[tree];
         tree.declaration
             .declares_top_level(function)
+            .then(|| (&tree.arena, tree.arena.function(function)))
+    }
+
+    /// The exact function root declared under a file-local slot. Accessor slots and nested
+    /// functions can also be file-local, but never declare a top-level host function.
+    pub(crate) fn file_private_function_root(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        let (tree, function) = *self.local_functions.get(signature)?;
+        let tree = &self.trees[tree];
+        matches!(tree.declaration, KlibIrMember::Function(root) if root == function)
             .then(|| (&tree.arena, tree.arena.function(function)))
     }
 
