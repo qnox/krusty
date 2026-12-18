@@ -606,7 +606,6 @@ package lib
 
 import fixture.structs.krusty_fixture_record
 import fixture.structs.krusty_record
-import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
 
@@ -616,22 +615,24 @@ fun samePointer(): Boolean {
     val second = krusty_fixture_record()!!.pointed.ptr
     return first == second
 }
-
-data class Holder(val pointer: CPointer<krusty_record>)
-
-fun sameHeldPointer(): Boolean {
-    val record = krusty_fixture_record()!!
-    return Holder(record) == Holder(record) && Holder(record).hashCode() == Holder(record).hashCode()
-}
 ";
 
 const POINTER_EQUALITY_CONSUMER: &str = "\
-import lib.sameHeldPointer
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import fixture.structs.krusty_fixture_record
+import fixture.structs.krusty_record
+import kotlinx.cinterop.CPointer
 import lib.samePointer
+
+data class Holder(val pointer: CPointer<krusty_record>)
 
 fun box(): String {
     if (!samePointer()) return \"different pointers\"
-    return if (sameHeldPointer()) \"OK\" else \"different held pointers\"
+    val first = Holder(krusty_fixture_record()!!)
+    val second = Holder(krusty_fixture_record()!!)
+    if (first != second) return \"data class compares pointer fields by box\"
+    return if (first.hashCode() == second.hashCode()) \"OK\" else \"different hashes\"
 }
 ";
 
