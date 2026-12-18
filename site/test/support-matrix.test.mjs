@@ -1,11 +1,11 @@
-// The README and the landing page both list the supported build systems and compiler plugins.
+// The README and the compatibility page both list the supported build systems and compiler plugins.
 // The README is the written source; this checks the built page names every row the README does,
 // so the two cannot drift apart silently. Run after `npm run build`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const html = readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
+const html = readFileSync(new URL("../dist/compatibility/index.html", import.meta.url), "utf8");
 const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
 
 function section(markdown, heading) {
