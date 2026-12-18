@@ -37,7 +37,6 @@ bridges/test3.kt
 bridges/test5.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
-callableReference/function/enumValueOfMethod.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/generticReferences.kt
 casts/asForConstants.kt
@@ -112,9 +111,7 @@ delegation/delegationDifferentModule.kt
 delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
-extensionFunctions/extensionFunctionDifferentReceivers.kt
 extensionFunctions/thisMethodInObjectLiteral.kt
-extensionProperties/extensionPropertyDifferentReceiver.kt
 extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt

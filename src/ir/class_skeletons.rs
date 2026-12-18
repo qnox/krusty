@@ -35,6 +35,7 @@ impl IrClass {
             type_params: Vec::new(),
             captured_type_params: Vec::new(),
             supertypes: Vec::new(),
+            interfaces_before_superclass: 0,
             properties: Vec::new(),
             fields: Vec::new(),
             ctor_param_count: 0,
@@ -164,6 +165,10 @@ impl IrClass {
             type_params: Vec::new(),
             captured_type_params: Vec::new(),
             supertypes,
+            interfaces_before_superclass: u32::try_from(
+                header.interfaces_written_before_superclass().len(),
+            )
+            .unwrap_or(u32::MAX),
             properties: Vec::new(),
             fields: context_fields,
             ctor_param_count: context_count,
