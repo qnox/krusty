@@ -28,6 +28,17 @@ pub(super) struct ReceiverFrame {
 }
 
 impl BodyFirChecker<'_> {
+    pub(super) fn is_named_singleton_classifier(&self, declaration: DeclarationId) -> bool {
+        self.index
+            .declaration_header(declaration)
+            .is_some_and(|header| {
+                header.flags.has(crate::fir::DeclarationFlags::SINGLETON)
+                    && !header
+                        .flags
+                        .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+            })
+    }
+
     /// Authenticate a checked receiver as the exact singleton value of `expected`.
     ///
     /// This runs while checked FIR still owns the resolved receiver identity. Later inline

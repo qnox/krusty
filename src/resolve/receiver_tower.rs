@@ -569,6 +569,7 @@ impl Checker<'_> {
         }
         let current = selection.current;
         let receiver_depth = selection.receiver_depth;
+        let record_use = selection.singleton.is_none();
         self.implicit_receiver_selections
             .insert(expression, selection);
         self.implicit_receiver_identities
@@ -582,7 +583,9 @@ impl Checker<'_> {
             },
         );
         self.record_dsl_scope_use(expression, receiver);
-        self.mark_extension_receiver_used(expression, receiver);
+        if record_use {
+            self.mark_extension_receiver_used(expression, receiver);
+        }
     }
 
     pub(super) fn implicit_receiver_selection(
@@ -604,15 +607,17 @@ impl Checker<'_> {
             classifier: receiver
                 .class_receiver
                 .then(|| {
-                    self.resolved_index?
-                        .classifier_declaration(receiver.ty.non_null().kotlin_class_internal()?)
+                    self.resolved_index?.classifier_declaration(
+                        receiver
+                            .declared_ty
+                            .non_null()
+                            .kotlin_class_internal()
+                            .or_else(|| receiver.ty.non_null().kotlin_class_internal())?,
+                    )
                 })
                 .flatten(),
             context_binding: None,
-            singleton: self.implicit_singleton_value(
-                receiver.ty,
-                receiver.current || self.object_method_dispatch_this(&receiver),
-            ),
+            singleton: self.selected_implicit_singleton(&receiver, receiver.ty, receiver.current),
             context_parameter: receiver
                 .receiver_role
                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),

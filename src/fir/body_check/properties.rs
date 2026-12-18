@@ -502,6 +502,20 @@ impl BodyFirChecker<'_> {
             }));
         }
 
+        if self.is_named_singleton_classifier(classifier.declaration) {
+            let value = self.body.add_expr(FirExpr {
+                origin,
+                ty,
+                kind: FirExprKind::SingletonValue {
+                    classifier: classifier.classifier,
+                },
+            });
+            return Ok(Some(FirReceiver {
+                value,
+                conversion: None,
+            }));
+        }
+
         if let Some(binding) = self.class_receivers.iter().copied().find(|binding| {
             binding.ty.get().non_null().kotlin_class_internal() == Some(classifier.classifier)
         }) {

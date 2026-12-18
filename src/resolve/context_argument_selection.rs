@@ -134,9 +134,24 @@ impl super::Checker<'_> {
                         ty: actual,
                         current: receiver.current,
                         receiver_depth: receiver.receiver_depth,
-                        classifier: None,
+                        classifier: receiver
+                            .class_receiver
+                            .then(|| {
+                                self.resolved_index?.classifier_declaration(
+                                    receiver
+                                        .declared_ty
+                                        .non_null()
+                                        .kotlin_class_internal()
+                                        .or_else(|| actual.non_null().kotlin_class_internal())?,
+                                )
+                            })
+                            .flatten(),
                         context_binding: None,
-                        singleton: self.implicit_singleton_value(actual, receiver.current),
+                        singleton: self.selected_implicit_singleton(
+                            &receiver,
+                            actual,
+                            receiver.current,
+                        ),
                         context_parameter: receiver
                             .receiver_role
                             .is_some_and(ReceiverDeclarationRole::is_context_parameter),
@@ -194,12 +209,15 @@ impl super::Checker<'_> {
                     // capture the named alias. Reclassifying it as an ordinary local loses the
                     // receiver when Pass 2 reconstructs a lambda scope.
                     // The alias is the binding at the coordinate just selected in this scope.
-                    let receiver_role = self
+                    let receiver = self
                         .implicit_receivers(scope)
                         .into_iter()
-                        .find(|receiver| receiver.receiver_depth == receiver_depth)
-                        .ok_or(MissingContextParameter { index, ty: want })?
-                        .receiver_role;
+                        .find(|receiver| {
+                            receiver.receiver_depth == receiver_depth
+                                && (receiver.receiver_depth != usize::MAX || receiver.ty == ty)
+                        })
+                        .ok_or(MissingContextParameter { index, ty: want })?;
+                    let receiver_role = receiver.receiver_role;
                     let context_binding = context_receiver_binding(
                         scope,
                         context_name,
@@ -212,9 +230,20 @@ impl super::Checker<'_> {
                             ty,
                             current,
                             receiver_depth,
-                            classifier: None,
+                            classifier: receiver
+                                .class_receiver
+                                .then(|| {
+                                    self.resolved_index?.classifier_declaration(
+                                        receiver
+                                            .declared_ty
+                                            .non_null()
+                                            .kotlin_class_internal()
+                                            .or_else(|| ty.non_null().kotlin_class_internal())?,
+                                    )
+                                })
+                                .flatten(),
                             context_binding,
-                            singleton: self.implicit_singleton_value(ty, current),
+                            singleton: self.selected_implicit_singleton(&receiver, ty, current),
                             context_parameter: receiver_role
                                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),
                             context_receiver_role: receiver_role

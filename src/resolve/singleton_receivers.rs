@@ -35,39 +35,45 @@ pub(super) fn classifier_singleton_value(
 }
 
 impl Checker<'_> {
+    /// Whether this resolved class receiver belongs to a named `object` or `companion object`.
+    pub(super) fn is_singleton_class_receiver(&self, receiver: &ImplicitReceiver) -> bool {
+        receiver.class_receiver
+            && receiver
+                .declared_ty
+                .non_null()
+                .obj_internal()
+                .is_some_and(|classifier| self.classifier_is_object(classifier))
+    }
+
+    /// Singleton value denoted by `receiver` when selected as a scoped `this`, or `None` when
+    /// it must be loaded from its runtime slot (such as an extension/lambda receiver parameter).
+    pub(super) fn selected_implicit_singleton(
+        &self,
+        receiver: &ImplicitReceiver,
+        ty: Ty,
+        current: bool,
+    ) -> Option<SingletonValue> {
+        if !receiver.class_receiver && receiver.receiver_depth != usize::MAX {
+            return None;
+        }
+        self.implicit_singleton_value(ty, current || self.object_method_dispatch_this(receiver))
+    }
+
     /// The class receiver is the instance method's `this`, not the object's `INSTANCE` field.
     ///
     /// An extension member is still that method: the extension receiver is current, and the
     /// object's own dispatch receiver stays `aload_0`. A class nested in the object does not own
-    /// that label, so its use of the object keeps `INSTANCE`. A non-inline lambda in a property
-    /// initializer is lowered in `<clinit>`, where kotlinc reads `INSTANCE` instead of capturing
-    /// the method `this`; a lambda in an instance method still captures that `this`.
+    /// that label, so its use of the object keeps `INSTANCE`. Nested callables inside the object
+    /// carry the resolved `classifier` identity and materialize it as a singleton directly in
+    /// checked FIR.
     pub(super) fn object_method_dispatch_this(&self, receiver: &ImplicitReceiver) -> bool {
-        if self.in_property_initializer && self.property_initializer_lambda() {
-            return false;
-        }
         receiver.class_receiver
             && self
                 .this_labels
                 .iter()
                 .rev()
                 .find(|(_, _, class_label, _)| *class_label)
-                .is_some_and(|(_, ty, _, _)| *ty == receiver.ty)
-    }
-
-    fn property_initializer_lambda(&self) -> bool {
-        self.this_labels.iter().any(|(_, _, _, role)| {
-            matches!(role, Some(super::ReceiverDeclarationRole::Lambda { .. }))
-        })
-    }
-
-    /// Check a property initializer. Its non-inline lambdas read an enclosing object as `INSTANCE`.
-    pub(super) fn with_property_initializer<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
-        let previous = self.in_property_initializer;
-        self.in_property_initializer = true;
-        let result = body(self);
-        self.in_property_initializer = previous;
-        result
+                .is_some_and(|(_, ty, _, _)| *ty == receiver.declared_ty)
     }
 }
 
