@@ -68,22 +68,8 @@ impl Emitter<'_> {
             }
             load(temps[0].1, temps[0].0, code);
             self.cast_receiver_to_invocation_interface(func, &iface, code);
-            let argument_array = if high_arity {
-                code.push_int(n as i32, self.cw);
-                let object = self.cw.class_ref("java/lang/Object");
-                code.anewarray(object);
-                let temporary = self
-                    .frame
-                    .enter_temp(frame_map::TempRole::FunctionArguments, argument_array_type);
-                let slot = temporary.slot();
-                store(argument_array_type, slot, code);
-                Some((
-                    slot,
-                    self.lease_frame_temporary(temporary, argument_array_type),
-                ))
-            } else {
-                None
-            };
+            let argument_array = high_arity
+                .then(|| self.enter_high_arity_argument_array(e, n, argument_array_type, code));
             for (i, &(slot, t, _)) in temps[1..].iter().enumerate() {
                 if let Some((array, _)) = argument_array {
                     load(argument_array_type, array, code);
@@ -104,24 +90,11 @@ impl Emitter<'_> {
         } else {
             self.emit_value(func, code);
             self.cast_receiver_to_invocation_interface(func, &iface, code);
-            let argument_array = if high_arity {
-                code.push_int(n as i32, self.cw);
-                let object = self.cw.class_ref("java/lang/Object");
-                code.anewarray(object);
-                let temporary = self
-                    .frame
-                    .enter_temp(frame_map::TempRole::FunctionArguments, argument_array_type);
-                let slot = temporary.slot();
-                store(argument_array_type, slot, code);
-                Some((
-                    slot,
-                    self.lease_frame_temporary(temporary, argument_array_type),
-                ))
-            } else {
-                None
-            };
+            let argument_array = high_arity
+                .then(|| self.enter_high_arity_argument_array(e, n, argument_array_type, code));
             for (i, &arg) in args.iter().enumerate() {
                 if let Some((array, _)) = argument_array {
+                    self.mark_dispatch_line(e, code);
                     load(argument_array_type, array, code);
                     code.push_int(i as i32, self.cw);
                 }
@@ -136,6 +109,7 @@ impl Emitter<'_> {
                 }
             }
             if let Some((slot, lease)) = argument_array {
+                self.mark_dispatch_line(e, code);
                 load(argument_array_type, slot, code);
                 self.release_temporary(lease);
             }
@@ -148,6 +122,30 @@ impl Emitter<'_> {
         // A transformed suspension also takes the markers a direct suspend call takes.
         self.mark_call_start(e, code);
         code.invokeinterface(m, if high_arity { 1 } else { n as i32 }, 1);
+    }
+
+    /// Allocate the packed `Object[]` argument array for a high-arity `FunctionN.invoke` call and
+    /// spill it into a leased frame temporary at the call's dispatch line.
+    fn enter_high_arity_argument_array(
+        &mut self,
+        e: u32,
+        arity: usize,
+        argument_array_type: Ty,
+        code: &mut CodeBuilder,
+    ) -> (u16, backend_temporaries::TemporaryLease) {
+        self.mark_dispatch_line(e, code);
+        code.push_int(arity as i32, self.cw);
+        let object = self.cw.class_ref("java/lang/Object");
+        code.anewarray(object);
+        let temporary = self
+            .frame
+            .enter_temp(frame_map::TempRole::FunctionArguments, argument_array_type);
+        let slot = temporary.slot();
+        store(argument_array_type, slot, code);
+        (
+            slot,
+            self.lease_frame_temporary(temporary, argument_array_type),
+        )
     }
 
     /// A nested invocation can forward its erased reference result straight to an Object slot.

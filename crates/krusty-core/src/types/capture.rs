@@ -45,7 +45,39 @@ impl Flow {
     }
 }
 
+/// The upper bound of a capture of `out upper` on a formal declared with `formal_bound`: kotlinc
+/// intersects the projection with the formal's declared bounds, so a value of the capture is also
+/// a member of each of them (`out W` on `T : X, T : Z` reads as `W & X & Z`). A declaration
+/// publishes the projection itself (`W`), which the intersection records as its approximation. An
+/// undeclared bound adds nothing.
+fn out_upper_of(upper: Ty, formal_bound: Ty) -> Ty {
+    let trivial = Ty::obj("kotlin/Any");
+    if formal_bound.non_null() == trivial || formal_bound.mentions_capture() {
+        return upper;
+    }
+    let bounds = match formal_bound.kind() {
+        TyKind::Intersection(parts) => parts.as_slice().to_vec(),
+        _ => vec![formal_bound],
+    };
+    // `Any` (the declared `T : Any`) is a supertype of every non-null projection: it adds nothing.
+    let parts = std::iter::once(upper)
+        .chain(
+            bounds
+                .into_iter()
+                .filter(|bound| !(bound.non_null() == trivial && !upper.is_nullable())),
+        )
+        .collect::<Vec<_>>();
+    if let [only] = parts.as_slice() {
+        return *only;
+    }
+    Ty::intersection_approximated_to(&parts, Some(upper))
+}
+
 impl Ty {
+    pub(super) fn out_upper(upper: Ty, formal_bound: Ty) -> Ty {
+        out_upper_of(upper, formal_bound)
+    }
+
     /// This type with every capture replaced by what the position reads of it: a capture on its
     /// own (a value's type) reads as its upper bound, and as a classifier argument it becomes the
     /// use-site projection it was made from (`MutableList<Cap(*)>` is `MutableList<*>`). A capture
@@ -591,5 +623,23 @@ mod tests {
             Ty::nullable(captured_star(1)).approximate_captures(),
             any_nullable()
         );
+    }
+    #[test]
+    fn an_out_capture_is_also_each_declared_bound_of_its_formal() {
+        let (w, x, z) = (Ty::obj("W"), Ty::obj("X"), Ty::obj("Z"));
+        let formal = Ty::intersection(&[x, z]);
+        let capture = Ty::captured(CaptureId(1), Ty::out_projection(w), formal);
+        let upper = capture.contributed_to_out_projection();
+        assert_eq!(upper, Ty::intersection_approximated_to(&[w, x, z], Some(w)));
+        assert_eq!(capture.approximate_captures(), upper);
+    }
+
+    #[test]
+    fn an_undeclared_or_trivial_formal_bound_adds_nothing_to_an_out_capture() {
+        let throwable = Ty::obj("kotlin/Throwable");
+        for formal in [any_nullable(), Ty::obj("kotlin/Any")] {
+            let capture = Ty::captured(CaptureId(1), Ty::out_projection(throwable), formal);
+            assert_eq!(capture.contributed_to_out_projection(), throwable);
+        }
     }
 }

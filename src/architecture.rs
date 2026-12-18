@@ -897,7 +897,7 @@ mod tests {
                 assert_allowed_crate_modules_in_file(&path, &budget);
             } else if path == source_path("src/klib_libraries/shared_trees.rs")
                 || path == source_path("src/klib_libraries/shared_libraries.rs")
-                || path == source_path("src/klib_libraries/shared_signed.rs")
+                || path == source_path("src/klib_libraries/shared_archive_indexes.rs")
             {
                 // Decoded archive trees, signed archive fragments and the builds of whole input
                 // sets stay resident in the byte-bounded cache, and the prepared-inline selections

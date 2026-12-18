@@ -357,7 +357,10 @@ impl Backend for WasmBackend {
             return Vec::new();
         }
         krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
-        let Ok(properties) = krusty::backend::local_properties::realize(&mut file.ir) else {
+        let Ok(properties) = krusty::backend::local_properties::realize_with(
+            &mut file.ir,
+            krusty::backend::local_properties::MemberAccess::Resolved,
+        ) else {
             decline(state, "a local delegated property".to_string());
             return Vec::new();
         };
