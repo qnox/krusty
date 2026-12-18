@@ -1190,7 +1190,52 @@ pub fn run_program(command: &mut Command) -> Outcome {
         command.get_current_dir(),
         RUN_TIMEOUT.as_secs()
     );
-    let outcome = match timed(Stage::Run, || run_with_timeout(command, RUN_TIMEOUT)) {
+    let result = timed(Stage::Run, || run_with_timeout(command, RUN_TIMEOUT));
+    verdict(&invocation, result)
+}
+
+/// Run a `wasm-js` loader on this thread's resident Node process, with the lane's deadline; its
+/// framed verdict. The verdict is [`run_program`]'s for the same output.
+pub fn run_resident_node(loader: &Path) -> Outcome {
+    let invocation = format!(
+        "resident node; program {loader:?}; deadline {}s",
+        RUN_TIMEOUT.as_secs()
+    );
+    let result = timed(Stage::Run, || {
+        match super::box_lane_node_runner::run(loader, RUN_TIMEOUT) {
+            Ok(run) => {
+                let stdout = captured_tail(&run.stdout);
+                let stderr = captured_tail(&run.stderr);
+                let stdout_text = String::from_utf8_lossy(&stdout.bytes).into_owned();
+                if run.exit_status != 0 {
+                    return Err(ProgramRunError::Program(non_success_report(
+                        &format!("exit status: {}", run.exit_status),
+                        &stdout,
+                        &stdout_text,
+                        &stderr,
+                    )));
+                }
+                Ok(ProgramOutput {
+                    stdout: stdout_text,
+                    result_frames: stdout.result_frames,
+                })
+            }
+            Err(super::box_lane_node_runner::NodeRunError::Harness(error)) => {
+                Err(ProgramRunError::Harness(error))
+            }
+            Err(super::box_lane_node_runner::NodeRunError::Deadline) => {
+                Err(ProgramRunError::Program(format!(
+                    "the program did not finish within {}s",
+                    RUN_TIMEOUT.as_secs()
+                )))
+            }
+        }
+    });
+    verdict(&invocation, result)
+}
+
+fn verdict(invocation: &str, result: Result<ProgramOutput, ProgramRunError>) -> Outcome {
+    let outcome = match result {
         // The entry prints what `box()` returned after `BOX_RESULT_FRAME`, and nothing after it:
         // the answer is every byte past the one frame. Anything before it is the PROGRAM's own
         // output — `controlStructures/kt513.kt` builds a list and `println`s it before returning
@@ -1206,6 +1251,11 @@ pub fn run_program(command: &mut Command) -> Outcome {
         Outcome::Harness(reason) => Outcome::Harness(format!("{invocation}; {reason}")),
         other => other,
     }
+}
+
+/// The bounded tail and frame count of output a program has already finished writing.
+fn captured_tail(bytes: &[u8]) -> CapturedOutput {
+    output_tail(bytes).expect("reading a byte slice cannot fail")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1266,26 +1316,39 @@ fn run_with_timeout(
     let stderr = captured_output(stderr, "stderr").map_err(ProgramRunError::Harness)?;
     let stdout_text = String::from_utf8_lossy(&stdout.bytes).into_owned();
     if !status.success() {
-        return Err(ProgramRunError::Program(format!(
-            "exit {}; stdout{} {stdout_text:?}; stderr{} {:?}",
-            status,
-            if stdout.truncated {
-                " (truncated to tail)"
-            } else {
-                ""
-            },
-            if stderr.truncated {
-                " (truncated to tail)"
-            } else {
-                ""
-            },
-            String::from_utf8_lossy(&stderr.bytes).trim()
+        return Err(ProgramRunError::Program(non_success_report(
+            &status.to_string(),
+            &stdout,
+            &stdout_text,
+            &stderr,
         )));
     }
     Ok(ProgramOutput {
         stdout: stdout_text,
         result_frames: stdout.result_frames,
     })
+}
+
+fn non_success_report(
+    status: &str,
+    stdout: &CapturedOutput,
+    stdout_text: &str,
+    stderr: &CapturedOutput,
+) -> String {
+    format!(
+        "exit {status}; stdout{} {stdout_text:?}; stderr{} {:?}",
+        if stdout.truncated {
+            " (truncated to tail)"
+        } else {
+            ""
+        },
+        if stderr.truncated {
+            " (truncated to tail)"
+        } else {
+            ""
+        },
+        String::from_utf8_lossy(&stderr.bytes).trim()
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
