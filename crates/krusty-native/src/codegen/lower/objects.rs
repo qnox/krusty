@@ -2449,6 +2449,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if function.dispatch_receiver.is_none() {
             return Err(declined!("a class-static call (`{}`)", function.name));
         }
+        // A value class is final and its receiver may be a runtime view that carries no table of
+        // the class: its members are called directly, never through a table.
+        if self.file.ir.classes[class as usize].is_value {
+            return self.value_method_call(class, fid, receiver, &arguments);
+        }
         if self.file.model.is_direct(fid) {
             return self.direct_method_call(fid, receiver, &arguments);
         }
@@ -2473,6 +2478,37 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     /// A call of a method its class's table does not dispatch: a member of a dependency class
     /// that no subclass can override, such as its constructor initializer or a final member.
+    /// A call of a member of a value class: the member takes the VALUE as its receiver, and the
+    /// receiver operand, a reference, is the class's box, whose value is read back out of it.
+    fn value_method_call(
+        &mut self,
+        class: ClassId,
+        fid: FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(id) = self.file.functions[fid as usize] else {
+            return Err(declined!(
+                "a direct call of the abstract method `{}`",
+                self.file.ir.functions[fid as usize].name
+            ));
+        };
+        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
+        let Some(object) = self.receiver(receiver)? else {
+            return Ok(None);
+        };
+        let classifier = self.file.ir.classes[class as usize].fq_name;
+        let value = self.unbox_value(object, classifier)?;
+        let mut arguments = vec![value];
+        arguments.extend(self.arguments(args, &params)?);
+        if self.terminated {
+            return Ok(None);
+        }
+        let func_ref = self.func_ref(id);
+        let call = self.emit_call(func_ref, &arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
+    }
+
     pub(super) fn direct_method_call(
         &mut self,
         fid: FunId,

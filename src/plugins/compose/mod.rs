@@ -40,7 +40,17 @@ use crate::plugins::{
 };
 
 /// The runtime's `@Composable` annotation.
-const COMPOSABLE: &str = "androidx/compose/runtime/Composable";
+const COMPOSABLE: &str = crate::libraries::COMPOSABLE_ANNOTATION;
+
+/// The operands appended to a function type marked by the Compose runtime annotation.
+pub(crate) fn authenticates_compiled_function_type(
+    annotations: &[crate::types::TypeName],
+    source_arity: usize,
+    appended: &[crate::types::Ty],
+) -> bool {
+    annotations.contains(&crate::types::type_name(COMPOSABLE))
+        && source_facts::takes_composer_frame(appended, source_arity, false)
+}
 
 /// The Compose plugin, configured for one compilation.
 pub struct ComposePlugin {
