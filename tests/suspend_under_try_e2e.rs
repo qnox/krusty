@@ -265,4 +265,17 @@ fun box(): String {\n\
 #[test]
 fn suspensions_in_catch_finally_and_nested_ranges_resume_once() {
     common::expect_box_ok_with_stdlib(RESUMES, "SuspendUnderTryRanges");
+    common::expect_native_box_as_kotlinc(RESUMES, "SuspendUnderTryRanges");
+}
+
+// A suspending `finally` of a `Unit` function that returns from its protected region, a second
+// `catch` clause that suspends, and a clause that does not match and lets the exception pass: each
+// resumes inside its handler once, and a returning region still runs its `finally` first.
+const HANDLER_SHAPES: &str =
+    include_str!("box_regressions/suspendingHandlersOfEveryShapeResumeInsideTheirClause.kt");
+
+#[test]
+fn suspending_handlers_of_every_shape_resume_inside_their_clause() {
+    common::expect_box_ok_with_stdlib(HANDLER_SHAPES, "SuspendingHandlerShapes");
+    common::expect_native_box_as_kotlinc(HANDLER_SHAPES, "SuspendingHandlerShapes");
 }
