@@ -289,6 +289,10 @@ fn command_line<'a>(
                 CompileFailure::CommandLineRefused(CommandLineRefusal::exiting_1(vec![refusal]))
             })?;
     }
+    // The quirks the program names fixed (`// FIX_KOTLINC_DEFECTS:`) are not kotlinc arguments.
+    // They apply last, since a language or API level override rebuilds the feature settings.
+    let fixes = krusty::kotlin_version::QuirkFixes::from_test_directives(case).map_err(harness)?;
+    options.language_settings.features = options.language_settings.features.with_fixes(fixes);
     Ok(options)
 }
 
