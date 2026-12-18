@@ -596,3 +596,32 @@ fn a_nullable_var_assigned_non_null_is_non_null_until_it_is_assigned_again() {
     assert_eq!(lowered_body(&unit, function), "scope {scope {val v1: Boolean? = Null: Null; v1 = ImplicitCoercion<Boolean?>(negation Eq(v0!: Boolean, Boolean(false)): Boolean): Boolean?: Unit; negation Eq(ImplicitCoercion<Boolean>(v1~: Boolean?): Boolean, Boolean(false)): Boolean; return@Some(0) Boolean(false): Boolean: Nothing}: Nothing}");
     assert_eq!(assigned(true).declined("f", &[]), IMPLICIT_CONVERSION);
 }
+
+/// A proof a nested block enters for a stored non-null value ends with the block, even when a
+/// later store in it ended the proof first: the branch after it reads the nullable value.
+#[test]
+fn a_stored_value_proof_does_not_outlive_the_block_that_entered_it() {
+    let demo = demo(
+        &[("f", &[T::Boolean, T::Boolean], T::Boolean)],
+        |_, body| {
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let (declaration, symbol) = body.var(T::NullableBoolean, null);
+            let condition = body.param(1);
+            let value = negated_parameter(body);
+            let store = body.set(&symbol, value);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let clear = body.set(&symbol, null);
+            let branch = body.block(vec![store, clear], T::Unit);
+            let otherwise = body.block(vec![], T::Unit);
+            let guarded = body.when_("IF", vec![(condition, branch)], otherwise, T::Unit);
+            let read = body.get(&symbol, T::NullableBoolean);
+            let negated = body.builtin(not(), vec![read], None);
+            Some(vec![
+                declaration,
+                KlibIrStatement::Expression(guarded),
+                body.ret(negated),
+            ])
+        },
+    );
+    assert_eq!(demo.declined("f", &[]), IMPLICIT_CONVERSION);
+}

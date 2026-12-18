@@ -262,6 +262,10 @@ impl BodyLowering<'_> {
                 })
                 .transpose()
         })();
+        // Only a proof the block inherited comes back at its end: one the block entered itself
+        // (an `if` that leaves, a stored non-null value) is gone with it, even when a later store
+        // ended it first.
+        suspended.retain(|proof| !guarded.contains(proof));
         self.leave_null_proofs(guarded);
         self.restore_proofs(suspended);
         let value = lowered?;
