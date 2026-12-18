@@ -125,7 +125,7 @@ fn captured_receiver(ir: &IrFile, argument: &IrCtorArg, receiver: &IrCapturedRec
         IrCapturedReceiver::Lambda(_) | IrCapturedReceiver::SuspendLambda(_) => {
             receiver_lambda(argument)
         }
-        IrCapturedReceiver::Callable { .. } => callable_receiver(argument),
+        IrCapturedReceiver::Callable { .. } => callable_receiver(ir, argument),
     }
 }
 
@@ -152,11 +152,22 @@ fn receiver_lambda(argument: &IrCtorArg) -> bool {
 // An extension receiver (`this@f`) is the object the named callable received. A checked source
 // capture proves it with its receiver identity. A class a support unit lowers from a library body
 // has no checked identity at all, which the registry comparison already requires of it.
-fn callable_receiver(argument: &IrCtorArg) -> bool {
+fn callable_receiver(ir: &IrFile, argument: &IrCtorArg) -> bool {
     matches!(
         argument.capture_identity,
         None | Some(ClassCaptureIdentity::Receiver(_))
-    ) && matches!(argument.ty.kind(), TyKind::Obj(_, _) | TyKind::Fun(_))
+    ) && reference_carried(ir, argument.ty)
+}
+
+// An object, a function value, or a type parameter read as an erased reference. A type parameter
+// bounded by a scalar class is read at that scalar (see `boxes::scalar_class_bound`), so it is
+// not held as a reference.
+fn reference_carried(ir: &IrFile, ty: Ty) -> bool {
+    match ty.kind() {
+        TyKind::Obj(_, _) | TyKind::Fun(_) => true,
+        TyKind::TyParam(..) => crate::boxes::scalar_class_bound(ir, ty).is_none(),
+        _ => false,
+    }
 }
 
 // The classifier of an enclosing receiver that has no checked declaration and no capture
