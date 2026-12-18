@@ -52,7 +52,7 @@ impl ProductionSignatureSemantics<'_> {
     ) -> CallExpectationMatch {
         let ClassifierCallee(scope, classifier, spelling) = callee;
         let resolved_type_arguments: Vec<_> = type_arguments.iter().map(|a| a.get()).collect();
-        let argument_names = Self::probe_argument_names(arguments);
+        let argument_names = crate::fir::probe_argument_names(arguments);
         self.with_resolver(scope, |resolver| {
             let (receiver, raw_candidates) = resolver.classifier_call_candidates(classifier, spelling)?;
             let candidates = Self::structurally_applicable_call_candidates(
@@ -119,7 +119,7 @@ impl ProductionSignatureSemantics<'_> {
                         .iter()
                         .copied();
                     let shapes = Self::functional_parameter_shapes(resolver, &selected, parameters);
-                    Self::postponed_call_expectations(
+                    crate::fir::postponed_call_expectations(
                         arguments,
                         &shapes,
                         &selected.call_sig,

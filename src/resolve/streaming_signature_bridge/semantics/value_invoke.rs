@@ -46,7 +46,7 @@ impl ProductionSignatureSemantics<'_> {
                         },
                     )
                 })?;
-                return Ok(Self::postponed_expectations(
+                return Ok(crate::fir::postponed_expectations(
                     arguments,
                     &slots,
                     &parameters,
@@ -55,44 +55,10 @@ impl ProductionSignatureSemantics<'_> {
                 ));
             }
         };
-        if arguments.iter().any(|argument| match argument {
-            crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                argument.name.is_some() || argument.spread
-            }
-            crate::fir::SigCallArgumentProbe::PostponedLambda { name, spread, .. }
-            | crate::fir::SigCallArgumentProbe::PostponedCallableReference {
-                name, spread, ..
-            } => name.is_some() || *spread,
-        }) {
-            return Err(Self::failure());
-        }
-        let implicit_prefix = signature
-            .context_count
-            .saturating_add(usize::from(signature.has_receiver))
-            .min(signature.params.len());
-        let parameters = if signature.params.len() == arguments.len() {
-            &signature.params[..]
-        } else if signature.params.len() - implicit_prefix == arguments.len() {
-            &signature.params[implicit_prefix..]
-        } else {
-            return Err(Self::failure());
-        };
-        parameters
-            .iter()
-            .copied()
-            .map(|parameter| {
-                let expectation = crate::symbol_resolver::classifier_callable_signature(
-                    &*self.table.libraries,
-                    parameter.non_null(),
-                );
-                expectation
-                    .map(crate::fir::ResolvedTy::new)
-                    .transpose()
-                    .map(|expectation| expectation.map(crate::fir::CallArgumentExpectation::plain))
-                    .map_err(|_| Self::failure())
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Vec::into_boxed_slice)
+        crate::fir::function_value_call_expectations(signature, arguments, |parameter| {
+            crate::symbol_resolver::classifier_callable_signature(&*self.table.libraries, parameter)
+        })
+        .ok_or_else(Self::failure)
     }
 
     pub(super) fn select_value_invoke(
