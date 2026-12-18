@@ -253,7 +253,12 @@ impl FileLowering<'_> {
                 (Some(CollectionShape::Sequence), "iterator") => iterable = true,
                 (Some(CollectionShape::Iterator), "hasNext" | "next") => iterator = true,
                 (Some(CollectionShape::Iterator), name)
-                    if crate::intrinsics::primitive_next_member_element(name).is_some() =>
+                    if crate::intrinsics::is_primitive_iterator_next_member(
+                        edge.overridden_owner,
+                        name,
+                        &edge.declared_parameters,
+                        edge.declared_result,
+                    ) =>
                 {
                     iterator = true;
                     primitive_next = Some(name);
