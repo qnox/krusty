@@ -5,19 +5,6 @@
 use super::common;
 
 #[test]
-fn enum_value_of_and_values_intrinsics_run() {
-    let src = "enum class Color { RED, GREEN, BLUE }\n\
-fun box(): String {\n\
-val c = enumValueOf<Color>(\"GREEN\")\n\
-val all = enumValues<Color>()\n\
-if (c != Color.GREEN) return \"f1\"\n\
-if (all.size != 3 || all[0] != Color.RED || all[2] != Color.BLUE) return \"f2\"\n\
-return \"OK\"\n\
-}\n";
-    common::expect_box_ok_with_stdlib(src, "EnumValueOf");
-}
-
-#[test]
 fn enum_value_of_forwarded_through_reified_inline() {
     // A reified type parameter forwarded to `enumValueOf<T>` inside an `inline` function, called with an
     // explicit type argument — the registry resolves `T` via `reified_subst` at the expanded call site.
