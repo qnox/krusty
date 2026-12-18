@@ -155,6 +155,7 @@ pub fn kotlin_native_box(source: &str) -> Option<String> {
         NativeBoxRun::Signal(signal) => {
             panic!("the kotlinc-native program died of signal {signal}")
         }
+        NativeBoxRun::Rejected => panic!("kotlinc-native rejected a box program"),
     })
 }
 
@@ -165,6 +166,8 @@ pub enum NativeBoxRun {
     Answer(String),
     /// A signal killed it, such as the segmentation fault of a load through address zero.
     Signal(i32),
+    /// kotlinc-native failed building it, as a compiler crash does.
+    Rejected,
 }
 
 /// How the program kotlinc-native builds from `source` ends: `box()`'s answer, or the signal that
@@ -195,11 +198,12 @@ pub fn kotlin_native_box_run_with(source: &str, args: &[String]) -> Option<Nativ
                 &arguments,
                 Output::Program,
             )?;
-            assert!(
-                built.status == 0,
-                "kotlinc-native rejected a box program:\n{}",
-                built.stderr
-            );
+            if built.status != 0 {
+                return Some(BTreeMap::from([(
+                    "rejected".to_string(),
+                    built.stderr.clone().into_bytes(),
+                )]));
+            }
             let run = run_program_bounded(std::process::Command::new(work.join("program.kexe")));
             if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&run.status) {
                 return Some(BTreeMap::from([(
@@ -221,6 +225,9 @@ pub fn kotlin_native_box_run_with(source: &str, args: &[String]) -> Option<Nativ
             .get(name)
             .map(|bytes| String::from_utf8(bytes.clone()).expect("recorded text is UTF-8"))
     };
+    if files.contains_key("rejected") {
+        return Some(NativeBoxRun::Rejected);
+    }
     Some(match (text("stdout"), text("signal")) {
         (Some(stdout), None) => NativeBoxRun::Answer(stdout),
         (None, Some(signal)) => {
