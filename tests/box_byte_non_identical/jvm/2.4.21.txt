@@ -1037,6 +1037,7 @@ regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/atomicCompareExchange.kt
 regressions/captureStorageDefaultMetadata.kt
+regressions/castOperandReturnOnlyFormal.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
 regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
