@@ -208,11 +208,19 @@ fn receiver_named_class() -> &'static KlibIrClass {
 /// class. Only bodies of the library call it.
 pub(super) fn is_unpublished_member(member_flags: u64, class_flags: u64) -> bool {
     use crate::metadata::semantic::declaration_visibility;
-    use crate::types::Visibility;
-    matches!(
+    is_unpublished(
         declaration_visibility(member_flags),
-        Visibility::Private | Visibility::Internal
-    ) || declaration_visibility(class_flags) == Visibility::Internal
+        declaration_visibility(class_flags),
+    )
+}
+
+/// [`is_unpublished_member`] over the two declared visibilities.
+pub(super) fn is_unpublished(
+    member: crate::types::Visibility,
+    class: crate::types::Visibility,
+) -> bool {
+    use crate::types::Visibility;
+    matches!(member, Visibility::Private | Visibility::Internal) || class == Visibility::Internal
 }
 
 /// The raw header of `identity`, a private or internal member of `class` that no provider

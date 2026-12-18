@@ -47,12 +47,7 @@ impl Translation<'_> {
             TyKind::InProjection(_) | TyKind::StarProjection(_) => return None,
             _ => element,
         };
-        // A reference vararg is an `Array<out E>`, as its parameter is declared.
-        let array_type = if array_type.is_reference_array() {
-            Ty::obj_args_name(crate::types::wk::array(), &[Ty::out_projection(element)])
-        } else {
-            array_type
-        };
+        let array_type = array_type.declared_vararg()?;
         if spreads.len() != elements.len() || !self.supported(array_type) {
             return None;
         }
@@ -60,6 +55,31 @@ impl Translation<'_> {
             .iter()
             .zip(spreads)
             .map(|(element, spread)| Some((self.expr(*element)?, *spread)))
+            .collect::<Option<Vec<_>>>()?;
+        self.push(array_type, BodyKind::Vararg { element, elements })
+    }
+
+    /// An array literal in an annotation class's default value, which kotlinc writes as the bare
+    /// `IrVararg` of the declared array type: an annotation argument is a constant, not a call.
+    pub(super) fn annotation_array_literal(
+        &mut self,
+        array_type: Ty,
+        spreads: &[bool],
+        elements: &[ExprId],
+    ) -> Option<BodyExprId> {
+        let element = array_type.array_elem()?;
+        if matches!(
+            element.kind(),
+            TyKind::OutProjection(_) | TyKind::InProjection(_) | TyKind::StarProjection(_)
+        ) || spreads.iter().any(|spread| *spread)
+            || spreads.len() != elements.len()
+            || !self.supported(array_type)
+        {
+            return None;
+        }
+        let elements = elements
+            .iter()
+            .map(|element| Some((self.expr(*element)?, false)))
             .collect::<Option<Vec<_>>>()?;
         self.push(array_type, BodyKind::Vararg { element, elements })
     }

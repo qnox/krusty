@@ -2627,6 +2627,22 @@ fn wasm_links_a_library_with_constant_member_properties_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_with_annotation_class_declarations_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationClassDeclarations.kt"),
+        "wasmLibraryAnnotationClassDeclarations",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_annotation_scalar_arguments_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationScalarArguments.kt"),
+        "wasmLibraryAnnotationScalarArguments",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_top_level_properties_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),

@@ -1,41 +1,73 @@
+// WITH_STDLIB
 // WITH_COMPOSE
-// TARGET_BACKEND: JVM_IR, NATIVE, WASM_JS
+// TARGET_BACKEND: JVM, NATIVE, WASM_JS
 // PLATFORM-SPECIFIC: the Compose runtime publishes no wasm-wasi KLIB, so the program stays out of that lane.
+// A library function takes a composable callback; the consumer module passes a lambda that makes a
+// composable call. The lambda compiles and runs as composable only when the library publishes the
+// callback parameter's composable annotation.
 // MODULE: lib
 // FILE: lib.kt
 package lib
 
 import androidx.compose.runtime.Composable
 
-var leafCalls = 0
+val log = ArrayList<String>()
 
 @Composable
-fun Leaf() {
-    leafCalls++
+fun Leaf(name: String) {
+    log.add("Leaf($name)")
 }
 
-class Slot(val content: @Composable () -> Unit)
+@Composable
+fun Host(content: @Composable () -> Unit) {
+    log.add("Host")
+    content()
+}
 
-fun store(content: @Composable () -> Unit): Slot = Slot(content)
-
-fun storeWithReceiver(content: @Composable String.() -> Unit): @Composable String.() -> Unit = content
+@Composable
+fun HostWithReceiver(label: String, content: @Composable String.() -> Unit) {
+    label.content()
+}
 
 // MODULE: main(lib)
 // FILE: main.kt
 package main
 
+import androidx.compose.runtime.AbstractApplier
+import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Composition
+import androidx.compose.runtime.Recomposer
+import lib.Host
+import lib.HostWithReceiver
 import lib.Leaf
-import lib.Slot
-import lib.store
-import lib.storeWithReceiver
+import lib.log
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.startCoroutine
+
+@Composable
+fun Screen() {
+    Host { Leaf("plain") }
+    HostWithReceiver("label") { Leaf(this) }
+}
+
+object NoApplier : AbstractApplier<Unit>(Unit) {
+    override fun insertTopDown(index: Int, instance: Unit) {}
+    override fun insertBottomUp(index: Int, instance: Unit) {}
+    override fun remove(index: Int, count: Int) {}
+    override fun move(from: Int, to: Int, count: Int) {}
+    override fun onClear() {}
+}
 
 fun box(): String {
-    // A composable call inside these lambdas compiles only when the library publishes the callback
-    // parameter's composable annotation: an unannotated function type would reject it.
-    val slot: Slot = store { Leaf() }
-    val stored: @Composable () -> Unit = slot.content
-    val withReceiver = storeWithReceiver { Leaf() }
-    if (stored == null || withReceiver == null) return "Fail: callbacks were not stored"
+    val clock = BroadcastFrameClock()
+    val recomposer = Recomposer(clock)
+    val loop: suspend () -> Unit = { recomposer.runRecomposeAndApplyChanges() }
+    loop.startCoroutine(Continuation(clock) {})
+    val composition = Composition(NoApplier, recomposer)
+    composition.setContent { Screen() }
+    if (log != listOf("Host", "Leaf(plain)", "Leaf(label)")) return "FAIL: $log"
+    composition.dispose()
+    recomposer.cancel()
     return "OK"
 }

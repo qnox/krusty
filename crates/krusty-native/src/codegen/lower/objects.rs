@@ -180,6 +180,8 @@ pub(super) struct DescriptorShape<'s> {
     /// Where the collector finds this type's references.
     pub(super) reference_offsets: &'s [u32],
     pub(super) vtable: &'s [FuncId],
+    /// The symbol the vtable is published under; `None` keeps it local.
+    pub(super) vtable_symbol: Option<&'s str>,
     /// Indexed by interface member number; empty for a type implementing no interface of the
     /// program.
     pub(super) itable: &'s [FuncId],
@@ -598,6 +600,7 @@ impl<'a> FileLowering<'a> {
             instance_size,
             reference_offsets,
             vtable,
+            vtable_symbol,
             itable,
             function_invokes,
             instantiable,
@@ -626,7 +629,7 @@ impl<'a> FileLowering<'a> {
             Some(id)
         };
 
-        let table = self.declare_local_data(&format!("kt_vtable_{base}"), false)?;
+        let table = self.declare_vtable_data(vtable_symbol, base)?;
         let mut description = DataDescription::new();
         description.define(vec![0; vtable.len() * 8].into_boxed_slice());
         description.set_align(8);
@@ -1020,6 +1023,7 @@ impl<'a> FileLowering<'a> {
                 instance_size: layout.instance_size,
                 reference_offsets: &layout.reference_offsets,
                 vtable: &vtable,
+                vtable_symbol: self.carried_pointed_vtable_symbol(class).as_deref(),
                 itable: &itable,
                 function_invokes: &function_invokes,
                 instantiable,
@@ -2476,8 +2480,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.dispatch_through(object, slot, &params, ret, &arguments)
     }
 
-    /// A call of a method its class's table does not dispatch: a member of a dependency class
-    /// that no subclass can override, such as its constructor initializer or a final member.
     /// A call of a member of a value class: the member takes the VALUE as its receiver, and the
     /// receiver operand, a reference, is the class's box, whose value is read back out of it.
     fn value_method_call(
@@ -2509,6 +2511,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(self.builder.inst_results(call).first().copied())
     }
 
+    /// A call of a method its class's table does not dispatch: a member of a dependency class
+    /// that no subclass can override, such as its constructor initializer or a final member.
     pub(super) fn direct_method_call(
         &mut self,
         fid: FunId,
