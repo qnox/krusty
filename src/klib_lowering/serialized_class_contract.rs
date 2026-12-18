@@ -10,7 +10,9 @@ use crate::libraries::{KlibBodyClassContract, KlibBodyClassParameters, TypeKind}
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::KlibIrMember;
 use crate::metadata::klib_ir::KlibIrSymbolKind;
-use crate::metadata::semantic::{class_is_inner, class_is_value, class_kind, declaration_modality};
+use crate::metadata::semantic::{
+    class_is_inner, class_is_value, class_kind, declaration_modality, declaration_visibility,
+};
 use crate::types::TypeName;
 
 /// The contract of the non-generic class `signature` that `module` serializes as `classifier`,
@@ -26,7 +28,7 @@ pub(crate) fn serialized_class_contract(
         return None;
     }
     let kind = class_kind(class.base.flags);
-    // A class that declares its own instances has one constructor, its private primary. No other
+    // A class that declares its own instances has one constructor, its primary. No other
     // class kind serializes which of its constructors is the primary.
     let primary_constructor = (kind == TypeKind::Object || kind == TypeKind::Enum)
         .then(|| {
@@ -42,11 +44,18 @@ pub(crate) fn serialized_class_contract(
                 return None;
             };
             match &constructor.base.symbol.signature {
-                crate::metadata::klib_ir::KlibIrSignature::Public(primary) => Some(primary.clone()),
+                crate::metadata::klib_ir::KlibIrSignature::Public(primary) => Some((
+                    primary.clone(),
+                    declaration_visibility(constructor.base.flags),
+                )),
                 _ => None,
             }
         })
         .flatten();
+    let (primary_constructor, primary_constructor_visibility) = match primary_constructor {
+        Some((signature, visibility)) => (Some(signature), Some(visibility)),
+        None => (None, None),
+    };
     Some(KlibBodyClassContract {
         module: module.to_owned(),
         signature: signature.clone(),
@@ -64,6 +73,7 @@ pub(crate) fn serialized_class_contract(
         is_expect: false,
         is_external: crate::metadata::semantic::class_is_external(class.base.flags),
         primary_constructor,
+        primary_constructor_visibility,
         compiled_constructors: Default::default(),
     })
 }
