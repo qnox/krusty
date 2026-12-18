@@ -79,7 +79,7 @@ impl BodyLowering<'_, '_, '_> {
     /// dispatch would be dead code reached once and abandoned. None of these three can throw:
     /// `kt_pending_exception` and `kt_clear_pending` touch one word, and `kt_is_instance` walks a
     /// descriptor chain.
-    fn runtime_call_unchecked(
+    pub(super) fn runtime_call_unchecked(
         &mut self,
         symbol: &str,
         params: &[Ty],
