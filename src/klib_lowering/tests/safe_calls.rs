@@ -20,6 +20,8 @@ enum Defect {
     /// The selector reads its temporary with no `IMPLICIT_CAST`, as kotlinc serializes the smart
     /// cast of a temporary the null test proved non-null.
     BareSelectorRead,
+    /// The selector reads the stable nullable parameter the safe call is over, not the temporary.
+    SelectorReadsParameter,
 }
 
 /// kotlinc's `fun f(a: Boolean?): Boolean? = a?.not()`.
@@ -63,10 +65,10 @@ fn fixture(defect: Defect) -> Demo {
             } else {
                 body.get(&symbol, T::NullableBoolean)
             };
-            let receiver = if defect == Defect::BareSelectorRead {
-                receiver
-            } else {
-                body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean)
+            let receiver = match defect {
+                Defect::BareSelectorRead => receiver,
+                Defect::SelectorReadsParameter => body.param(0),
+                _ => body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean),
             };
             let selector = body.builtin(not(), vec![receiver], None);
             let otherwise = body.boolean(true);
@@ -135,6 +137,19 @@ fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one
         )
     );
     assert_eq!(unit.ir().safe_calls.len(), 1);
+    // The receiver is itself a stable parameter, so the selector reads it non-null, as
+    // `x?.let { x... }` smart-casts `x` there; the read is the parameter, not the temporary.
+    let mut unit = DependencyBodyUnit::default();
+    let parameter = fixture(Defect::SelectorReadsParameter);
+    let function = parameter.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        "scope {scope {return@Some(0) {temp v1: Boolean? = v0!: Boolean? => exhaustive:Boolean? \
+         when[Eq(v1, Null) -> Null, else -> ImplicitCoercion<Boolean?>(negation \
+         Eq(ImplicitCoercion<Boolean>(v0!: Boolean?): Boolean, Boolean(false)): Boolean)]: \
+         Boolean?}: Boolean?: Nothing}: Nothing}"
+    );
 }
 
 /// `a != null`, as kotlinc serializes it: the negation of the `EQEQ` null comparison.
@@ -396,4 +411,72 @@ fn a_malformed_safe_call_declines_by_its_exact_boundary() {
             "{defect:?}"
         );
     }
+}
+
+#[test]
+fn a_mutable_loop_guard_expires_after_a_write_before_the_read() {
+    for in_condition in [false, true] {
+        let demo = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
+            let input = body.param(0);
+            let (declaration, symbol) = body.var(T::NullableBoolean, input);
+            let guarded = body.get(&symbol, T::NullableBoolean);
+            let is_null = null_test(body, guarded);
+            let is_not_null = body.builtin(not(), vec![is_null], None);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let store = body.set(&symbol, null);
+            let read = body.get(&symbol, T::NullableBoolean);
+            let narrowed = body.builtin(not(), vec![read], None);
+            let discarded = KlibIrStatement::Expression(body.coerced(narrowed));
+            let (condition, statements) = if in_condition {
+                let truth = KlibIrStatement::Expression(body.boolean(true));
+                let rhs = body.block(vec![store, truth], T::Boolean);
+                let falsity = body.boolean(false);
+                (
+                    body.when_("ANDAND", vec![(is_not_null, rhs)], falsity, T::Boolean),
+                    vec![discarded],
+                )
+            } else {
+                (is_not_null, vec![store, discarded])
+            };
+            let loop_body = body.block(statements, T::Unit);
+            let loop_ = body.loop_(1, condition, loop_body, false);
+            let result = body.boolean(false);
+            Some(vec![declaration, loop_, body.ret(result)])
+        });
+        assert_eq!(
+            demo.declined("f", &[]),
+            "the KLIB body of `demo.f` (it converts a value implicitly)",
+            "write in condition: {in_condition}"
+        );
+    }
+}
+
+#[test]
+fn an_outer_mutable_guard_cannot_prove_reads_on_a_nested_back_edge() {
+    let demo = demo(
+        &[("f", &[T::NullableBoolean, T::Boolean], T::Boolean)],
+        |_, body| {
+            let input = body.param(0);
+            let (declaration, symbol) = body.var(T::NullableBoolean, input);
+            let guarded = body.get(&symbol, T::NullableBoolean);
+            let is_null = null_test(body, guarded);
+            let is_not_null = body.builtin(not(), vec![is_null], None);
+            let read = body.get(&symbol, T::NullableBoolean);
+            let narrowed = body.builtin(not(), vec![read], None);
+            let discarded = KlibIrStatement::Expression(body.coerced(narrowed));
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let store = body.set(&symbol, null);
+            let inner_body = body.block(vec![discarded, store], T::Unit);
+            let repeat = body.param(1);
+            let inner = body.loop_(2, repeat, inner_body, false);
+            let outer_body = body.block(vec![inner], T::Unit);
+            let outer = body.loop_(1, is_not_null, outer_body, false);
+            let result = body.boolean(false);
+            Some(vec![declaration, outer, body.ret(result)])
+        },
+    );
+    assert_eq!(
+        demo.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
 }

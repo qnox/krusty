@@ -36,7 +36,7 @@ async function prepareCompiler() {
     ]);
     archiveHost.useMemory(exports.memory);
     for (const library of [stdlib, ...dependencies]) module.stage_archive(new module.Archive(...library));
-    // Inflating and digesting suspend on the browser's own APIs, so the open runs as a promising export.
+    // Digesting suspends on the browser's own SHA-256, so the open runs as a promising export.
     await WebAssembly.promising(exports.krusty_open)();
     return module.Compiler.opened();
 }

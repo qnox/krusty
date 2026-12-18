@@ -316,6 +316,11 @@ pub trait SymbolSource {
         None
     }
 
+    /// Bind the references of the serialized tree declaring `identity`, and of its prepared-inline
+    /// copy, when the checked body graph reaches that body, so that lowering only looks the
+    /// bindings up. A source that serializes no dependency bodies binds nothing.
+    fn bind_klib_body_references(&self, _identity: &crate::libraries::KlibDependencyCallable) {}
+
     /// `+PreciseSimplificationToFlexibleLowerConstraint` for the file this source is checking.
     /// A library or module source has no file, so the constraint keeps its ordinary shape.
     fn precise_flexible_lower_constraint(&self) -> bool {
@@ -459,6 +464,18 @@ pub trait SymbolSource {
         None
     }
 
+    /// Whether the interface `republisher`, a subinterface of `declaring` that does not declare the
+    /// member itself, writes its own receiver-first holder for the member `identity` of
+    /// `declaring`. The default answers nothing, for a source with no such holders.
+    fn republishes_holder(
+        &self,
+        _declaring: TypeName,
+        _republisher: TypeName,
+        _identity: crate::fir::ExternalCallableId,
+    ) -> bool {
+        false
+    }
+
     /// The class contract of `classifier`, when this provider published that class. A singleton
     /// edge's class is the singleton it dispatches to, and this is how the edge learns it.
     fn klib_body_class_contract(
@@ -481,6 +498,13 @@ pub trait SymbolSource {
         crate::libraries::ExternalCallableRealization,
     )> {
         None
+    }
+
+    /// The serialized functions the target's C runtime calls: those a library exports with
+    /// `@ExportForCppRuntime` under a symbol the runtime references. Nothing in Kotlin calls them,
+    /// so they are roots of the program, as Kotlin/Native keeps every such export.
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
+        Vec::new()
     }
 
     /// Whether this exact serialized declaration belongs to the compilation-selected platform
@@ -722,6 +746,17 @@ impl SymbolSource for CompositeSource<'_> {
             .find_map(|child| child.external_callable(identity))
     }
 
+    fn republishes_holder(
+        &self,
+        declaring: TypeName,
+        republisher: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> bool {
+        self.children
+            .iter()
+            .any(|child| child.republishes_holder(declaring, republisher, identity))
+    }
+
     fn klib_body_class_contract(
         &self,
         classifier: TypeName,
@@ -741,6 +776,13 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.external_callable_by_dependency(identity))
+    }
+
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.children
+            .iter()
+            .flat_map(|child| child.runtime_export_roots())
+            .collect()
     }
 
     fn is_platform_stdlib_dependency(
@@ -1017,6 +1059,16 @@ impl SymbolSource for CachedCompositeSource<'_> {
         identity: crate::fir::ExternalCallableId,
     ) -> Option<crate::libraries::ExternalCallableRealization> {
         self.source.external_callable(identity)
+    }
+
+    fn republishes_holder(
+        &self,
+        declaring: TypeName,
+        republisher: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> bool {
+        self.source
+            .republishes_holder(declaring, republisher, identity)
     }
 
     fn klib_body_class_contract(

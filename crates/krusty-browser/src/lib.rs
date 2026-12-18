@@ -39,7 +39,7 @@ pub fn stage_archive(archive: Archive) {
     STAGED.with(|staged| staged.borrow_mut().push(archive));
 }
 
-/// Open the staged libraries. Inflating and digesting suspend on the browser's own APIs, so the
+/// Open the staged libraries. Digesting suspends on the browser's own SHA-256, so the
 /// page calls this through `WebAssembly.promising`. Returns zero on success; the failure message
 /// is read with [`Compiler::opened`].
 #[no_mangle]

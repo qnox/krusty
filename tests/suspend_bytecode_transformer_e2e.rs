@@ -454,7 +454,7 @@ fn a_chained_suspend_extension_reuses_its_unnamed_receiver_slot() {
 fn a_chained_reified_suspend_extension_reuses_its_unnamed_receiver_slot() {
     let reified_program = CHAINED_RECEIVER_PROGRAM
         .replace(
-            "suspend inline fun Reply.body(): Any? = unwrap()",
+            "suspend inline fun Reply.body(): String = unwrap() as String",
             "suspend inline fun <reified T> Reply.body(): T = unwrap() as T",
         )
         .replace(
