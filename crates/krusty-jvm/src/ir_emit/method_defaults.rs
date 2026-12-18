@@ -240,6 +240,9 @@ pub(super) fn emit_default_stub(
     }
     code.ensure_locals(emitter.frame.max());
     code.link();
+    if emitter.run.emission_failed() {
+        return;
+    }
     // kotlinc's holder stub for a private member is `public static synthetic` (the private member
     // itself has no interface-side declaration, so nothing restricts the stub's reach).
     let access = if holder_private_dispatch {

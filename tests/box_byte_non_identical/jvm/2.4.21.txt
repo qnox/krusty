@@ -1116,6 +1116,7 @@ regressions/rangeEqualityThroughProgression.kt
 regressions/sizedArrayAllocation.kt
 regressions/sourceKCallableNameAcrossFiles.kt
 regressions/sourceKPropertyName.kt
+regressions/suspendAdaptedCallableReferenceInline.kt
 regressions/suspendCoroutineResultInTypedLocal.kt
 regressions/suspendLambdaLabeledReturn.kt
 regressions/suspendReferenceResumesSharedLocals.kt
