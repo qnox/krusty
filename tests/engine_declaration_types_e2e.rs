@@ -60,13 +60,7 @@ fn overloaded_member_returns_do_not_depend_on_file_order() {
 #[test]
 fn a_generic_member_extension_returning_an_anonymous_object() {
     common::expect_box_ok_with_stdlib(
-        "class Wrapper {\n\
-         \x20 private fun <T : Any> T.boxed() = object {\n\
-         \x20 \x20 fun unwrap(): T = this@boxed\n\
-         \x20 }\n\
-         \x20 fun run(): Int = 1.boxed().unwrap() + 1\n\
-         }\n\
-         fun box(): String = if (Wrapper().run() == 2) \"OK\" else \"FAIL\"\n",
+        include_str!("box_regressions/aGenericMemberExtensionReturningAnAnonymousObject.kt"),
         "engine-generic-member-extension-anon",
     );
 }
