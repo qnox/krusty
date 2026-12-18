@@ -35,9 +35,16 @@ pub(super) fn publish(
     for (function, callable) in candidates {
         let plan = wrapper_plan(ir, function);
         let mut wrappers = Vec::with_capacity(plan.len());
-        for overload in plan {
-            let body = wrapper_body(index, ir, context, function, callable, &overload.kept)
-                .map_err(FirFileLoweringFailure::Body)?;
+        for (wrapper, overload) in plan.into_iter().enumerate() {
+            let body = wrapper_body(
+                index,
+                ir,
+                context,
+                function,
+                callable,
+                (wrapper as u32, &overload.kept),
+            )
+            .map_err(FirFileLoweringFailure::Body)?;
             wrappers.push(IrVersionWrapper {
                 kept: overload.kept,
                 body,
@@ -86,7 +93,7 @@ fn wrapper_body(
     context: &mut FileLoweringContext,
     function: FunId,
     callable: CallableId,
-    kept: &[usize],
+    (wrapper, kept): (u32, &[usize]),
 ) -> Result<ExprId, FirLoweringFailure> {
     let shape = &ir.functions[function as usize];
     let receiver = u32::from(shape.dispatch_receiver.is_some());
@@ -122,7 +129,8 @@ fn wrapper_body(
     );
     lowering.next_temporary = receiver
         + u32::try_from(parameter_count).map_err(|_| FirLoweringFailure::ValueIdentityOverflow)?;
-    lowering.expansion_enclosure = Some(crate::ir::IrEnclosure::Function(function));
+    lowering.expansion_enclosure =
+        Some(crate::ir::IrEnclosure::VersionWrapper { function, wrapper });
     let mut operands = Vec::with_capacity(parameter_count + usize::from(receiver == 1));
     if receiver == 1 {
         operands.push(Some(lowering.ir.add_expr(IrExpr::GetValue(0))));
