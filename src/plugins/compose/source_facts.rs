@@ -19,6 +19,7 @@ use super::runtime::ComposeRuntime;
 use super::singleton_lambdas::SingletonCreation;
 use super::{ComposeOptions, COMPOSABLE};
 
+mod bodiless;
 mod branches;
 mod call_values;
 mod declarations;
@@ -28,8 +29,8 @@ pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
 use declarations::{
-    composable_declarations, signature_string, simple_type_name, unsupported_group_annotation,
-    Declaration, FunctionNames, GROUP_ANNOTATIONS,
+    composable_declarations, signature_string, simple_type_name, unsupported_defaults,
+    unsupported_group_annotation, Declaration, FunctionNames, GROUP_ANNOTATIONS,
 };
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
@@ -73,6 +74,11 @@ pub(super) struct RestartableFunction {
     /// Whether the function is a restartable group. A composable function with a result and no
     /// composable call has no group: it takes the composer parameters and its trace markers only.
     pub(super) restartable: bool,
+    /// A function that is not restartable is in a replace group instead of source-information
+    /// markers: it overrides a declaration.
+    pub(super) replace_group: bool,
+    /// The function has no body, so it takes the composer parameters and nothing else.
+    pub(super) bodiless: bool,
     /// The durable group key, `DurableFunctionKeyTransformer`'s hash of the function's path.
     pub(super) key: i32,
     /// The declaration's UTF-16 start and end offsets, which `@FunctionKeyMeta` records.
@@ -107,8 +113,8 @@ pub(super) struct RestartableFunction {
     /// The `if` statements whose branches call composables, each branch a replace group.
     pub(super) branches: Vec<BranchGroups>,
     /// The lifting sequence the function's recompose lambda is numbered in, and the function's
-    /// source order among the file's declarations.
-    pub(super) lifting: (crate::ir::IrLiftingSequence, u32),
+    /// source order among the file's declarations, when it has a recompose lambda.
+    pub(super) lifting: Option<(crate::ir::IrLiftingSequence, u32)>,
 }
 
 impl RestartableFunction {
@@ -400,6 +406,20 @@ pub(super) fn record(
                 span,
                 message: unsupported(what),
             });
+            continue;
+        }
+        if declaration.bodiless {
+            functions.push(bodiless::function(
+                ir,
+                declaration,
+                &bodiless::Context {
+                    source,
+                    positions: &positions,
+                    package: &package,
+                    options,
+                },
+                (&stabilities, &lambdas),
+            ));
             continue;
         }
         let plain = !matches!(declaration.ret.kind(), TyKind::Unit);
@@ -777,6 +797,8 @@ refusal: true,
         functions.push(RestartableFunction {
             function: declaration.function,
             restartable: !plain,
+            replace_group: declaration.overrides,
+            bodiless: false,
             key: path.key(),
             offsets: (
                 positions.unit(span.lo) as i32,
@@ -803,7 +825,7 @@ refusal: true,
             dispatch: declaration.member.is_some(),
             calls: sites,
             branches,
-            lifting: (lifting, declaration.source_order),
+            lifting: Some((lifting, declaration.source_order)),
         });
     }
     // A function that is not composable has no group, but a composable lambda it passes to a
@@ -2637,25 +2659,6 @@ pub(super) fn default_kind(ir: &IrFile, expression: ExprId, frame: u32) -> Optio
     } else {
         call_values::reads_parameter(ir, expression, frame).then_some(DefaultKind::Computed)
     }
-}
-
-/// A default argument the pass does not apply yet: one that is neither static nor computed from a
-/// parameter, which kotlinc evaluates in a defaults group of its own when it is not static.
-fn unsupported_defaults(ir: &IrFile, function: FunId, frame: u32) -> Option<&'static str> {
-    let defaults = ir.param_defaults(function)?;
-    // One `$default` int holds a bit per parameter.
-    if defaults.len() > 31 {
-        return Some("a composable function with default arguments and more than 31 parameters");
-    }
-    (ir.param_defaults_stub_only(function)
-        || defaults
-            .iter()
-            .flatten()
-            .any(|&default| default_kind(ir, default, frame).is_none()))
-    .then_some(
-        "a composable function with a default argument that is neither a constant, an object, nor \
-         computed from a parameter",
-    )
 }
 
 /// Which of the `count` values from `first` — a function's parameters, or the values its lambda is

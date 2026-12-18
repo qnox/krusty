@@ -13,7 +13,10 @@
 //! `@Composable () -> Unit` values (a member takes no such lambda yet), with constant default
 //! arguments, made restartable and skippable with per-parameter change tracking, their calls to
 //! one another in the same file, and calls of their lambda parameters, whose applier scheme is
-//! inferred. A composable lambda such a call passes that captures nothing becomes a property of the file's
+//! inferred. A function without a body, an interface's or an abstract class's member, takes the
+//! composer parameters and its key annotation, and a member that overrides one is in a replace
+//! group when it has a result and no group of its own. A composable lambda such a call passes that
+//! captures nothing becomes a property of the file's
 //! `ComposableSingletons` object ([`singleton_lambdas`]), with a restartable group of its own; one
 //! that captures value parameters of its function is remembered in the composition at the call.
 //! Source information, trace markers and `@FunctionKeyMeta` follow the plugin's options. Every
