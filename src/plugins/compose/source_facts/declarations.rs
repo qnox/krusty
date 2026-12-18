@@ -78,8 +78,15 @@ impl Declaration {
             return None;
         }
         let identities = &ir.facts(function).params.as_ref()?.identities;
-        let params = declared
-            .params
+        // A member that uses its class's type parameters is declared with them; the function
+        // itself carries their erasure.
+        let (declared_params, declared_ret) = ir
+            .member_semantic_sigs
+            .get(&function)
+            .map_or((&declared.params, declared.ret), |(params, ret)| {
+                (params, *ret)
+            });
+        let params = declared_params
             .iter()
             .zip(identities)
             .map(|(&ty, identity)| Some((identity.source_name.clone()?, ty)))
@@ -92,10 +99,12 @@ impl Declaration {
                 .source_name
                 .clone()
                 .unwrap_or_else(|| declared.name.clone()),
-            generic: declared.ret.mentions_type_variable()
-                || params.iter().any(|(_, ty)| ty.mentions_type_variable()),
+            generic: ir
+                .signatures
+                .get(&function)
+                .is_some_and(|signature| !signature.type_params.is_empty()),
             params,
-            ret: declared.ret,
+            ret: declared_ret,
             receiver: None,
             signature_span: ir.facts(function).signature_span?,
             source_order: ir.facts(function).source_order?,
@@ -189,7 +198,6 @@ fn plain_top_level_class(class: &crate::ir::IrClass) -> bool {
         && !class.is_local_class
         && !class.is_anonymous_object
         && class.fq_name.nested_owner().is_none()
-        && class.type_params.is_empty()
         && class.captured_type_params.is_empty()
         && !(class.is_object
             || class.is_enum
@@ -285,7 +293,9 @@ pub(super) fn simple_type_name(ty: Ty) -> String {
         ),
         TyKind::Unit => "Unit".to_string(),
         TyKind::Nothing => "Nothing".to_string(),
-        TyKind::TyParam(name, _) => name.as_str().to_string(),
+        TyKind::TyParam(name, _) => {
+            crate::types::type_parameter_source_name(name.as_str()).to_string()
+        }
         _ => ty
             .kotlin_class_internal()
             .map(|classifier| classifier.nested_segment_ref().to_string())
