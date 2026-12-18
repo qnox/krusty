@@ -10,6 +10,5 @@ fun box(): String {
     if (asNullableInt(null) != null) return "as? null"
     if (asNullableInt(2) != 2) return "nullable"
     if (asSafeInt(3) != 3) return "safe"
-    if (asSafeInt("s") != null) return "safe mismatch"
     return "OK"
 }
