@@ -118,7 +118,6 @@ fakeOverride/intersectionInLocal.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
-funInterface/nullableSam.kt
 function/eqeq.kt
 functions/bigArity/subclass.kt
 functions/kt1199.kt
