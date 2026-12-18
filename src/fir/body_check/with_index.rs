@@ -5,8 +5,8 @@
 use super::*;
 use crate::fir::{
     FirBuiltinIterableKind, FirCharSequenceIndexing, FirConversionKind, FirDestructureEntry,
-    FirExprKind, FirIndexedValueComponent, FirStatementId, FirStatementKind, FirWithIndexLoop,
-    LocalValueId,
+    FirExprKind, FirIndexedValueComponent, FirStatementId, FirStatementKind,
+    FirUnsignedArrayIndexing, FirWithIndexLoop, LocalValueId,
 };
 use crate::libraries::CompilerIntrinsic;
 use crate::resolve::ResolvedCall;
@@ -248,6 +248,17 @@ impl BodyFirChecker<'_> {
             .info
             .semantic_ty(receiver_source)
             .platform_lower_bound();
+        if let Some(indexing) = self.unsigned_array_indexing(span, receiver_ty)? {
+            let element_ty = receiver_ty
+                .array_read_elem()
+                .ok_or_else(|| self.failure(Some(span), BodyCheckFailureKind::MissingSourceSpan))?;
+            return Ok(Some(FirLoopHeader::Iterable {
+                variable: element,
+                variable_ty: self.resolved_type(span, element_ty)?,
+                kind: FirBuiltinIterableKind::UnsignedArray(Box::new(indexing)),
+                iterable: receiver,
+            }));
+        }
         let indexed = receiver_ty
             .array_read_elem()
             .map(|element| (element, FirBuiltinIterableKind::Array))
@@ -315,6 +326,42 @@ impl BodyFirChecker<'_> {
         let get = self.selected_call_target(Some(span), Some(&indexing.get))?;
         Ok(Some(FirCharSequenceIndexing {
             length,
+            get: get.target,
+        }))
+    }
+
+    /// The `size` and `get` of an unsigned array class (`iterable_ty`) selected for indexing an
+    /// unsigned array loop. `None` when `iterable_ty` is not an unsigned array or when no library
+    /// declaration was selected.
+    pub(super) fn unsigned_array_indexing(
+        &self,
+        span: crate::diag::Span,
+        iterable_ty: Ty,
+    ) -> Result<Option<FirUnsignedArrayIndexing>, BodyCheckFailure> {
+        let Some(array_ty) = iterable_ty.unsigned_array_ty() else {
+            return Ok(None);
+        };
+        let Some(indexing) = self.info.unsigned_array_indexing(array_ty) else {
+            return Ok(None);
+        };
+        let size = self.property_target_at(
+            Some(span),
+            None,
+            Some(super::properties::ExternalPropertyTarget {
+                property: indexing.size.property,
+                receiver: Some(array_ty),
+                parameters: Vec::new(),
+                result: indexing.size.ty,
+                extension_receiver_parameter: None,
+                metadata_constant_read: false,
+                semantic_role: None,
+            }),
+            false,
+            &[],
+        )?;
+        let get = self.selected_call_target(Some(span), Some(&indexing.get))?;
+        Ok(Some(FirUnsignedArrayIndexing {
+            size,
             get: get.target,
         }))
     }

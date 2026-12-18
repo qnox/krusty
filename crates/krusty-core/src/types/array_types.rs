@@ -82,6 +82,24 @@ impl Ty {
             if prim_array_element(n).is_some_and(|element| element.is_unsigned()))
     }
 
+    /// The unsigned array classifier type (`kotlin.UByteArray`, `kotlin.UShortArray`,
+    /// `kotlin.UIntArray`, or `kotlin.ULongArray`) if this type or its upper/lower bound denotes an
+    /// unsigned specialized array, and `None` otherwise.
+    pub fn unsigned_array_ty(self) -> Option<Ty> {
+        match self.kind() {
+            TyKind::Obj(n, _)
+                if prim_array_element(n).is_some_and(|element| element.is_unsigned()) =>
+            {
+                Some(Ty::obj_name(n))
+            }
+            TyKind::TyParam(_, inner)
+            | TyKind::Var(_, inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::MutabilityFlexible(inner) => inner.unsigned_array_ty(),
+            _ => None,
+        }
+    }
+
     /// Whether a generated `toString` renders a property of this type by its CONTENTS (`[1, 2]`),
     /// as Kotlin's data and value classes render an array property. An unsigned array is a value
     /// class and renders through its own `toString` (`UIntArray(storage=[1])`), so it is not one.
@@ -155,5 +173,39 @@ mod tests {
         assert_eq!(list.array_read_elem(), None);
         assert!(!list.is_array());
         assert!(!list.is_reference_array());
+    }
+
+    #[test]
+    fn unsigned_array_ty_extracts_classifier_across_bounds_and_wrappers() {
+        for name in [
+            "kotlin/UByteArray",
+            "kotlin/UShortArray",
+            "kotlin/UIntArray",
+            "kotlin/ULongArray",
+        ] {
+            let expected = Ty::obj(name);
+            assert_eq!(expected.unsigned_array_ty(), Some(expected), "{name}");
+            assert_eq!(
+                Ty::platform_nullable(expected).unsigned_array_ty(),
+                Some(expected),
+                "{name}!"
+            );
+            assert_eq!(
+                Ty::mutability_flexible(expected).unsigned_array_ty(),
+                Some(expected),
+                "flex {name}"
+            );
+            assert_eq!(
+                Ty::ty_param("T", expected).unsigned_array_ty(),
+                Some(expected),
+                "T : {name}"
+            );
+        }
+        assert_eq!(Ty::obj("kotlin/IntArray").unsigned_array_ty(), None);
+        assert_eq!(
+            Ty::obj_args("kotlin/Array", &[Ty::UInt]).unsigned_array_ty(),
+            None
+        );
+        assert_eq!(Ty::String.unsigned_array_ty(), None);
     }
 }
