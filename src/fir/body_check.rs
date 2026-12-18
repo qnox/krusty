@@ -72,6 +72,7 @@ mod plugins;
 mod progression_tests;
 mod progressions;
 mod properties;
+mod property_substitutions;
 #[cfg(test)]
 mod property_tests;
 mod receiver_provenance;

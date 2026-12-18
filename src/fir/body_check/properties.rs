@@ -1714,28 +1714,6 @@ impl BodyFirChecker<'_> {
             .map(Vec::into_boxed_slice)
     }
 
-    /// Publish the substitutions the resolver recorded with a selected member-extension property
-    /// access. A dependency property has no module declaration and publishes none here.
-    fn member_extension_substitutions(
-        &self,
-        expression: ExprId,
-        declaration: Option<DeclarationId>,
-        selected: Option<&crate::resolve::SelectedGenericCall>,
-    ) -> Result<Box<[FirTypeSubstitution]>, BodyCheckFailure> {
-        let (Some(declaration), Some(selected)) = (declaration, selected) else {
-            return Ok(Box::new([]));
-        };
-        self.module_substitutions(
-            self.file.expr_span(expression),
-            declaration,
-            selected.materialized_arguments().map(|(ordinal, value)| {
-                super::calls::substitutions::CheckedTypeArgument::from_selected(
-                    selected, ordinal, value,
-                )
-            }),
-        )
-    }
-
     /// Record an inline accessor and the names of its already-checked type arguments.
     /// Expansion reads this record and does not ask the index whether the accessor is inline.
     pub(super) fn inline_accessor_splice(
