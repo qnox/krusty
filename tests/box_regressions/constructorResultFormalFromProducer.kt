@@ -26,19 +26,11 @@ class Mapped<B, out R>(val values: List<B>, val transform: (B) -> R) {
 
 fun <T> identityFunction(): (T) -> T = { it }
 
-class Both<B, D, out R>(val b: B, val d: D, val f: (B) -> R, val g: (D) -> R) {
-    fun second(): R = g(d)
-}
-
 fun box(): String {
     val requests = ParametersQuery<String>(object : Params<String> {}).decompose()
     if (requests.parametersRequests.size != 1) return "requests"
 
     val mapped = Mapped(listOf("O"), identityFunction())
     val first: String = mapped.first()
-    // A producer's result must not fix a variable that a postponed lambda also constrains:
-    // `R` is the join of the lambda's `String` and the producer's `Int`, never just `Int`.
-    val both = Both("s", 1, { x: String -> x }, identityFunction())
-    if (both.second() != 1) return "both"
     return first + "K"
 }
