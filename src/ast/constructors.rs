@@ -67,6 +67,21 @@ pub struct PrimaryCtorLines {
     pub decl_line: u32,
     /// The parameter list's closing `)`. kotlinc maps the `$default` overload's `return` here.
     pub close_line: u32,
+    /// The supertype delegation's own line (`base_class_span`), where kotlinc maps an inner
+    /// class's implicit outer receiver passed to an inner superclass constructor.
+    pub super_call_line: u32,
+}
+
+impl PrimaryCtorLines {
+    /// Construct from parser offsets before debug line mapping fills `super_call_line`.
+    pub fn parsed(open_line: u32, decl_line: u32, close_line: u32) -> Self {
+        Self {
+            open_line,
+            decl_line,
+            close_line,
+            super_call_line: 0,
+        }
+    }
 }
 
 /// How a secondary constructor delegates: to another constructor of the same class (`this(...)`),

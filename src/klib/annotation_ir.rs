@@ -6,8 +6,7 @@
 
 use super::body_tree::{BodyExprId, BodyKind, CallTarget, FunctionBody};
 use super::inline_ir::BodyFacts;
-use crate::backend::BackendClassifierSource;
-use crate::ir::{AnnoValue, AppliedAnnotation, DeclarationAnnotations, IrConst};
+use crate::ir::{AnnoValue, AppliedAnnotation, DeclarationAnnotations, IrConst, IrFile};
 use crate::metadata::semantic::KotlinType;
 use crate::types::Ty;
 
@@ -22,12 +21,13 @@ pub(super) struct PreparedAnnotation {
 /// writer records exactly: the declaration is then left unserialized.
 pub(super) fn prepare(
     annotations: &DeclarationAnnotations,
+    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedAnnotation>> {
     annotations
         .declared_applications()
         .iter()
-        .map(|application| prepare_application(application, facts.classifiers))
+        .map(|application| prepare_application(application, ir, facts))
         .collect()
 }
 
@@ -43,6 +43,7 @@ pub(super) fn prepare_property(
     // The applications `declared` counts that land on the accessors and the field, which are
     // written there.
     elsewhere: usize,
+    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedAnnotation>> {
     if other_sites
@@ -53,7 +54,7 @@ pub(super) fn prepare_property(
         return None;
     }
     match property {
-        Some(property) => prepare(property, facts),
+        Some(property) => prepare(property, ir, facts),
         None => (declared.len() == elsewhere).then(Vec::new),
     }
 }
@@ -71,6 +72,7 @@ pub(super) struct PreparedAccessorAnnotations {
 pub(super) fn prepare_accessors(
     accessors: Option<&crate::ir::AccessorAnnotations>,
     has_setter: bool,
+    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<PreparedAccessorAnnotations> {
     let Some(accessors) = accessors else {
@@ -87,26 +89,28 @@ pub(super) fn prepare_accessors(
         return None;
     }
     Some(PreparedAccessorAnnotations {
-        getter: prepare(&accessors.getter, facts)?,
-        setter: prepare(&accessors.setter, facts)?,
-        setter_parameter: prepare(&accessors.setter_parameter, facts)?,
+        getter: prepare(&accessors.getter, ir, facts)?,
+        setter: prepare(&accessors.setter, ir, facts)?,
+        setter_parameter: prepare(&accessors.setter_parameter, ir, facts)?,
     })
 }
 
 /// The applications a property's backing field states.
 pub(super) fn prepare_field(
     field: Option<&DeclarationAnnotations>,
+    ir: &IrFile,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedAnnotation>> {
-    field.map_or_else(|| Some(Vec::new()), |field| prepare(field, facts))
+    field.map_or_else(|| Some(Vec::new()), |field| prepare(field, ir, facts))
 }
 
 fn prepare_application(
     application: &AppliedAnnotation,
-    classifiers: &dyn BackendClassifierSource,
+    ir: &IrFile,
+    facts: &BodyFacts<'_>,
 ) -> Option<PreparedAnnotation> {
     let mut body = FunctionBody::default();
-    let call = application_call(&mut body, application, classifiers)?;
+    let call = application_call(&mut body, application, ir, facts)?;
     Some(PreparedAnnotation { body, call })
 }
 
@@ -114,11 +118,21 @@ fn prepare_application(
 fn application_call(
     body: &mut FunctionBody,
     application: &AppliedAnnotation,
-    classifiers: &dyn BackendClassifierSource,
+    ir: &IrFile,
+    facts: &BodyFacts<'_>,
 ) -> Option<BodyExprId> {
+    let classifiers = facts.classifiers;
     let fact = classifiers.classifier(application.internal)?;
     let constructor = fact.annotation_constructor.as_ref()?;
-    let class = &fact.klib_identity.as_ref()?.signature;
+    // A dependency's annotation class carries the identity its provider published; one this
+    // producer declares is exported with its own file's classifiers.
+    let class = match fact.klib_identity.as_ref() {
+        Some(identity) => &identity.signature,
+        None => {
+            let declared = ir.class_id_by_name(application.internal)?;
+            &facts.exports.classifier(declared)?.signature
+        }
+    };
     // Without a written form there is no telling which elements the application states.
     let written = application.written_order.as_ref()?;
     let parameters = constructor
@@ -136,8 +150,8 @@ fn application_call(
             .position(|(element, _)| element == &**name)
             .filter(|position| written.iter().any(|at| usize::from(*at) == *position));
         let argument = match (stated, constructor.vararg == Some(index)) {
-            (Some(position), _) => value(body, *ty, &application.values[position].1, classifiers)?,
-            (None, true) => vararg(body, *ty, &[], classifiers)?,
+            (Some(position), _) => value(body, *ty, &application.values[position].1, ir, facts)?,
+            (None, true) => vararg(body, *ty, &[], ir, facts)?,
             (None, false) => body.push(*ty, BodyKind::Absent),
         };
         arguments.push(argument);
@@ -159,7 +173,8 @@ fn value(
     body: &mut FunctionBody,
     ty: Ty,
     argument: &AnnoValue,
-    classifiers: &dyn BackendClassifierSource,
+    ir: &IrFile,
+    facts: &BodyFacts<'_>,
 ) -> Option<BodyExprId> {
     let declared = ty.non_null();
     match argument {
@@ -196,9 +211,9 @@ fn value(
         AnnoValue::Annotation(nested)
             if declared.kotlin_class_internal() == Some(nested.internal) =>
         {
-            application_call(body, nested, classifiers)
+            application_call(body, nested, ir, facts)
         }
-        AnnoValue::Array(elements) => vararg(body, declared, elements, classifiers),
+        AnnoValue::Array(elements) => vararg(body, declared, elements, ir, facts),
         _ => None,
     }
 }
@@ -208,12 +223,13 @@ fn vararg(
     body: &mut FunctionBody,
     ty: Ty,
     elements: &[AnnoValue],
-    classifiers: &dyn BackendClassifierSource,
+    ir: &IrFile,
+    facts: &BodyFacts<'_>,
 ) -> Option<BodyExprId> {
     let element = reference_array_element(ty)?;
     let elements = elements
         .iter()
-        .map(|argument| Some((value(body, element, argument, classifiers)?, false)))
+        .map(|argument| Some((value(body, element, argument, ir, facts)?, false)))
         .collect::<Option<Vec<_>>>()?;
     Some(body.push(ty, BodyKind::Vararg { element, elements }))
 }

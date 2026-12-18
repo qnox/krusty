@@ -168,8 +168,8 @@ pub struct BackendClassifierFact {
     /// The classifier a source class's static `CREATOR` field is declared as: a `@JvmField`
     /// property named `CREATOR` of its companion. Dependencies publish none.
     pub creator_field_type: Option<TypeName>,
-    /// For an annotation class its provider published, the elements its constructor declares.
-    /// A source annotation class does not publish them here yet.
+    /// For an annotation class, the elements its constructor declares: published by its provider
+    /// for a dependency and read from the primary constructor for a source declaration.
     pub annotation_constructor: Option<AnnotationConstructorFact>,
 }
 
@@ -219,6 +219,39 @@ struct SourceDeclaration {
     serializable_elements: Option<crate::types::SerializableClassElements>,
     /// The entries of an enum with the annotations each entry declaration states.
     enum_entries: Option<Vec<crate::types::EnumEntryFacts>>,
+}
+
+/// The elements the primary constructor of the source annotation class `declaration` declares, in
+/// declaration order. `None` while its constructor or any parameter type is not published.
+fn source_annotation_constructor(
+    index: &crate::fir::ResolvedModuleIndex,
+    declaration: crate::fir::DeclarationId,
+) -> Option<AnnotationConstructorFact> {
+    let constructor = index
+        .owned_declarations(declaration)
+        .iter()
+        .copied()
+        .find(|&child| {
+            index.declaration_anchor(child).is_some_and(|anchor| {
+                anchor.kind == crate::fir::DeclarationKind::Constructor && anchor.sibling == 0
+            })
+        })?;
+    let callable = index.callable_for_declaration(constructor)?;
+    let signature = index.signature(constructor)?;
+    let mut elements = Vec::with_capacity(signature.parameters.len());
+    let mut vararg = None;
+    for (ordinal, parameter) in signature.parameters.iter().enumerate() {
+        let header = index.callable_parameter(callable.id, ordinal as u32)?;
+        let name = index.callable_parameter_name(callable.id, ordinal as u32)?;
+        if header.flags().is_vararg() {
+            vararg = Some(ordinal);
+        }
+        elements.push((Box::from(name), parameter.get()));
+    }
+    Some(AnnotationConstructorFact {
+        elements: elements.into_boxed_slice(),
+        vararg,
+    })
 }
 
 impl BackendClassifierFact {
@@ -603,7 +636,9 @@ impl BackendModuleFacts {
                     )
                 }),
                 creator_field_type,
-                annotation_constructor: None,
+                annotation_constructor: (kind == crate::libraries::TypeKind::Annotation)
+                    .then(|| source_annotation_constructor(index, declaration))
+                    .flatten(),
             };
             source_declarations.insert(
                 classifier.classifier,
