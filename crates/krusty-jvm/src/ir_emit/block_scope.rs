@@ -1308,6 +1308,28 @@ impl Emitter<'_> {
             if lambda_branch {
                 self.mark_default_lambda_branch_line(statement, code);
             }
+            // The stub's call of the function itself returns to the signature line, where the
+            // function's own frame marker stands.
+            if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+            ) {
+                if let Some(default) = self
+                    .copied_frames
+                    .open
+                    .last()
+                    .and_then(|frame| frame.default)
+                {
+                    // A default on the signature's own line leaves no line to return from.
+                    let apart = self
+                        .ir
+                        .source_line(default)
+                        .is_some_and(|line| self.callee_signature_line(default) != Some(line));
+                    if apart {
+                        self.mark_callee_signature_line(default, code);
+                    }
+                }
+            }
             return;
         }
         *frame_open = true;
@@ -1322,6 +1344,10 @@ impl Emitter<'_> {
         let default_call_line = code.current_line();
         let default = (dead_branch || lambda_branch || is_defaulted_parameter(self.ir, statement))
             .then_some(statement);
+        // The stub starts on the signature line, ahead of the default it stores.
+        if is_defaulted_parameter(self.ir, statement) {
+            self.mark_callee_signature_line(statement, code);
+        }
         if default.is_some() {
             self.reserve_defaulted_parameter_slots(following);
         }
@@ -1342,6 +1368,28 @@ impl Emitter<'_> {
             default_body_scope,
             default_call_line,
         });
+    }
+
+    /// Mark the signature line of the inline function `statement` was copied from, mapped like
+    /// the rest of the copy. kotlinc's `$default` stub stands on it wherever its own code does.
+    fn mark_callee_signature_line(&mut self, statement: u32, code: &mut CodeBuilder) {
+        if code.is_dead() {
+            return;
+        }
+        if let Some(line) = self.callee_signature_line(statement) {
+            self.mark_expression_line(statement, line, code);
+        }
+    }
+
+    /// The source line of the signature of the innermost inline function `statement` was copied
+    /// from.
+    fn callee_signature_line(&self, statement: u32) -> Option<u32> {
+        let function = self
+            .ir
+            .inline_copy_provenance(statement)
+            .and_then(|frames| frames.first())
+            .map(|frame| frame.function)?;
+        self.ir.function_position(function).header_line()
     }
 
     /// The callee's line where the stub stored a default lambda that the expansion splices: the
