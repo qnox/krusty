@@ -231,6 +231,16 @@ impl super::SymbolResolver<'_> {
         select(&self.src, self.fn_scope, name)
     }
 
+    /// Bare-call variant of [`Self::scoped_classifier_in_scope`]: an ambiguous import level
+    /// contributes no constructor candidate so lower levels (such as default imports) still
+    /// compete.
+    pub(crate) fn scoped_call_classifier_in_scope(
+        &self,
+        name: &str,
+    ) -> CandidateSelection<ScopedClassifier> {
+        call_target(&self.src, self.fn_scope, name)
+    }
+
     /// [`Self::scoped_classifier_in_scope`] for the root of an expression qualifier.
     pub(crate) fn scoped_expression_qualifier_in_scope(
         &self,
@@ -369,29 +379,82 @@ pub(crate) fn unique_companion_candidate<T>(
     }
 }
 
-/// [`select`] for the root of an expression qualifier (`Some.foo`). Where one rung holds several
-/// classifiers, kotlinc keeps those that also denote a value, a class with a companion object, and
-/// only the remaining tie is an ambiguity: a lone companion owner is the qualifier.
+/// [`select`] for the root of an expression qualifier (`Some.foo`). An ambiguous classifier rung
+/// yields to lower rungs first (so default imports outrank ambiguous star imports); if no lower
+/// rung binds a single classifier, kotlinc keeps those that also denote a value, a class with a
+/// companion object, and only the remaining tie is an ambiguity: a lone companion owner is the
+/// qualifier.
 pub(super) fn expression_qualifier(
     source: &dyn SymbolSource,
     scope: Option<FunctionScopeRef<'_>>,
     name: &str,
 ) -> CandidateSelection<ScopedClassifier> {
-    scoped_selection_with(source, scope, name, |mut candidates| {
-        if let Some(index) =
-            unique_companion_candidate(source, &candidates, |candidate| candidate.classifier)
-        {
-            candidates = vec![candidates.swap_remove(index)];
+    match scoped_selection_skipping_ambiguous_rungs(source, scope, name) {
+        super::CandidateSelectionWithTies::None => CandidateSelection::None,
+        super::CandidateSelectionWithTies::Selected(selected) => {
+            CandidateSelection::Selected(selected)
         }
-        choose(candidates)
-    })
+        super::CandidateSelectionWithTies::Ambiguous(mut candidates) => {
+            if let Some(index) =
+                unique_companion_candidate(source, &candidates, |candidate| candidate.classifier)
+            {
+                CandidateSelection::Selected(candidates.swap_remove(index))
+            } else {
+                choose(candidates)
+            }
+        }
+    }
+}
+
+/// [`select`] for a bare call target (`Name(...)`): an ambiguous import level contributes no
+/// constructor candidate so lower levels (such as default imports) still compete.
+pub(super) fn call_target(
+    source: &dyn SymbolSource,
+    scope: Option<FunctionScopeRef<'_>>,
+    name: &str,
+) -> CandidateSelection<ScopedClassifier> {
+    match scoped_selection_skipping_ambiguous_rungs(source, scope, name) {
+        super::CandidateSelectionWithTies::None => CandidateSelection::None,
+        super::CandidateSelectionWithTies::Selected(selected) => {
+            CandidateSelection::Selected(selected)
+        }
+        super::CandidateSelectionWithTies::Ambiguous(_) => CandidateSelection::Ambiguous,
+    }
+}
+
+fn scoped_selection_skipping_ambiguous_rungs(
+    source: &dyn SymbolSource,
+    scope: Option<FunctionScopeRef<'_>>,
+    name: &str,
+) -> super::CandidateSelectionWithTies<ScopedClassifier> {
+    let mut first_ambiguous: Option<Vec<ScopedClassifier>> = None;
+    let selection = scoped_selection_with(source, scope, name, |candidates| {
+        if candidates.len() > 1 {
+            first_ambiguous.get_or_insert(candidates);
+            CandidateSelection::None
+        } else {
+            choose(candidates)
+        }
+    });
+    match selection {
+        CandidateSelection::None => match first_ambiguous {
+            Some(candidates) => super::CandidateSelectionWithTies::Ambiguous(candidates),
+            None => super::CandidateSelectionWithTies::None,
+        },
+        CandidateSelection::Selected(selected) => {
+            super::CandidateSelectionWithTies::Selected(selected)
+        }
+        CandidateSelection::Ambiguous => {
+            unreachable!("ambiguity at a rung is recorded in first_ambiguous")
+        }
+    }
 }
 
 fn scoped_selection_with(
     source: &dyn SymbolSource,
     scope: Option<FunctionScopeRef<'_>>,
     name: &str,
-    choose: impl Fn(Vec<ScopedClassifier>) -> CandidateSelection<ScopedClassifier>,
+    mut choose: impl FnMut(Vec<ScopedClassifier>) -> CandidateSelection<ScopedClassifier>,
 ) -> CandidateSelection<ScopedClassifier> {
     match scope {
         None => CandidateSelection::None,
@@ -464,5 +527,144 @@ mod tests {
         assert!(!levels[3].builtins_only);
         assert_eq!(levels[4].packages, vec![type_name("java/lang")]);
         assert!(!levels[4].builtins_only);
+    }
+
+    #[test]
+    fn call_classifier_lookup_skips_ambiguous_explicit_star_level_for_default_import() {
+        struct PairScope;
+
+        impl crate::symbol_source::SymbolSource for PairScope {
+            fn symbols(
+                &self,
+                namespace: crate::symbol_source::SymbolNamespace,
+                name: &str,
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+                let internal = match namespace {
+                    crate::symbol_source::SymbolNamespace::Package(package)
+                        if name == "Pair"
+                            && ["s1", "s2", "kotlin"]
+                                .iter()
+                                .any(|known| package.matches(known)) =>
+                    {
+                        Some(crate::types::type_name_child(package, name))
+                    }
+                    _ => None,
+                };
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
+                    builtin_classifier: false,
+                    classifier_name: internal,
+                    classifier_declaration: internal
+                        .map(crate::libraries::ClassifierDeclaration::Ordinary),
+                    classifier: internal.map(|_| {
+                        std::sync::Arc::new(crate::libraries::LibraryType::declaration_header())
+                    }),
+                    callables: crate::libraries::Callables::None,
+                    companion_extensions: crate::libraries::Callables::None,
+                    importable_declaration: false,
+                })
+            }
+        }
+
+        let imports = crate::symbol_resolver::FunctionImportScope::new(
+            std::iter::empty(),
+            [
+                vec![type_name("use")],
+                vec![type_name("s1"), type_name("s2")],
+                vec![type_name("kotlin")],
+                Vec::new(),
+            ],
+        );
+        let resolver = crate::symbol_resolver::SymbolResolver::new_import_scoped_with_module(
+            &crate::libraries::EmptySymbolSource,
+            &PairScope,
+            &imports,
+        );
+        assert!(matches!(
+            resolver.scoped_classifier_in_scope("Pair"),
+            crate::symbol_resolver::CandidateSelection::Ambiguous
+        ));
+        match resolver.scoped_call_classifier_in_scope("Pair") {
+            crate::symbol_resolver::CandidateSelection::Selected(selected) => {
+                assert_eq!(selected.classifier, type_name("kotlin/Pair"));
+            }
+            _ => panic!("expected default-import kotlin/Pair selection in call position"),
+        }
+    }
+
+    #[test]
+    fn expression_qualifier_skips_ambiguous_star_level_with_companion_for_default_import() {
+        struct RegexAndFooScope;
+
+        impl crate::symbol_source::SymbolSource for RegexAndFooScope {
+            fn symbols(
+                &self,
+                namespace: crate::symbol_source::SymbolNamespace,
+                name: &str,
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+                let internal = match namespace {
+                    crate::symbol_source::SymbolNamespace::Package(package)
+                        if (name == "Regex"
+                            && ["s1", "s2", "kotlin/text"]
+                                .iter()
+                                .any(|known| package.matches(known)))
+                            || (name == "Foo"
+                                && ["s1", "s2"].iter().any(|known| package.matches(known))) =>
+                    {
+                        Some(crate::types::type_name_child(package, name))
+                    }
+                    _ => None,
+                };
+                let classifier = internal.map(|classifier_name| {
+                    let mut library = crate::libraries::LibraryType::declaration_header();
+                    if classifier_name.matches("s1/Regex")
+                        || classifier_name.matches("kotlin/text/Regex")
+                        || classifier_name.matches("s1/Foo")
+                    {
+                        library.companion_object = Some((
+                            "Companion".to_string(),
+                            crate::types::type_name_nested_child(classifier_name, "Companion"),
+                        ));
+                    }
+                    std::sync::Arc::new(library)
+                });
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
+                    builtin_classifier: false,
+                    classifier_name: internal,
+                    classifier_declaration: internal
+                        .map(crate::libraries::ClassifierDeclaration::Ordinary),
+                    classifier,
+                    callables: crate::libraries::Callables::None,
+                    companion_extensions: crate::libraries::Callables::None,
+                    importable_declaration: false,
+                })
+            }
+        }
+
+        let imports = crate::symbol_resolver::FunctionImportScope::new(
+            std::iter::empty(),
+            [
+                vec![type_name("use")],
+                vec![type_name("s1"), type_name("s2")],
+                vec![type_name("kotlin/text")],
+                Vec::new(),
+            ],
+        );
+        let resolver = crate::symbol_resolver::SymbolResolver::new_import_scoped_with_module(
+            &crate::libraries::EmptySymbolSource,
+            &RegexAndFooScope,
+            &imports,
+        );
+        match resolver.scoped_expression_qualifier_in_scope("Regex") {
+            crate::symbol_resolver::CandidateSelection::Selected(selected) => {
+                assert_eq!(selected.classifier, type_name("kotlin/text/Regex"));
+            }
+            _ => panic!("expected lower default-import kotlin/text/Regex qualifier"),
+        }
+        match resolver.scoped_expression_qualifier_in_scope("Foo") {
+            crate::symbol_resolver::CandidateSelection::Selected(selected) => {
+                assert_eq!(selected.classifier, type_name("s1/Foo"));
+            }
+            _ => panic!("expected unique companion owner s1/Foo when no lower rung matches"),
+        }
     }
 }
