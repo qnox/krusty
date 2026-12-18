@@ -40,6 +40,7 @@ mod class_names;
 mod common_supertype;
 use class_capture_discovery::*;
 mod argument_mapping_site;
+mod constructor_callable_references;
 mod constructor_delegation_failure;
 mod constructor_rung_failure;
 mod declaration_type_inference;
@@ -447,8 +448,7 @@ use source_type_resolution::{
     associated_companion_receiver_ty, associated_companion_receiver_ty_from_spelling,
     class_internal_resolver, classifier_over_default, definitely_non_null_binding,
     function_type_ref_shape, projected_classifier_argument_bindings, projected_typeref_argument,
-    ty_of_ref, ty_of_ref_with, type_argument_of_ref, typeref_classifier, typeref_leaf,
-    FunctionTypeRefShape,
+    ty_of_ref, ty_of_ref_with, typeref_classifier, typeref_leaf, FunctionTypeRefShape,
 };
 mod scope;
 mod selected_argument_commitment;
@@ -536,8 +536,8 @@ use capture_storage::{
 };
 use class_literal_receiver::class_literal_type;
 use collection_literals::{default_factory, standard_factory};
+use constant_evaluation::source_literal_constant;
 pub(crate) use constant_evaluation::{checked_constant_expression, CheckedConstantExpression};
-use constant_evaluation::{reference_name_reads, source_literal_constant};
 pub(crate) use context_capture::{selected_context_values, SelectedContextSources};
 use context_sensitive_resolution::expected_nested_classifier;
 use delegated_properties::{
@@ -7641,7 +7641,13 @@ impl<'a> Checker<'a> {
                     // the same `ResolvedConstructor::Source` the lowerer's default-filling
                     // consumes — exactly like an unqualified `Inner(args)` construction.
                     let declaration = self.source_class_decl_by_internal(cls.internal_name());
-                    let mut arg_tys = self.arg_tys(scope, args);
+                    let mut arg_tys = self.qualified_source_constructor_arg_types(
+                        scope,
+                        call,
+                        cls.internal_name(),
+                        args,
+                        arg_names.as_deref(),
+                    );
                     for (index, actual) in self.contextualize_constructor_arrays(
                         scope,
                         call,
@@ -8459,7 +8465,11 @@ impl<'a> Checker<'a> {
                 let shaping = self.call_lambda_shaping(
                     scope,
                     call,
-                    (rt, &name),
+                    (
+                        rt,
+                        &name,
+                        lambda_call_shapes::ValueMemberFamilyScope::ExplicitReceiver,
+                    ),
                     UntypedLambdaCall {
                         args,
                         partial: &generic_member_partial,
@@ -10523,7 +10533,11 @@ impl<'a> Checker<'a> {
                         let shaping = self.call_lambda_shaping(
                             scope,
                             call,
-                            (receiver, &fname),
+                            (
+                                receiver,
+                                &fname,
+                                lambda_call_shapes::ValueMemberFamilyScope::MemberLevel,
+                            ),
                             UntypedLambdaCall {
                                 args,
                                 partial: &partial,
@@ -10799,35 +10813,19 @@ impl<'a> Checker<'a> {
                             // irreversibly widens both calls. Result/earlier-argument constraints may
                             // already have fixed the variable, in which case the substituted shape
                             // is a real contextual type and is propagated normally.
-                            let contextual = constructor_expectations
-                                .as_ref()
-                                .zip(bare_classifier)
-                                .and_then(|(plan, internal)| {
-                                    let shape = (*plan.symbolic.get(i)?)?;
-                                    if !shape.mentions_ty_param() {
-                                        return Some(shape);
-                                    }
-                                    let actuals = typed_args.borrow().clone();
-                                    let binds = self.construction_type_param_binds(
-                                        scope, call, internal, expected, plan, &actuals,
-                                    );
-                                    let shaped = crate::types::ty_subst_keep_unbound(shape, &binds);
-                                    (!plan.type_params.iter().any(|formal| {
-                                        ty_mentions_param(shaped, std::slice::from_ref(formal))
-                                    }))
-                                    .then_some(shaped)
-                                })
-                                .or_else(|| {
-                                    constructor_expectations
-                                        .as_ref()
-                                        .and_then(|plan| plan.symbolic.get(i))
-                                        .is_none_or(|shape| shape.is_none())
-                                        .then_some(declared)
-                                });
-                            return match contextual {
-                                Some(expected) => self.expr_expected(scope, a, expected),
-                                None => self.expr(scope, a),
-                            };
+                            return self.check_unqualified_constructor_argument(
+                                scope,
+                                constructor_callable_references::UnqualifiedConstructorArgumentCheck {
+                                    call,
+                                    argument: a,
+                                    argument_index: i,
+                                    declared,
+                                    expected,
+                                    plan: constructor_expectations.as_ref(),
+                                    classifier: bare_classifier,
+                                    typed_args: &typed_args,
+                                },
+                            );
                         }
                     }
                     if matches!(self.file.expr(a), Expr::Lambda { .. }) {
@@ -14796,6 +14794,7 @@ mod tests {
 
     mod annotation_identity;
     mod explicit_backing_fields;
+    mod function_receiver_variance;
     mod range_membership;
     mod unknown_named_argument;
 
@@ -24183,12 +24182,12 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_sam_conversions.keys().collect::<Vec<_>>(),
         resolved_constructors.keys().collect::<Vec<_>>(),
     );
-    let naming = crate::frontend::ResolvedNamingFacts {
-        converted: HashSet::from_iter(selected_function_value_conversions.keys().copied()),
+    let generated_class_names = fragment.settle_generated_class_names(
+        file,
+        &selected_function_value_conversions,
         contract_descriptions,
-        name_reads: reference_name_reads(file, fragment, &expr_lowers),
-    };
-    let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
+        &expr_lowers,
+    );
     let mut info = TypeInfo {
         expr_types: captured_call_results::approximate_expression_types(file, expr_types),
         callable_reference_types: captured_call_results::approximate_reference_types(
@@ -35092,6 +35091,9 @@ impl<'a> Checker<'a> {
         let Expr::Lambda { .. } = self.file.expr(expression) else {
             return false;
         };
+        if self.file.anon_fun_receivers.contains_key(&expression.0) {
+            return false;
+        }
         if self.provisional_postponed_lambdas.contains(&expression) {
             return true;
         }
@@ -35609,8 +35611,10 @@ impl<'a> Checker<'a> {
             self.source_constructor_captured_bindings(scope, class, bound_outer);
         seeded.extend(captured_bindings.iter().map(|(name, ty)| (*name, *ty)));
         let mut contextual_actuals = HashMap::default();
+        let mut probed_callable_references = HashMap::default();
         for (slot, &(shape, definitely_non_null)) in parameter_shapes.iter().enumerate() {
-            let Some((argument, _)) = self.source_constructor_argument(slot, slots, args, arg_tys)
+            let Some((argument, probed_actual)) =
+                self.source_constructor_argument(slot, slots, args, arg_tys)
             else {
                 continue;
             };
@@ -35627,6 +35631,19 @@ impl<'a> Checker<'a> {
                         && !expected_bindings.contains_key(formal.as_str())
                 });
             if retains_constructor_formal {
+                self.probe_open_source_constructor_callable_reference(
+                    scope,
+                    constructor_callable_references::SourceConstructorCallableRefProbe {
+                        call,
+                        argument,
+                        type_params: &class.type_params,
+                        explicitly_bound: &explicitly_bound,
+                        expected_bindings: &expected_bindings,
+                        expected,
+                        probed_actual,
+                        probed_callable_references: &mut probed_callable_references,
+                    },
+                );
                 continue;
             }
             let contextual = match (self.file.expr(argument), expected.non_null().kind()) {
@@ -35688,6 +35705,7 @@ impl<'a> Checker<'a> {
                 {
                     let actual = contextual_actuals
                         .get(&argument)
+                        .or_else(|| probed_callable_references.get(&argument))
                         .copied()
                         .unwrap_or(probed_actual);
                     // A nested generic producer can have only a provisional result until this
@@ -35753,6 +35771,8 @@ impl<'a> Checker<'a> {
                                 })
                         })
                         .unwrap_or(actual);
+                    let (shape, actual) =
+                        self.constructor_functional_inference_pair(scope, argument, shape, actual);
                     merge_source_constructor_shape_bindings(
                         shape,
                         actual,
@@ -36085,6 +36105,19 @@ impl<'a> Checker<'a> {
                 // checked FIR must not retain the constructor declaration's open type parameter in
                 // a non-generic caller body.
                 self.check_argument_expected(scope, argument, substituted, has_receiver, None)
+            } else if !class
+                .type_params
+                .iter()
+                .any(|formal| ty_mentions_param(substituted, std::slice::from_ref(formal)))
+                && matches!(self.file.expr(argument), Expr::CallableRef { .. })
+            {
+                self.recheck_constructor_callable_reference(
+                    scope,
+                    argument,
+                    substituted,
+                    contextual_actuals.contains_key(&argument),
+                )
+                .unwrap_or(probed_actual)
             } else if self.call_result_can_bind_expected(argument, substituted) {
                 self.expr_expected(scope, argument, substituted)
             } else {
@@ -37013,23 +37046,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The member family `receiver.name(...)` selects from: the receiver's member overloads, joined
-    /// by the inner-classifier constructors a member level offers beside them.
-    fn value_member_family(&self, receiver: Ty, name: &str) -> ProviderMemberFamily {
-        let mut members = self.resolver().member_overloads(receiver, name);
-        if !members.is_empty() {
-            members.splice(
-                0..0,
-                self.member_level_constructor_candidates(receiver, name),
-            );
-        }
-        ProviderMemberFamily {
-            result_constraint: CallResultConstraint::None,
-            receiver,
-            members,
-        }
-    }
-
     /// The [`CallArgKind`] for an already-checked argument — pure, no checking side effects.
     fn call_arg_kind(&self, scope: &CheckerScope<'_>, argument: ExprId) -> CallArgKind {
         let ty = if matches!(self.file.expr(argument), Expr::Lambda { .. })
@@ -37359,7 +37375,11 @@ impl<'a> Checker<'a> {
         let shaping = self.call_lambda_shaping(
             scope,
             call,
-            (receiver, name),
+            (
+                receiver,
+                name,
+                lambda_call_shapes::ValueMemberFamilyScope::ExplicitReceiver,
+            ),
             UntypedLambdaCall {
                 args,
                 partial: &partial,
@@ -43967,46 +43987,6 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// Check `expression` against `expected`, giving a lambda its contextual function shape.
-    pub(super) fn check_expected_operand(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        expected: Ty,
-        has_receiver: bool,
-        label: Option<&str>,
-    ) -> Ty {
-        let expected = self.declared_function_semantic_type(expected);
-        if matches!(self.file.expr(expression), Expr::Lambda { .. }) {
-            if let TyKind::Fun(signature) = expected.non_null().kind() {
-                let checked = if Self::type_is_lexically_fixed(scope, signature.ret) {
-                    self.check_lambda_with_fixed_function_type_and_params_labeled(
-                        scope,
-                        expression,
-                        signature,
-                        &signature.params,
-                        has_receiver,
-                        label,
-                    )
-                } else {
-                    self.check_lambda_with_function_type_labeled(
-                        scope,
-                        expression,
-                        signature,
-                        has_receiver,
-                        label,
-                    )
-                };
-                crate::trace_compiler!(
-                    "lambda_apply",
-                    "contextual lambda expression={expression:?} expected={expected:?} checked={checked:?}"
-                );
-                return checked;
-            }
-        }
-        self.expr_expected(scope, expression, expected)
-    }
-
     fn check_lambda_with_implicit_receivers_labeled(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -44032,6 +44012,20 @@ impl<'a> Checker<'a> {
     /// formal cannot have its body judged yet: keep that probe's diagnostics outside the shared
     /// sink until a closed recheck supersedes them or the surrounding statement commits them.
     fn check_lambda_with_implicit_receivers_and_return_labeled(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        shape: LambdaShape<'_>,
+        label: Option<&str>,
+        mode: LambdaCheckMode,
+    ) -> Ty {
+        if let Some(receiver_ref) = self.file.anon_fun_receivers.get(&e.0).cloned() {
+            return self.check_anonymous_extension_function(scope, e, &receiver_ref, label);
+        }
+        self.check_lambda_shape_with_postponed_diagnostics(scope, e, shape, label, mode)
+    }
+
+    pub(super) fn check_lambda_shape_with_postponed_diagnostics(
         &mut self,
         scope: &CheckerScope<'_>,
         e: ExprId,
@@ -44594,42 +44588,6 @@ impl<'a> Checker<'a> {
     /// Both bare and qualified/named construction reach this operation with the same selected target;
     /// source spelling and symbol origin are irrelevant. The selected parameter supplies the first
     /// real expectation, including a provider SAM method's parameter types. Arguments checked earlier
-    /// are left untouched so their bodies and diagnostics are never duplicated.
-    fn check_selected_constructor_lambdas(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        args: &[ExprId],
-        argument_types: &[Ty],
-    ) {
-        // A lambda argument whose checking the argument pass DEFERRED (still unchecked now) gets its
-        // first check here, against the selected constructor's parameter: a SAM-interface parameter
-        // contributes its method's parameter types — the conversion `expect_call_arg` applies after
-        // method-call selection — any other parameter is the expectation. An already-checked
-        // argument (every non-deferred call shape) is left as it is.
-        let recheck = |c: &mut Self, parameter: Ty, argument: ExprId| {
-            if matches!(c.file.expr(argument), Expr::Lambda { .. })
-                && c.expr_types[argument.0 as usize] == Ty::Error
-            {
-                crate::trace_compiler!(
-                    "lambda_apply",
-                    "selected constructor lambda argument={argument:?} parameter={parameter:?}"
-                );
-                if c.semantic_sam_signature(parameter).is_some() {
-                    // `expect_call_arg` ignores the provisional actual for a selected SAM and checks
-                    // the body against the SAM method. Pass the current slot only to preserve that
-                    // shared call-argument boundary.
-                    let actual = c.expr_types[argument.0 as usize];
-                    c.expect_call_arg(scope, parameter, argument, actual);
-                } else {
-                    c.check_argument_expected(scope, argument, parameter, false, None);
-                }
-            }
-        };
-        for (&argument, &parameter) in args.iter().zip(argument_types) {
-            recheck(self, parameter, argument);
-        }
-    }
-
     fn record_resolved_library_constructor(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -44856,12 +44814,10 @@ impl<'a> Checker<'a> {
                         continue;
                     };
                     let actual = self.expr_types[argument.0 as usize];
-                    // Constructor and caller type parameters are declaration-scoped. Their source
-                    // names may coincide (`class Wrapper<T>` inside `class Container<T>`), but the
-                    // constructor's `T` must still bind to the caller's symbolic `T`. Generic
-                    // call inference deliberately ignores `T` against itself within one signature;
-                    // constructor inference crosses declaration owners and therefore retains it.
-                    Self::constrain_constructor_parameter(*parameter, actual, &mut bindings);
+                    let (parameter, actual) = self.constructor_functional_inference_pair(
+                        scope, *argument, *parameter, actual,
+                    );
+                    Self::constrain_constructor_parameter(parameter, actual, &mut bindings);
                 }
                 crate::symbol_resolver::constrain_constructor_result(
                     internal,
@@ -44996,40 +44952,6 @@ impl<'a> Checker<'a> {
             }
         }
         Ty::obj_name(internal)
-    }
-
-    /// Collect one classifier-constructor constraint across declaration ownership. Generic-call
-    /// unification deliberately ignores a self equation, but a constructor result must still retain
-    /// a lexically fixed class parameter when both the selected symbolic parameter and its argument
-    /// carry that exact stable identity (`Wrapper<T>(value: T)`).
-    fn constrain_constructor_parameter(
-        declared: Ty,
-        actual: Ty,
-        bindings: &mut crate::symbol_resolver::GSigBinds,
-    ) {
-        match (declared.non_null().kind(), actual.non_null().kind()) {
-            (TyKind::TyParam(formal, _), TyKind::TyParam(actual_name, _))
-            | (TyKind::Var(formal, _), TyKind::Var(actual_name, _))
-                if actual_name == formal =>
-            {
-                bindings.insert(crate::types::TyParamName::new(&formal), actual.non_null());
-                return;
-            }
-            (
-                TyKind::Obj(declared_owner, declared_args),
-                TyKind::Obj(actual_owner, actual_args),
-            ) if declared_owner == actual_owner => {
-                for (&declared, &actual) in declared_args.iter().zip(actual_args) {
-                    Self::constrain_constructor_parameter(declared, actual, bindings);
-                }
-            }
-            (TyKind::InProjection(declared), TyKind::InProjection(actual))
-            | (TyKind::OutProjection(declared), TyKind::OutProjection(actual)) => {
-                Self::constrain_constructor_parameter(declared, actual, bindings);
-            }
-            _ => {}
-        }
-        crate::symbol_resolver::unify_inferred_ty(declared, actual, bindings);
     }
 
     /// Attach inferred source type arguments to a constructor result.

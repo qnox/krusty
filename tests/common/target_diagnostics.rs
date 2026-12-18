@@ -31,7 +31,7 @@ pub fn front_end_diagnostic_records_with_features_for(
     features: &krusty::features::LangFeatures,
 ) -> Vec<krusty::diag::Diagnostic> {
     common::on_compiler_thread(|| {
-        let cp = common::cached_classpath(cp_jars, jdk_modules);
+        let cp = common::fresh_classpath(cp_jars, jdk_modules);
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
         );

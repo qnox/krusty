@@ -859,6 +859,48 @@ impl<'a> FileLowering<'a> {
         Ok(id)
     }
 
+    /// The stub a call of the variadic C function `symbol` goes through when `vector_registers`
+    /// vector registers carry arguments: `mov al, N; jmp symbol`. System V x86-64 callees read the
+    /// count from `%al` to decide whether to save the vector registers their `va_arg` reads.
+    /// One stub exists per symbol, count and call-site signature, which its name encodes.
+    fn vector_count_stub(
+        &mut self,
+        symbol: &str,
+        target: FuncId,
+        vector_registers: usize,
+        carried: &[Ty],
+        signature: Signature,
+    ) -> Result<FuncId, Unsupported> {
+        let shape: String = carried
+            .iter()
+            .map(|ty| match self.carrier(*ty) {
+                carrier::Carrier::Scalar(clif, _) => clif.to_string(),
+                _ => "ref".to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("_");
+        let name = format!("{symbol}$vector_count_{vector_registers}${shape}");
+        if let Some(cranelift_module::FuncOrDataId::Func(existing)) = self.module.get_name(&name) {
+            return Ok(existing);
+        }
+        let id = self
+            .module
+            .declare_function(&name, Linkage::Local, &signature)
+            .map_err(|error| format!("declaring the variadic stub `{name}` ({error})"))?;
+        // `mov al, imm8` then `jmp rel32` to `symbol`.
+        let code = [0xB0, vector_registers as u8, 0xE9, 0, 0, 0, 0];
+        let relocation = cranelift_module::ModuleReloc {
+            offset: 3,
+            kind: cranelift_codegen::binemit::Reloc::X86CallPLTRel4,
+            name: cranelift_module::ModuleRelocTarget::user(0, target.as_u32()),
+            addend: -4,
+        };
+        self.module
+            .define_function_bytes(id, 16, &code, &[relocation])
+            .map_err(|error| format!("defining the variadic stub `{name}` ({error})"))?;
+        Ok(id)
+    }
+
     /// A string literal's UTF-8 bytes as read-only data, shared between identical literals.
     /// The slot holding the interned object for one literal text; see [`BodyLowering::string_literal`].
     fn string_object_slot(&mut self, bytes: &[u8]) -> Result<DataId, Unsupported> {
@@ -1621,33 +1663,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     ..
                 } = &**checked_op =>
             {
-                if extension_receiver.is_some() || !context_arguments.is_empty() {
-                    self.receiver_property(
-                        target,
-                        *dispatch_receiver,
-                        *extension_receiver,
-                        context_arguments,
-                        Some(*value),
-                    )?;
-                    return Ok(());
-                }
-                // A property declared in another file of the module has no layout here; its
-                // declaring file exports the entry points of one shared plan. A copy of its
-                // class this file realizes keeps the property's layout, and its own storage.
-                if self.file.is_imported_property(target)
-                    && !self.has_property_layout_at(id, target)
-                {
-                    return self.module_property_write(target, *dispatch_receiver, &[], *value);
-                }
-                match self.checked_property_at(id, target) {
-                    Ok(objects::CheckedProperty::Member(class, index)) => {
-                        self.property_write(class, index, *dispatch_receiver, *value)?
-                    }
-                    Ok(objects::CheckedProperty::TopLevel) => {
-                        self.top_level_write(target, *value)?;
-                    }
-                    Err(reason) => return Err(reason),
-                }
+                self.imported_property(
+                    target,
+                    *dispatch_receiver,
+                    *extension_receiver,
+                    context_arguments,
+                    Some(*value),
+                )?;
             }
             _ => {
                 self.expression(id)?;
@@ -2127,6 +2149,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(func, &args, &params, ret),
             IrExpr::RefNew { elem, init } => self.ref_new(elem, init),
             IrExpr::RefGet { holder, elem } => self.ref_get(holder, elem),
@@ -2448,27 +2471,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     ..
                 } = &**checked_op =>
             {
-                if extension_receiver.is_some() || !context_arguments.is_empty() {
-                    return self.receiver_property(
-                        target,
-                        *dispatch_receiver,
-                        *extension_receiver,
-                        context_arguments,
-                        None,
-                    );
-                }
-                if self.file.is_imported_property(target)
-                    && !self.has_property_layout_at(id, target)
-                {
-                    return self.module_property_read(target, *dispatch_receiver, &[]);
-                }
-                match self.checked_property_at(id, target) {
-                    Ok(objects::CheckedProperty::Member(class, index)) => {
-                        self.property_read(class, index, *dispatch_receiver)
-                    }
-                    Ok(objects::CheckedProperty::TopLevel) => self.top_level_read(target),
-                    Err(reason) => Err(reason),
-                }
+                self.imported_property(
+                    target,
+                    *dispatch_receiver,
+                    *extension_receiver,
+                    context_arguments,
+                    None,
+                )
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::PropertyReference { .. } = &**checked_op =>

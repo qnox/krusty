@@ -138,6 +138,8 @@ impl BodyGraph {
                 if !visited.insert(identity.clone()) {
                     continue;
                 }
+                // The references of the body's tree are bound now, so lowering only looks them up.
+                source.bind_klib_body_references(&identity);
                 let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
                 classifier_roots.extend(bodies.type_classifiers_in_body(&identity).iter().copied());
                 classifier_roots.extend(emitted.hierarchy_roots.iter().copied());
