@@ -7,24 +7,12 @@
 
 use super::common;
 
-const SOURCE: &str = "object Registry {\n\
-    \x20 val names: MutableList<String> = ArrayList()\n\
-    \x20 val label = \"o\"\n\
-    }\n\
-    fun box(): String {\n\
-    \x20 Registry.names.add(\"OK\")\n\
-    \x20 return if (Registry.label == \"o\") Registry.names.single() else \"fail\"\n\
-    }\n";
+const SOURCE: &str = include_str!("box_regressions/anObjectWithAGenericFieldRuns.kt");
 
 #[test]
 fn an_object_field_signature_interns_at_the_field_table_visit() {
     let classes = common::classes_against_kotlinc_module(&[("Registry.kt", SOURCE)]);
     assert_eq!(classes.differences(), Vec::<String>::new());
-}
-
-#[test]
-fn an_object_with_a_generic_field_runs() {
-    common::expect_box_ok_with_stdlib(SOURCE, "object generic field");
 }
 
 const INTERLEAVED_SOURCE: &str = "object Limits {\n\
