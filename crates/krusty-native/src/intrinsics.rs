@@ -11,6 +11,8 @@
 use krusty::types::any_member::AnyMember;
 use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
+mod regex_decomposition;
+
 /// Exact selected declaration owner as the native runtime tables see it.
 ///
 /// `physical` remains the provider-interned emission identity. `semantic` is the exact source
@@ -439,6 +441,9 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
             }
             _ => None,
         };
+    }
+    if signature.owner.package_matches("kotlin/text/regex") {
+        return regex_decomposition::runtime_function(signature);
     }
     if signature.owner.package_matches("kotlin/math") {
         return match (
