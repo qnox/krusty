@@ -1,25 +1,18 @@
-/* krusty site design system, shared by every page under site/src/pages.
-   Layout: one reading column (--measure) inside a wider frame (--frame) for heroes, tiles and
-   tables; pages are a stack of <section class="band"> blocks, each with its own .wrap.
-   Palette: the mascot's violet carries links and focus, its shell orange is the one brand
-   emphasis; neutrals lean slightly violet. Chart colors are the validated dataviz default order
-   and are never reused as UI or status colors. */
-
 :root {
   color-scheme: light;
 
   /* Surfaces and ink */
-  --bg: #fbfaff;
+  --bg: #fbfaf6;
   --surface: #ffffff;
-  --sunken: #f1eef9;
-  --fg: #17151f;
-  --muted: #5b566b;
-  --line: #e2ddef;
+  --sunken: #f0eee7;
+  --fg: #222123;
+  --muted: #57545d;
+  --line: #dddbd3;
 
   /* Brand */
-  --accent: #6236e8;
-  --accent-soft: #ebe5ff;
-  --rust: #d8431a;
+  --accent: #4338a3;
+  --accent-soft: #eae8fc;
+  --rust: var(--accent);
 
   /* Text-safe semantic ink (paired with an icon or a word, never color alone) */
   --ok: #0d7330;
@@ -30,42 +23,42 @@
   --series-2: #eb6834;
   --series-3: #1baf7a;
   --series-4: #eda100;
-  --grid: #ebe8f3;
-  --axis: #c9c4d6;
+  --grid: #e3e0d9;
+  --axis: #b9b6af;
   /* Status fills: fixed in both themes, always with an icon and a label */
   --st-good: #0ca30c;
   --st-warn: #fab219;
   --st-critical: #d03b3b;
 
   /* Type */
-  --font-display: "Bricolage Grotesque Variable", "Avenir Next", "Segoe UI", system-ui, sans-serif;
-  --font-body: "IBM Plex Sans Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-display: var(--font-body);
+  --font-body: system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --step--1: 0.875rem;
-  --step-0: 1.0625rem;
+  --step-0: 1rem;
   --step-1: 1.25rem;
-  --step-2: 1.625rem;
-  --step-3: clamp(2rem, 1.4rem + 2.6vw, 3.25rem);
+  --step-2: clamp(1.375rem, 1.2rem + 1vw, 1.875rem);
+  --step-3: clamp(2rem, 1.4rem + 2.6vw, 3rem);
 
   /* Space and shape */
   --measure: 44rem;
   --frame: 68rem;
-  --radius: 10px;
-  --radius-small: 6px;
+  --radius: 6px;
+  --radius-small: 4px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #110f17;
-    --surface: #1a1722;
-    --sunken: #221e2d;
-    --fg: #eeecf4;
-    --muted: #a6a0b8;
-    --line: #2f2a3d;
-    --accent: #a98fff;
-    --accent-soft: #2b2342;
-    --rust: #ff7246;
+    --bg: #1a191b;
+    --surface: #232225;
+    --sunken: #302f31;
+    --fg: #f6f4ec;
+    --muted: #c4c1c8;
+    --line: #434044;
+    --accent: #bcb6ff;
+    --accent-soft: #36334c;
+    --rust: var(--accent);
     --ok: #45cc72;
     --bad: #ff7a72;
     --series-1: #3987e5;
@@ -75,27 +68,6 @@
     --grid: #262231;
     --axis: #3d374c;
   }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #110f17;
-  --surface: #1a1722;
-  --sunken: #221e2d;
-  --fg: #eeecf4;
-  --muted: #a6a0b8;
-  --line: #2f2a3d;
-  --accent: #a98fff;
-  --accent-soft: #2b2342;
-  --rust: #ff7246;
-  --ok: #45cc72;
-  --bad: #ff7a72;
-  --series-1: #3987e5;
-  --series-2: #d95926;
-  --series-3: #199e70;
-  --series-4: #c98500;
-  --grid: #262231;
-  --axis: #3d374c;
 }
 
 /* Base elements */
@@ -108,7 +80,23 @@
 
 html {
   -webkit-text-size-adjust: 100%;
-  scroll-padding-top: 4.5rem;
+  scroll-padding-top: 1rem;
+  accent-color: var(--accent);
+  scrollbar-color: var(--muted) var(--sunken);
+  -webkit-tap-highlight-color: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+@media (pointer: fine) {
+  html { overscroll-behavior: none; }
+}
+
+a, button, summary {
+  touch-action: manipulation;
+}
+
+::selection {
+  color: var(--bg);
+  background: var(--accent);
 }
 
 body {
@@ -116,7 +104,7 @@ body {
   background: var(--bg);
   color: var(--fg);
   font: 400 var(--step-0) / 1.6 var(--font-body);
-  font-optical-sizing: auto;
+  caret-color: var(--accent);
 }
 
 img,
@@ -181,7 +169,7 @@ kbd {
   background: var(--sunken);
   padding: 0.08em 0.35em;
   border-radius: 4px;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 pre {
@@ -218,9 +206,6 @@ td {
 th {
   font-weight: 600;
   color: var(--muted);
-  font-size: 0.8rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 td,
@@ -239,7 +224,7 @@ th {
 }
 
 .band {
-  padding-block: clamp(2.5rem, 2rem + 3vw, 4.5rem);
+  padding-block: clamp(2rem, 1rem + 3vw, 3.5rem);
 }
 
 .band + .band {
@@ -269,7 +254,7 @@ th {
   display: grid;
   gap: 0.6rem;
   max-width: var(--measure);
-  margin-bottom: 1.75rem;
+  margin-bottom: 1.25rem;
 }
 
 .section-head p {
@@ -285,12 +270,13 @@ th {
 
 .table-scroll {
   overflow-x: auto;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
 }
 
-.table-scroll tr:last-child > * {
+.table-scroll tbody tr:last-child > * {
   border-bottom: 0;
 }
 
@@ -302,13 +288,13 @@ th {
   gap: 0.5rem;
   min-height: 2.75rem;
   padding: 0 1.15rem;
-  border-radius: 999px;
+  border-radius: var(--radius-small);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--fg);
   font: 600 var(--step-0) / 1 var(--font-body);
   text-decoration: none;
-  transition: border-color 0.15s, background-color 0.15s;
+  cursor: pointer;
 }
 
 .button:hover {
@@ -323,57 +309,6 @@ th {
 
 .button-primary:hover {
   background: color-mix(in oklab, var(--accent) 88%, var(--fg));
-}
-
-/* Stat tiles and meters (dataviz figure contract: label, value, meta) */
-
-.tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-  gap: 1rem;
-}
-
-.tile {
-  display: grid;
-  gap: 0.5rem;
-  align-content: start;
-  padding: 1.15rem 1.25rem 1.25rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  min-width: 0;
-}
-
-.tile-label {
-  font: 600 var(--step--1) / 1.3 var(--font-body);
-  color: var(--muted);
-}
-
-.tile-value {
-  font: 700 2.75rem / 1 var(--font-display);
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-}
-
-.tile-meta {
-  color: var(--muted);
-  font-size: var(--step--1);
-  font-variant-numeric: tabular-nums;
-}
-
-.meter {
-  height: 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  overflow: hidden;
-}
-
-.meter > span {
-  display: block;
-  height: 100%;
-  width: var(--value, 0%);
-  border-radius: 999px;
-  background: var(--accent);
 }
 
 /* A wide table keeps its first column in view while the rest scrolls sideways. */
@@ -391,7 +326,7 @@ th {
 
 .table-compact th,
 .table-compact td {
-  padding: 0.45rem 0.75rem;
+  padding: 0.65rem clamp(0.5rem, 1vw, 0.9rem);
 }
 
 .num {
@@ -400,8 +335,7 @@ th {
   white-space: nowrap;
 }
 
-/* Charts: SVG text uses these, never a series color. --rust stays out of charts so a series
-   never reads as brand emphasis. */
+/* Chart axes and labels */
 
 .chart text {
   fill: var(--muted);
@@ -417,18 +351,6 @@ th {
 .chart .axis {
   stroke: var(--axis);
   stroke-width: 1;
-}
-
-.chart-tooltip {
-  position: absolute;
-  pointer-events: none;
-  padding: 0.45rem 0.6rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-small);
-  box-shadow: 0 4px 16px color-mix(in oklab, var(--fg) 12%, transparent);
-  font-size: var(--step--1);
-  font-variant-numeric: tabular-nums;
 }
 
 @media (prefers-reduced-motion: reduce) {
