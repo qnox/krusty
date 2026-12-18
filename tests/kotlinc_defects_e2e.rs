@@ -919,6 +919,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WasmPrimitiveBoundAfterInterfaceBoundIsInvalid => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NullablePrimitiveUnboxTraps => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: NULL_ARRAY_ELEMENT_UNBOX,

@@ -1092,18 +1092,26 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
-    /// kotlinc-native and kotlinc-wasm fail to compile a call of a function with a type parameter
-    /// whose first bound is an interface and whose later bound is a primitive class
-    /// (`<X> where X : Comparable<Int>, X : Int`): they erase the parameter through the interface
-    /// and read the argument as the primitive. kotlinc-native's LLVM lowering rejects it ("Types
-    /// are different: 'ptr' and 'i32'", "Invalid record"); kotlinc-wasm emits a module the host
-    /// refuses to compile ("Invalid types for ref.cast"). The JVM compiles it. Fixed, krusty
+    /// kotlinc-native fails to compile a call of a function with a type parameter whose first
+    /// bound is an interface and whose later bound is a primitive class
+    /// (`<X> where X : Comparable<Int>, X : Int`): it erases the parameter through the interface
+    /// and reads the argument as the primitive, which its LLVM lowering rejects ("Types are
+    /// different: 'ptr' and 'i32'", "Invalid record"). The JVM compiles it. Fixed, krusty
     /// compiles the call.
     PrimitiveBoundAfterInterfaceBoundCrashes {
         since: None,
         fixed_in: None,
         kind: Defect,
-        platforms: [Native, WasmJs, WasmWasi],
+        platforms: [Native],
+    }
+    /// kotlinc-wasm compiles the same call of a function with a primitive class bound after an
+    /// interface bound to a module the host refuses ("Invalid types for ref.cast"). Fixed, krusty
+    /// compiles the call.
+    WasmPrimitiveBoundAfterInterfaceBoundIsInvalid {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
     }
     /// Kotlin/Native's function reference `equals` compares the referenced declaration and then
     /// asks the bound receiver, even for the reference itself: a receiver whose `equals` answers
