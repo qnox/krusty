@@ -88,6 +88,9 @@ struct PreparedConstructor {
     vararg: Option<(usize, Ty)>,
     /// Each parameter's default value, parallel to `parameters`.
     defaults: Vec<Option<ParameterDefault>>,
+    /// The applications of annotations each parameter's declaration states, parallel to
+    /// `parameters`.
+    parameter_annotations: Vec<Vec<super::annotation_ir::PreparedAnnotation>>,
     /// Whether this is the primary constructor, whose parameters the properties' backing fields
     /// are initialized from.
     primary: bool,
@@ -231,6 +234,11 @@ fn prepared_class(
                 primary_parameters.len(),
                 class.is_annotation,
             )?,
+            parameter_annotations: parameter_annotations(
+                &class.ctor_param_annotations,
+                primary_parameters.len(),
+                facts,
+            )?,
             parameters: primary_parameters.clone(),
             vararg: primary_vararg,
             primary: true,
@@ -356,6 +364,11 @@ fn prepared_class(
                 Some(&constructor.defaults),
                 parameters.len(),
                 false,
+            )?,
+            parameter_annotations: parameter_annotations(
+                &constructor.parameter_annotations,
+                parameters.len(),
+                facts,
             )?,
             parameters,
             vararg: None,
@@ -523,6 +536,24 @@ fn parameter_defaults(
                 ParameterDefault::of_annotation_element(scope, *default).map(Some)
             }
             Some(default) => ParameterDefault::of(scope, *default).map(Some),
+        })
+        .collect()
+}
+
+/// The applications of annotations a constructor's `count` parameters state, which `declared` lists
+/// parallel to them when any parameter declares one.
+fn parameter_annotations(
+    declared: &[crate::ir::DeclarationAnnotations],
+    count: usize,
+    facts: &BodyFacts<'_>,
+) -> Option<Vec<Vec<super::annotation_ir::PreparedAnnotation>>> {
+    if !declared.is_empty() && declared.len() != count {
+        return None;
+    }
+    (0..count)
+        .map(|index| match declared.get(index) {
+            Some(annotations) => super::annotation_ir::prepare(annotations, facts),
+            None => Some(Vec::new()),
         })
         .collect()
 }
@@ -898,7 +929,7 @@ fn prepared_property(
     } else {
         None
     };
-    let annotations = member_annotations(ir, class, property, id, true, facts)?;
+    let annotations = member_annotations(ir, class, property, id, parameter, true, facts)?;
     let field_annotations = super::annotation_ir::prepare_field(
         class
             .field_annotations
@@ -942,6 +973,8 @@ fn member_annotations(
     class: &IrClass,
     property: &IrProperty,
     id: crate::fir::PropertyId,
+    // The primary-constructor parameter that declares the property.
+    parameter: Option<usize>,
     field_written: bool,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<super::annotation_ir::PreparedAnnotation>> {
@@ -964,7 +997,11 @@ fn member_annotations(
                 + accessors.setter_parameter.declared_applications().len()
         }) + field
             .filter(|_| field_written)
-            .map_or(0, |field| field.annotations.declared_applications().len()),
+            .map_or(0, |field| field.annotations.declared_applications().len())
+            // Those that landed on the constructor parameter are written there.
+            + parameter
+                .and_then(|parameter| class.ctor_param_annotations.get(parameter))
+                .map_or(0, |annotations| annotations.declared_applications().len()),
         facts,
     )
 }
@@ -1097,7 +1134,7 @@ fn prepared_getter_only_property(
     if let Some(site) = getter_site {
         getter.annotations = super::annotation_ir::prepare(site, facts)?;
     }
-    let annotations = member_annotations(ir, class, property, id, false, facts)?;
+    let annotations = member_annotations(ir, class, property, id, None, false, facts)?;
     let mut prepared = getter_only_property(
         property_signature,
         &property.name,
@@ -1245,8 +1282,13 @@ impl<'w> ClassWriter<'w> {
             base.repeated_message(5, &encoded);
         }
         let this_symbol = symbol(tables.local_signature(), RECEIVER_PARAMETER_SYMBOL);
-        let this_receiver =
-            self.parameter("<this>", class.self_type, this_symbol, "INSTANCE_RECEIVER");
+        let this_receiver = self.parameter(
+            "<this>",
+            class.self_type,
+            this_symbol,
+            "INSTANCE_RECEIVER",
+            &[],
+        );
         let tables = &mut self.writer.tables;
         let name = tables.string(&class.name);
         let mut encoded = Pb::new();
@@ -1317,12 +1359,23 @@ impl<'w> ClassWriter<'w> {
         (signature, declaration.canonical().into_bytes())
     }
 
-    fn parameter(&mut self, name: &str, ty: Ty, symbol: u64, origin: &str) -> Pb {
-        let tables = &mut self.writer.tables;
+    fn parameter(
+        &mut self,
+        name: &str,
+        ty: Ty,
+        symbol: u64,
+        origin: &str,
+        annotations: &[super::annotation_ir::PreparedAnnotation],
+    ) -> Pb {
         let mut base = Pb::new();
         base.field_varint(1, symbol);
-        base.field_varint(2, u64::from(tables.string(origin)));
+        base.field_varint(2, u64::from(self.writer.tables.string(origin)));
         base.field_varint(4, 0);
+        for annotation in annotations {
+            let encoded = self.writer.annotation(annotation, symbol);
+            base.repeated_message(5, &encoded);
+        }
+        let tables = &mut self.writer.tables;
         let ty = tables.ty(ty, &[]);
         let name = tables.string(name);
         let mut parameter = Pb::new();
@@ -1360,7 +1413,13 @@ impl<'w> ClassWriter<'w> {
             }
         }
         for (index, (name, ty)) in constructor.parameters.iter().enumerate() {
-            let mut parameter = self.parameter(name, *ty, slots[index + 1], "DEFINED");
+            let mut parameter = self.parameter(
+                name,
+                *ty,
+                slots[index + 1],
+                "DEFINED",
+                &constructor.parameter_annotations[index],
+            );
             if let Some((_, element)) = constructor.vararg.filter(|(at, _)| *at == index) {
                 let element = self.writer.tables.ty(element, &[]);
                 parameter.field_varint(3, u64::from(element));

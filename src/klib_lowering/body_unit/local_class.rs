@@ -94,6 +94,11 @@ impl<'s> Linker<'_, 's> {
             }
         }
         let class_id = ir.add_class(class);
+        // A value class private to its library has no checked declaration of its own: its one
+        // field is the declaration, which the target reads to carry the value unboxed.
+        if let (true, [field]) = (prepared.value, prepared.fields.as_slice()) {
+            ir.insert_external_value_class_name(prepared.classifier, field.ty);
+        }
         if prepared
             .members
             .iter()
@@ -110,6 +115,8 @@ impl<'s> Linker<'_, 's> {
             ir.local_class_name_provenance.insert(class_id, naming);
         }
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
+        let constructor_signature = prepared.constructor_symbol.signature.clone();
+        let identity = self.active_identity.clone();
         let init = declare_function(ir, &prepared.init_header);
         ir.set_method_visibility(init, crate::types::Visibility::Private);
         ir.classes[class_id as usize].methods.push(init);
@@ -139,8 +146,6 @@ impl<'s> Linker<'_, 's> {
         });
         ir.set_logical_type(initialize, Ty::Unit);
         ir.classes[class_id as usize].init_body = Some(initialize);
-        let constructor_signature = prepared.constructor_symbol.signature.clone();
-        let identity = self.active_identity.clone();
         self.pending.push_back(PendingBody {
             identity: identity.clone(),
             arena: prepared.arena,
@@ -159,6 +164,7 @@ impl<'s> Linker<'_, 's> {
                     fields: prepared.stored.clone(),
                     steps: prepared.steps,
                     outer: prepared.outer,
+                    value: prepared.value,
                     superclass_arguments: prepared
                         .superclass
                         .map(|superclass| superclass.arguments)
@@ -260,6 +266,7 @@ impl<'s> Linker<'_, 's> {
                             fields: prepared.stored.clone(),
                             properties: prepared.properties.clone(),
                             outer: prepared.outer,
+                            value: prepared.value,
                             enclosing: prepared.enclosing.and_then(
                                 |(classifier, declaration, receiver)| {
                                     super::super::body_lowering::EnclosingStorage::of(

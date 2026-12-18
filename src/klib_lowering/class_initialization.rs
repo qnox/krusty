@@ -339,13 +339,7 @@ fn admit<'a, 'b>(
     // A class with a primary constructor is initialized by that one alone: each of its secondary
     // constructors delegates to it (`own_delegation`). Without one, the selected secondary
     // constructor initializes the class.
-    if !constructors.contains(&&header.function.base.symbol)
-        || header
-            .function
-            .regular_parameters
-            .iter()
-            .any(|parameter| parameter.vararg_element_type.is_some())
-    {
+    if !constructors.contains(&&header.function.base.symbol) {
         return Ok(None);
     }
     let supertypes = header

@@ -436,6 +436,31 @@ fn native_library_constructor_reads_a_companion_property_runs() {
 }
 
 #[test]
+fn native_library_class_with_vararg_constructor_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyClassWithVarargConstructor.kt");
+    let stem = "DependencyClassWithVarargConstructor";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let modules = krusty::conformance::split_modules(source).expect("valid module test shape");
+    let units = krusty::conformance::module_units(&modules);
+    assert_eq!(
+        lane.compile_klib_modules_and_run(
+            &std::env::temp_dir(),
+            &format!("native-{stem}"),
+            &units,
+            source
+        ),
+        Outcome::Pass,
+        "a class with a vararg constructor must be lowered from its KLIB"
+    );
+}
+
+#[test]
 fn native_library_body_runs_a_restricted_suspension_lambda() {
     let source =
         include_str!("box_regressions/multimodule/DependencyBodyRunsRestrictedSuspensionLambda.kt");
@@ -2371,6 +2396,14 @@ fn native_links_a_library_with_annotation_class_declarations_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryAnnotationClassDeclarations.kt"),
         "nativeLibraryAnnotationClassDeclarations",
+    );
+}
+
+#[test]
+fn native_links_a_library_with_parameter_annotations_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryParameterAnnotations.kt"),
+        "nativeLibraryParameterAnnotations",
     );
 }
 
