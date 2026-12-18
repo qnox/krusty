@@ -78,8 +78,6 @@ coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
 coroutines/handleException.kt
-coroutines/inlineClasses/resume/boxUnboxInsideCoroutine_nonLocalReturn.kt
-coroutines/inlineClasses/resumeWithException/boxUnboxInsideCoroutine_nonLocalReturn.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlinedTryCatchFinally.kt
 coroutines/kt21080.kt
@@ -94,7 +92,6 @@ coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
 coroutines/tailCallOptimizations/crossinline.kt
-coroutines/tailCallOptimizations/tryCatch.kt
 coroutines/tailCallToNothing.kt
 coroutines/tryCatchFinallyWithHandleResult.kt
 coroutines/tryCatchWithHandleResult.kt

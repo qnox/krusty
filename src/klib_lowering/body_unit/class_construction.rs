@@ -1173,7 +1173,7 @@ impl<'u, 's> Linker<'u, 's> {
     ) -> Result<(), KlibBodyDeclineReason> {
         // The implementation's own method when this unit declared it, and otherwise the
         // declaration the earlier unit exported (`realized`), which the edge names by callable.
-        let (method, name, params, result) = match realized {
+        let (method, name, params, result, suspend) = match realized {
             None => {
                 let Some(method) = self.declared_member(body) else {
                     return Ok(());
@@ -1184,6 +1184,7 @@ impl<'u, 's> Linker<'u, 's> {
                     function.name.clone(),
                     function.params.clone(),
                     function.ret,
+                    ir.suspend_funs.contains(&method),
                 )
             }
             Some(selected) => (
@@ -1191,6 +1192,9 @@ impl<'u, 's> Linker<'u, 's> {
                 selected.name().to_owned(),
                 selected.params().to_vec(),
                 selected.ret(),
+                selected
+                    .declaration_modifiers()
+                    .is_some_and(|flags| flags.is_suspend()),
             ),
         };
         for declared in implemented {
@@ -1235,6 +1239,16 @@ impl<'u, 's> Linker<'u, 's> {
             if records.iter().any(|edge| edge.overridden == overridden) {
                 continue;
             }
+            if overridden_declaration
+                .declaration_modifiers()
+                .is_some_and(|flags| flags.is_suspend())
+                != suspend
+            {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "an inherited implementation's suspend modifier differs from its member declaration"
+                        .to_owned(),
+                ));
+            }
             records.push(crate::ir::IrFunctionOverride {
                 implementation: crate::fir::ResolvedFunctionOverrideTarget::External(
                     implementation,
@@ -1257,7 +1271,7 @@ impl<'u, 's> Linker<'u, 's> {
                     .parameter_identities()
                     .to_vec(),
                 implementation_result: result,
-                suspend: false,
+                suspend,
                 has_kotlin_superclass_override: false,
                 depth: 0,
             });
@@ -1396,7 +1410,17 @@ impl<'u, 's> Linker<'u, 's> {
             .function_overrides
             .entry(implementation_owner)
             .or_default();
+        let suspend = ir.suspend_funs.contains(&declared);
         for (declaration, target, owner, interface) in edges {
+            if declaration
+                .declaration_modifiers()
+                .is_some_and(|flags| flags.is_suspend())
+                != suspend
+            {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "an override's suspend modifier differs from its member declaration".to_owned(),
+                ));
+            }
             records.push(crate::ir::IrFunctionOverride {
                 implementation: crate::fir::ResolvedFunctionOverrideTarget::External(
                     implementation,
@@ -1417,7 +1441,7 @@ impl<'u, 's> Linker<'u, 's> {
                 implementation_parameter_identities: selected.parameter_identities().to_vec(),
                 overridden_parameter_identities: declaration.parameter_identities().to_vec(),
                 implementation_result: result,
-                suspend: false,
+                suspend,
                 has_kotlin_superclass_override: false,
                 depth: 0,
             });
