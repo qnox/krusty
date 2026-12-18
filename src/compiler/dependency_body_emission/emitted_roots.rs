@@ -971,24 +971,25 @@ fn unpublished_class_contract(
     identity: &KlibDependencyCallable,
     declaring: crate::types::TypeName,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
-    platform
-        .klib_body_class_contract(declaring)
-        // A class a compiler plugin added to the library's IR has no provider record.
-        .or_else(|| {
-            let (class, _) = declaring_class(bodies, identity)?;
-            let crate::metadata::klib_ir::KlibIrSignature::Public(signature) =
-                &class.base.symbol.signature
-            else {
-                return None;
-            };
+    let (class, _) = declaring_class(bodies, identity)?;
+    let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &class.base.symbol.signature
+    else {
+        return None;
+    };
+    // A class a compiler plugin added to the library's IR is declared by its serialized
+    // declaration alone; any other class by the library's metadata, which a provider records.
+    let contract =
+        if crate::klib_lowering::is_plugin_added_class(bodies, &identity.module, signature) {
             crate::klib_lowering::serialized_class_contract(
                 bodies,
                 &identity.module,
                 signature,
                 declaring,
             )
-        })
-        .filter(|class| crate::klib_lowering::is_private_class_member(bodies, identity, class))
+        } else {
+            platform.klib_body_class_contract(declaring)
+        };
+    contract.filter(|class| crate::klib_lowering::is_private_class_member(bodies, identity, class))
 }
 
 /// The materialized class declaring `identity`, a private member called from a member of `caller`.
