@@ -135,6 +135,7 @@ fn read_cached_slot(ir: &mut IrFile, cache_local: u32, k: usize) -> ExprId {
         dispatch_receiver: Some(cache),
         args: vec![index],
     });
+    ir.set_logical_type(slot, lazy_cache_element_ty());
     let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
     let value = super::runtime_bindings::SerializationRuntime::call(
         ir,

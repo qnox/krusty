@@ -148,7 +148,30 @@ fn same_declared_type(declared: Ty, required: Ty) -> bool {
             }
             _ => false,
         }
+        || (declared.is_nullable()
+            && required.is_nullable()
+            && same_declared_type(declared.non_null(), required.non_null()))
         || same_declared_arguments(declared, required)
+        || same_declared_function(declared, required)
+}
+
+/// Two function types over the same declared parameter and result types.
+fn same_declared_function(declared: Ty, required: Ty) -> bool {
+    match (
+        declared.fun_params().zip(declared.fun_ret()),
+        required.fun_params().zip(required.fun_ret()),
+    ) {
+        (Some((declared_params, declared_ret)), Some((required_params, required_ret))) => {
+            declared.is_nullable() == required.is_nullable()
+                && declared_params.len() == required_params.len()
+                && declared_params
+                    .iter()
+                    .zip(required_params)
+                    .all(|(declared, required)| same_declared_type(*declared, *required))
+                && same_declared_type(declared_ret, required_ret)
+        }
+        _ => false,
+    }
 }
 
 /// Two parameterized class types of one classifier whose arguments each name the same declared type.
@@ -340,6 +363,19 @@ mod tests {
         assert!(!same_declared_type(
             Ty::obj_args("example/Strategy", &[Ty::String]),
             Ty::obj_args("example/Strategy", &[required]),
+        ));
+        assert!(same_declared_type(
+            Ty::nullable(declared),
+            Ty::nullable(required),
+        ));
+        assert!(!same_declared_type(declared, Ty::nullable(required)));
+        assert!(same_declared_type(
+            Ty::fun(Vec::new(), declared),
+            Ty::fun(Vec::new(), required),
+        ));
+        assert!(!same_declared_type(
+            Ty::fun(Vec::new(), Ty::String),
+            Ty::fun(Vec::new(), required),
         ));
         assert!(!same_declared_type(
             Ty::obj_args("example/Other", &[declared]),
