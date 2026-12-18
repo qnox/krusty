@@ -52,15 +52,12 @@ impl<'a> BodyLowering<'a> {
         this: &KlibIrSymbol,
         statements: &[KlibIrStatement],
     ) -> Lowered<ExprId> {
-        let Some((KlibIrStatement::Expression(delegate), rest)) = statements.split_first() else {
-            return Err(mismatch("a secondary constructor does not delegate"));
-        };
-        let KlibIrExprKind::DelegatingConstructorCall(access) = &self.arena.expr(*delegate).kind
-        else {
-            return Err(mismatch(
-                "a secondary constructor does not delegate before its own statements",
-            ));
-        };
+        let (temporaries, access, rest) =
+            super::super::class_initialization::constructor_delegation(self.arena, statements)?;
+        let mut prefix = Vec::new();
+        for temporary in temporaries {
+            prefix.push(self.statement(temporary)?);
+        }
         let instance_type = self.header.result();
         let construction = self.constructor_call(access, 0, instance_type)?;
         let local = self.locals.temporary(this, instance_type, false)?;
@@ -70,7 +67,8 @@ impl<'a> BodyLowering<'a> {
             init: Some(construction),
             named: false,
         });
-        let run = self.block_with_prefix(vec![instance], rest)?;
+        prefix.push(instance);
+        let run = self.block_with_prefix(prefix, rest)?;
         let read = self.read(this)?;
         let returned = self.ir.add_expr(IrExpr::Return(Some(read)));
         self.ir.checked_return_depths.insert(returned, 0);

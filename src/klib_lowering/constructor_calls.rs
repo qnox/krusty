@@ -12,8 +12,8 @@ use crate::libraries::{
     ParamFlags,
 };
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrFunction,
-    KlibIrMemberAccess, KlibIrNullability, KlibIrStatement, KlibIrType,
+    KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrFunction, KlibIrMemberAccess,
+    KlibIrNullability, KlibIrStatement, KlibIrType,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::{Ty, TyKind, TypeName};
@@ -52,19 +52,18 @@ pub(super) fn require_constructor_kind(
 pub(super) fn secondary_body<'a>(
     arena: &'a KlibIrArena,
     function: &'a KlibIrFunction,
-) -> Result<Option<(&'a KlibIrMemberAccess, &'a [KlibIrStatement])>, KlibBodyDeclineReason> {
+) -> Result<
+    Option<(
+        &'a [KlibIrStatement],
+        &'a KlibIrMemberAccess,
+        &'a [KlibIrStatement],
+    )>,
+    KlibBodyDeclineReason,
+> {
     let Some(KlibIrBody::Block(statements)) = &function.body else {
         return Ok(None);
     };
-    let Some((KlibIrStatement::Expression(delegate), statements)) = statements.split_first() else {
-        return Err(mismatch("a secondary constructor does not delegate"));
-    };
-    let KlibIrExprKind::DelegatingConstructorCall(access) = &arena.expr(*delegate).kind else {
-        return Err(mismatch(
-            "a secondary constructor does not delegate before its own statements",
-        ));
-    };
-    Ok(Some((access, statements)))
+    super::class_initialization::constructor_delegation(arena, statements).map(Some)
 }
 
 pub(super) fn authenticate(
