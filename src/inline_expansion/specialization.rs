@@ -235,11 +235,28 @@ fn specialize_recorded_facts(
     bindings: &HashMap<String, Ty>,
     runtime: &HashMap<String, Ty>,
 ) {
+    // A value typed by an ordinary type parameter stays erased in the copy, as in kotlinc's
+    // inlined bytecode: only a reified parameter is fixed at run time. A scalar, `Unit` or `Nothing`
+    // argument changes how a value is held, so only a reference argument keeps the erasure.
+    // Only the operations that merge or reinterpret a value keep it: a selected call's result is
+    // authenticated against its checked type.
+    let keeps_value = match ir.expr(expression) {
+        IrExpr::TypeOp { .. } | IrExpr::When { .. } => true,
+        IrExpr::Block {
+            value: Some(value), ..
+        } => matches!(ir.expr(*value), IrExpr::TypeOp { .. } | IrExpr::When { .. }),
+        _ => false,
+    };
+    let specialize_value_ty = |ty: &mut Ty| {
+        if !keeps_value || !keeps_erased_type_parameter(*ty, bindings, runtime) {
+            specialize_ty(ty, bindings);
+        }
+    };
     if let Some(ty) = ir.logical_type_mut(expression) {
-        specialize_ty(ty, bindings);
+        specialize_value_ty(ty);
     }
     if let Some(ty) = ir.physical_type_mut(expression) {
-        specialize_ty(ty, bindings);
+        specialize_value_ty(ty);
     }
     for ty in [
         ir.whens.exhaustive.get_mut(&expression),
@@ -775,4 +792,22 @@ mod tests {
         assert_eq!(copy_kept.ret, Ty::String);
         assert_eq!(copy_kept.substitutions[0].value, Ty::String);
     }
+}
+
+/// Whether `ty` is itself an ordinary type parameter bound to a reference type narrower than its
+/// own bound: substituting that type would give the value a representation its erasure lacks.
+fn keeps_erased_type_parameter(
+    ty: Ty,
+    bindings: &HashMap<String, Ty>,
+    runtime: &HashMap<String, Ty>,
+) -> bool {
+    let TyKind::TyParam(name, upper) = ty.non_null().kind() else {
+        return false;
+    };
+    !runtime.contains_key(name.as_str())
+        && bindings.get(name.as_str()).is_some_and(|bound| {
+            bound.is_reference()
+                && !matches!(bound.non_null(), Ty::Unit | Ty::Nothing)
+                && bound.non_null() != upper.non_null()
+        })
 }
