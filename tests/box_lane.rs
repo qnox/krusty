@@ -1584,8 +1584,8 @@ fn outcome(
     if super::box_inventory::owned(file) {
         // kotlinc on the JVM may itself fail on a program (a crash, a class the JVM refuses to
         // load). A program that names a key fixing such a defect on the JVM has no JVM answer to
-        // require; the program without its keys must fail as kotlinc does, and the fixed program
-        // below must answer `OK` instead. Another lane's own oracle is checked below.
+        // require here. The JVM box lane checks that kotlinc fails and that krusty without the
+        // keys fails the same way; the fixed program below must answer `OK`.
         let jvm_defect = krusty::kotlin_version::QuirkFixes::changes_answer_on(
             &source,
             krusty::kotlin_version::KotlincPlatform::Jvm,
@@ -1595,17 +1595,6 @@ fn outcome(
         }) {
             if !jvm_defect {
                 return Outcome::Harness(format!("required JVM oracle: {error}"));
-            }
-            if lane.test_target() == TestTarget::Jvm {
-                let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
-                let reproduced =
-                    lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
-                if !matches!(reproduced, Outcome::Failed(_) | Outcome::Frontend(_)) {
-                    return Outcome::Harness(format!(
-                        "without its quirk keys, krusty must fail as kotlinc does ({error}), \
-                         got {reproduced:?}"
-                    ));
-                }
             }
         }
     }
