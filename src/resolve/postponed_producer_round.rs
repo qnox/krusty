@@ -75,10 +75,22 @@ impl Checker<'_> {
             }) {
                 continue;
             }
+            // A function parameter's open result variable is a lower bound the producer joins,
+            // not a rigid type it must produce: the expectation leaves it open.
+            let result_formal = nested_producer_bindings::open_result_variable(
+                signature,
+                context.type_args,
+                declared_parameter,
+            )
+            .filter(|_| open_formal.is_none());
+            let mut expectation_bindings = bindings.clone();
+            if let Some(formal) = result_formal {
+                expectation_bindings.remove(formal);
+            }
             let nested_expected = nested_producer_bindings::producer_expectation(
                 signature,
                 context.type_args,
-                &*bindings,
+                &expectation_bindings,
                 declared_parameter,
             );
             crate::trace_compiler!(
@@ -168,13 +180,14 @@ impl Checker<'_> {
                     .or_insert(Ty::Nothing);
             }
             // The producer's result is a lower bound for a bare outer variable.
-            if open_formal.is_some() {
+            if open_formal.is_some() || result_formal.is_some() {
                 nested_producer_bindings::join_lower_bounds(
                     &source,
                     signature,
                     context.receiver_bindings,
                     bindings,
                     &mut inferred_nested,
+                    result_formal,
                 );
             }
             crate::trace_compiler!(

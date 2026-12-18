@@ -711,6 +711,18 @@ fn native_library_suspend_coroutine_runs() {
 }
 
 #[test]
+fn native_a_coroutine_machine_is_intercepted_through_its_base_class() {
+    let source = include_str!("box_regressions/interceptedContinuation.kt");
+    expect_native_klib_box(source, "nativeInterceptedContinuation");
+}
+
+#[test]
+fn native_an_intercepted_machine_is_one_instance_and_released_on_completion() {
+    let source = include_str!("box_regressions/InterceptedMachineIdentity.kt");
+    expect_native_klib_box(source, "nativeInterceptedMachineIdentity");
+}
+
+#[test]
 fn native_a_suspend_lambda_with_a_unit_parameter_runs() {
     let source = include_str!("box_regressions/suspendLambdaUnitParameter.kt");
     expect_native_klib_box(source, "nativeSuspendLambdaUnitParameter");
@@ -2326,6 +2338,22 @@ fn native_links_a_library_with_constant_member_properties_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryConstantMemberProperties.kt"),
         "nativeLibraryConstantMemberProperties",
+    );
+}
+
+#[test]
+fn native_links_a_library_with_annotation_class_declarations_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationClassDeclarations.kt"),
+        "nativeLibraryAnnotationClassDeclarations",
+    );
+}
+
+#[test]
+fn native_links_a_library_with_annotation_scalar_arguments_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationScalarArguments.kt"),
+        "nativeLibraryAnnotationScalarArguments",
     );
 }
 

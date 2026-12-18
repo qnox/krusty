@@ -82,6 +82,7 @@ const SPECIFIER_KEYWORDS: &[&str] = &[
     "_Complex",
     "__complex__",
     "__int128",
+    "__float128",
     "struct",
     "union",
     "enum",
@@ -105,6 +106,7 @@ struct BasicSpecifiers {
     unsigned: bool,
     complex: bool,
     int128: bool,
+    float128: bool,
 }
 
 impl BasicSpecifiers {
@@ -121,6 +123,7 @@ impl BasicSpecifiers {
             || self.unsigned
             || self.complex
             || self.int128
+            || self.float128
     }
 }
 
@@ -248,6 +251,7 @@ impl Parser<'_> {
                 "unsigned" => basic.unsigned = true,
                 "_Complex" | "__complex__" => basic.complex = true,
                 "__int128" => basic.int128 = true,
+                "__float128" => basic.float128 = true,
                 _ => {
                     // A typedef name is a type specifier only where no other one was given yet;
                     // after one, the same name is what the declarator declares.
@@ -321,7 +325,9 @@ impl Parser<'_> {
         if basic.signed && basic.unsigned {
             return Err(self.error_at(origin, "both 'signed' and 'unsigned' in declaration"));
         }
-        let float = if basic.float {
+        let float = if basic.float128 {
+            Some(FloatKind::Float128)
+        } else if basic.float {
             Some(FloatKind::Float)
         } else if basic.double && basic.long == 1 {
             Some(FloatKind::LongDouble)

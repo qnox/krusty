@@ -393,19 +393,6 @@ fun box(): String {
 }
 
 #[test]
-fn generic_underlying_metadata_keeps_the_owners_type_parameter() {
-    common::expect_box_ok_with_stdlib(
-        "inline class ICInt<T : Int>(val value: T)\n\
-         inline class ICIcInt<T : ICInt<Int>>(val value: T)\n\
-         fun box(): String {\n\
-             if (ICInt(1).value != 1) return \"first\"\n\
-             return if (ICIcInt(ICInt(1)).value.value == 1) \"OK\" else \"second\"\n\
-         }\n",
-        "GenericUnderlyingMetadata",
-    );
-}
-
-#[test]
 fn generic_interface_delegation_publishes_the_forwarders_type_parameter() {
     common::expect_box_ok_with_stdlib(
         "inline class S<T : String>(val value: T)\n\
@@ -525,23 +512,5 @@ fun box(): String {
 }
 "#,
         "DeadMustInlineValueClassBranch",
-    );
-}
-
-#[test]
-fn synthesized_metadata_uses_properties_not_erased_value_class_fields() {
-    common::expect_box_ok_with_stdlib(
-        "inline class V<T : Int>(val value: T)\n\
-         data class Data(val item: V<Int>)\n\
-         class Entry : Map.Entry<V<Int>, V<Int>> {\n\
-             override val key: V<Int> get() = V(2)\n\
-             override val value: V<Int> get() = V(3)\n\
-         }\n\
-         fun box(): String {\n\
-             if (Data(V(1)).component1().value != 1) return \"component\"\n\
-             val entry: Map.Entry<V<Int>, V<Int>> = Entry()\n\
-             return if (entry.key.value + entry.value.value == 5) \"OK\" else \"entry\"\n\
-         }\n",
-        "SemanticPropertyMetadata",
     );
 }

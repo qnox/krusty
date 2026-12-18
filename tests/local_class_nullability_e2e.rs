@@ -10,38 +10,7 @@
 
 use super::common;
 
-const SOURCE: &str = "class Top(val name: String) {\n\
-\x20   fun greet(other: String?): String = name + other\n\
-\x20   inner class Member(val piece: String?) { fun join(tail: String): String = name + piece + tail }\n\
-}\n\
-fun outer(label: String): String {\n\
-\x20   class Local(val first: String, val second: String?) {\n\
-\x20       inner class Part(val piece: String) {\n\
-\x20           fun join(tail: String): String = piece + first + tail\n\
-\x20       }\n\
-\x20       fun tag(prefix: String): String = prefix + label + second\n\
-\x20   }\n\
-\x20   val probe = object {\n\
-\x20       val size: String = label\n\
-\x20       fun echo(text: String?): String = text + size\n\
-\x20   }\n\
-\x20   val nested = run {\n\
-\x20       data class Pair2(val left: String, val right: String?)\n\
-\x20       Pair2(\"l\", null).copy(right = \"r\").right\n\
-\x20   }\n\
-\x20   val local = Local(\"a\", null)\n\
-\x20   return local.tag(\"p\") + local.Part(\"x\").join(\"y\") +\n\
-\x20       probe.echo(null) + nested\n\
-}\n\
-suspend fun echo(text: String): String = text\n\
-suspend fun fetch(text: String): String {\n\
-\x20   val first = echo(text)\n\
-\x20   return first + echo(text)\n\
-}\n\
-fun box(): String {\n\
-\x20   val result = outer(\"q\") + Top(\"t\").greet(null) + Top(\"u\").Member(null).join(\"v\")\n\
-\x20   return if (result == \"pqnullxaynullqrtnullunullv\") \"OK\" else \"fail: $result\"\n\
-}\n";
+const SOURCE: &str = include_str!("box_regressions/localClassesRun.kt");
 
 /// Classes kotlinc writes with no nullability annotation.
 const LOCAL: &[&str] = &[
@@ -155,9 +124,4 @@ fn local_class_declarations_carry_no_nullability_annotations() {
             "{class}: nullability differs from kotlinc"
         );
     }
-}
-
-#[test]
-fn local_classes_run() {
-    common::expect_box_same_as_kotlinc(SOURCE, "LocalNullabilityRun");
 }
