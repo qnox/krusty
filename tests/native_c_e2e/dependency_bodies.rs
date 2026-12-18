@@ -441,6 +441,39 @@ fn an_official_library_body_takes_the_address_of_an_interop_struct() {
     );
 }
 
+const POINTED_SOURCE_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.interpretPointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toCPointer
+import kotlinx.cinterop.toLong
+
+fun box(): String {
+    val raw = 4096L.toCPointer<LongVar>()!!
+    val pointed = interpretPointed<LongVar>(raw.rawValue)
+    val address = pointed.ptr.toLong()
+    return if (address == 4096L) \"OK\" else \"wrong address: $address\"
+}
+";
+
+#[test]
+fn a_source_call_passes_a_carried_class_to_a_type_parameter_bounded_by_its_ancestor_as_its_address()
+{
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let objects = compile_consumer(target, &[stdlib], POINTED_SOURCE_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`T.ptr` receives the address of the struct it was called on"
+    );
+}
+
 #[test]
 fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
     let Some(target) = host() else { return };
