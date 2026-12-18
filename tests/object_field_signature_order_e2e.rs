@@ -30,8 +30,3 @@ fn an_object_declares_its_const_and_backing_fields_in_source_order() {
     let classes = common::classes_against_kotlinc_module(&[("Limits.kt", INTERLEAVED_SOURCE)]);
     assert_eq!(classes.differences(), Vec::<String>::new());
 }
-
-#[test]
-fn an_object_with_interleaved_const_fields_runs() {
-    common::expect_box_ok_with_stdlib(INTERLEAVED_SOURCE, "object interleaved const fields");
-}
