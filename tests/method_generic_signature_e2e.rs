@@ -14,7 +14,7 @@ fn generic_signatures_match_kotlinc() {
     );
     let dir = common::scratch_dir().expect("scratch directory");
     let path = dir.join("Signatures.kt");
-    std::fs::write(&path, &common::portable_sources::for_jvm(SIGNATURES)).expect("write source");
+    std::fs::write(&path, common::portable_sources::for_jvm(SIGNATURES)).expect("write source");
     let out = dir.join("ref");
     let (code, stderr) = common::kotlinc_compile(&[
         "-d".to_string(),

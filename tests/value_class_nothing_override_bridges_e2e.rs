@@ -20,7 +20,7 @@ fn disassembled(class: &str) -> (String, String) {
     std::fs::create_dir_all(&kotlinc).expect("kotlinc output directory");
     std::fs::create_dir_all(&krusty).expect("krusty output directory");
     let source = dir.join("NothingOverrideBridges.kt");
-    std::fs::write(&source, &common::portable_sources::for_jvm(SOURCE)).expect("source file");
+    std::fs::write(&source, common::portable_sources::for_jvm(SOURCE)).expect("source file");
     let (status, stderr) = common::kotlinc_compile(&[
         "-d".to_string(),
         kotlinc.to_string_lossy().into_owned(),
