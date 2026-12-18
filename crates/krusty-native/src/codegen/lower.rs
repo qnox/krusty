@@ -347,6 +347,7 @@ pub fn lower_file(
         static_classes: HashMap::default(),
         comdat_objects: Vec::new(),
         nominal_descriptors: HashMap::default(),
+        address_box_descriptors: HashMap::default(),
         strings: HashMap::default(),
         string_objects: HashMap::default(),
         classes: Vec::new(),
@@ -594,6 +595,8 @@ struct FileLowering<'a> {
     comdat_objects: Vec<DataId>,
     /// The nominal descriptors of dependency classifiers this file asked about, by identity.
     nominal_descriptors: HashMap<krusty::backend::KlibClassIdentity, DataId>,
+    address_box_descriptors:
+        HashMap<krusty::backend::KlibClassIdentity, nominal_descriptors::AddressBoxType>,
     /// String literal data, deduplicated by content.
     strings: HashMap<Vec<u8>, DataId>,
     /// The interned string OBJECT for each distinct literal text — one slot per text, filled on
@@ -1663,33 +1666,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     ..
                 } = &**checked_op =>
             {
-                if extension_receiver.is_some() || !context_arguments.is_empty() {
-                    self.receiver_property(
-                        target,
-                        *dispatch_receiver,
-                        *extension_receiver,
-                        context_arguments,
-                        Some(*value),
-                    )?;
-                    return Ok(());
-                }
-                // A property declared in another file of the module has no layout here; its
-                // declaring file exports the entry points of one shared plan. A copy of its
-                // class this file realizes keeps the property's layout, and its own storage.
-                if self.file.is_imported_property(target)
-                    && !self.has_property_layout_at(id, target)
-                {
-                    return self.module_property_write(target, *dispatch_receiver, &[], *value);
-                }
-                match self.checked_property_at(id, target) {
-                    Ok(objects::CheckedProperty::Member(class, index)) => {
-                        self.property_write(class, index, *dispatch_receiver, *value)?
-                    }
-                    Ok(objects::CheckedProperty::TopLevel) => {
-                        self.top_level_write(target, *value)?;
-                    }
-                    Err(reason) => return Err(reason),
-                }
+                self.imported_property(
+                    target,
+                    *dispatch_receiver,
+                    *extension_receiver,
+                    context_arguments,
+                    Some(*value),
+                )?;
             }
             _ => {
                 self.expression(id)?;
@@ -2491,27 +2474,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     ..
                 } = &**checked_op =>
             {
-                if extension_receiver.is_some() || !context_arguments.is_empty() {
-                    return self.receiver_property(
-                        target,
-                        *dispatch_receiver,
-                        *extension_receiver,
-                        context_arguments,
-                        None,
-                    );
-                }
-                if self.file.is_imported_property(target)
-                    && !self.has_property_layout_at(id, target)
-                {
-                    return self.module_property_read(target, *dispatch_receiver, &[]);
-                }
-                match self.checked_property_at(id, target) {
-                    Ok(objects::CheckedProperty::Member(class, index)) => {
-                        self.property_read(class, index, *dispatch_receiver)
-                    }
-                    Ok(objects::CheckedProperty::TopLevel) => self.top_level_read(target),
-                    Err(reason) => Err(reason),
-                }
+                self.imported_property(
+                    target,
+                    *dispatch_receiver,
+                    *extension_receiver,
+                    context_arguments,
+                    None,
+                )
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::PropertyReference { .. } = &**checked_op =>

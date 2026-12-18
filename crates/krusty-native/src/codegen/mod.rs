@@ -21,6 +21,7 @@ use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
+mod kotlinc_crashes;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
@@ -294,6 +295,8 @@ impl Backend for CraneliftBackend {
         krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(declaration)
             .is_some()
             || declaration.native_c_integer_conversion().is_some()
+            || declaration.native_memory_access().is_some()
+            || declaration.is_native_pointer_size()
     }
 
     fn realizes_dependency_getter(
@@ -345,6 +348,10 @@ impl Backend for CraneliftBackend {
                 return Vec::new();
             }
         }
+        if let Some(message) = kotlinc_crashes::failed_lowering(&file.ir) {
+            diags.error(krusty::diag::Span::new(0, 0), message.to_string());
+            return Vec::new();
+        }
         krusty::backend::construction_entries::publish_constructors(
             &mut file.ir,
             (file.module_name, file.classifiers.module()),
@@ -358,6 +365,17 @@ impl Backend for CraneliftBackend {
             return Vec::new();
         }
         krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
+        if let Err(target) = krusty::backend::local_properties::realize_with(
+            &mut file.ir,
+            krusty::backend::local_properties::MemberAccess::Resolved,
+        ) {
+            report_decline(
+                &lower::Unsupported::from(format!("a malformed property access of {target:?}")),
+                &file,
+                diags,
+            );
+            return Vec::new();
+        }
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();
@@ -400,7 +418,7 @@ impl Backend for CraneliftBackend {
                 &file.ir,
                 &file.classifiers,
                 &|classifier| {
-                    krusty::backend::address_carriers::native_pointed_carrier(
+                    krusty::backend::address_carriers::native_pointed_class(
                         &file.classifiers,
                         classifier,
                     )
@@ -436,7 +454,7 @@ impl Backend for CraneliftBackend {
                 classes.carried_types(),
                 &file.classifiers,
                 &|classifier| {
-                    krusty::backend::address_carriers::native_pointed_carrier(
+                    krusty::backend::address_carriers::native_pointed_class(
                         &file.classifiers,
                         classifier,
                     )
