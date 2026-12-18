@@ -41,9 +41,11 @@ entry stale-refused REFUSED 30 'main
 1
 error: unknown argument
 '
-entry fresh-no-verdict NO_VERDICT 1 'reference module main: javac rejected the Java sources
+entry fresh-no-verdict JAVAC_REFUSED 1 'main
+ERROR:javac:A.java:1: error: x
 '
-entry stale-no-verdict NO_VERDICT 30 'reference module main: javac rejected the Java sources
+entry stale-no-verdict JAVAC_REFUSED 30 'main
+ERROR:javac:A.java:1: error: x
 '
 entry 0123.stage42-0 - 0
 
