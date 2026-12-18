@@ -13,6 +13,7 @@
 //! Env vars:
 //!   KRUSTY_PLUGIN_CORPUS_DIR   root holding `<plugin>/<kotlin version>/` checkouts
 //!                              (default `target/cache/plugin-corpus`; `just plugin-corpus <plugin>`)
+//!   KRUSTY_PLUGIN_CORPUS_ONLY=<plugin>  run only that plugin's corpus (blessing then rewrites only it)
 //!   KRUSTY_PLUGIN_CORPUS_REPORT=1    print why each case that does not pass fails
 //!   KRUSTY_BLESS_BOX_EXPECTATIONS=1  rewrite the plugin's inventories (full local run only)
 
@@ -552,6 +553,9 @@ fn plugin_box_corpora_match_their_inventories() {
     let runnable: Vec<&PluginCorpus> = plugin_corpus::all()
         .iter()
         .filter(|corpus| corpus.directive.is_some() && !corpus.upstream.is_empty())
+        .filter(|corpus| {
+            std::env::var("KRUSTY_PLUGIN_CORPUS_ONLY").map_or(true, |only| only == corpus.plugin)
+        })
         .collect();
     assert!(!runnable.is_empty(), "no plugin corpus is runnable");
     for corpus in runnable {
