@@ -1069,7 +1069,7 @@ impl BodyLowering<'_> {
         let mut preflight_temporary = self.next_temporary;
         for &invocation in &inline_invocations {
             preflight_temporary =
-                lambda_splice_contract::preflight(self.ir, invocation, preflight_temporary)?;
+                lambda_splice_contract::preflight(self.ir, invocation, preflight_temporary, true)?;
         }
         // The escaping lambdas are regenerated before the anonymous objects are copied: the object
         // copies' classifier walk then renames inside each call-site lambda it reaches, which this
@@ -1708,9 +1708,16 @@ impl BodyLowering<'_> {
         let operand_declarations = operand_declarations.unwrap_or(declarations.len());
         // A suspend lambda or suspend-adapted callable reference's `invoke` takes the caller's
         // continuation as its last operand, and the splice binds it as it binds the others, to a
-        // continuation parameter of its own.
-        if matches!(binding, LambdaParameterBinding::Declared { .. })
-            && self.ir.suspend_funs.contains(&impl_fn)
+        // continuation parameter of its own. A directly invoked suspend literal
+        // (`suspend { ... }()`) has no callee frame and is expanded in place without binding a
+        // continuation local.
+        if matches!(
+            binding,
+            LambdaParameterBinding::Declared {
+                callee: Some(_),
+                ..
+            }
+        ) && self.ir.suspend_funs.contains(&impl_fn)
         {
             let continuation = self.ir.add_expr(IrExpr::CurrentContinuation);
             // The invocation is a suspend call, which kotlinc marks where it starts: the operand
@@ -1894,24 +1901,14 @@ fn synthetic_temporary_default(ir: &crate::ir::IrFile, source: ExprId) -> Option
 /// emits no operation of its own, unlike an ordinary Unit body whose effects restore the caller's
 /// line naturally.
 fn unit_only_body_result(ir: &crate::ir::IrFile, root: ExprId) -> Option<ExprId> {
-    fn is_scaffolding(ir: &crate::ir::IrFile, expression: ExprId) -> bool {
-        match ir.expr(expression) {
-            IrExpr::UnitInstance => true,
-            IrExpr::Block { stmts, value } => {
-                stmts.iter().all(|&statement| is_scaffolding(ir, statement))
-                    && value.is_none_or(|value| is_scaffolding(ir, value))
-            }
-            _ => false,
-        }
-    }
-
     let IrExpr::Block {
         value: Some(unit), ..
     } = ir.expr(root)
     else {
         return None;
     };
-    (matches!(ir.expr(*unit), IrExpr::UnitInstance) && is_scaffolding(ir, root)).then_some(*unit)
+    (matches!(ir.expr(*unit), IrExpr::UnitInstance) && ir.is_unit_only_scaffolding(root))
+        .then_some(*unit)
 }
 
 #[cfg(test)]

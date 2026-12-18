@@ -59,6 +59,7 @@ mod checked_types;
 mod class_activation;
 mod companion_blocks;
 mod compiled_inline_calls;
+mod unit_only_scaffolding;
 pub use compiled_inline_calls::{CompiledInlineOperands, SameModuleInlining};
 mod constants;
 mod constructors;

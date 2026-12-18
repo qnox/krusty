@@ -458,6 +458,10 @@ impl Emitter<'_> {
                         copied_frame_result = Some(
                             self.emit_copied_frame_result_before_adaptation(result, value, code),
                         );
+                    } else if self.erased_suspension_point(value).is_some()
+                        && self.erased_results.remove(&value)
+                    {
+                        self.emit_erased_suspension(value, code);
                     } else {
                         self.emit_value(value, code);
                     }
