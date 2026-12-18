@@ -125,21 +125,20 @@ impl IrFile {
         if nodes.is_empty() {
             return DeclaringScope::Declaration;
         }
-        // An expansion's copy of a node is never the declaration. The declaration may write the
-        // lambda in more than one place (the default entry's own branch stores it as well), and
-        // those nodes agree on the scope that declares them; one that records no scope is a table
-        // entry no code reads.
+        // An expansion's copy of a node is never the declaration, and every node of the lambda
+        // must name the scope that declares it, the same one: a node that records none is not
+        // proven to be the declaration's own.
         if nodes.iter().any(|node| self.is_inline_copy(*node)) {
             return DeclaringScope::Unproven;
         }
-        let mut enclosures = nodes.iter().filter_map(|node| {
+        let mut enclosures = nodes.iter().map(|node| {
             self.callable_reference_enclosures
                 .get(node)
                 .copied()
                 .or_else(|| self.default_value_owner(*node).map(IrEnclosure::Function))
         });
-        match enclosures.next() {
-            Some(first) if enclosures.all(|other| other == first) => {
+        match enclosures.next().flatten() {
+            Some(first) if enclosures.all(|other| other == Some(first)) => {
                 DeclaringScope::LambdaNode(first)
             }
             _ => DeclaringScope::Unproven,
