@@ -928,8 +928,6 @@ pub(crate) fn same_declaration_shape(left: Ty, right: Ty) -> bool {
     )
 }
 
-/// A hierarchy that proves no class relationship: only identity, primitives and declared type
-/// parameter bounds relate types.
 pub(crate) struct NullOracle;
 
 impl TypeOracle for NullOracle {

@@ -1853,6 +1853,7 @@ impl BodyLowering<'_> {
             FirConversionKind::SmartCast {
                 to,
                 same_erased_upper_bound,
+                upcast,
             } => self.ir.add_expr(
                 IrExpr::type_op(
                     // A flow-selected view of a reified type parameter is an implicit cast: only
@@ -1865,7 +1866,8 @@ impl BodyLowering<'_> {
                     expression,
                     to.get(),
                 )
-                .with_same_erased_upper_bound(same_erased_upper_bound),
+                .with_same_erased_upper_bound(same_erased_upper_bound)
+                .with_upcast(upcast),
             ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self

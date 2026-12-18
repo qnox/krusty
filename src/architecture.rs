@@ -97,31 +97,20 @@ mod tests {
             "src/backend.rs",
             &["compilation_target", "diag", "fir", "ir", "plugins"],
         );
-        let backend_budget = [
-            "diag",
-            "fir",
-            "frontend",
-            "ir",
-            "libraries",
-            "symbol_source",
-            "types",
-            // The provider-neutral value-class traversal the KLIB backends' policy runs over.
-            "value_classes",
-        ];
-        for path in rust_files_under("src/backend") {
-            if path == source_path("src/backend/counted_loops/contains.rs") {
-                // A range test stores its operand unless it is a plain read. A coercion whose
-                // operand type is already a subtype of its target is one (kotlinc inserts no cast
-                // for an upcast), and that is the one shared subtyping relation over the checked
-                // types, not a subtype algebra of this module's own. Its oracle proves no class
-                // hierarchy, so an unproven relation keeps the temporary.
-                let mut budget = backend_budget.to_vec();
-                budget.push("assignable");
-                assert_allowed_crate_modules_in_file(&path, &budget);
-            } else {
-                assert_allowed_crate_modules_in_file(&path, &backend_budget);
-            }
-        }
+        assert_allowed_crate_modules_in_tree(
+            "src/backend",
+            &[
+                "diag",
+                "fir",
+                "frontend",
+                "ir",
+                "libraries",
+                "symbol_source",
+                "types",
+                // The provider-neutral value-class traversal the KLIB backends' policy runs over.
+                "value_classes",
+            ],
+        );
         // The class tables every backend lays its objects out from read only the checked IR: no
         // provider, no frontend state, and nothing about any one target's representation, which
         // each backend answers through `Representation`.
