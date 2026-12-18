@@ -696,8 +696,12 @@ Do not use `--release` for tests. The release build cycle takes longer than it s
 
 The `ci` workflow's `ci-and-conformance` job is the single check for master's ruleset to require.
 It needs the independent `lint` job, the `ci` job that runs the own test suites and the KLIB
-implementation coverage, the `e2e` job, the shared conformance matrix, `build-gradle-plugin`, and
-the whole `gradle` compatibility matrix. Every
+implementation coverage, the `e2e` job, the shared conformance matrix, the whole `gradle`
+compatibility matrix, and the two jobs that fold the short checks: `plugin-host` (the plugin host
+tests, the Gradle and Maven plugin builds and the Analysis API session provider) and `tool-checks`
+(the Build Tools API implementation for every Kotlin version, the Maven verify goal and both Bazel
+lanes). A folded check is a step with its own outcome that never stops the next one, and the gate
+names each outcome and requires every one to be `success`. Every
 supported Kotlin version has distinct JVM, Native and Wasm conformance
 rows. The KLIB decoder, value-class and kotlinc-native oracle tests are ordinary e2e and unit tests
 that the `ci` and `e2e` jobs run against the maximum-version Native distribution, while
