@@ -68,18 +68,46 @@ process.exit = (code) => {
   exited = code ?? process.exitCode ?? 0;
   throw new Exit(exited);
 };
-process.on('uncaughtException', (error) => { asyncError = error; });
+process.on('uncaughtException', (error) => { if (!(error instanceof Exit)) asyncError = error; });
 process.on('unhandledRejection', (error) => { asyncError = error; });
 
-const globalsBefore = new Set(Reflect.ownKeys(globalThis));
+// What a program can leave behind for the next one: a changed global, a changed member of a global
+// object, or a changed member of a global constructor's prototype. Every own property is recorded
+// with its value or accessors, so replacing `parseInt` or `Array.prototype.map` is seen, not only
+// adding a name.
+const fingerprint = () => {
+  const seen = new Map();
+  const record = (owner, label) => {
+    for (const key of Reflect.ownKeys(owner)) {
+      const d = Object.getOwnPropertyDescriptor(owner, key);
+      seen.set(`${label}.${String(key)}`, [d.value, d.get, d.set, d.writable, d.enumerable, d.configurable]);
+    }
+  };
+  record(globalThis, 'globalThis');
+  for (const key of Reflect.ownKeys(globalThis)) {
+    if (key === 'process') continue;
+    const d = Object.getOwnPropertyDescriptor(globalThis, key);
+    const value = d.value;
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) continue;
+    record(value, String(key));
+    if (typeof value === 'function' && value.prototype) record(value.prototype, `${String(key)}.prototype`);
+  }
+  return seen;
+};
+const before = fingerprint();
 const changedGlobals = () => {
-  const now = Reflect.ownKeys(globalThis);
-  return now.length !== globalsBefore.size || now.some((key) => !globalsBefore.has(key));
+  const now = fingerprint();
+  if (now.size !== before.size) return true;
+  for (const [label, was] of before) {
+    const is = now.get(label);
+    if (is === undefined || was.some((part, index) => !Object.is(part, is[index]))) return true;
+  }
+  return false;
 };
 const BUSY = new Set(['Timeout', 'Immediate']);
 const idle = async () => {
   await new Promise((resolve) => setImmediate(resolve));
-  while (process.getActiveResourcesInfo().some((name) => BUSY.has(name))) {
+  while (exited === null && asyncError === null && process.getActiveResourcesInfo().some((name) => BUSY.has(name))) {
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
 };
@@ -88,7 +116,7 @@ const describe = (error) => (error && error.stack) ? String(error.stack) : Strin
 let served = 0;
 const run = async (path) => {
   out = []; err = []; outSize = 0; errSize = 0; exited = null; asyncError = null;
-  let status = 0;
+  let status = 0, failed = false;
   try {
     await import(pathToFileURL(path).href + '?case=' + served++);
     await idle();
@@ -96,6 +124,7 @@ const run = async (path) => {
     if (!(error instanceof Exit)) {
       err.push(Buffer.from(`${describe(error)}\n`));
       status = 1;
+      failed = true;
     }
   }
   if (asyncError !== null) {
@@ -103,7 +132,7 @@ const run = async (path) => {
     status = 1;
   }
   if (exited !== null) status = exited;
-  answer(status, Buffer.concat(out), Buffer.concat(err), exited !== null || asyncError !== null || changedGlobals());
+  answer(status, Buffer.concat(out), Buffer.concat(err), failed || exited !== null || asyncError !== null || changedGlobals());
 };
 
 let pending = '';
@@ -370,6 +399,56 @@ mod tests {
         assert_eq!(
             answer("reads-global", "console.log(typeof globalThis.leftBehind)"),
             (0, "undefined\n".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn a_replaced_global_function_does_not_reach_the_next_program() {
+        if !node_present() {
+            return;
+        }
+        answer("replaces", "globalThis.parseInt = () => 99;");
+        assert_eq!(
+            answer("uses-parse-int", "console.log(parseInt('42'))"),
+            (0, "42\n".to_string(), String::new())
+        );
+        answer(
+            "patches-prototype",
+            "Array.prototype.map = () => 'patched';",
+        );
+        assert_eq!(
+            answer("uses-map", "console.log([1].map((x) => x))"),
+            (0, "[ 1 ]\n".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn a_failed_import_takes_its_pending_timers_with_it() {
+        if !node_present() {
+            return;
+        }
+        let (status, _, _) = answer(
+            "throws-with-timer",
+            "setTimeout(() => console.log('LEAK'), 100);\nthrow new Error('boom');",
+        );
+        assert_eq!(status, 1);
+        assert_eq!(
+            answer("waits", "setTimeout(() => console.log('mine'), 150);"),
+            (0, "mine\n".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn an_exit_from_a_timer_ends_the_program_despite_a_running_interval() {
+        if !node_present() {
+            return;
+        }
+        assert_eq!(
+            answer(
+                "async-exit",
+                "setInterval(() => {}, 20);\nsetTimeout(() => process.exit(3), 5);"
+            ),
+            (3, String::new(), String::new())
         );
     }
 
