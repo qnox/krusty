@@ -2054,6 +2054,7 @@ fn official_klib_private_interface_is_installed_for_a_type_test_and_a_member_cal
 }
 
 mod hierarchy_publication;
+mod reordered_delegations;
 mod secondary_only_constructors;
 
 const PRIVATE_COMPANION: &str = "\
