@@ -2476,8 +2476,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.dispatch_through(object, slot, &params, ret, &arguments)
     }
 
-    /// A call of a method its class's table does not dispatch: a member of a dependency class
-    /// that no subclass can override, such as its constructor initializer or a final member.
     /// A call of a member of a value class: the member takes the VALUE as its receiver, and the
     /// receiver operand, a reference, is the class's box, whose value is read back out of it.
     fn value_method_call(
@@ -2509,6 +2507,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(self.builder.inst_results(call).first().copied())
     }
 
+    /// A call of a method its class's table does not dispatch: a member of a dependency class
+    /// that no subclass can override, such as its constructor initializer or a final member.
     pub(super) fn direct_method_call(
         &mut self,
         fid: FunId,
