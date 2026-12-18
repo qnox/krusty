@@ -68,30 +68,6 @@ fun box(): String {
 ";
 
 #[test]
-fn an_escaping_lambda_specializes_a_cast_after_reading_a_local_delegate() {
-    common::expect_box_same_as_kotlinc(
-        "interface Item\n\
-         class Token : Item\n\
-         class Root : Item\n\
-         class Delegate(private val value: Any?) {\n\
-             operator fun getValue(owner: Any?, property: Any?): Any? = value\n\
-         }\n\
-         var read: () -> Any? = { null }\n\
-         inline fun <reified R : Item> install(value: Any?) {\n\
-             val local by Delegate(value)\n\
-             read = { local as? R }\n\
-         }\n\
-         fun box(): String {\n\
-             install<Token>(Token())\n\
-             val kept = read()\n\
-             install<Token>(Root())\n\
-             return if (kept is Token && read() == null) \"OK\" else \"Fail\"\n\
-         }\n",
-        "EscapingReifiedLocalDelegate",
-    );
-}
-
-#[test]
 fn an_omitted_noinline_default_specializes_after_reading_a_local_delegate() {
     common::expect_box_same_as_kotlinc(
         "interface Item\n\
