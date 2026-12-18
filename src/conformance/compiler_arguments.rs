@@ -243,13 +243,11 @@ fn case_cli_arguments(
         let loads_plugin = !plugin_arguments.is_empty();
         arguments.extend(plugin_arguments);
         if loads_plugin {
-            for option in &corpus.directive_options {
-                for value in values(src, &option.directive) {
-                    arguments.extend([
-                        "-P".to_string(),
-                        format!("plugin:{}:{}={value}", option.plugin_id, option.option),
-                    ]);
-                }
+            for option in corpus.directive_plugin_options(src) {
+                arguments.extend([
+                    "-P".to_string(),
+                    format!("plugin:{}:{}", option.plugin_id, option.option),
+                ]);
             }
         }
     }
@@ -298,7 +296,7 @@ fn return_value_checker_argument(src: &str) -> Result<Option<String>, String> {
 }
 
 /// The trimmed payload of every `// <name>:` directive line, in source order.
-fn values<'a>(src: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+pub(super) fn values<'a>(src: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     src.lines().enumerate().filter_map(move |(index, line)| {
         super::directive_line(index, line)
             .trim_start()

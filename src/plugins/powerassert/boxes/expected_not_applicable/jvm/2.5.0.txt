@@ -1,3 +1,14 @@
 # Kotlin 2.5.0 powerassert box cases that be not-applicable on jvm, relative to
 # the upstream corpus directory. Later releases with no file of their own read this one.
 # Regenerate with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local run.
+annotated/Constant.kt
+annotated/DefaultArguments.kt
+annotated/ExpectActual.kt
+annotated/IgnoreParameter.kt
+annotated/MissingActualAnnotation.kt
+annotated/ModuleOverride.kt
+annotated/Override.kt
+annotated/PluginNotApplied.kt
+annotated/PowerAssert.kt
+annotated/Recrusive.kt
+annotated/modules.kt

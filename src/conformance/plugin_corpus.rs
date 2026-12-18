@@ -540,6 +540,23 @@ impl PluginCorpus {
             .or(self.plugin_jar.as_ref())
     }
 
+    /// The plugin options the directives of `src` select, as `option = key=value`: one per
+    /// `// <DIRECTIVE>: <value>` line a `directive-option` names. A descriptor's own `plugin-option`
+    /// lines are separate; every lane that passes options to a plugin passes both.
+    pub fn directive_plugin_options(&self, src: &str) -> Vec<PluginOption> {
+        self.directive_options
+            .iter()
+            .flat_map(|option| {
+                super::compiler_arguments::values(src, &option.directive).map(|value| {
+                    PluginOption {
+                        plugin_id: option.plugin_id.clone(),
+                        option: format!("{}={value}", option.option),
+                    }
+                })
+            })
+            .collect()
+    }
+
     /// The kotlinc arguments that load the plugin: `-Xplugin` and one `-P` per option.
     pub fn compiler_arguments(
         &self,
@@ -892,6 +909,21 @@ mod tests {
                 plugin_id: "demo.id".into(),
                 option: "function".into(),
             }]
+        );
+        assert_eq!(
+            corpus.directive_plugin_options(
+                "// FUNCTION: a.b\n// FUNCTION: c.d\nfun box() = \"OK\"\n"
+            ),
+            [
+                PluginOption {
+                    plugin_id: "demo.id".into(),
+                    option: "function=a.b".into()
+                },
+                PluginOption {
+                    plugin_id: "demo.id".into(),
+                    option: "function=c.d".into()
+                },
+            ]
         );
         assert_eq!(
             PluginCorpus::parse("plugin = demo\ndirective-option = FUNCTION demo.id:function\n")
