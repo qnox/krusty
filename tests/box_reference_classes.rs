@@ -1174,10 +1174,7 @@ mod tests {
             ("OK", ""),
             ("REJECTED", "main\na.kt:1:1: error: unresolved\n"),
             ("REFUSED", "main\n1\nerror: unknown argument\n"),
-            (
-                "NO_VERDICT",
-                "reference module main: javac rejected the Java sources\nA.java:1: error: x\n",
-            ),
+            ("JAVAC_REFUSED", "main\nERROR:javac:A.java:1: error: x\n"),
         ] {
             let cache = scratch.path().join(marker);
             std::fs::create_dir_all(&cache).expect("entry dir");

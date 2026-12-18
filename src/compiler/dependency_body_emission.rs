@@ -1737,6 +1737,12 @@ impl BodylessExternalPreparation<'_, '_> {
             self.capabilities.callees,
             &callee,
         ) {
+            // A released interface default supplies a body for a class or a qualified
+            // super call, even though its interface has no materialized storage.
+            Ok(true) if self.capabilities.callees.is_object_default(&callee) => {
+                self.pending.push_back(callee);
+                return true;
+            }
             // A target realizing bodyless declarations realizes an abstract member of a class
             // no unit materializes from its provider handle, as it does any bodyless leaf. On
             // every target, an abstract member that dispatches on its receiver is called
