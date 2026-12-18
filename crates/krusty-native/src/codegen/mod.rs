@@ -21,6 +21,7 @@ use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
+mod kotlinc_crashes;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
@@ -346,6 +347,10 @@ impl Backend for CraneliftBackend {
                 );
                 return Vec::new();
             }
+        }
+        if let Some(message) = kotlinc_crashes::failed_lowering(&file.ir) {
+            diags.error(krusty::diag::Span::new(0, 0), message.to_string());
+            return Vec::new();
         }
         krusty::backend::construction_entries::publish_constructors(
             &mut file.ir,
