@@ -1,3 +1,6 @@
+// FIX_KOTLINC_DEFECTS: InlineObjectRenamedFieldRepeatsADeclaredName
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: the program names fields with `$`, which Native and Wasm identifiers refuse.
 // An object copied into its call site renames its own outer instance beside the one a captured
 // lambda holds. kotlinc numbers the new field after how many fields share its base name, which
 // is a name the object already declares: the class declares `this$0$inline_fun$1` twice and the
