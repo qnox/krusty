@@ -30,7 +30,10 @@ impl BodyLowering<'_> {
             _ => unreachable!("reflected accessors belong to a property reference"),
         };
         if let KlibIrSignature::Accessor(signature) = &accessors.getter.signature {
-            if let Some(emitted) = self.linker.link_emitted_property(self.ir, signature)? {
+            if let Some(emitted) =
+                self.linker
+                    .link_emitted_property(self.ir, signature, &self.types)?
+            {
                 let setter = match accessors.setter {
                     Some(setter) => {
                         let KlibIrSignature::Accessor(signature) = &setter.signature else {
@@ -39,7 +42,8 @@ impl BodyLowering<'_> {
                             );
                         };
                         let Some(written) =
-                            self.linker.link_emitted_property(self.ir, signature)?
+                            self.linker
+                                .link_emitted_property(self.ir, signature, &self.types)?
                         else {
                             return Err(mismatch(
                                 "an emitted property's setter is not emitted with its getter",

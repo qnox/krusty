@@ -2,17 +2,18 @@
 // WITH_ATOMICFU
 // A dependency class's property delegated to an atomic (`by atomic(...)`), read and written
 // through its members from another module. The delegate's accessors receive the property as a
-// `KProperty` value, not as the receiver of an atomic access.
+// `KProperty` value, not as the receiver of an atomic access. The class is generic, so the
+// reference's accessor functions return the property cast to the class's type parameters.
 // MODULE: lib
 // FILE: Holder.kt
 package lib
 
 import kotlinx.atomicfu.atomic
 
-class Holder {
-    private var items: List<String>? by atomic(null)
+class Holder<T> {
+    private var items: List<T>? by atomic(null)
 
-    fun add(item: String) {
+    fun add(item: T) {
         items = (items ?: emptyList()) + item
     }
 
@@ -24,7 +25,7 @@ class Holder {
 import lib.Holder
 
 fun box(): String {
-    val holder = Holder()
+    val holder = Holder<String>()
     if (holder.size() != 0) return "fail: empty ${holder.size()}"
     holder.add("a")
     holder.add("b")
