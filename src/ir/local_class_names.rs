@@ -296,11 +296,14 @@ pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
             None => Ty::ty_param(parameter.as_str(), ty(bound, names)),
         },
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(ty(inner, names))),
-        TyKind::Intersection(parts) => Ty::intersection(
+        TyKind::Intersection(parts) => Ty::intersection_approximated_to(
             &parts
                 .iter()
                 .map(|part| ty(*part, names))
                 .collect::<Vec<_>>(),
+            parts
+                .approximation()
+                .map(|approximation| ty(approximation, names)),
         ),
         TyKind::Captured(..) => value,
         TyKind::Unit
