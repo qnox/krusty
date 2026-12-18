@@ -1249,34 +1249,19 @@ fn member_extension_generic_signatures_keep_the_extension_receiver_parameter() {
 }
 
 #[test]
-fn extension_access_lowers_to_a_bound_function_wrapper_without_lookup() {
+fn an_invoked_extension_access_calls_the_function_value_with_its_receiver() {
     let ir = lower_single_source(
         "class A\n\
          val action: Any.() -> String = { \"OK\" }\n\
          fun box(): String = A().(action)()\n",
         "ExtensionBinding",
     );
-    let wrapper = ir
-        .functions
-        .iter()
-        .position(|function| function.name.starts_with("$fir_extension_bind_"))
-        .expect("bound extension wrapper") as u32;
-    assert_eq!(ir.functions[wrapper as usize].params.len(), 2);
-    assert!(ir.functions[wrapper as usize].params[0].is_fun());
-    assert_eq!(
-        ir.functions[wrapper as usize].params[1],
-        Ty::obj("kotlin/Any")
+    assert!(
+        !ir.functions
+            .iter()
+            .any(|function| function.name.starts_with("$fir_extension_bind_")),
+        "an invoked binding needs no bound wrapper"
     );
-    assert_eq!(ir.functions[wrapper as usize].ret, Ty::String);
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        IrExpr::Lambda {
-            impl_fn,
-            arity: 0,
-            captures,
-            ..
-        } if *impl_fn == wrapper && captures.len() == 2
-    )));
     assert!(ir.exprs.iter().any(|expression| matches!(
         expression,
         IrExpr::InvokeFunction { args, params, ret, .. }
