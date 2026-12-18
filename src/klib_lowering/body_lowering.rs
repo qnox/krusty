@@ -113,6 +113,8 @@ pub(super) enum LinkedReferenceTarget {
         name: Box<str>,
         function: FunId,
     },
+    /// A top-level function private to its file, which the unit emits as `function`.
+    PrivateFunction { name: Box<str>, function: FunId },
 }
 
 impl LinkedCallableReference {
@@ -465,6 +467,12 @@ pub(super) trait CallLinker {
         unsupported("a call of a file-private declaration")
     }
 
+    /// Declare the formals of the generic function `function`, which `link_local_function` linked
+    /// and a callable reference to it reflects.
+    fn reflect_local_formals(&mut self, _ir: &mut IrFile, _function: FunId) -> Lowered<()> {
+        unsupported("a reference to a file-private declaration")
+    }
+
     /// What a call of the property accessor `callee` reaches: the dependency property it reads or
     /// writes, or the accessor function the unit emits.
     fn link_accessor(
@@ -776,6 +784,9 @@ pub(super) struct BodyLowering<'a> {
     enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
+    /// `nested_reads` was computed for this body's statements, so a local absent from it is known
+    /// to be captured by no nested declaration.
+    frame_values_recorded: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -814,6 +825,7 @@ impl<'a> BodyLowering<'a> {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
+            frame_values_recorded: false,
         })
     }
 
