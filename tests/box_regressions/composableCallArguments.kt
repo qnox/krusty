@@ -5,6 +5,8 @@
 // WITH_STDLIB
 // WITH_COMPOSE
 // TARGET_BACKEND: JVM, NATIVE, WASM_JS
+// PLATFORM-SPECIFIC: wasm-wasi is not a target of this program because the Compose runtime publishes
+// no wasm-wasi KLIB; the same file runs on JVM, Native and wasm-js.
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
