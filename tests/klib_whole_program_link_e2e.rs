@@ -12,16 +12,35 @@ use krusty::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 
 use crate::common;
 
-const MAIN: &str = include_str!("fixtures/klib_whole_program_link/Main.kt");
-
-fn fixture(name: &str) -> PathBuf {
+fn fixture(directory: &str, name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_whole_program_link/native")
+        .join("tests/fixtures")
+        .join(directory)
+        .join("native")
         .join(name)
 }
 
 #[test]
 fn native_links_an_exact_owner_its_producer_manifest_does_not_list() {
+    link_edgeless_fixture(
+        "klib_whole_program_link",
+        include_str!("fixtures/klib_whole_program_link/Main.kt"),
+    );
+}
+
+/// The caller's initializer lambda references `ChildCounter.count`, a member the owner serializes
+/// only on its declared supertype. The pair is compiled by kotlinc-native 2.4.21 and the caller's
+/// manifest lists no edge to the owner; see
+/// `tests/fixtures/klib_whole_program_inheritance/README.md`.
+#[test]
+fn native_links_an_inherited_member_through_the_linked_owner_class() {
+    link_edgeless_fixture(
+        "klib_whole_program_inheritance",
+        include_str!("fixtures/klib_whole_program_inheritance/Main.kt"),
+    );
+}
+
+fn link_edgeless_fixture(directory: &str, main: &str) {
     let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(PathBuf::from) else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
@@ -29,7 +48,7 @@ fn native_links_an_exact_owner_its_producer_manifest_does_not_list() {
         );
         return;
     };
-    let (owner, caller) = (fixture("owner.klib"), fixture("caller.klib"));
+    let (owner, caller) = (fixture(directory, "owner.klib"), fixture(directory, "caller.klib"));
     let caller_archive = krusty::klib::KlibArchive::open(&caller).expect("the caller archive");
     assert_eq!(
         caller_archive
@@ -42,7 +61,7 @@ fn native_links_an_exact_owner_its_producer_manifest_does_not_list() {
 
     let expected = crate::native_klib_consumer_support::kotlinc_native_program_against(
         &[owner.as_path(), caller.as_path()],
-        MAIN,
+        main,
     );
     assert_eq!(expected, "OK\n");
 
@@ -65,7 +84,7 @@ fn native_links_an_exact_owner_its_producer_manifest_does_not_list() {
     )
     .expect("open the program's libraries")
     .into_parts();
-    let sources = [krusty::source::SourceInput::kotlin(MAIN).with_file_stem("Main")];
+    let sources = [krusty::source::SourceInput::kotlin(main).with_file_stem("Main")];
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &sources,

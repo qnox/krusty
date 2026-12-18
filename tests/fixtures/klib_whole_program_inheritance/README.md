@@ -21,3 +21,19 @@ node "$work/app/main.mjs"
 ```
 
 The program prints `OK`.
+
+## Kotlin/Native
+
+`native/owner.klib` and `native/caller.klib` are `Owner.kt` and `Caller.kt` compiled by kotlinc-native 2.4.21, the oldest supported release, so every supported kotlinc-native reads them. The caller's manifest drops the `depends` entry for the owner. kotlinc-native links the program and prints `OK`.
+
+```sh
+work=$(mktemp -d)
+kotlinc-native -p library -nopack -module-name inherited_owner -Xklib-relative-path-base="$PWD" -o "$work/owner" Owner.kt
+kotlinc-native -p library -nopack -module-name inherited_caller -Xklib-relative-path-base="$PWD" -l "$work/owner" -o "$work/caller" Caller.kt
+sed -i '/^depends=/c\depends=stdlib' "$work/caller/default/manifest"
+for module in owner caller; do
+    (cd "$work/$module" && zip -0 -q -r "$work/$module.klib" default)
+done
+kotlinc-native -p program -o "$work/app" -l "$work/owner.klib" -l "$work/caller.klib" Main.kt
+"$work/app.kexe"
+```
