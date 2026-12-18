@@ -152,19 +152,13 @@ impl super::Checker<'_> {
         {
             return;
         }
-        let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
-            &self.fed_source(),
-            &generic,
-            context_actual_types
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(parameter, actual)| (parameter, actual, true)),
-            None,
+        let call_sig = sig.call_sig();
+        super::callable_candidate_selection::bind_context_argument_types(
+            &mut bindings,
+            &generic.params,
+            context_actual_types.iter().copied().enumerate(),
+            |parameter| call_sig.parameter_contributes_to_inference(parameter),
         );
-        for (formal, actual) in inferred {
-            bindings.entry(formal).or_insert(actual);
-        }
         sig.params = generic
             .params
             .iter()
