@@ -95,6 +95,11 @@ impl LoadedClassifier {
             is_expect: self.expect,
             is_external: self.is_external,
             primary_constructor: self.primary_constructor.clone(),
+            primary_constructor_visibility: self.primary_constructor.as_ref().and_then(|primary| {
+                self.declared_constructors()
+                    .find(|constructor| constructor.signature == *primary)
+                    .map(|constructor| constructor.declaration.visibility)
+            }),
             compiled_constructors: self.compiled_constructors.clone(),
         }
     }
