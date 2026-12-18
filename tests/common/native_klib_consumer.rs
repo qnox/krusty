@@ -43,6 +43,17 @@ pub fn kotlinc_native_friend_program_against(
     friends: &[usize],
     main: &str,
 ) -> String {
+    kotlinc_native_program_with_options(libraries, friends, &[], main)
+}
+
+/// [`kotlinc_native_friend_program_against`] compiled with the extra compiler `options`, such as
+/// a compiler plugin and the runtime libraries its program links.
+pub fn kotlinc_native_program_with_options(
+    libraries: &[&Path],
+    friends: &[usize],
+    options: &[String],
+    main: &str,
+) -> String {
     let root = provisioned_root();
     let identities = library_identities(libraries);
     let mut sources = vec![("Main.kt", main)];
@@ -54,6 +65,7 @@ pub fn kotlinc_native_friend_program_against(
     let friend_keys = friends
         .iter()
         .map(|index| format!("-friend-modules library-{index}"))
+        .chain(options.iter().cloned())
         .collect::<Vec<_>>();
     let files = recorded(
         CompilationTarget::Native,
@@ -75,6 +87,7 @@ pub fn kotlinc_native_friend_program_against(
                         .expect("join the friend module paths"),
                 );
             }
+            arguments.extend(options.iter().map(OsString::from));
             arguments.extend(["-p", "program", "-o"].map(OsString::from));
             arguments.push(work.join("consumer").into());
             arguments.push(main_path.into());

@@ -31,6 +31,9 @@ pub(super) struct DeclarationSignatures {
     functions: HashMap<FunId, (CallTarget, Option<Ty>)>,
     /// The identity of each inline function's prepared copy, signed from the copy's own shape.
     prepared: HashMap<FunId, KlibPublicIdSignature>,
+    /// The functions a compiler plugin rewrote, whose entry here is signed from the physical
+    /// parameters the plugin left on them rather than from their metadata.
+    physical: std::collections::HashSet<FunId>,
     /// The default accessors of the private member properties this file declares. No other
     /// module names them, so they are not exported, but the file's own IR declares and calls them.
     private_accessors: Vec<(
@@ -63,6 +66,25 @@ impl DeclarationSignatures {
             previous.is_none(),
             "one function has one KLIB declaration identity"
         );
+    }
+
+    /// Sign `function`, already recorded from its metadata, by `signature` instead: the identity
+    /// of the physical declaration a compiler plugin rewrote it into.
+    pub(super) fn realize_physical(&mut self, function: FunId, signature: KlibPublicIdSignature) {
+        let (target, _) = self
+            .functions
+            .get_mut(&function)
+            .expect("a rewritten function was declared by metadata");
+        *target = match target {
+            CallTarget::FilePrivate(_) => CallTarget::FilePrivate(signature),
+            _ => CallTarget::Public(signature),
+        };
+        self.physical.insert(function);
+    }
+
+    /// Whether `function`'s entry is signed from its physical parameters.
+    pub(super) fn is_physical(&self, function: FunId) -> bool {
+        self.physical.contains(&function)
     }
 
     pub(super) fn get(&self, function: FunId) -> Option<&(CallTarget, Option<Ty>)> {
@@ -163,6 +185,7 @@ struct ParameterFacts<'a> {
     default: Option<u32>,
     annotations: &'a [super::annotation_ir::PreparedAnnotation],
     inline_modifier: crate::types::InlineParameterModifier,
+    assignable: bool,
 }
 
 #[derive(Clone)]
@@ -175,6 +198,9 @@ pub(super) struct PreparedParameter {
     pub(super) vararg_element: Option<Ty>,
     /// The `crossinline`/`noinline` modifier the parameter's declaration states.
     pub(super) inline_modifier: crate::types::InlineParameterModifier,
+    /// The body assigns the parameter, which a source parameter never is but a rewritten body
+    /// may do to a parameter a compiler plugin appended.
+    pub(super) assignable: bool,
     /// The applications of annotations the parameter's declaration states.
     pub(super) annotations: Vec<super::annotation_ir::PreparedAnnotation>,
 }
@@ -328,6 +354,11 @@ pub(super) fn prepared_function(
     enclosing: &[crate::ir::IrTypeParameter],
 ) -> Option<PreparedFunction> {
     let (signature, dispatch_receiver) = declarations.get(function)?;
+    // A function a plugin gave physical parameters is declared by the identity those parameters
+    // give it; any other entry would name a declaration the IR does not have.
+    if ir.plugin_extended_signatures.contains(&function) != declarations.is_physical(function) {
+        return None;
+    }
     let declaration = ir.functions.get(function as usize)?;
     let declared_modifiers = ir.declared_inline_modifiers(function);
     let overridden = overridden_members(ir, declarations, facts, function, *dispatch_receiver)?;
@@ -399,9 +430,27 @@ pub(super) fn prepared_function(
         parameters: &slots,
         type_parameters: &scope_parameters,
     };
+    // A parameter the body assigns is a local `var` the body starts from the parameter.
+    let assigned = declaration
+        .body
+        .map(|body| super::body_tree::assigned_locals(ir, body))
+        .unwrap_or_default();
+    let receiver_slots = usize::from(dispatch_receiver.is_some());
+    let shadowed = identities
+        .iter()
+        .enumerate()
+        .filter_map(|(index, identity)| {
+            let slot = u32::try_from(index + receiver_slots).ok()?;
+            assigned
+                .contains(&slot)
+                .then(|| Some((slot, identity.source_name.clone()?)))
+        })
+        .collect::<Option<Vec<_>>>()?;
     // A member without a body is abstract; any other function writes its body.
     let body = match declaration.body {
-        Some(body) => Some(super::body_tree::function_body(&scope, body)?),
+        Some(body) => Some(super::body_tree::function_body_shadowing(
+            &scope, body, &shadowed,
+        )?),
         None if dispatch_receiver.is_some() && !inline => None,
         None => return None,
     };
@@ -435,6 +484,8 @@ pub(super) fn prepared_function(
                 default,
                 vararg_element,
                 inline_modifier,
+                assignable: u32::try_from(index + usize::from(dispatch_receiver.is_some()))
+                    .is_ok_and(|slot| assigned.contains(&slot)),
                 annotations: Vec::new(),
             })
         })
@@ -1069,6 +1120,7 @@ impl FileWriter {
                     default: None,
                     annotations: &[],
                     inline_modifier: crate::types::InlineParameterModifier::None,
+                    assignable: false,
                 },
                 &type_parameters,
             );
@@ -1096,6 +1148,7 @@ impl FileWriter {
                     default,
                     annotations: &parameter.annotations,
                     inline_modifier: parameter.inline_modifier,
+                    assignable: parameter.assignable,
                 },
                 &type_parameters,
             );
@@ -1155,15 +1208,20 @@ impl FileWriter {
             default,
             annotations,
             inline_modifier,
+            assignable,
         } = declared;
         let mut base = Pb::new();
         base.field_varint(1, symbol);
         base.field_varint(2, u64::from(self.tables.string("DEFINED")));
-        // IrFlags: IS_CROSSINLINE is bit 2 and IS_NOINLINE bit 3, the layout the reader decodes.
-        match inline_modifier {
-            crate::types::InlineParameterModifier::None => {}
-            crate::types::InlineParameterModifier::Crossinline => base.field_varint(4, 1 << 2),
-            crate::types::InlineParameterModifier::Noinline => base.field_varint(4, 1 << 3),
+        // IrFlags: IS_CROSSINLINE is bit 2, IS_NOINLINE bit 3 and IS_ASSIGNABLE bit 5, the layout
+        // the reader decodes.
+        let flags = match inline_modifier {
+            crate::types::InlineParameterModifier::None => 0,
+            crate::types::InlineParameterModifier::Crossinline => 1 << 2,
+            crate::types::InlineParameterModifier::Noinline => 1 << 3,
+        } | if assignable { 1 << 5 } else { 0 };
+        if flags != 0 {
+            base.field_varint(4, flags);
         }
         for annotation in annotations {
             let encoded = self.annotation(annotation, symbol);
@@ -1516,6 +1574,7 @@ mod tests {
                     default: Some(ParameterDefault::Null),
                     vararg_element: None,
                     inline_modifier: crate::types::InlineParameterModifier::None,
+                    assignable: false,
                     annotations: Vec::new(),
                 }],
                 context_count: 0,

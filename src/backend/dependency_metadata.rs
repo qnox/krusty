@@ -701,10 +701,12 @@ pub trait DependencyMetadata {
     }
 
     /// Observe one checked file before target lowering and return the exact identities its target
-    /// code must export. No provider or resolver is reachable through this boundary.
+    /// code must export. No provider or resolver is reachable through this boundary. A sink that
+    /// serializes IR realizes the file's compiler plugins first, as kotlinc runs them before
+    /// serialization, so the file reaches its target already realized.
     fn record_ir_file(
         &self,
-        file: &CheckedIrFile<'_>,
+        file: &mut CheckedIrFile<'_>,
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> DependencyExportSignatures;

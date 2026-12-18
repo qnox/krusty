@@ -1134,6 +1134,9 @@ pub fn complete_enabled(
     target_type_descriptor: fn(Ty) -> Option<String>,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
+    if std::mem::replace(&mut ir.plugins_realized, true) {
+        return;
+    }
     let ctx = PluginContext::from_ir(ir).with_target_type_descriptor(target_type_descriptor);
     if !triggered(ir, plugins, &ctx) {
         return;
