@@ -126,7 +126,9 @@ fun box(): String {
 #[test]
 fn a_reordered_bound_is_recarried_inside_another_parameters_class_bound() {
     common::expect_box_same_as_kotlinc(
-        include_str!("box_regressions/aReorderedBoundIsRecarriedInsideAnotherParametersClassBound.kt"),
+        include_str!(
+            "box_regressions/aReorderedBoundIsRecarriedInsideAnotherParametersClassBound.kt"
+        ),
         "where_bound_nested_recarry",
     );
 }
