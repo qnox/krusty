@@ -250,7 +250,8 @@ impl BodyLowering<'_> {
                 suspended.extend(self.suspend_written_proofs(statement));
                 stmts.push(self.statement(statement)?);
                 suspended.extend(self.end_written_proofs(statement));
-                let proofs = self.exit_guard_proofs(statement);
+                let mut proofs = self.exit_guard_proofs(statement);
+                proofs.extend(self.stored_value_proofs(statement));
                 guarded.extend(self.enter_null_proofs(proofs));
             }
             trailing

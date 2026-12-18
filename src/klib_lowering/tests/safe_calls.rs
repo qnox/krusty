@@ -530,4 +530,69 @@ fn a_discarded_unit_safe_call_answering_the_unit_object_lowers_as_a_safe_call() 
     let function = demo.lower(&mut unit, "f", &["g"]).unwrap();
     validated(unit.ir());
     assert_eq!(lowered_body(&unit, function), "scope {scope { => ImplicitCoercion<Unit>({temp v1: Boolean? = v0!: Boolean? => exhaustive:Unit? when[Eq(v1, Null) -> Null, else -> ImplicitCoercion<Unit?>(call g(ImplicitCoercion<Boolean>(v1)): Unit)]: Unit?}: Unit?)}: Unit}");
+
+const IMPLICIT_CONVERSION: &str = "the KLIB body of `demo.f` (it converts a value implicitly)";
+
+/// `!a`, a value of the non-null `Boolean`.
+fn negated_parameter(body: &mut Body) -> KlibIrExprId {
+    let read = body.param(0);
+    body.builtin(not(), vec![read], None)
+}
+
+/// kotlinc narrows a local declared `Boolean?` to the `Boolean` its initializer is, and serializes
+/// the read of it bare: Compose declares its `$composer` as `Composer?` this way. The frontend
+/// here does not narrow a declared type, so the lowered body is pinned rather than compared.
+#[test]
+fn a_nullable_local_initialized_non_null_is_non_null_where_it_is_read() {
+    let initialized = demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
+        let init = negated_parameter(body);
+        let (declaration, symbol) = body.val(T::NullableBoolean, init);
+        let read = body.get(&symbol, T::NullableBoolean);
+        let negated = body.builtin(not(), vec![read], None);
+        Some(vec![declaration, body.ret(negated)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    let function = initialized.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert_eq!(lowered_body(&unit, function), "scope {scope {val v1: Boolean? = ImplicitCoercion<Boolean?>(negation Eq(v0!: Boolean, Boolean(false)): Boolean): Boolean?; return@Some(0) negation Eq(ImplicitCoercion<Boolean>(v1!: Boolean?): Boolean, Boolean(false)): Boolean: Nothing}: Nothing}");
+}
+
+#[test]
+fn a_nullable_local_initialized_nullable_is_not_non_null() {
+    let initialized = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
+        let init = body.param(0);
+        let (declaration, symbol) = body.val(T::NullableBoolean, init);
+        let read = body.get(&symbol, T::NullableBoolean);
+        let negated = body.builtin(not(), vec![read], None);
+        Some(vec![declaration, body.ret(negated)])
+    });
+    assert_eq!(initialized.declined("f", &[]), IMPLICIT_CONVERSION);
+}
+
+#[test]
+fn a_nullable_var_assigned_non_null_is_non_null_until_it_is_assigned_again() {
+    let assigned = |then_null: bool| {
+        demo(&[("f", &[T::Boolean], T::Boolean)], |_, body| {
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let (declaration, symbol) = body.var(T::NullableBoolean, null);
+            let value = negated_parameter(body);
+            let store = body.set(&symbol, value);
+            let read = body.get(&symbol, T::NullableBoolean);
+            let negated = body.builtin(not(), vec![read], None);
+            let mut statements = vec![declaration, store];
+            if then_null {
+                let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+                statements.push(body.set(&symbol, null));
+            }
+            statements.push(KlibIrStatement::Expression(body.coerced(negated)));
+            let result = body.boolean(false);
+            statements.push(body.ret(result));
+            Some(statements)
+        })
+    };
+    let mut unit = DependencyBodyUnit::default();
+    let function = assigned(false).lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert_eq!(lowered_body(&unit, function), "scope {scope {val v1: Boolean? = Null: Null; v1 = ImplicitCoercion<Boolean?>(negation Eq(v0!: Boolean, Boolean(false)): Boolean): Boolean?: Unit; negation Eq(ImplicitCoercion<Boolean>(v1~: Boolean?): Boolean, Boolean(false)): Boolean; return@Some(0) Boolean(false): Boolean: Nothing}: Nothing}");
+    assert_eq!(assigned(true).declined("f", &[]), IMPLICIT_CONVERSION);
 }
