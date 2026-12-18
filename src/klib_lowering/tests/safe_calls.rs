@@ -20,6 +20,8 @@ enum Defect {
     /// The selector reads its temporary with no `IMPLICIT_CAST`, as kotlinc serializes the smart
     /// cast of a temporary the null test proved non-null.
     BareSelectorRead,
+    /// The selector reads the stable nullable parameter the safe call is over, not the temporary.
+    SelectorReadsParameter,
 }
 
 /// kotlinc's `fun f(a: Boolean?): Boolean? = a?.not()`.
@@ -63,10 +65,10 @@ fn fixture(defect: Defect) -> Demo {
             } else {
                 body.get(&symbol, T::NullableBoolean)
             };
-            let receiver = if defect == Defect::BareSelectorRead {
-                receiver
-            } else {
-                body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean)
+            let receiver = match defect {
+                Defect::BareSelectorRead => receiver,
+                Defect::SelectorReadsParameter => body.param(0),
+                _ => body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean),
             };
             let selector = body.builtin(not(), vec![receiver], None);
             let otherwise = body.boolean(true);
@@ -135,6 +137,20 @@ fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one
         )
     );
     assert_eq!(unit.ir().safe_calls.len(), 1);
+    // The receiver is itself a stable parameter, so the selector reads it non-null as `a?.not()`
+    // smart-casts `a` there.
+    let mut unit = DependencyBodyUnit::default();
+    let parameter = fixture(Defect::SelectorReadsParameter);
+    let function = parameter.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        source_body_with_stdlib(
+            "fun f(a: Boolean?): Boolean? {\n return a?.not()\n}\n",
+            "f",
+            1
+        )
+    );
 }
 
 /// `a != null`, as kotlinc serializes it: the negation of the `EQEQ` null comparison.

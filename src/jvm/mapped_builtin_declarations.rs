@@ -522,8 +522,9 @@ pub(super) fn source_name_for_realization(
     physical_name: &str,
     descriptor: &str,
 ) -> Option<&'static str> {
-    let kotlin_face = super::jvm_class_map::maps_to_distinct_jvm_internal(published)
-        || super::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(published).is_some();
+    let kotlin_face = !super::jvm_class_map::is_explicit_jvm_spelling(published)
+        && (super::jvm_class_map::maps_to_distinct_jvm_internal(published)
+            || super::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(published).is_some());
     if !kotlin_face {
         return None;
     }
