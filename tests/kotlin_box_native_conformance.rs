@@ -452,7 +452,6 @@ fn native_library_class_with_vararg_constructor_runs() {
         Outcome::Pass,
         "a class with a vararg constructor must be lowered from its KLIB"
     );
-    );
 }
 
 #[test]
