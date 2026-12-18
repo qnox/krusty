@@ -192,6 +192,7 @@ impl<'a> BodyLowering<'a> {
             class,
             secondary,
             member.outer.is_some(),
+            &[],
             arguments,
             None,
             statements,
@@ -209,6 +210,7 @@ impl<'a> BodyLowering<'a> {
                 fields.class,
                 secondary.index,
                 fields.outer.is_some(),
+                secondary.temporaries,
                 &secondary.arguments,
                 None,
                 statements,
@@ -230,6 +232,7 @@ impl<'a> BodyLowering<'a> {
             fields.class,
             secondary.index,
             fields.outer.is_some(),
+            secondary.temporaries,
             &secondary.arguments,
             Some(initialization),
             statements,
@@ -241,6 +244,7 @@ impl<'a> BodyLowering<'a> {
         class: ClassId,
         secondary: usize,
         inner: bool,
+        temporaries: &[KlibIrStatement],
         arguments: &[Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
         initialization: Option<&super::super::same_library_class::LocalInstanceInitialization<'a>>,
         statements: &'a [KlibIrStatement],
@@ -270,6 +274,11 @@ impl<'a> BodyLowering<'a> {
                 "a delegation within the class passes another number of arguments",
             ));
         }
+        // The temporaries a reordered delegation evaluates its arguments into run first.
+        let mut prelude = Vec::with_capacity(temporaries.len());
+        for temporary in temporaries {
+            prelude.push(self.statement(temporary)?);
+        }
         // The arguments read the constructor's own parameters, which this frame numbers as the
         // constructor does.
         let mut lowered = Vec::with_capacity(arguments.len());
@@ -282,6 +291,7 @@ impl<'a> BodyLowering<'a> {
         }
         let delegating = &mut self.ir.classes[class as usize].secondary_ctors[secondary];
         delegating.delegate_args = lowered;
+        delegating.delegate_prelude = prelude;
         delegating.default_parameters = omitted;
         let Some(initialization) = initialization else {
             return self.body(statements);

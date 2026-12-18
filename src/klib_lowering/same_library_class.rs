@@ -139,6 +139,8 @@ impl<'a> LocalBody<'a> {
 pub(super) struct LocalSecondaryInitialize<'a> {
     pub(super) fields: LocalMemberFields<'a>,
     pub(super) index: usize,
+    /// The temporaries that evaluate a reordered delegation's arguments, which run before it.
+    pub(super) temporaries: &'a [KlibIrStatement],
     pub(super) arguments: Vec<Option<KlibIrExprId>>,
     /// The class's instance initializer, which a constructor that delegates to the superclass runs
     /// between the delegation and its own statements. A `this(...)` delegation runs none.

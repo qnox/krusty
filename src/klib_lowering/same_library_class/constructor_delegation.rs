@@ -35,6 +35,8 @@ pub(in super::super) struct PreparedSecondary<'a> {
     pub(in super::super) header: FunctionHeader,
     pub(in super::super) constructor: LocalConstructor,
     pub(in super::super) delegation: SecondaryDelegation<'a>,
+    /// The temporaries that evaluate a reordered delegation's arguments, which run before it.
+    pub(in super::super) temporaries: &'a [KlibIrStatement],
     pub(in super::super) arguments: Vec<Option<KlibIrExprId>>,
     pub(in super::super) statements: &'a [KlibIrStatement],
 }
@@ -234,12 +236,6 @@ fn prepare_secondary<'a>(
         statements,
     } = super::super::constructor_calls::secondary_body(arena, function)?
         .ok_or_else(|| unsupported("a secondary constructor without a block body"))?;
-    // The temporaries of a reordered delegation are not prepared for a local class's constructors.
-    if !prefix.is_empty() {
-        return Err(unsupported(
-            "a reordered delegation of a local class's secondary constructor",
-        ));
-    }
     let constructor = LocalConstructor {
         declaration,
         target: slots[&function.base.symbol].0,
@@ -251,7 +247,14 @@ fn prepare_secondary<'a>(
             header,
             constructor,
         };
-        return prepare_superclass_delegating(arena, class, scope, base, access, statements);
+        return prepare_superclass_delegating(
+            arena,
+            class,
+            scope,
+            base,
+            (prefix, access),
+            statements,
+        );
     };
     let parameters = constructor_parameters(arena, target_function, scope.types, scope.resolve)?;
     let arguments = authenticated_arguments(arena, scope, function, access, &parameters.defaults)?;
@@ -263,6 +266,7 @@ fn prepare_secondary<'a>(
             target,
             target_params: parameters.params,
         },
+        temporaries: prefix,
         arguments,
         statements,
     })
@@ -281,7 +285,7 @@ fn prepare_superclass_delegating<'a>(
     class: &'a KlibIrClass,
     scope: &SecondaryScope<'a, '_>,
     base: SecondaryBase<'a>,
-    access: &'a KlibIrMemberAccess,
+    (temporaries, access): (&'a [KlibIrStatement], &'a KlibIrMemberAccess),
     statements: &'a [KlibIrStatement],
 ) -> Result<PreparedSecondary<'a>, KlibBodyDeclineReason> {
     if access.symbol.kind != KlibIrSymbolKind::Constructor {
@@ -324,6 +328,7 @@ fn prepare_superclass_delegating<'a>(
         header,
         constructor,
         delegation: SecondaryDelegation::Super(superclass),
+        temporaries,
         arguments,
         statements: rest,
     })

@@ -108,6 +108,7 @@ impl<'s> Linker<'_, 's> {
                         ),
                     },
                     index,
+                    temporaries: secondary.temporaries,
                     arguments: secondary.arguments,
                     initialization,
                 })),
