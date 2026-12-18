@@ -87,6 +87,31 @@ fn prepared_source(
     source
 }
 
+/// A case whose `box()` returns diagnostic text becomes an ordinary box case: its own `box()` is
+/// renamed and a new one returns `"OK"` exactly when that text equals `expected`, and the text
+/// itself otherwise, so a failure shows what differed.
+fn with_expected_text(case: &str, expected: Option<String>) -> String {
+    let Some(expected) = expected else {
+        return case.to_string();
+    };
+    let literal: String = expected
+        .chars()
+        .flat_map(|c| match c {
+            '\\' => vec!['\\', '\\'],
+            '"' => vec!['\\', '"'],
+            '$' => vec!['\\', '$'],
+            '\n' => vec!['\\', 'n'],
+            '\r' => vec!['\\', 'r'],
+            '\t' => vec!['\\', 't'],
+            c => vec![c],
+        })
+        .collect();
+    format!(
+        "{}\nfun box(): String {{\n    val actual = boxActual()\n    return if (actual == \"{literal}\") \"OK\" else actual\n}}\n",
+        case.replacen("fun box()", "fun boxActual()", 1)
+    )
+}
+
 /// The corpus's Java stubs, compiled once into a class directory.
 fn compile_stubs(corpus: &PluginCorpus) -> Vec<PathBuf> {
     let Some(stubs) = &corpus.stubs else {
@@ -248,6 +273,12 @@ fn run_corpus(corpus: &PluginCorpus) {
         })
         .collect();
     let mut cases = Vec::new();
+    // A corpus listing a directory and its subdirectories keys the nested cases `sub/Case.kt`.
+    let first = corpus
+        .upstream
+        .first()
+        .map(|dir| root.join(dir))
+        .unwrap_or_default();
     for upstream in &corpus.upstream {
         let dir = root.join(upstream);
         for file in cases_in(&dir) {
@@ -260,11 +291,26 @@ fn run_corpus(corpus: &PluginCorpus) {
                 .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
             cases.push(Case {
                 key: file
-                    .strip_prefix(&dir)
+                    .strip_prefix(&first)
+                    .or_else(|_| file.strip_prefix(&dir))
                     .expect("case under its directory")
                     .to_string_lossy()
                     .into_owned(),
-                source: prepared_source(directive, &stem, &text, &support),
+                source: prepared_source(
+                    directive,
+                    &stem,
+                    &with_expected_text(
+                        &text,
+                        corpus.expected_text.as_deref().and_then(|suffix| {
+                            std::fs::read_to_string(
+                                file.with_extension("")
+                                    .with_extension(suffix.trim_start_matches('.')),
+                            )
+                            .ok()
+                        }),
+                    ),
+                    &support,
+                ),
                 stem,
             });
         }
