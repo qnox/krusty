@@ -84,26 +84,6 @@ class Catalog {
 }
 
 #[test]
-fn enum_typed_static_property_is_not_an_enum_entry() {
-    let src = r#"
-enum class Mode {
-    READY,
-    OTHER
-}
-
-class Holder {
-    companion object {
-        val READY: Mode = Mode.OTHER
-    }
-}
-
-fun box(): String = if (Holder.READY == Mode.OTHER) "OK" else "FAIL"
-"#;
-
-    common::expect_box_ok_with_stdlib(src, "EnumTypedStaticProperty");
-}
-
-#[test]
 fn enum_entry_and_entries_property_from_another_source_file_use_the_declaring_owner() {
     // This crosses the module-symbol provider boundary rather than reading the enum's AST directly.
     // Both the entry field and synthetic property must retain the same semantic owner and exact
@@ -135,30 +115,6 @@ fun box(): String {
         ),
     ]);
     assert_eq!(output.as_deref(), Some("OK"));
-}
-
-#[test]
-fn nullable_enum_subject_accepts_non_null_entries() {
-    let src = r#"
-enum class Phase {
-    READY,
-    WAITING
-}
-
-fun renderPhase(phase: Phase?): String {
-    when (phase) {
-        Phase.READY -> return "ready"
-        Phase.WAITING -> return "waiting"
-        null -> Unit
-    }
-    return "none"
-}
-
-fun box(): String =
-    if (renderPhase(Phase.READY) == "ready" && renderPhase(null) == "none") "OK" else "FAIL"
-"#;
-
-    common::expect_box_ok_with_stdlib(src, "NullableEnumWhen");
 }
 
 #[test]

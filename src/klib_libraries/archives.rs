@@ -494,17 +494,21 @@ impl<'a> OpenedKlibLibraries<'a> {
                 // An interop library serializes no IR at all: a body calls its C functions by the
                 // signatures its metadata declares them under.
                 let body_library = if record.native_interop_library {
-                    body_library.declaring_metadata_functions(
-                        inventory
-                            .direct_c_function_signatures(&record.module)
-                            .cloned()
-                            .map(KlibIrSignature::Public)
-                            .chain(
-                                inventory
-                                    .struct_member_accessor_signatures(&record.module)
-                                    .map(KlibIrSignature::Accessor),
-                            ),
-                    )
+                    body_library
+                        .declaring_metadata_functions(
+                            inventory
+                                .direct_c_function_signatures(&record.module)
+                                .cloned()
+                                .map(KlibIrSignature::Public)
+                                .chain(
+                                    inventory
+                                        .struct_member_accessor_signatures(&record.module)
+                                        .map(KlibIrSignature::Accessor),
+                                ),
+                        )
+                        .declaring_metadata_classes(
+                            inventory.interop_class_supertypes(&record.module),
+                        )
                 } else {
                     body_library
                 };

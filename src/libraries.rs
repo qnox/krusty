@@ -45,6 +45,7 @@ mod member_flags;
 mod member_handle;
 mod member_records;
 mod metadata_normalization;
+mod native_memory;
 mod param_flags;
 pub mod physical_parameter_plan;
 mod platform_abi;
@@ -173,6 +174,7 @@ pub(crate) use metadata_normalization::{
     FunctionParameterIdentities, PropertyAccessorNames, PropertyParameterIdentities,
     TypeParameterIdentities,
 };
+pub use native_memory::{NativeMemoryAccess, NativeMemoryScalar, NativeMemoryType};
 pub use scalar_instruction::{ScalarClass, ScalarComparison, ScalarInstruction};
 use std::borrow::Cow;
 

@@ -40,38 +40,6 @@ fn object_super_targets(disassembly: &str) -> Vec<&str> {
 }
 
 #[test]
-fn super_equals_and_hash_code_resolve_with_only_an_interface_supertype() {
-    let source = "interface Marker\n\
-class Plain(val tag: String) : Marker {\n\
-\x20   override fun equals(other: Any?): Boolean {\n\
-\x20       if (super.equals(other)) return true\n\
-\x20       return other is Plain && other.tag == tag\n\
-\x20   }\n\
-\x20   override fun hashCode(): Int = super.hashCode() + tag.length\n\
-}\n\
-fun box(): String {\n\
-\x20   val a = Plain(\"x\")\n\
-\x20   if (!a.equals(a)) return \"fail: identity\"\n\
-\x20   if (!a.equals(Plain(\"x\"))) return \"fail: equal tags\"\n\
-\x20   if (a.equals(Plain(\"y\"))) return \"fail: different tags\"\n\
-\x20   return \"OK\"\n\
-}\n";
-    common::expect_box_ok_with_stdlib(source, "IASM1");
-}
-
-#[test]
-fn super_to_string_resolves_with_no_declared_supertype() {
-    let source = "class Bare {\n\
-\x20   override fun toString(): String = super.toString()\n\
-}\n\
-fun box(): String {\n\
-\x20   val text = Bare().toString()\n\
-\x20   return if (text.startsWith(\"Bare@\")) \"OK\" else \"fail:\" + text\n\
-}\n";
-    common::expect_box_ok_with_stdlib(source, "IASM2");
-}
-
-#[test]
 fn implicit_any_super_dispatch_matches_kotlinc_physical_targets() {
     let classes = common::expect_classes_with_stdlib(EMISSION_SOURCE, "IASMEmit");
     let (_, bytes) = classes

@@ -357,7 +357,7 @@ fn float_size(kind: FloatKind) -> u64 {
         FloatKind::Float => 4,
         FloatKind::Double => 8,
         // x86-64's 80-bit x87 format padded to 16 bytes; AArch64's and RISC-V's IEEE binary128.
-        FloatKind::LongDouble => 16,
+        FloatKind::LongDouble | FloatKind::Float128 => 16,
     }
 }
 
