@@ -13,7 +13,7 @@ use super::super::declaration_signatures::{LoadedFunction, LoadedProperty};
 use super::super::parameter_defaults::{DefaultSelection, ParameterDefaults};
 use super::super::target_intrinsics::KlibIntrinsicFacts;
 use super::dependency_identities::{
-    DependencyIdentities, FunctionStore as PublishedFunction, Store,
+    DependencyIdentities, FunctionStore as PublishedFunction, PropertyStore, Store,
 };
 use super::loaded_packages::{package_identity, LoadedPackage};
 use super::{companion_receiver, CompanionExtension};
@@ -533,6 +533,16 @@ impl MergedPackage {
                         function,
                     )
                 }
+                PublishedFunction::PrivateMemberExternal { classifier, index } => {
+                    let loaded = &self.classifiers[&classifier];
+                    (
+                        crate::libraries::CallablePlacement::Member {
+                            owner: classifier,
+                            owner_is_interface: loaded.shape.is_interface(),
+                        },
+                        &loaded.private_externals[index],
+                    )
+                }
                 PublishedFunction::Shared(Store::Companion { classifier, index }) => {
                     let extension = &self.companion_functions[&classifier][index];
                     (extension.placement(classifier), &extension.loaded)
@@ -662,16 +672,16 @@ impl MergedPackage {
                 .dependency_identities()
                 .property(&identity.module, accessor)?
             {
-                Store::Package { package, index } => (
+                PropertyStore::Shared(Store::Package { package, index }) => (
                     crate::libraries::CallablePlacement::Package(package),
                     &self.properties[&package][index],
                     None,
                 ),
-                Store::Companion { classifier, index } => {
+                PropertyStore::Shared(Store::Companion { classifier, index }) => {
                     let extension = &self.companion_properties[&classifier][index];
                     (extension.placement(classifier), &extension.loaded, None)
                 }
-                Store::Member { classifier, index } => {
+                PropertyStore::Shared(Store::Member { classifier, index }) => {
                     let loaded = &self.classifiers[&classifier];
                     (
                         crate::libraries::CallablePlacement::Member {
@@ -682,11 +692,22 @@ impl MergedPackage {
                         Some(loaded),
                     )
                 }
-                Store::Associated { classifier, index } => {
+                PropertyStore::Shared(Store::Associated { classifier, index }) => {
                     let loaded = &self.classifiers[&classifier];
                     (
                         super::super::classifier_records::block_member_placement(classifier),
                         &loaded.associated_properties[index],
+                        Some(loaded),
+                    )
+                }
+                PropertyStore::Private { classifier, index } => {
+                    let loaded = &self.classifiers[&classifier];
+                    (
+                        crate::libraries::CallablePlacement::Member {
+                            owner: classifier,
+                            owner_is_interface: loaded.shape.is_interface(),
+                        },
+                        &loaded.private_properties[index],
                         Some(loaded),
                     )
                 }
