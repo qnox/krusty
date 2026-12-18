@@ -430,6 +430,32 @@ fn native_library_property_delegated_to_an_atomic_runs() {
 }
 
 #[test]
+fn native_library_class_with_vararg_constructor_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyClassWithVarargConstructor.kt");
+    let stem = "DependencyClassWithVarargConstructor";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let modules = krusty::conformance::split_modules(source).expect("valid module test shape");
+    let units = krusty::conformance::module_units(&modules);
+    assert_eq!(
+        lane.compile_klib_modules_and_run(
+            &std::env::temp_dir(),
+            &format!("native-{stem}"),
+            &units,
+            source
+        ),
+        Outcome::Pass,
+        "a class with a vararg constructor must be lowered from its KLIB"
+    );
+    );
+}
+
+#[test]
 fn native_library_body_runs_a_restricted_suspension_lambda() {
     let source =
         include_str!("box_regressions/multimodule/DependencyBodyRunsRestrictedSuspensionLambda.kt");
@@ -1262,6 +1288,19 @@ fn native_official_dependency_abstract_member_called_before_construction_dispatc
             "box_regressions/multimodule/dependencyAbstractMemberCalledBeforeConstruction.kt"
         ),
         "dependencyAbstractMemberCalledBeforeConstruction",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library body reads properties whose getter an interface implements by default (delegated,
+/// overridden, direct interface parameter, and qualified `super`).
+#[test]
+fn native_official_dependency_interface_default_accessor_dispatches() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyInterfaceDefaultAccessor.kt"),
+        "DependencyInterfaceDefaultAccessor",
     );
 }
 
