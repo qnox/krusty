@@ -8,28 +8,7 @@
 
 use super::common;
 
-const SIGNATURES: &str = "interface Sink<in T> { fun put(value: T): String }\n\
-interface Source<out T> { fun take(): T }\n\
-class Label(val text: String)\n\
-class Reader : Sink<Label> { override fun put(value: Label): String = value.text }\n\
-class Fixed(val label: Label) : Source<Label> { override fun take(): Label = label }\n\
-@JvmInline value class Plain(val sink: Sink<Label>)\n\
-@JvmInline value class Produced(val source: Source<Label>)\n\
-@JvmInline value class Wrapped<T>(val sink: Sink<T>)\n\
-@JvmInline value class Bounded<T : Label>(val value: T)\n\
-@JvmInline value class Cells<T : Label>(val cells: Array<T>)\n\
-fun plain(value: Plain): Plain = value\n\
-fun produced(value: Produced): Produced = value\n\
-fun wrapped(value: Wrapped<Label>): Wrapped<Label> = value\n\
-fun <T> generic(value: Wrapped<T>): Wrapped<T> = value\n\
-fun bounded(value: Bounded<Label>): Bounded<Label> = value\n\
-fun cells(value: Cells<Label>): Cells<Label> = value\n\
-fun box(): String {\n\
-    val first = plain(Plain(Reader())).sink.put(Label(\"O\"))\n\
-    val second = generic(wrapped(Wrapped(Reader()))).sink.put(produced(Produced(Fixed(Label(\"K\")))).source.take())\n\
-    val third = bounded(Bounded(Label(\"\"))).value.text\n\
-    return first + second + third + cells(Cells(arrayOf(Label(\"\")))).cells[0].text\n\
-}\n";
+const SIGNATURES: &str = include_str!("box_regressions/valueClassSignatureShapesRun.kt");
 
 const CLASSES: [&str; 6] = [
     "Plain",
@@ -41,16 +20,14 @@ const CLASSES: [&str; 6] = [
 ];
 
 #[test]
-fn value_class_signature_shapes_run() {
-    common::expect_box_ok_with_stdlib(SIGNATURES, "ValueClassSignatures");
-}
-
-#[test]
 fn value_class_positions_sign_as_kotlinc() {
-    let krusty = common::expect_classes_with_stdlib(SIGNATURES, "ValueClassSignatures");
+    let krusty = common::expect_classes_with_stdlib(
+        &common::portable_sources::for_jvm(SIGNATURES),
+        "ValueClassSignatures",
+    );
     let dir = common::scratch_dir().expect("scratch directory");
     let path = dir.join("ValueClassSignatures.kt");
-    std::fs::write(&path, SIGNATURES).expect("write source");
+    std::fs::write(&path, &common::portable_sources::for_jvm(SIGNATURES)).expect("write source");
     let out = dir.join("ref");
     let (code, stderr) = common::kotlinc_compile(&[
         "-d".to_string(),
