@@ -445,6 +445,24 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn native_dependency_annotation_class_instance_check_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
+    super::box_reference_classes::checked_box(source, "dependencyAnnotationInstanceCheck")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyAnnotationInstanceCheck"),
+        Outcome::Pass,
+        "a library body must test a value against its annotation class"
+    );
+}
+
+#[test]
+fn native_count_trailing_zero_bits_reaches_the_runtime() {
+    let source = include_str!("box_regressions/countTrailingZeroBits.kt");
+    expect_native_klib_box(source, "nativeCountTrailingZeroBits");
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
@@ -533,6 +551,12 @@ fn native_library_generic_any_override_uses_the_canonical_vtable_slot() {
 fn native_a_hash_set_copies_the_collection_it_is_given() {
     let source = include_str!("box_regressions/hashSetCopyConstructor.kt");
     expect_native_klib_box(source, "nativeHashSetCopyConstructor");
+}
+
+#[test]
+fn native_a_byte_array_decodes_to_a_string() {
+    let source = include_str!("box_regressions/byteArrayDecodeToString.kt");
+    expect_native_klib_box(source, "nativeByteArrayDecodeToString");
 }
 
 #[test]
@@ -684,6 +708,18 @@ fn native_an_observable_delegate_reports_each_write_after_it_happened() {
 fn native_library_suspend_coroutine_runs() {
     let source = include_str!("box_regressions/librarySuspendCoroutine.kt");
     expect_native_klib_box(source, "nativeLibrarySuspendCoroutine");
+}
+
+#[test]
+fn native_a_coroutine_machine_is_intercepted_through_its_base_class() {
+    let source = include_str!("box_regressions/interceptedContinuation.kt");
+    expect_native_klib_box(source, "nativeInterceptedContinuation");
+}
+
+#[test]
+fn native_an_intercepted_machine_is_one_instance_and_released_on_completion() {
+    let source = include_str!("box_regressions/InterceptedMachineIdentity.kt");
+    expect_native_klib_box(source, "nativeInterceptedMachineIdentity");
 }
 
 #[test]
@@ -1479,6 +1515,162 @@ fn native_virtual_getter_reads_a_captured_inline_parameter_from_an_official_klib
         include_str!("box_regressions/multimodule/objectCapturesInlineParameter.kt"),
         "objectCapturesInlineParameter",
     );
+}
+
+/// Compile `box()` returning `"OK"` against the Native stdlib, as a program whose runtime
+/// references the `@ExportForCppRuntime` symbols `runtime_exports`, and run it.
+fn run_native_ok_program_over_runtime_exports(
+    target: NativeTarget,
+    runtime_exports: &[&str],
+) -> (Outcome, Vec<Vec<u8>>) {
+    let source = "fun box(): String = \"OK\"\n";
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(
+        krusty::compilation_target::CompilationTarget::Native,
+    )
+    .expect("the Native stdlib KLIB");
+    let (libraries, native_imports) = krusty_native::NativeKlibInputs::open(
+        &[krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+            stdlib,
+            krusty::klib_libraries::KlibStdlibSemantics::Native,
+        )],
+        target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
+    )
+    .map(krusty_native::NativeKlibInputs::into_parts)
+    .expect("the Native stdlib");
+    let libraries = libraries.with_runtime_exports(
+        runtime_exports
+            .iter()
+            .map(|name| name.to_string())
+            .collect(),
+    );
+    let mut diags = krusty::diag::DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &[krusty::source::SourceInput::kotlin(source).with_file_stem("runtimeExports")],
+        krusty::frontend::PlatformProvider::new(
+            krusty::compilation_target::CompilationTarget::Native,
+            Box::new(libraries),
+        ),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "runtimeExports",
+        ),
+        &mut diags,
+    );
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .with_entry_module("runtimeExports".to_owned())
+        .verified();
+    let artifacts = krusty::compiler::emit_analyzed(
+        analysis,
+        &["runtimeExports".to_owned()],
+        &backend,
+        &mut diags,
+    );
+    assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
+    let objects = artifacts
+        .iter()
+        .filter(|(name, _)| name.ends_with(".o"))
+        .map(|(_, object)| object.clone())
+        .collect();
+    let work = super::common::scratch_dir().expect("scratch directory");
+    let outcome = NativeLane {
+        target: Some(target),
+    }
+    .run_artifacts(
+        &work,
+        "runtimeExports",
+        "exports",
+        source,
+        box_lane::CompiledProgram {
+            artifacts,
+            native_imports,
+        },
+    );
+    std::fs::remove_dir_all(work).expect("remove the scratch directory");
+    (outcome, objects)
+}
+
+/// Whether one of the program's objects defines `symbol` as a global.
+fn objects_define(objects: &[Vec<u8>], symbol: &str) -> bool {
+    use object::{Object, ObjectSymbol};
+    objects.iter().any(|bytes| {
+        object::File::parse(bytes.as_slice())
+            .expect("a relocatable object")
+            .symbols()
+            .any(|candidate| {
+                candidate.is_global() && !candidate.is_undefined() && candidate.name() == Ok(symbol)
+            })
+    })
+}
+
+// PLATFORM-SPECIFIC: the C runtime calls library functions back through `@ExportForCppRuntime`
+// symbols, which exists only on Native.
+#[test]
+fn native_program_defines_the_library_exports_its_runtime_references() {
+    let target = host().expect("the Native KLIB and runtime are required for this test");
+    let hook = "Kotlin_runUnhandledExceptionHook";
+    let (outcome, objects) = run_native_ok_program_over_runtime_exports(target, &[hook]);
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(
+        objects_define(&objects, hook),
+        "the library's hook runner is emitted under the symbol the runtime references"
+    );
+    let (outcome, objects) = run_native_ok_program_over_runtime_exports(target, &[]);
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(
+        !objects_define(&objects, hook),
+        "a program whose runtime references no export carries none"
+    );
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.ref.WeakReference` exists only on Native, so there is no JVM
+/// oracle. The standard library binds `getWeakReferenceImpl` to the runtime by
+/// `@GCUnsafeCall("Konan_getWeakReferenceImpl")`; a collection must clear a reference whose
+/// referent died and leave one whose referent is alive.
+#[test]
+fn native_a_weak_reference_is_cleared_when_its_referent_dies() {
+    // Kotlin/Native's weak references and collector have no JVM counterpart, so the program is not
+    // portable and stays out of `box_regressions`.
+    let source = r####"@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class, kotlin.native.runtime.NativeRuntimeApi::class)
+
+import kotlin.native.ref.WeakReference
+import kotlin.native.runtime.GC
+
+class Box(val value: Int)
+
+fun weakToTemporary(): WeakReference<Box> {
+    val temporary = Box(7)
+    val weak = WeakReference(temporary)
+    check(weak.get()?.value == 7)
+    return weak
+}
+
+fun box(): String {
+    val kept = Box(1)
+    val keptWeak = WeakReference(kept)
+    val cleared = weakToTemporary()
+    val explicit = WeakReference(kept)
+    explicit.clear()
+    GC.collect()
+    if (cleared.get() != null) return "a dead referent was not cleared"
+    if (keptWeak.get() !== kept) return "a live referent was cleared"
+    if (explicit.get() != null) return "a cleared reference answered"
+    if (kept.value != 1) return "the referent changed"
+    return "OK"
+}
+"####;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWeakReference",
+        &[("nativeWeakReference.kt".to_string(), source.to_string())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWeakReference");
 }
 
 // PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).

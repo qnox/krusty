@@ -178,7 +178,7 @@ fn assert_nested_like_kotlinc(
     let inputs = [krusty::source::SourceInput::kotlin(NESTED).with_file_stem("Use")];
     let mut diags = krusty::diag::DiagSink::new();
     let output = common::on_compiler_thread(|| {
-        let cp = common::cached_classpath(&classpath_entries, Some(jdk.as_path()));
+        let cp = common::fresh_classpath(&classpath_entries, Some(jdk.as_path()));
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
                 .expect("JVM provider initialization")

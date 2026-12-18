@@ -889,6 +889,14 @@ fn wasm_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn wasm_count_trailing_zero_bits_matches_the_jvm() {
+    expect_wasm_box(
+        include_str!("box_regressions/countTrailingZeroBits.kt"),
+        "countTrailingZeroBits",
+    );
+}
+
+#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),
@@ -1133,6 +1141,26 @@ fun box(): String {{
 }
 
 #[test]
+fn wasm_library_annotation_class_instance_check_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
+    let stem = "dependencyAnnotationInstanceCheck";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{stem} {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     let stem = "reifiedSuspendInlineExtension";
@@ -1164,6 +1192,20 @@ fn wasm_start_coroutine_unintercepted_with_receiver_runs() {
     let source = include_str!("box_regressions/StartCoroutineUninterceptedOrReturnWithReceiver.kt");
     expect_reference_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
     expect_wasm_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
+}
+
+#[test]
+fn wasm_suspension_resumed_with_a_failure_then_a_value_runs() {
+    let source = include_str!("box_regressions/SuspensionResumedWithFailureThenValue.kt");
+    expect_reference_box(source, "wasmSuspensionResumedWithFailureThenValue");
+    expect_wasm_box(source, "wasmSuspensionResumedWithFailureThenValue");
+}
+
+#[test]
+fn wasm_an_intercepted_machine_is_one_instance_and_released_on_completion() {
+    let source = include_str!("box_regressions/InterceptedMachineIdentity.kt");
+    expect_reference_box(source, "wasmInterceptedMachineIdentity");
+    expect_wasm_box(source, "wasmInterceptedMachineIdentity");
 }
 
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.
