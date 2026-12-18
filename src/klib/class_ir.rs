@@ -229,6 +229,7 @@ fn prepared_class(
                 ir.class_ctor_defaults_name(class.fq_name_id())
                     .map(Vec::as_slice),
                 primary_parameters.len(),
+                class.is_annotation,
             )?,
             parameters: primary_parameters.clone(),
             vararg: primary_vararg,
@@ -350,7 +351,12 @@ fn prepared_class(
                 },
             )?)?,
             flags,
-            defaults: parameter_defaults(&scope, Some(&constructor.defaults), parameters.len())?,
+            defaults: parameter_defaults(
+                &scope,
+                Some(&constructor.defaults),
+                parameters.len(),
+                false,
+            )?,
             parameters,
             vararg: None,
             primary: false,
@@ -501,6 +507,7 @@ fn parameter_defaults(
     scope: &BodyScope<'_>,
     defaults: Option<&[Option<crate::ir::ExprId>]>,
     count: usize,
+    annotation_class: bool,
 ) -> Option<Vec<Option<ParameterDefault>>> {
     let Some(defaults) = defaults else {
         return Some(vec![None; count]);
@@ -512,6 +519,9 @@ fn parameter_defaults(
         .iter()
         .map(|default| match default {
             None => Some(None),
+            Some(default) if annotation_class => {
+                ParameterDefault::of_annotation_element(scope, *default).map(Some)
+            }
             Some(default) => ParameterDefault::of(scope, *default).map(Some),
         })
         .collect()

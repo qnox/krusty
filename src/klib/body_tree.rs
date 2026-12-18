@@ -494,6 +494,26 @@ pub(super) fn expression_body(
     Some((translation.body, root))
 }
 
+/// The default value `expression` of an annotation class's element, with the body that holds its
+/// nodes. An array literal is the bare vararg kotlinc writes there. `None` when a node is not
+/// translated yet.
+pub(super) fn annotation_default_body(
+    scope: &BodyScope<'_>,
+    expression: ExprId,
+) -> Option<(FunctionBody, BodyExprId)> {
+    let mut translation = Translation::new(scope, assigned_locals(scope.ir, expression));
+    let root = match scope.ir.expr(expression) {
+        IrExpr::Vararg {
+            array_type,
+            spreads,
+            elements,
+            ..
+        } => translation.annotation_array_literal(*array_type, spreads, elements)?,
+        _ => translation.expr(expression)?,
+    };
+    Some((translation.body, root))
+}
+
 /// A constructor's block body: its delegation to `target` with `arguments`, then, for a primary
 /// constructor, the run of `initialized`'s property initializers. `None` when an argument is not
 /// translated yet.
@@ -2432,6 +2452,9 @@ fn constant_type(constant: &IrConst) -> Option<Ty> {
     Some(match constant {
         IrConst::Null => Ty::nullable(Ty::Nothing),
         IrConst::Boolean(_) => Ty::Boolean,
+        IrConst::Byte(_) => Ty::Byte,
+        IrConst::Short(_) => Ty::Short,
+        IrConst::Float(_) => Ty::Float,
         IrConst::Int(_) => Ty::Int,
         IrConst::Long(_) => Ty::Long,
         IrConst::Double(_) => Ty::Double,
