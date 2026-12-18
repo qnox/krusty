@@ -93,10 +93,14 @@ fn bridge_semantics(bridge: &Bridge, semantic: &[Ty]) -> Option<CollectionBarrie
 }
 
 /// A collection parameter that is narrower than the erased `Object` slot. `Nothing` occupies the
-/// `java/lang/Void` slot even though it has no inhabitable reference value.
+/// `java/lang/Void` slot even though it has no inhabitable reference value. Unsigned scalars are
+/// value classes whose boxes carry the type-safe `instanceof` test.
 fn narrow_parameter(ty: Ty) -> bool {
     !ty.is_erased_top()
-        && (signed_jvm_primitive(ty) || ty.is_reference() || ty.non_null() == Ty::Nothing)
+        && (signed_jvm_primitive(ty)
+            || ty.is_unsigned()
+            || ty.is_reference()
+            || ty.non_null() == Ty::Nothing)
 }
 
 fn signed_jvm_primitive(ty: Ty) -> bool {
@@ -307,5 +311,24 @@ mod tests {
             ])
         );
         assert_eq!(checks(&[any, any], &[any, any]), None);
+    }
+
+    #[test]
+    fn unsigned_collection_parameters_take_the_type_safe_barrier() {
+        for unsigned in [Ty::UByte, Ty::UShort, Ty::UInt, Ty::ULong] {
+            let contains = bridge(
+                Some(BarrierOutcome::False),
+                &[unsigned],
+                Ty::Boolean,
+                Ty::Boolean,
+            );
+            assert_eq!(
+                bridge_semantics(&contains, &[unsigned]).map(|plan| plan.parameters),
+                Some(vec![CollectionBarrierParameter {
+                    parameter: 0,
+                    check: CollectionBarrierCheck::Instance { admits_null: false },
+                }])
+            );
+        }
     }
 }

@@ -190,6 +190,7 @@ pub(super) fn default_property(
                 ty,
                 default: None,
                 vararg_element: None,
+                inline_modifier: crate::types::InlineParameterModifier::None,
                 annotations: Vec::new(),
             }],
             Ty::Unit,

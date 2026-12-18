@@ -51,6 +51,8 @@ const FILE_PRIVATE_FUNCTIONS: &str =
     include_str!("box_regressions/multimodule/libraryFilePrivateFunctions.kt");
 const DEFAULT_ARGUMENTS: &str =
     include_str!("box_regressions/multimodule/libraryDefaultArguments.kt");
+const SUSPEND_FUNCTIONS: &str =
+    include_str!("box_regressions/multimodule/librarySuspendFunctionBodies.kt");
 
 /// The shared program's library files, by stem, and its main source.
 fn program_sources(program: &str) -> (Vec<(String, String)>, String) {
@@ -237,12 +239,15 @@ fn kotlinc_native_runs_a_program_against_krusty_written_class_member_references(
     kotlinc_native_runs(CLASS_MEMBER_REFERENCES, "class-member-references");
 }
 
-/// A reference is written as kotlinc's rich reference, but not yet with the `@ParameterName` its
-/// function type carries or without the cast of a star-projected receiver; only the lambda's whole
-/// dump is kotlinc's.
+/// A class member's lambda and its references, to a member of the class and to one of the
+/// star-projected generic class, are written as kotlinc writes them, `@ParameterName` included.
 #[test]
 fn kotlinc_reads_krusty_written_class_member_lambdas_as_it_writes_them() {
-    kotlinc_reads_as_it_writes(CLASS_MEMBER_REFERENCES, "class-member-lambdas", &["adder"]);
+    kotlinc_reads_as_it_writes(
+        CLASS_MEMBER_REFERENCES,
+        "class-member-lambdas",
+        &["adder", "bumper", "scaler", "totaler"],
+    );
 }
 
 #[test]
@@ -271,7 +276,7 @@ fn dump_inlinable(library: &Path) -> String {
 fn dump(library: &Path, command: &str) -> String {
     common::klib_tool_output(command, library)
         .lines()
-        .filter(|line| !line.starts_with("Picked up "))
+        .filter(|line| !krusty_test_support::jvm_launcher_banner::is_launcher_banner(line))
         .map(|line| {
             if let Some(file) = line.trim_start().strip_prefix("FILE fqName:") {
                 return format!(
@@ -325,20 +330,30 @@ fn without_signature_descriptions(line: &str) -> String {
 /// The dump of every function `names` lists, in dump order.
 fn functions(dump: &str, names: &[&str]) -> String {
     let mut selected = String::new();
-    let mut keep = false;
+    // The indentation of the function being kept: its block is the deeper lines that follow.
+    let mut kept: Option<usize> = None;
     for line in dump.lines() {
-        if let Some(rest) = line.strip_prefix("    FUN name:") {
-            keep = names
-                .iter()
-                .any(|name| rest.split(' ').next() == Some(*name));
-        } else if !line.starts_with("     ") {
-            keep = false;
+        let indent = line.len() - line.trim_start().len();
+        if kept.is_some_and(|kept| indent <= kept) {
+            kept = None;
         }
-        if keep {
+        if let Some(rest) = line.trim_start().strip_prefix("FUN name:") {
+            if names
+                .iter()
+                .any(|name| rest.split(' ').next() == Some(*name))
+            {
+                kept = Some(indent);
+            }
+        }
+        if kept.is_some() {
             selected.push_str(line);
             selected.push('\n');
         }
     }
+    assert!(
+        names.is_empty() || !selected.is_empty(),
+        "the dump holds none of {names:?}"
+    );
     selected
 }
 
@@ -1013,4 +1028,27 @@ fn kotlinc_reads_krusty_written_native_annotation_arguments_as_it_writes_them() 
 #[test]
 fn kotlinc_native_runs_a_program_against_krusty_written_native_annotation_arguments() {
     kotlinc_native_runs(NATIVE_ANNOTATION_ARGUMENTS, "native-annotation-arguments");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_suspend_function_bodies_as_it_writes_them() {
+    let (library_files, _) = program_sources(SUSPEND_FUNCTIONS);
+    let work = scratch("krusty-suspend-functions-dump");
+    let krusty_library = write_library(&work, &library_files);
+    let kotlinc_library = kotlinc_library(&work, &library_files);
+    let shaped = |dump: String| dump.replace("origin=IMPLICIT_ARGUMENT", "origin=null");
+    assert_eq!(
+        shaped(dump_inlinable(&krusty_library)),
+        shaped(dump_inlinable(&kotlinc_library)),
+    );
+    assert_eq!(
+        shaped(dump_ir(&krusty_library)),
+        shaped(dump_ir(&kotlinc_library)),
+    );
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_suspend_functions() {
+    kotlinc_native_runs(SUSPEND_FUNCTIONS, "suspend-functions");
 }

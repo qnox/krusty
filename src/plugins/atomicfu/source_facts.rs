@@ -38,14 +38,50 @@ pub(super) struct AtomicExtension {
     pub(super) value: AtomicValue,
     /// The operations its body applies to its receiver, on the JVM.
     pub(super) operations: Vec<ExtensionOperation>,
+    /// The update functions (`loop`, `update`, …) its body applies to its receiver.
+    pub(super) updates: Vec<ExtensionUpdate>,
 }
 
 /// One operation an atomic extension applies to its receiver.
 pub(super) struct ExtensionOperation {
     pub(super) expression: ExprId,
+    /// Its receiver's read, which is the extension's receiver or a lambda's capture of it.
+    pub(super) receiver: ExprId,
+    /// The lambdas of the extension's body that enclose the receiver's read, outermost first.
+    pub(super) lambdas: Vec<ExprId>,
     pub(super) arguments: Vec<ExprId>,
     /// The function each of [`EXTENSION_HANDLERS`] calls for it, in that order.
     pub(super) functions: Vec<BoundRuntimeFunction>,
+}
+
+/// A read of an atomic extension's receiver: the receiver itself, or the capture of it a lambda of
+/// the extension's body reads.
+#[derive(Clone)]
+struct ExtensionReceiver {
+    /// The extension, an index into [`AtomicfuFileFacts::extensions`].
+    extension: usize,
+    read: ExprId,
+    /// The lambdas of the extension's body that enclose the read, outermost first.
+    lambdas: Vec<ExprId>,
+    /// Whether the read is in a lambda's implementation function, which copies of the extension's
+    /// body do not map expression by expression.
+    implementation: bool,
+    /// Whether a lambda enclosing the read is passed where the callee does not inline it, so it
+    /// stays a function value that keeps the atomicfu runtime's wrapper.
+    materialized: bool,
+}
+
+/// One update function an atomic extension applies to its receiver.
+pub(super) struct ExtensionUpdate {
+    pub(super) expression: ExprId,
+    pub(super) receiver: ExprId,
+    pub(super) lambdas: Vec<ExprId>,
+    pub(super) function: super::update_functions::UpdateFunction,
+    /// The function of the atomic's value the call passes.
+    pub(super) action: ExprId,
+    /// The `get` and `compareAndSet` each of [`EXTENSION_HANDLERS`] calls, in that order.
+    pub(super) get: Vec<BoundRuntimeFunction>,
+    pub(super) compare_and_set: Vec<BoundRuntimeFunction>,
 }
 
 /// A call of an atomic extension on an atomic property, which calls the extension's field-updater
@@ -496,13 +532,19 @@ fn new_updater_function(value: AtomicValue) -> RuntimeFunction {
     let updater = value.updater();
     let class = Ty::platform_nullable(Ty::obj("java/lang/Class"));
     let classes = if value.is_reference() { 2 } else { 1 };
+    // `static <U> newUpdater(Class<U>, String)` declares its result over its own type variables,
+    // `<U, W>` for a reference updater, each bounded by the platform `Any`.
+    let variables: Vec<Ty> = ["U", "W"][..classes]
+        .iter()
+        .map(|name| Ty::ty_param(name, Ty::platform_nullable(Ty::obj("kotlin/Any"))))
+        .collect();
     RuntimeFunction {
         declaration: RuntimeDeclaration::Static(updater),
         name: "newUpdater",
         params: std::iter::repeat_n(class, classes)
             .chain([Ty::platform_nullable(Ty::String)])
             .collect(),
-        ret: Ty::platform_nullable(Ty::obj_name(updater)),
+        ret: Ty::platform_nullable(Ty::obj_args_name(updater, &variables)),
         appended: Vec::new(),
     }
 }
@@ -518,7 +560,19 @@ fn handler_function(
     if !value.is_numeric() && !REFERENCE_OPERATIONS.contains(&(name, arguments)) {
         return None;
     }
-    let (function, params, ret) = updater_function(name, arguments, value.updater_operand())?;
+    let operand = value.updater_operand();
+    let (function, params, mut ret) = updater_function(name, arguments, operand)?;
+    if value.is_reference() && ret == operand {
+        // A reference handler's class declares the value it returns as its own type variable
+        // (`AtomicReferenceFieldUpdater<T, V>` and `AtomicReference<V>` return `V`,
+        // `AtomicReferenceArray<E>` returns `E`); its parameters are the erased `Any!`.
+        let variable = if handler == ExtensionHandler::Array {
+            "E"
+        } else {
+            "V"
+        };
+        ret = Ty::platform_nullable(Ty::ty_param(variable, Ty::nullable(Ty::obj("kotlin/Any"))));
+    }
     let selector = handler.selector().map(|(_, ty)| ty);
     Some(RuntimeFunction {
         declaration: RuntimeDeclaration::Member(handler.class(value)),
@@ -956,6 +1010,7 @@ refusal: false,
                 function,
                 value,
                 operations: Vec::new(),
+                updates: Vec::new(),
             });
         }
     }
@@ -1074,15 +1129,27 @@ refusal: false,
                 parents.insert(child, parent);
             });
         }
-        // The extension whose body each expression belongs to.
-        let mut extension_of = HashMap::default();
+        // The extension each read of an atomic extension's receiver belongs to, and the lambdas of
+        // its body that enclose the read: a lambda reaches the receiver through a capture of it.
+        let mut extension_receivers = HashMap::default();
         for (extension, declaration) in self.extensions.iter().enumerate() {
             let Some(body) = ir.functions[declaration.function as usize].body else {
                 continue;
             };
-            // A nested lambda's body numbers its own values: its `GetValue(0)` is not the receiver.
-            for expression in crate::ir::value_namespace_expressions(ir, body) {
-                extension_of.insert(expression, extension);
+            for read in receiver_reads(ir, body) {
+                extension_receivers.insert(
+                    read.read,
+                    ExtensionReceiver {
+                        extension,
+                        read: read.read,
+                        materialized: read
+                            .lambdas
+                            .iter()
+                            .any(|&lambda| !lambda_is_inlined(ir, lambda)),
+                        lambdas: read.lambdas,
+                        implementation: read.implementation,
+                    },
+                );
             }
         }
         let mut operations = Vec::new();
@@ -1094,12 +1161,9 @@ refusal: false,
                 continue;
             };
             let span = self.source.expression_span(self.ir, expression);
-            if let (Some(&extension), IrExpr::GetValue(0)) = (
-                extension_of.get(&expression),
-                &self.ir.exprs[receiver as usize],
-            ) {
+            if let Some(at) = extension_receivers.get(&receiver) {
                 receivers.push(receiver);
-                self.extension_operation(extension, expression, &name, arguments, span);
+                self.extension_operation(at.clone(), expression, &name, arguments, span);
                 continue;
             }
             // A member of an atomic array itself: its element operator, whose atomic the
@@ -1132,7 +1196,10 @@ refusal: false,
                 });
                 continue;
             }
-            let bound = self.bound_atomic_read(&parents, expression, receiver);
+            let bound = match self.bound_atomic_read(&parents, expression, receiver) {
+                Some(bound) => Some(bound),
+                None => self.captured_bound_read(&parents, expression, receiver),
+            };
             if let Some(bound) = &bound {
                 self.consume(&mut receivers, bound.read);
             }
@@ -1215,15 +1282,6 @@ refusal: false,
             });
         }
         self.extension_calls(&owner_of, &live, &mut receivers);
-        // An extension's receiver anywhere but as an operation's would be the wrapper itself.
-        for (&expression, &extension) in &extension_of {
-            if matches!(self.ir.exprs[expression as usize], IrExpr::GetValue(0))
-                && !receivers.contains(&expression)
-            {
-                let span = self.function_span(self.extensions[extension].function);
-                self.reject(span, "an atomic extension's receiver used as a value");
-            }
-        }
         // A member function's own expressions, where `this` is its value 0, by that function.
         let mut member_expressions = crate::fx_hash::HashMap::default();
         for declaration in &self.ir.classes {
@@ -1257,6 +1315,18 @@ refusal: false,
             let Some(declaration) = self.source.checked.dependency_callable(*target) else {
                 continue;
             };
+            if declaration.owner == type_name(PACKAGE) {
+                if let Some(at) = dispatch_receiver
+                    .as_ref()
+                    .and_then(|receiver| extension_receivers.get(receiver))
+                {
+                    receivers.push(at.read);
+                    let span = self.source.expression_span(self.ir, expression);
+                    let (at, name, arguments) = (at.clone(), declaration.name, args.clone());
+                    self.extension_update(at, expression, name, &arguments, span);
+                    continue;
+                }
+            }
             let atomics = dispatch_receiver
                 .iter()
                 .chain(args)
@@ -1334,6 +1404,17 @@ refusal: false,
                 compare_and_set,
             });
         }
+        // An extension's receiver anywhere but as an operation's would be the wrapper itself.
+        let mut stray = extension_receivers
+            .iter()
+            .filter(|(read, _)| !receivers.contains(read))
+            .map(|(_, at)| at.extension)
+            .collect::<Vec<_>>();
+        stray.sort_unstable();
+        for extension in stray {
+            let span = self.function_span(self.extensions[extension].function);
+            self.reject(span, "an atomic extension's receiver used as a value");
+        }
         // Every other read of a lowered atomic would observe the wrapper the transform removes.
         for expression in (0..self.ir.exprs.len() as ExprId)
             .filter(|&e| live.get(e as usize).copied().unwrap_or(false))
@@ -1386,11 +1467,20 @@ refusal: false,
         else {
             return None;
         };
+        // An atomic bound twice, as an extension's receiver is when its call and the update
+        // function it applies are both expanded: the inner binding holds what the outer one does.
+        let (target, read) = match self.atomic_target(read) {
+            Some(target) => (target, read),
+            None => {
+                let outer = self.bound_atomic_read(parents, binding, read)?;
+                (outer.target, outer.read)
+            }
+        };
         let AtomicTarget {
             slot,
             instance,
             index,
-        } = self.atomic_target(read)?;
+        } = target;
         if assigns(&self.ir.exprs, scope, temporary) {
             return None;
         }
@@ -1440,6 +1530,50 @@ refusal: false,
         }
     }
 
+    /// The atomic an operation's receiver holds when the operation is in a lambda's inline body,
+    /// and the lambda captures the temporary a call's operand binding holds: an atomic
+    /// extension's receiver, as its call expanded where it is made binds it. The capture holds
+    /// the instance once the binding does.
+    fn captured_bound_read(
+        &mut self,
+        parents: &HashMap<ExprId, ExprId>,
+        expression: ExprId,
+        receiver: ExprId,
+    ) -> Option<BoundRead> {
+        let IrExpr::GetValue(captured) = self.ir.exprs[receiver as usize] else {
+            return None;
+        };
+        let mut at = expression;
+        let lambda = loop {
+            let &parent = parents.get(&at)?;
+            if matches!(
+                &self.ir.exprs[parent as usize],
+                IrExpr::Lambda { inline_body: Some(body), .. } if *body == at
+            ) {
+                break parent;
+            }
+            at = parent;
+        };
+        let IrExpr::Lambda { captures, .. } = &self.ir.exprs[lambda as usize] else {
+            return None;
+        };
+        let capture = *captures.get(captured as usize)?;
+        let outer = match self.bound_atomic_read(parents, lambda, capture) {
+            Some(outer) => outer,
+            None => self.captured_bound_read(parents, lambda, capture)?,
+        };
+        // An atomic array's element needs its index in the lambda too, which it does not capture.
+        outer.target.index.is_none().then_some(())?;
+        let instance = self.ir.add_expr(IrExpr::GetValue(captured));
+        Some(BoundRead {
+            target: AtomicTarget {
+                instance,
+                ..outer.target
+            },
+            read: outer.read,
+        })
+    }
+
     /// The block enclosing `expression` that binds `temporary` as a call's operand, and that
     /// binding. A source `val` is no operand binding: an atomic stored in one is a value.
     fn receiver_binding(
@@ -1472,12 +1606,26 @@ refusal: false,
     /// representation of the receiver calls for it.
     fn extension_operation(
         &mut self,
-        extension: usize,
+        at: ExtensionReceiver,
         expression: ExprId,
         name: &str,
         arguments: Vec<ExprId>,
         span: Option<Span>,
     ) {
+        // The same operation is lowered where the lambda's body is inlined.
+        if at.implementation {
+            return;
+        }
+        if at.materialized {
+            self.reject(span, "an atomic operation in a lambda that is not inlined");
+            return;
+        }
+        let ExtensionReceiver {
+            extension,
+            read: receiver,
+            lambdas,
+            ..
+        } = at;
         // Where atomics are direct fields, every call of the extension was expanded where it is
         // made, so its operations apply to the atomic the call's receiver binding holds. The
         // declaration itself keeps its operations on the atomicfu runtime's class.
@@ -1503,9 +1651,69 @@ refusal: false,
             .operations
             .push(ExtensionOperation {
                 expression,
+                receiver,
+                lambdas,
                 arguments,
                 functions,
             });
+    }
+
+    /// An update function (`loop`, `update`, …) an atomic extension applies to its receiver.
+    fn extension_update(
+        &mut self,
+        at: ExtensionReceiver,
+        expression: ExprId,
+        name: &str,
+        arguments: &[ExprId],
+        span: Option<Span>,
+    ) {
+        // The same call is lowered where the lambda's body is inlined.
+        if at.implementation {
+            return;
+        }
+        if at.materialized {
+            self.reject(span, "an atomic operation in a lambda that is not inlined");
+            return;
+        }
+        let what = format!("the atomic operation `{name}`");
+        let (Some(function), [action]) = (
+            super::update_functions::UpdateFunction::named(name),
+            arguments,
+        ) else {
+            self.reject(span, &what);
+            return;
+        };
+        // Where atomics are direct fields, every call of the extension was expanded where it is
+        // made.
+        if self.direct_representation.is_some() {
+            return;
+        }
+        let value = self.extensions[at.extension].value;
+        let mut get = Vec::new();
+        let mut compare_and_set = Vec::new();
+        for handler in EXTENSION_HANDLERS {
+            let functions = [("value", 0), ("compareAndSet", 2)]
+                .map(|(name, arguments)| handler_function(handler, value, name, arguments));
+            let [Some(read), Some(exchange)] = functions else {
+                self.reject(span, &what);
+                return;
+            };
+            let (Some(read), Some(exchange)) = (self.bind(read, span), self.bind(exchange, span))
+            else {
+                return;
+            };
+            get.push(read);
+            compare_and_set.push(exchange);
+        }
+        self.extensions[at.extension].updates.push(ExtensionUpdate {
+            expression,
+            receiver: at.read,
+            lambdas: at.lambdas,
+            function,
+            action: *action,
+            get,
+            compare_and_set,
+        });
     }
 
     /// Every call of an atomic extension. Its receiver must be a lowered atomic of the class
@@ -1786,6 +1994,139 @@ fn live_expressions(ir: &IrFile) -> Vec<bool> {
         for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     live
+}
+
+/// Whether the declaration the call receiving `lambda` selects inlines it. kotlinc's plugin fails
+/// on an atomic read in a lambda that is not inlined, which stays a function value.
+fn lambda_is_inlined(ir: &IrFile, lambda: ExprId) -> bool {
+    matches!(
+        ir.exprs[lambda as usize],
+        IrExpr::Lambda { impl_fn, .. } if ir.facts(impl_fn).inlined_by_callee
+    )
+}
+
+/// The reads in `body`, an atomic extension's body, of the extension's receiver, each with the
+/// lambdas that enclose it, outermost first. A lambda reaches the receiver through a capture of
+/// it: the lambda's own values are its captures in order, then its parameters.
+fn receiver_reads(ir: &IrFile, body: ExprId) -> Vec<ReceiverRead> {
+    fn within(
+        ir: &IrFile,
+        root: ExprId,
+        implementation: bool,
+        is_receiver: &dyn Fn(u32) -> bool,
+        lambdas: &mut Vec<ExprId>,
+        reads: &mut Vec<ReceiverRead>,
+    ) {
+        let namespace = crate::ir::value_namespace_expressions(ir, root);
+        // An expanded inline call binds its receiver to a temporary, which then is the receiver.
+        let mut bound = crate::fx_hash::HashSet::default();
+        let mut binding_inits = crate::fx_hash::HashSet::default();
+        loop {
+            let known = bound.len();
+            for &expression in &namespace {
+                let IrExpr::Variable {
+                    index,
+                    init: Some(init),
+                    ..
+                } = &ir.exprs[expression as usize]
+                else {
+                    continue;
+                };
+                if matches!(
+                    ir.exprs[*init as usize],
+                    IrExpr::GetValue(value) if is_receiver(value) || bound.contains(&value)
+                ) {
+                    bound.insert(*index);
+                    binding_inits.insert(*init);
+                }
+            }
+            if bound.len() == known {
+                break;
+            }
+        }
+        let reads_receiver = |expression: ExprId| {
+            matches!(
+                ir.exprs[expression as usize],
+                IrExpr::GetValue(value) if is_receiver(value) || bound.contains(&value)
+            )
+        };
+        // The capture of the receiver a lambda reads in its own body is not a use of it.
+        let captured = namespace
+            .iter()
+            .filter_map(|&expression| match &ir.exprs[expression as usize] {
+                IrExpr::Lambda {
+                    captures,
+                    inline_body: Some(_),
+                    ..
+                } => Some(captures),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .filter(|&capture| reads_receiver(capture))
+            .chain(binding_inits.iter().copied())
+            .collect::<crate::fx_hash::HashSet<_>>();
+        for expression in namespace {
+            match &ir.exprs[expression as usize] {
+                IrExpr::GetValue(_) if reads_receiver(expression) => {
+                    if !captured.contains(&expression) {
+                        reads.push(ReceiverRead {
+                            read: expression,
+                            lambdas: lambdas.clone(),
+                            implementation,
+                        });
+                    }
+                }
+                IrExpr::Lambda {
+                    impl_fn,
+                    captures,
+                    inline_body,
+                    ..
+                } => {
+                    let flags = captures
+                        .iter()
+                        .map(|&capture| reads_receiver(capture))
+                        .collect::<Vec<_>>();
+                    if !flags.contains(&true) {
+                        continue;
+                    }
+                    let is_capture =
+                        |value: u32| flags.get(value as usize).copied().unwrap_or(false);
+                    // The lambda's implementation function has a body of its own, which the
+                    // plugin sees too.
+                    if let Some(body) = ir.functions[*impl_fn as usize].body {
+                        within(ir, body, true, &is_capture, &mut Vec::new(), reads);
+                    }
+                    if let Some(inline_body) = *inline_body {
+                        lambdas.push(expression);
+                        within(ir, inline_body, implementation, &is_capture, lambdas, reads);
+                        lambdas.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut reads = Vec::new();
+    within(
+        ir,
+        body,
+        false,
+        &|value| value == 0,
+        &mut Vec::new(),
+        &mut reads,
+    );
+    reads
+}
+
+/// A read of an atomic extension's receiver.
+struct ReceiverRead {
+    read: ExprId,
+    /// The lambdas of the extension's body that enclose the read, outermost first.
+    lambdas: Vec<ExprId>,
+    /// Whether the read is in the body of a lambda's implementation function, which no copy of
+    /// the extension reaches by its expressions.
+    implementation: bool,
 }
 
 #[cfg(test)]

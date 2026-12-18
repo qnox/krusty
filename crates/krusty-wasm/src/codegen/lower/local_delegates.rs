@@ -114,10 +114,11 @@ pub(super) fn define(
 impl Body<'_> {
     pub(super) fn local_delegate_access(
         &mut self,
+        id: u32,
         access: IrLocalDelegateAccess,
     ) -> Result<(), Unsupported> {
         let setter = access.value.is_some();
-        let parameters = {
+        let (parameters, declared_result) = {
             let plan = self
                 .ir
                 .local_delegate_plans
@@ -132,7 +133,7 @@ impl Body<'_> {
             } else {
                 &plan.getter
             };
-            accessor.parameters.clone()
+            (accessor.parameters.clone(), accessor.result)
         };
         let function = *self
             .delegates
@@ -158,6 +159,13 @@ impl Body<'_> {
             self.argument(argument, ty)?;
         }
         self.code.call(function);
+        match self.type_of(id)? {
+            Some(target) => self.coerce_emitted_value(declared_result, target)?,
+            None if carrier(declared_result)?.is_some() => {
+                self.code.drop_();
+            }
+            None => {}
+        }
         Ok(())
     }
 
