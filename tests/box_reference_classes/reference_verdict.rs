@@ -18,7 +18,10 @@ const REFUSED_MARKER: &str = "REFUSED";
 /// The cache marker of a case whose Java javac refuses: the module's name, then the runner's
 /// complete answer.
 const JAVAC_REFUSED_MARKER: &str = "JAVAC_REFUSED";
-const LEGACY_FAILURE_MARKER: &str = "FAILED";
+/// Markers earlier layouts published and no reader consults: `FAILED` kept one rendered line of a
+/// rejection, and `NO_VERDICT` recorded every javac failure, whether or not javac had judged the
+/// sources.
+const RETIRED_FAILURE_MARKERS: [&str; 2] = ["FAILED", "NO_VERDICT"];
 
 /// Every marker a cached failure is published under. A reader that predates a marker finds no
 /// entry there and compiles the case itself, so adding one never changes what an older harness
@@ -256,10 +259,13 @@ pub(super) fn store_failure(cache: &Path, failure: &ReferenceFailure) {
     }
 }
 
-/// Drop an entry an earlier layout recorded as `FAILED`, so the result observed now can take its
-/// place. No reader consults that marker, so removing it cannot race a reader.
+/// Drop an entry an earlier layout recorded under a retired marker, so the result observed now can
+/// take its place. No reader consults those markers, so removing it cannot race a reader.
 pub(super) fn remove_legacy_failure(cache: &Path) {
-    if cache.join(LEGACY_FAILURE_MARKER).is_file() {
+    if RETIRED_FAILURE_MARKERS
+        .into_iter()
+        .any(|marker| cache.join(marker).is_file())
+    {
         let _ = std::fs::remove_dir_all(cache);
     }
 }
@@ -498,16 +504,18 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_text_only_failure_entry_is_not_a_verdict() {
-        let cache = scratch("legacy");
-        std::fs::create_dir_all(&cache).unwrap();
-        std::fs::write(
-            cache.join(LEGACY_FAILURE_MARKER),
-            "reference module main: /w/Case.kt:1:1: error: x",
-        )
-        .unwrap();
-        assert_eq!(load_failure(&cache), None);
-        remove_legacy_failure(&cache);
-        assert!(!cache.exists());
+    fn an_entry_under_a_retired_marker_is_not_a_verdict_and_is_removed() {
+        for marker in ["FAILED", "NO_VERDICT"] {
+            let cache = scratch(&format!("retired-{marker}"));
+            std::fs::create_dir_all(&cache).unwrap();
+            std::fs::write(
+                cache.join(marker),
+                "reference module main: /w/Case.kt:1:1: error: x",
+            )
+            .unwrap();
+            assert_eq!(load_failure(&cache), None, "{marker}");
+            remove_legacy_failure(&cache);
+            assert!(!cache.exists(), "{marker}");
+        }
     }
 }
