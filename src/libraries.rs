@@ -2,6 +2,7 @@
 
 mod annotation_application;
 mod annotation_argument_provenance;
+pub mod applier_target;
 mod array_factories;
 pub(crate) mod builtin_declaration;
 pub mod builtin_member_realization;
@@ -77,7 +78,7 @@ pub use call_realization::{
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
-pub use call_sig::{map_call_sig_args, required_arity};
+pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
 pub use callable_scope_rung::CallableScopeRung;
 pub use class_identity::{KlibClassIdentity, KlibEnumMemberSignatures};
 pub(crate) use classifier_application::{
