@@ -13,7 +13,8 @@ use crate::plugins::PluginRejection;
 /// composable: every branch result is a block of statements, and the conditions call no
 /// composable.
 pub(super) struct BranchedStatement {
-    pub(super) statement: ExprId,
+    /// The last `if` of the chain, which holds the statement's last branch.
+    pub(super) last: ExprId,
     /// The result of each source branch, in order, with the composable calls directly in it.
     pub(super) results: Vec<BranchResult>,
     /// Whether the source has an `else`; kotlinc adds an empty one to a statement without, so each
@@ -24,6 +25,8 @@ pub(super) struct BranchedStatement {
 }
 
 pub(super) struct BranchResult {
+    /// The `if` whose branch this is: the statement, or an `else if` of its chain.
+    pub(super) owner: ExprId,
     pub(super) result: ExprId,
     /// The source block the result wraps, which kotlinc's group is the group of.
     pub(super) block: ExprId,
@@ -49,45 +52,67 @@ fn branched_statement(
     calls: &HashMap<ExprId, ComposableCall>,
     statement: ExprId,
 ) -> Option<BranchedStatement> {
-    let IrExpr::When {
-        branches,
-        origin: IrWhenOrigin::If,
-    } = &ir.exprs[statement as usize]
-    else {
-        return None;
-    };
-    let mut results = Vec::with_capacity(branches.len());
+    let mut results = Vec::new();
     let mut has_else = false;
     let mut lowered_else = None;
-    for &(condition, result) in branches {
-        match condition {
-            Some(condition) if contains_call(ir, calls, condition) => return None,
-            Some(_) => {}
-            // An `else` the source does not write is an empty block that wraps no source block.
-            None if matches!(
-                &ir.exprs[result as usize],
-                IrExpr::Block { stmts, value: None } if stmts.is_empty()
-            ) =>
-            {
-                lowered_else = Some(result);
-                continue;
+    // An `else if` is the `if` that is its enclosing one's `else`; kotlinc's `when` holds both
+    // branches, so the chain's branches are one statement's.
+    let mut owner = statement;
+    loop {
+        let IrExpr::When {
+            branches,
+            origin: IrWhenOrigin::If,
+        } = &ir.exprs[owner as usize]
+        else {
+            return None;
+        };
+        let mut chained = None;
+        for &(condition, result) in branches {
+            match condition {
+                Some(condition) if contains_call(ir, calls, condition) => return None,
+                Some(_) => {}
+                None if matches!(
+                    &ir.exprs[result as usize],
+                    IrExpr::When {
+                        origin: IrWhenOrigin::If,
+                        ..
+                    }
+                ) =>
+                {
+                    chained = Some(result);
+                    continue;
+                }
+                // An `else` the source does not write is an empty block that wraps no source block.
+                None if matches!(
+                    &ir.exprs[result as usize],
+                    IrExpr::Block { stmts, value: None } if stmts.is_empty()
+                ) =>
+                {
+                    lowered_else = Some(result);
+                    continue;
+                }
+                None => has_else = true,
             }
-            None => has_else = true,
-        }
-        let mut direct = Vec::new();
-        let (block, braced) = source_block(ir, result);
-        for statement in result_statements(ir, block) {
-            let call = super::initializing_call(ir, statement, calls);
-            if calls.contains_key(&call) {
-                super::value_calls(ir, call, calls, &mut direct);
+            let mut direct = Vec::new();
+            let (block, braced) = source_block(ir, result);
+            for statement in result_statements(ir, block) {
+                let call = super::initializing_call(ir, statement, calls);
+                if calls.contains_key(&call) {
+                    super::value_calls(ir, call, calls, &mut direct);
+                }
             }
+            results.push(BranchResult {
+                owner,
+                result,
+                block,
+                braced,
+                calls: direct,
+            });
         }
-        results.push(BranchResult {
-            result,
-            block,
-            braced,
-            calls: direct,
-        });
+        match chained {
+            Some(next) => owner = next,
+            None => break,
+        }
     }
     if results.iter().all(|branch| branch.calls.is_empty()) {
         return None;
@@ -95,8 +120,8 @@ fn branched_statement(
     // A call anywhere but directly in a branch (a nested branch, a loop) needs groups of its own,
     // which stay unsupported.
     let mut inside = Vec::new();
-    for &(_, result) in branches {
-        collect_calls(ir, calls, result, &mut inside);
+    for branch in &results {
+        collect_calls(ir, calls, branch.result, &mut inside);
     }
     let direct = results
         .iter()
@@ -106,7 +131,7 @@ fn branched_statement(
         return None;
     }
     Some(BranchedStatement {
-        statement,
+        last: owner,
         results,
         has_else,
         lowered_else,
@@ -127,6 +152,18 @@ fn source_block(ir: &IrFile, result: ExprId) -> (ExprId, bool) {
                 matches!(ir.exprs[*inner as usize], IrExpr::Block { .. }),
             );
         }
+    }
+    // A braced branch whose last statement has a value is coerced to `Any` instead of wrapped.
+    if let IrExpr::TypeOp {
+        op: crate::ir::IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = &ir.exprs[result as usize]
+    {
+        return (
+            *arg,
+            matches!(ir.exprs[*arg as usize], IrExpr::Block { .. }),
+        );
     }
     (result, false)
 }
@@ -216,7 +253,12 @@ impl GroupPlacement<'_> {
             });
         }
         Some(super::BranchGroups {
-            statement: statement.statement,
+            last: statement.last,
+            owners: statement
+                .results
+                .iter()
+                .map(|branch| branch.owner)
+                .collect(),
             groups,
         })
     }
@@ -241,7 +283,10 @@ impl GroupPlacement<'_> {
 /// The groups of one `if` statement's branches: each source branch's, then the empty `else` kotlinc
 /// adds to a statement that has none.
 pub(in crate::plugins::compose) struct BranchGroups {
-    pub(in crate::plugins::compose) statement: ExprId,
+    /// The last `if` of the chain, to which the added `else` belongs.
+    pub(in crate::plugins::compose) last: ExprId,
+    /// The `if` each source branch belongs to.
+    pub(in crate::plugins::compose) owners: Vec<ExprId>,
     pub(in crate::plugins::compose) groups: Vec<BranchGroup>,
 }
 

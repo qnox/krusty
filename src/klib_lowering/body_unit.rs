@@ -1454,6 +1454,22 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || super::callable_references::function_supertype(sub, sup)
     }
 
+    fn inherits_function_invocation(&self, callee: &KlibPublicIdSignature, arity: usize) -> bool {
+        // A member some library serializes is a declaration, never an inherited invocation.
+        let signature = KlibDeclarationSignature::Public(callee.clone());
+        matches!(
+            self.sources
+                .bodies
+                .callee_origin(&self.active_module, &signature),
+            KlibCalleeOrigin::Missing
+        ) && self
+            .sources
+            .bodies
+            .inherited_function_classifier_members(&self.active_module, &signature)
+            .iter()
+            .any(|member| super::klib_types::function_invocation_arity(member) == Some(arity))
+    }
+
     fn link_reference(
         &mut self,
         ir: &mut IrFile,
@@ -1620,6 +1636,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         super::same_library_class::declared_override(
             identity,
             self.sources.declarations,
+            self.sources.bodies,
             supertypes,
             property,
             &|sub, owner| self.applied_supertype(sub, owner),
