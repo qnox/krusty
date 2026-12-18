@@ -117,7 +117,6 @@ inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
-inlineClasses/kt25771.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
