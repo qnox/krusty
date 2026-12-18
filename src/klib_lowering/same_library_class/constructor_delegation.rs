@@ -1,26 +1,39 @@
 //! The exact constructor graph of a same-library class.
 
+use super::super::constructor_calls::constructor_arguments;
+use super::super::klib_types::{semantic_type_in, KlibTypeParameters};
 use super::{
-    constructor_access, constructor_parameters, local_initializer_header, mismatch, unsupported,
-    ConstructorDeclaration, FunctionHeader, KlibBodyDeclineReason, KlibIrArena, KlibIrClass,
-    KlibIrFunction, KlibIrMember, KlibIrSignature, LocalConstructor, Ty,
+    classify_super_access, constructor_access, constructor_parameters, local_initializer_header,
+    local_superclass, mismatch, unsupported, ConstructorDeclaration, FunctionHeader,
+    KlibBodyDeclineReason, KlibIrArena, KlibIrClass, KlibIrFunction, KlibIrMember, KlibIrSignature,
+    LocalClassSource, LocalConstructor, LocalDelegation, LocalInitializerInstance, LocalSuperclass,
+    Ty,
 };
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::IrConstructorTarget;
-use crate::klib_lowering::constructor_calls::constructor_arguments;
-use crate::klib_lowering::klib_types::{semantic_type_in, KlibTypeParameters};
 use crate::metadata::klib_ir::tree::{
     KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
 };
-use crate::metadata::klib_ir::KlibIrSymbol;
+use crate::metadata::klib_ir::{KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::TypeName;
+
+/// Where a constructor's own delegation goes.
+pub(in super::super) enum SecondaryDelegation<'a> {
+    /// `this(...)`: a constructor of the same class, which runs the class's initializers.
+    This {
+        target: IrConstructorTarget,
+        target_params: Vec<Ty>,
+    },
+    /// `super(...)`: the class's superclass, `None` when it is `Any`. The constructor then runs the
+    /// class's initializers itself, between the delegation and its own statements.
+    Super(Option<LocalSuperclass<'a>>),
+}
 
 pub(in super::super) struct PreparedSecondary<'a> {
     pub(in super::super) function: &'a KlibIrFunction,
     pub(in super::super) header: FunctionHeader,
     pub(in super::super) constructor: LocalConstructor,
-    pub(in super::super) target: IrConstructorTarget,
-    pub(in super::super) target_params: Vec<Ty>,
+    pub(in super::super) delegation: SecondaryDelegation<'a>,
     pub(in super::super) arguments: Vec<Option<KlibIrExprId>>,
     pub(in super::super) statements: &'a [KlibIrStatement],
 }
@@ -38,32 +51,35 @@ fn constructors<'a>(
     })
 }
 
-/// The constructor which initializes the class. A sole constructor also covers a class that
-/// declares one secondary constructor reaching its superclass directly.
-pub(in super::super) fn initializing_constructor<'a>(
+/// The primary constructor of the class, when it declares one. A class of secondary constructors
+/// only has none: each of its constructors that leaves the class delegates to the superclass itself
+/// and runs the class's initializers.
+pub(in super::super) fn primary_constructor<'a>(
     arena: &'a KlibIrArena,
     class: &'a KlibIrClass,
-) -> Result<&'a KlibIrFunction, KlibBodyDeclineReason> {
-    let mut declared = constructors(arena, class);
-    let first = declared
-        .next()
-        .ok_or_else(|| mismatch("a constructor's class has no declared constructor"))?;
-    let mut primary = first.is_primary_constructor().then_some(first);
-    let mut multiple = false;
-    for function in declared {
-        multiple = true;
+) -> Result<Option<&'a KlibIrFunction>, KlibBodyDeclineReason> {
+    let mut primary = None;
+    for function in constructors(arena, class) {
         if function.is_primary_constructor() && primary.replace(function).is_some() {
             return Err(mismatch(
                 "a class declares more than one primary constructor",
             ));
         }
     }
-    if multiple {
-        primary.ok_or_else(|| {
-            unsupported("a non-public class with multiple constructors and no primary constructor")
-        })
-    } else {
-        Ok(first)
+    Ok(primary)
+}
+
+/// The constructor that stands for the class when its declaration is read: the primary one, or the
+/// first declared of a class with none.
+pub(in super::super) fn initializing_constructor<'a>(
+    arena: &'a KlibIrArena,
+    class: &'a KlibIrClass,
+) -> Result<&'a KlibIrFunction, KlibBodyDeclineReason> {
+    match primary_constructor(arena, class)? {
+        Some(primary) => Ok(primary),
+        None => constructors(arena, class)
+            .next()
+            .ok_or_else(|| mismatch("a constructor's class has no declared constructor")),
     }
 }
 
@@ -90,24 +106,32 @@ pub(super) fn validate_constructor(
     Ok(())
 }
 
-pub(super) struct SecondaryScope<'a> {
-    pub(super) primary: &'a KlibIrFunction,
-    pub(super) declaration: &'a ConstructorDeclaration,
+pub(super) struct SecondaryScope<'a, 'l> {
+    pub(super) source: LocalClassSource<'a, 'l>,
+    /// The classifier of the class's same-library or library superclass, `None` for `Any`.
+    pub(super) superclass: Option<crate::types::TypeName>,
+    /// The primary constructor, if the class declares one.
+    pub(super) primary: Option<&'a KlibIrFunction>,
+    pub(super) declaration: &'l ConstructorDeclaration,
     pub(super) self_type: Ty,
     pub(super) outer: Option<Ty>,
-    pub(super) own_formals: &'a [Ty],
-    pub(super) types: &'a KlibTypeParameters,
+    pub(super) own_formals: &'l [Ty],
+    pub(super) types: &'l KlibTypeParameters,
     pub(super) resolve:
-        &'a dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, KlibBodyDeclineReason>,
+        &'l dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, KlibBodyDeclineReason>,
 }
 
 pub(super) fn prepare_secondaries<'a>(
     arena: &'a KlibIrArena,
     class: &'a KlibIrClass,
-    scope: SecondaryScope<'_>,
+    scope: SecondaryScope<'a, '_>,
 ) -> Result<Vec<PreparedSecondary<'a>>, KlibBodyDeclineReason> {
     let declared = constructors(arena, class)
-        .filter(|function| !std::ptr::eq(*function, scope.primary))
+        .filter(|function| {
+            scope
+                .primary
+                .is_none_or(|primary| !std::ptr::eq(*function, primary))
+        })
         .collect::<Vec<_>>();
     if declared.is_empty() {
         return Ok(Vec::new());
@@ -116,10 +140,14 @@ pub(super) fn prepare_secondaries<'a>(
     {
         return Err(mismatch("an object declares a secondary constructor"));
     }
+    // A primary constructor takes place 0; a class without one numbers its constructors from 1.
     let mut slots = HashMap::default();
-    for (ordinal, function) in std::iter::once(scope.primary)
+    for (ordinal, function) in scope
+        .primary
+        .into_iter()
         .chain(declared.iter().copied())
         .enumerate()
+        .map(|(index, function)| (index + usize::from(scope.primary.is_none()), function))
     {
         let target = IrConstructorTarget {
             ordinal: u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
@@ -136,14 +164,18 @@ pub(super) fn prepare_secondaries<'a>(
         .into_iter()
         .map(|function| prepare_secondary(arena, class, &scope, &slots, function))
         .collect::<Result<Vec<_>, _>>()?;
+    // A chain of `this(...)` delegations ends at a constructor that leaves the class.
     for secondary in &secondaries {
         let mut path = HashSet::default();
-        let mut target = secondary.constructor.target.ordinal;
-        while let Some(index) = target.checked_sub(1) {
-            if !path.insert(target) {
+        let mut current = secondary;
+        while let SecondaryDelegation::This { target, .. } = &current.delegation {
+            if !path.insert(target.ordinal) {
                 return Err(mismatch("a secondary constructor delegation is cyclic"));
             }
-            target = secondaries[index as usize].target.ordinal;
+            let Some(index) = target.ordinal.checked_sub(1) else {
+                break;
+            };
+            current = &secondaries[index as usize];
         }
     }
     Ok(secondaries)
@@ -154,7 +186,7 @@ type Slots<'a> = HashMap<&'a KlibIrSymbol, (IrConstructorTarget, &'a KlibIrFunct
 fn prepare_secondary<'a>(
     arena: &'a KlibIrArena,
     class: &'a KlibIrClass,
-    scope: &SecondaryScope<'_>,
+    scope: &SecondaryScope<'a, '_>,
     slots: &Slots<'_>,
     function: &'a KlibIrFunction,
 ) -> Result<PreparedSecondary<'a>, KlibBodyDeclineReason> {
@@ -178,9 +210,12 @@ fn prepare_secondary<'a>(
         .ok_or_else(|| mismatch("a class initializer has no instance receiver"))?;
     let header = local_initializer_header(
         function,
-        receiver,
-        scope.self_type,
-        scope.outer,
+        true,
+        LocalInitializerInstance {
+            receiver,
+            receiver_ty: scope.self_type,
+            outer: scope.outer,
+        },
         arena,
         scope.types,
         scope.resolve,
@@ -194,29 +229,98 @@ fn prepare_secondary<'a>(
     );
     let (access, statements) = super::super::constructor_calls::secondary_body(arena, function)?
         .ok_or_else(|| unsupported("a secondary constructor without a block body"))?;
-    let (target, target_function) = slots.get(&access.symbol).copied().ok_or_else(|| {
-        mismatch("a secondary constructor does not delegate to a constructor of its class")
-    })?;
+    let constructor = LocalConstructor {
+        declaration,
+        target: slots[&function.base.symbol].0,
+        object: false,
+    };
+    let Some(&(target, target_function)) = slots.get(&access.symbol) else {
+        let base = SecondaryBase {
+            function,
+            header,
+            constructor,
+        };
+        return prepare_superclass_delegating(arena, class, scope, base, access, statements);
+    };
     let parameters = constructor_parameters(arena, target_function, scope.types, scope.resolve)?;
     let arguments = authenticated_arguments(arena, scope, function, access, &parameters.defaults)?;
     Ok(PreparedSecondary {
         function,
         header,
-        constructor: LocalConstructor {
-            declaration,
-            target: slots[&function.base.symbol].0,
-            object: false,
+        constructor,
+        delegation: SecondaryDelegation::This {
+            target,
+            target_params: parameters.params,
         },
-        target,
-        target_params: parameters.params,
         arguments,
         statements,
     })
 }
 
+struct SecondaryBase<'a> {
+    function: &'a KlibIrFunction,
+    header: FunctionHeader,
+    constructor: LocalConstructor,
+}
+
+/// A constructor that leaves the class: it delegates to the superclass, then runs the class's
+/// instance initializer, then its own statements.
+fn prepare_superclass_delegating<'a>(
+    arena: &'a KlibIrArena,
+    class: &'a KlibIrClass,
+    scope: &SecondaryScope<'a, '_>,
+    base: SecondaryBase<'a>,
+    access: &'a KlibIrMemberAccess,
+    statements: &'a [KlibIrStatement],
+) -> Result<PreparedSecondary<'a>, KlibBodyDeclineReason> {
+    if access.symbol.kind != KlibIrSymbolKind::Constructor {
+        return Err(mismatch(
+            "a secondary constructor does not delegate to a constructor of its class",
+        ));
+    }
+    let [KlibIrStatement::Expression(initialize), rest @ ..] = statements else {
+        return Err(mismatch(
+            "a constructor leaving its class does not initialize its own instance",
+        ));
+    };
+    if !matches!(
+        &arena.expr(*initialize).kind,
+        KlibIrExprKind::InstanceInitializerCall(initialized) if *initialized == class.base.symbol
+    ) {
+        return Err(mismatch(
+            "a constructor leaving its class does not initialize its own instance",
+        ));
+    }
+    let delegation = classify_super_access(access, scope.source.validate_root)?;
+    let superclass = local_superclass(
+        scope.source,
+        LocalDelegation {
+            delegation,
+            superclass: scope.superclass,
+        },
+    )?;
+    let arguments = superclass
+        .as_ref()
+        .map(|superclass| superclass.arguments.clone())
+        .unwrap_or_default();
+    let SecondaryBase {
+        function,
+        header,
+        constructor,
+    } = base;
+    Ok(PreparedSecondary {
+        function,
+        header,
+        constructor,
+        delegation: SecondaryDelegation::Super(superclass),
+        arguments,
+        statements: rest,
+    })
+}
+
 fn authenticated_arguments(
     arena: &KlibIrArena,
-    scope: &SecondaryScope<'_>,
+    scope: &SecondaryScope<'_, '_>,
     function: &KlibIrFunction,
     access: &KlibIrMemberAccess,
     defaults: &[bool],

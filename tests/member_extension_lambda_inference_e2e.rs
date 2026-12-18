@@ -13,26 +13,8 @@
 
 use super::common;
 
-const INFERRED_RESULT: &str = r#"fun <T, R> scoped(receiver: T, block: T.() -> R): R = receiver.block()
-
-var sink = 0L
-
-class Meter(val base: Long) {
-    fun record() = scoped(1) { tally { 7L } }
-    fun recordQualified() = 2.tally { 5L }
-    fun total() = scoped(3) { measure { 4L } }
-    fun Int.tally(selector: () -> Long) { sink += base + this + selector() }
-    fun Int.measure(selector: () -> Long): Long = base + this + selector()
-}
-
-fun box(): String {
-    val meter = Meter(10L)
-    meter.record()
-    meter.recordQualified()
-    if (sink != 35L) return "tally"
-    return if (meter.total() == 17L) "OK" else "measure"
-}
-"#;
+const INFERRED_RESULT: &str =
+    include_str!("box_regressions/aMemberExtensionLambdaInAnInferredResultRuns.kt");
 
 const DEPENDENT_LAMBDAS: &str = r#"class Out {
     var text = ""
@@ -236,63 +218,8 @@ fun box(): String {
 }
 "#;
 
-const PROJECTED_LAMBDA_RESULT: &str = r#"open class Base<T>(val value: T)
-class Derived<T>(value: T) : Base<T>(value)
-
-class Out {
-    var text = ""
-    fun add(part: String) { text += part }
-}
-
-fun <T> build(block: Out.() -> T): String {
-    val out = Out()
-    out.block()
-    return out.text
-}
-
-class Pick {
-    fun <R> Out.project(selector: () -> Base<R>, printer: (R) -> String) {
-        add(printer(selector().value))
-    }
-
-    fun run(): String = build {
-        project(selector = { Derived("OK") }, printer = { value -> value })
-    }
-}
-
-fun box(): String = Pick().run()
-"#;
-
-const NESTED_SAFE_EXPECTATION: &str = r#"fun consume(value: Int?): Int? = value
-
-class Pick {
-    @Suppress("UNCHECKED_CAST")
-    fun <T : Any> String.choose(block: (T) -> String): T {
-        val value = length as T
-        block(value)
-        return value
-    }
-
-    fun nested(value: String?) = consume(value?.choose { it.inc().toString() })
-}
-
-fun box(): String {
-    val pick = Pick()
-    return if (pick.nested("xx") == 2 && pick.nested(null) == null) "OK" else "nested"
-}
-"#;
-
-const POSTPONED_REFERENCE_ORDER: &str = r#"fun convert(value: Int): String = value.toString()
-fun convert(value: String): Int = value.length
-
-class Pick {
-    fun <T, R> String.link(first: (T) -> R, seed: () -> T): R = first(seed())
-    fun String.postponed() = link(first = ::convert, seed = { 1 })
-    fun result() = "".postponed()
-}
-
-fun box(): String = if (Pick().result() == "1") "OK" else "reference"
-"#;
+const PROJECTED_LAMBDA_RESULT: &str =
+    include_str!("box_regressions/aMemberExtensionProjectsAnEarlierLambdaResult.kt");
 
 const FAILED_PROBE_ROLLBACK: &str = r#"open class Base {
     open fun value(): Any = 0
@@ -348,56 +275,12 @@ fun box(): String {
 }
 "#;
 
-const REVISED_RESULT_BOUND: &str = r#"class Seed {
-    fun result(): String = "1"
-}
-
-class Out {
-    var text = ""
-    fun add(part: String) { text += part }
-}
-
-fun <T> build(block: Out.() -> T): String {
-    val out = Out()
-    out.block()
-    return out.text
-}
-
-class Pick {
-    fun <T, R> Out.revise(
-        first: () -> R,
-        transform: (T) -> R,
-        seed: () -> T,
-        use: (R) -> String,
-    ) {
-        add(use(first()))
-        add(use(transform(seed())))
-    }
-
-    fun revised(): String = build {
-        revise(
-            first = { 1 },
-            transform = { it.result() },
-            seed = { Seed() },
-            use = { it.toString() },
-        )
-    }
-}
-
-fun box(): String {
-    val result = Pick().revised()
-    return if (result == "11") "OK" else result
-}
-"#;
+const REVISED_RESULT_BOUND: &str =
+    include_str!("box_regressions/aProductiveRecheckRevisesAnAlreadySolvedResult.kt");
 
 #[test]
 fn a_member_extension_lambda_in_an_inferred_result_compiles_as_kotlinc_does() {
     common::assert_accepted_like_kotlinc(INFERRED_RESULT);
-}
-
-#[test]
-fn a_member_extension_lambda_in_an_inferred_result_runs() {
-    common::expect_box_same_as_kotlinc(INFERRED_RESULT, "member extension lambda inferred result");
 }
 
 #[test]
@@ -411,16 +294,6 @@ fn a_member_extension_lambda_sees_a_formal_an_earlier_lambda_solved() {
 }
 
 #[test]
-fn a_safe_call_carries_an_outer_parameter_expectation_to_its_member_extension() {
-    common::expect_box_same_as_kotlinc(NESTED_SAFE_EXPECTATION, "nested safe expectation");
-}
-
-#[test]
-fn an_independent_seed_disambiguates_an_earlier_callable_reference() {
-    common::expect_box_same_as_kotlinc(POSTPONED_REFERENCE_ORDER, "postponed reference order");
-}
-
-#[test]
 fn a_failed_postponed_probe_keeps_the_productive_siblings_constraints() {
     common::assert_accepted_like_kotlinc(FAILED_PROBE_ROLLBACK);
 }
@@ -428,14 +301,6 @@ fn a_failed_postponed_probe_keeps_the_productive_siblings_constraints() {
 #[test]
 fn a_member_extension_projects_an_earlier_lambda_result_as_kotlinc_does() {
     common::assert_accepted_like_kotlinc(PROJECTED_LAMBDA_RESULT);
-}
-
-#[test]
-fn a_member_extension_projects_an_earlier_lambda_result() {
-    common::expect_box_same_as_kotlinc(
-        PROJECTED_LAMBDA_RESULT,
-        "member extension projected lambda result",
-    );
 }
 
 #[test]
@@ -464,9 +329,4 @@ fn a_nested_scope_lambda_is_not_rechecked_from_its_own_result() {
 #[test]
 fn a_productive_recheck_revises_an_already_solved_result_as_in_kotlinc() {
     common::assert_accepted_like_kotlinc(REVISED_RESULT_BOUND);
-}
-
-#[test]
-fn a_productive_recheck_revises_an_already_solved_result() {
-    common::expect_box_same_as_kotlinc(REVISED_RESULT_BOUND, "revised result bound");
 }

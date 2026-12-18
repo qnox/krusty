@@ -67,6 +67,9 @@ if command -v just >/dev/null 2>&1; then
       just plugin-corpus "$plugin" "$v" >/dev/null
     done < <(just plugin-corpora)
   fi
+else
+  # Without `just` the reference toolchain is still provisioned; see the script for what stays `just`-only.
+  source scripts/provision-reference-toolchain.sh
 fi
 
 # Default to the fast-iteration `gate` profile (unoptimized → seconds-long rebuilds, but with
