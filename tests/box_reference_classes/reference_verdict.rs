@@ -12,7 +12,17 @@ const COMPILATION_ERROR: i32 = 1;
 /// kotlinc's complete diagnostics. Earlier layouts recorded one rendered line under `FAILED`, which
 /// kept neither the status nor the diagnostics, so such an entry is never read as a verdict.
 const REJECTED_MARKER: &str = "REJECTED";
+/// The cache marker of a refused command line: the module's name, kotlinc's exit status, then its
+/// complete output.
+const REFUSED_MARKER: &str = "REFUSED";
+/// The cache marker of a case that itself keeps the reference from a verdict: the reason, whole.
+const NO_VERDICT_MARKER: &str = "NO_VERDICT";
 const LEGACY_FAILURE_MARKER: &str = "FAILED";
+
+/// Every marker a cached failure is published under. A reader that predates a marker finds no
+/// entry there and compiles the case itself, so adding one never changes what an older harness
+/// reads.
+pub(super) const FAILURE_MARKERS: [&str; 3] = [REJECTED_MARKER, REFUSED_MARKER, NO_VERDICT_MARKER];
 
 /// Why a reference compile produced no class inventory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,32 +170,58 @@ pub(super) fn javac_outcome(module: &str, outcome: Option<String>) -> Result<(),
     }
 }
 
-/// The cached rejection in `cache`, if one was recorded with its status and diagnostics.
-pub(super) fn load_rejection(cache: &Path) -> Option<ReferenceFailure> {
-    let record = std::fs::read_to_string(cache.join(REJECTED_MARKER)).ok()?;
-    let (module, diagnostics) = record.split_once('\n')?;
-    Some(ReferenceFailure::Rejected {
-        module: module.to_string(),
-        diagnostics: diagnostics.to_string(),
+/// The failure cached in `cache`, with the marker that holds it, if one was recorded whole.
+pub(super) fn load_failure(cache: &Path) -> Option<(&'static str, ReferenceFailure)> {
+    FAILURE_MARKERS.into_iter().find_map(|marker| {
+        let record = std::fs::read_to_string(cache.join(marker)).ok()?;
+        Some((marker, parse_failure(marker, &record)?))
     })
 }
 
-/// Record `failure` in `cache` when it is a rejection; every other failure stays uncached so the
-/// next run observes it again.
-pub(super) fn store_rejection(cache: &Path, failure: &ReferenceFailure) {
-    let ReferenceFailure::Rejected {
-        module,
-        diagnostics,
-    } = failure
-    else {
-        return;
+fn parse_failure(marker: &str, record: &str) -> Option<ReferenceFailure> {
+    match marker {
+        REJECTED_MARKER => {
+            let (module, diagnostics) = record.split_once('\n')?;
+            Some(ReferenceFailure::Rejected {
+                module: module.to_string(),
+                diagnostics: diagnostics.to_string(),
+            })
+        }
+        REFUSED_MARKER => {
+            let (module, rest) = record.split_once('\n')?;
+            let (code, diagnostics) = rest.split_once('\n')?;
+            Some(ReferenceFailure::CommandLineRefused {
+                module: module.to_string(),
+                code: code.parse().ok()?,
+                diagnostics: diagnostics.to_string(),
+            })
+        }
+        NO_VERDICT_MARKER => Some(ReferenceFailure::NoVerdict(record.to_string())),
+        _ => None,
+    }
+}
+
+/// Record `failure` in `cache` when it is a property of the case and its command line: a
+/// rejection, a refused command line, or a case that keeps the reference from a verdict (javac
+/// refusing its Java). Each is the same on every run of the same inputs. An internal error or
+/// crash of kotlinc and a harness failure stay uncached, so the next run observes them again.
+pub(super) fn store_failure(cache: &Path, failure: &ReferenceFailure) {
+    let (marker, record) = match failure {
+        ReferenceFailure::Rejected {
+            module,
+            diagnostics,
+        } => (REJECTED_MARKER, format!("{module}\n{diagnostics}")),
+        ReferenceFailure::CommandLineRefused {
+            module,
+            code,
+            diagnostics,
+        } => (REFUSED_MARKER, format!("{module}\n{code}\n{diagnostics}")),
+        ReferenceFailure::NoVerdict(reason) => (NO_VERDICT_MARKER, reason.clone()),
+        ReferenceFailure::KotlincNoVerdict { .. } | ReferenceFailure::Harness(_) => return,
     };
     remove_legacy_failure(cache);
     if std::fs::create_dir_all(cache).is_ok() {
-        let _ = std::fs::write(
-            cache.join(REJECTED_MARKER),
-            format!("{module}\n{diagnostics}"),
-        );
+        let _ = std::fs::write(cache.join(marker), record);
     }
 }
 
@@ -318,15 +354,79 @@ mod tests {
     }
 
     #[test]
-    fn only_a_rejection_is_cached_and_it_reads_back_whole() {
-        let cache = scratch("store");
-        let no_verdict = kotlinc_outcome("main", Some((2, ANCHORED.to_string()))).unwrap_err();
-        store_rejection(&cache, &no_verdict);
-        assert!(!cache.exists(), "an exit-2 observation must not be cached");
-
+    fn a_rejection_is_cached_and_reads_back_whole() {
+        let cache = scratch("rejection");
         let rejected = kotlinc_outcome("main", Some((1, ANCHORED.to_string()))).unwrap_err();
-        store_rejection(&cache, &rejected);
-        assert_eq!(load_rejection(&cache), Some(rejected));
+        store_failure(&cache, &rejected);
+        assert_eq!(load_failure(&cache), Some(("REJECTED", rejected)));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn a_refused_command_line_is_cached_with_its_status_and_reads_back_whole() {
+        let cache = scratch("refused");
+        let diagnostics = "error: -api-version (2.5) cannot be greater than -language-version \
+                           (2.4).\ninfo: use -help\n";
+        let refused = kotlinc_outcome("lib", Some((1, diagnostics.to_string()))).unwrap_err();
+        store_failure(&cache, &refused);
+        assert_eq!(
+            load_failure(&cache),
+            Some((
+                "REFUSED",
+                ReferenceFailure::CommandLineRefused {
+                    module: "lib".to_string(),
+                    code: 1,
+                    diagnostics: diagnostics.to_string(),
+                }
+            ))
+        );
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn a_javac_refusal_is_cached_and_reads_back_whole() {
+        let cache = scratch("javac");
+        let refusal = javac_outcome(
+            "main",
+            Some("Main.java:1: error: ';' expected\n1 error\n".to_string()),
+        )
+        .unwrap_err();
+        store_failure(&cache, &refusal);
+        assert_eq!(
+            load_failure(&cache),
+            Some((
+                "NO_VERDICT",
+                ReferenceFailure::NoVerdict(
+                    "reference module main: javac rejected the Java sources\n\
+                     Main.java:1: error: ';' expected\n1 error\n"
+                        .to_string()
+                )
+            ))
+        );
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn an_internal_error_and_a_harness_failure_are_never_cached() {
+        let cache = scratch("uncached");
+        let internal = kotlinc_outcome("main", Some((2, ANCHORED.to_string()))).unwrap_err();
+        store_failure(&cache, &internal);
+        assert!(!cache.exists(), "an exit-2 observation must not be cached");
+        store_failure(&cache, &kotlinc_outcome("main", None).unwrap_err());
+        store_failure(&cache, &javac_outcome("main", None).unwrap_err());
+        assert!(
+            !cache.exists(),
+            "an unobserved reference must not be cached"
+        );
+        assert_eq!(load_failure(&cache), None);
+    }
+
+    #[test]
+    fn a_refusal_record_without_a_status_is_not_a_verdict() {
+        let cache = scratch("truncated");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("REFUSED"), "main\nerror: x\n").unwrap();
+        assert_eq!(load_failure(&cache), None);
         let _ = std::fs::remove_dir_all(&cache);
     }
 
@@ -339,7 +439,7 @@ mod tests {
             "reference module main: /w/Case.kt:1:1: error: x",
         )
         .unwrap();
-        assert_eq!(load_rejection(&cache), None);
+        assert_eq!(load_failure(&cache), None);
         remove_legacy_failure(&cache);
         assert!(!cache.exists());
     }
