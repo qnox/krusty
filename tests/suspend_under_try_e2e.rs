@@ -142,7 +142,35 @@ fun make(): suspend () -> Int = {\n\
 // the `finally` runs once on each path.
 #[test]
 fn a_suspension_under_try_resumes_inside_the_protected_region() {
-    let src = include_str!("box_regressions/aSuspensionUnderTryResumesInsideTheProtectedRegion.kt");
+    let src = "import kotlin.coroutines.*\n\
+class Done : Continuation<Unit> {\n\
+  override val context: CoroutineContext = EmptyCoroutineContext\n\
+  override fun resumeWith(result: Result<Unit>) { result.getOrThrow() }\n\
+}\n\
+var parked: Continuation<Int>? = null\n\
+var log = \"\"\n\
+suspend fun step(): Int = suspendCoroutine { parked = it }\n\
+suspend fun guarded(fail: Boolean): Int {\n\
+    try {\n\
+        val v = step()\n\
+        if (fail) throw IllegalStateException()\n\
+        return v\n\
+    } catch (e: IllegalStateException) {\n\
+        log += \"c\"\n\
+        return -1\n\
+    } finally {\n\
+        log += \"f\"\n\
+    }\n\
+}\n\
+fun box(): String {\n\
+    var a = 0\n\
+    var b = 0\n\
+    suspend { a = guarded(false) }.startCoroutine(Done())\n\
+    parked!!.resume(7)\n\
+    suspend { b = guarded(true) }.startCoroutine(Done())\n\
+    parked!!.resume(8)\n\
+    return if (a == 7 && b == -1 && log == \"fcf\") \"OK\" else \"F:$a:$b:$log\"\n\
+}\n";
     common::expect_box_ok_with_stdlib(src, "SuspendUnderTryResume");
     common::expect_native_box_as_kotlinc(src, "SuspendUnderTryResume");
 }
