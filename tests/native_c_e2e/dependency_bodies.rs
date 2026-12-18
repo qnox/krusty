@@ -380,6 +380,67 @@ struct krusty_record *krusty_fixture_record(void) {
 }
 ";
 
+const POINTED_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.structs.krusty_fixture_record
+import fixture.structs.krusty_record
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toLong
+
+fun addressRoundTrips(): Boolean {
+    val record: CPointer<krusty_record> = krusty_fixture_record()!!
+    return record.pointed.ptr.toLong() == record.toLong()
+}
+";
+
+const POINTED_CONSUMER: &str = "\
+import lib.addressRoundTrips
+
+fun box(): String = if (addressRoundTrips()) \"OK\" else \"fail\"
+";
+
+#[test]
+fn an_official_library_body_takes_the_address_of_an_interop_struct() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(library) = official_library(
+        &scratch.0,
+        POINTED_PRODUCER,
+        &["-l".to_owned(), structs.display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(structs),
+            KlibLibraryInput::dependency(library),
+        ],
+        POINTED_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        RECORD_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "the struct's address is the pointer it was read through"
+    );
+}
+
 #[test]
 fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
     let Some(target) = host() else { return };
