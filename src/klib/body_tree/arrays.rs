@@ -47,12 +47,7 @@ impl Translation<'_> {
             TyKind::InProjection(_) | TyKind::StarProjection(_) => return None,
             _ => element,
         };
-        // A reference vararg is an `Array<out E>`, as its parameter is declared.
-        let array_type = if array_type.is_reference_array() {
-            Ty::obj_args_name(crate::types::wk::array(), &[Ty::out_projection(element)])
-        } else {
-            array_type
-        };
+        let array_type = array_type.declared_vararg()?;
         if spreads.len() != elements.len() || !self.supported(array_type) {
             return None;
         }

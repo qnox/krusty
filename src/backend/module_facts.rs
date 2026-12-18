@@ -243,10 +243,12 @@ fn source_annotation_constructor(
     for (ordinal, parameter) in signature.parameters.iter().enumerate() {
         let header = index.callable_parameter(callable.id, ordinal as u32)?;
         let name = index.callable_parameter_name(callable.id, ordinal as u32)?;
+        let mut ty = parameter.get();
         if header.flags().is_vararg() {
             vararg = Some(ordinal);
+            ty = ty.declared_vararg()?;
         }
-        elements.push((Box::from(name), parameter.get()));
+        elements.push((Box::from(name), ty));
     }
     Some(AnnotationConstructorFact {
         elements: elements.into_boxed_slice(),

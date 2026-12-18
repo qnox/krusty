@@ -141,6 +141,11 @@ impl PreparedFunction {
     /// Whether the function's body links to the module's other files.
     pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
         self.body.as_ref().is_none_or(|body| body.links(module))
+            && super::annotation_ir::all_link(&self.annotations, module)
+            && self
+                .parameters
+                .iter()
+                .all(|parameter| super::annotation_ir::all_link(&parameter.annotations, module))
     }
 }
 
@@ -369,19 +374,15 @@ pub(super) fn prepared_function(
         return None;
     }
     let vararg = vararg_parameter(ir, function, identities, &generic.params)?;
-    // Kotlin declares a `vararg` of a reference element `Array<out E>`, which common IR records
-    // as the invariant array its body reads.
     let declared = generic
         .params
         .iter()
         .enumerate()
         .map(|(index, &ty)| match vararg {
-            Some((at, element)) if at == index && ty.is_reference_array() => {
-                Ty::obj_args_name(crate::types::wk::array(), &[Ty::out_projection(element)])
-            }
-            _ => ty,
+            Some((at, _)) if at == index => ty.declared_vararg(),
+            _ => Some(ty),
         })
-        .collect::<Vec<_>>();
+        .collect::<Option<Vec<_>>>()?;
     let slots = dispatch_receiver
         .iter()
         .copied()
@@ -494,7 +495,7 @@ pub(super) fn prepared_function(
     } else {
         // Any other application is recorded exactly, or the declaration is not written.
         match function_annotations {
-            Some(annotations) => super::annotation_ir::prepare(annotations, ir, facts)?,
+            Some(annotations) => super::annotation_ir::prepare(annotations, facts)?,
             None => Vec::new(),
         }
     };
@@ -1565,6 +1566,40 @@ mod tests {
             )
         }));
         function
+    }
+
+    /// An annotation application naming a class another file of the module declares links only
+    /// once that file publishes the class's signature, wherever the application is stated.
+    #[test]
+    fn an_annotation_of_a_module_class_links_only_to_a_published_signature() {
+        let annotation_class = TypeName::from("fixture/Marker");
+        let mut body = FunctionBody::default();
+        let call = body.push(
+            Ty::obj_args_name(annotation_class, &[]),
+            BodyKind::ConstructorCall {
+                target: CallTarget::ModuleConstructor {
+                    class: annotation_class,
+                    parameters: Vec::new(),
+                    vararg: None,
+                },
+                constructor_type_arguments: 0,
+                type_arguments: Vec::new(),
+                arguments: Vec::new(),
+                origin: None,
+            },
+        );
+        let application = crate::klib::annotation_ir::PreparedAnnotation { body, call };
+        let (mut on_function, callee) = fixture();
+        on_function.annotations = vec![application.clone()];
+        let (mut on_parameter, _) = fixture();
+        on_parameter.parameters[0].annotations = vec![application];
+
+        let mut module = ModuleFunctions::default();
+        assert!(!on_function.links(&module));
+        assert!(!on_parameter.links(&module));
+        module.insert_class(annotation_class, callee);
+        assert!(on_function.links(&module));
+        assert!(on_parameter.links(&module));
     }
 
     /// A call of another file's function links only to the signature that file publishes for
