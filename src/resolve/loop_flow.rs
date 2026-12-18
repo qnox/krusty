@@ -750,8 +750,8 @@ impl Checker<'_> {
         if let Some((casts, declined)) = exit_narrowings {
             // A `break` in the body, or inside the condition itself, can leave before the
             // condition has finished reading its operands. Kotlin/Native's
-            // `WhileBreakPublishesFalseEdge` is established for `while` only, so a do-while does
-            // not record the unchecked-`as?` defect.
+            // `WhileBreakPublishesFalseEdge` reads that value as the condition's false edge for a
+            // `do`/`while` as it does for a `while`.
             let breaks = body_breaks_this_loop(self.file, body, label.as_deref())
                 || body_breaks_this_loop(self.file, cond, label.as_deref());
             self.publish_condition_exit(
@@ -760,7 +760,7 @@ impl Checker<'_> {
                 LoopConditionExit {
                     narrowings: (&casts, &declined),
                     left_by_break: breaks,
-                    native_break_publishes: false,
+                    native_break_publishes: self.while_break_publishes_false_edge(),
                 },
             );
         }
