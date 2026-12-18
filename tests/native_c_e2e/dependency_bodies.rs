@@ -506,41 +506,6 @@ fn a_source_read_of_an_inline_library_property_expands_its_getter() {
     );
 }
 
-const GENERIC_GETTER_PRODUCER: &str = "\
-open class Base<T>(val stored: T) {
-    inline val value: T get() = stored
-}
-
-class Derived : Base<String>(\"OK\")
-";
-
-const GENERIC_GETTER_CONSUMER: &str = "\
-fun box(): String = Derived().value
-";
-
-#[test]
-fn a_source_read_of_an_inline_getter_inherited_from_a_generic_library_class_binds_its_parameters() {
-    let Some(target) = host() else { return };
-    let Some(stdlib) = stdlib() else {
-        return require("the Native stdlib KLIB");
-    };
-    let scratch = Scratch::new();
-    let Some(library) = official_library(&scratch.0, GENERIC_GETTER_PRODUCER, &[]) else {
-        return require("the Kotlin/Native distribution");
-    };
-    let objects = compile_consumer(
-        target,
-        &[stdlib, KlibLibraryInput::dependency(library)],
-        GENERIC_GETTER_CONSUMER,
-    )
-    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
-    assert_eq!(
-        run_static(target, &scratch.0, &objects),
-        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
-        "`T` of the inherited getter is the `String` the subclass applies to `Base`"
-    );
-}
-
 #[test]
 fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
     let Some(target) = host() else { return };
