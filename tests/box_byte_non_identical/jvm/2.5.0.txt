@@ -574,13 +574,11 @@ evaluate/ulongOperations.kt
 evaluate/useCorrectToString.kt
 evaluate/ushortOperations.kt
 exclExcl/kt48440.kt
-extensionFunctions/executionOrder.kt
 extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
 extensionFunctions/kt23675.kt
 extensionFunctions/kt3298.kt
-extensionFunctions/kt4228.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
@@ -616,7 +614,6 @@ funInterface/kt46908_functionSupertype.kt
 funInterface/kt77685-sam.kt
 funInterface/kt79092-sam.kt
 funInterface/nonAbstractMethod.kt
-funInterface/nullableSam.kt
 funInterface/receiverEvaluatedOnce.kt
 funInterface/subtypeOfFunctionalTypeToFunInterfaceConversion.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt

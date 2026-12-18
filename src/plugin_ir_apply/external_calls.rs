@@ -468,10 +468,10 @@ impl BodyDecoder<'_, '_> {
                 self.ir,
                 self.owner,
                 ExternalPropertyRequest {
-                    declaring_receiver: None,
                     target: property_id,
                     dispatch: FirPropertyDispatch::Ordinary,
                     receiver_ty,
+                    declaring_receiver: None,
                     parameters: &param_resolved,
                     result: result_resolved,
                     extension_receiver_parameter: None,
