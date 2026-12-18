@@ -73,6 +73,37 @@ impl CallValues<'_> {
     }
 }
 
+/// How the local `index` of a function is declared: the initializer of each declaration, and
+/// whether anything assigns it again.
+struct LocalDeclarations {
+    initializers: Vec<Option<ExprId>>,
+    reassigned: bool,
+}
+
+fn local_declarations(ir: &IrFile, function: FunId, index: u32) -> LocalDeclarations {
+    let mut declarations = LocalDeclarations {
+        initializers: Vec::new(),
+        reassigned: false,
+    };
+    let mut pending = ir.functions[function as usize]
+        .body
+        .into_iter()
+        .collect::<Vec<_>>();
+    while let Some(expression) = pending.pop() {
+        match ir.exprs[expression as usize] {
+            IrExpr::Variable {
+                index: declared,
+                init,
+                ..
+            } if declared == index => declarations.initializers.push(init),
+            IrExpr::SetValue { var, .. } if var == index => declarations.reassigned = true,
+            _ => {}
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    declarations
+}
+
 /// What the value `index` of `caller`'s frame is to a lambda that captures it: a parameter, or a
 /// local declared once, whose initializer a constant makes static.
 pub(super) fn capture_kind(ir: &IrFile, caller: FunId, index: u32) -> CaptureKind {
@@ -81,30 +112,32 @@ pub(super) fn capture_kind(ir: &IrFile, caller: FunId, index: u32) -> CaptureKin
     if (index as usize) < frame {
         return CaptureKind::Parameter;
     }
-    let mut initializers = Vec::new();
-    let mut reassigned = false;
-    let mut pending = function.body.into_iter().collect::<Vec<_>>();
-    while let Some(expression) = pending.pop() {
-        match ir.exprs[expression as usize] {
-            IrExpr::Variable {
-                index: declared,
-                init: Some(init),
-                ..
-            } if declared == index => initializers.push(init),
-            IrExpr::SetValue { var, .. } if var == index => reassigned = true,
-            _ => {}
-        }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-    }
+    let declarations = local_declarations(ir, caller, index);
+    let initializers = declarations
+        .initializers
+        .iter()
+        .flatten()
+        .collect::<Vec<_>>();
     match initializers.as_slice() {
-        [_] if reassigned => CaptureKind::Opaque,
-        [initializer] if matches!(ir.exprs[*initializer as usize], IrExpr::Const(_)) => {
+        [_] if declarations.reassigned => CaptureKind::Opaque,
+        [initializer] if matches!(ir.exprs[**initializer as usize], IrExpr::Const(_)) => {
             CaptureKind::Static
         }
-        [initializer] if reads_any_parameter(ir, *initializer, frame as u32) => {
+        [initializer] if reads_any_parameter(ir, **initializer, frame as u32) => {
             CaptureKind::Parameter
         }
         _ => CaptureKind::Opaque,
+    }
+}
+
+/// The initializer of the local `index` of `function` when it is declared once.
+pub(super) fn local_initializer(ir: &IrFile, function: FunId, index: u32) -> Option<ExprId> {
+    match local_declarations(ir, function, index)
+        .initializers
+        .as_slice()
+    {
+        [Some(initializer)] => Some(*initializer),
+        _ => None,
     }
 }
 
