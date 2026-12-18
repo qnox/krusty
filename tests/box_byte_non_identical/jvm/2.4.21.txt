@@ -576,7 +576,6 @@ funInterface/kt46908_functionSupertype.kt
 funInterface/kt77685-sam.kt
 funInterface/kt79092-sam.kt
 funInterface/nonAbstractMethod.kt
-funInterface/nullableSam.kt
 funInterface/receiverEvaluatedOnce.kt
 funInterface/subtypeOfFunctionalTypeToFunInterfaceConversion.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
