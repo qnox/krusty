@@ -257,10 +257,16 @@ impl Body<'_> {
         }
         // A nullable conversion of a function value stays null: only a present function is
         // wrapped, as the interface's own `null` is the conversion's answer for no function.
-        let wraps_nullable = sam
-            .is_some_and(|target| target.nullable && target.wraps_function_value)
-            && matches!(captured_types.as_slice(), [ValType::Ref { .. }]);
+        let wraps_nullable =
+            sam.is_some_and(|target| target.nullable && target.wraps_function_value);
         if wraps_nullable {
+            // A nullable conversion wraps exactly the one function reference it converts.
+            let [ValType::Ref { .. }] = captured_types.as_slice() else {
+                return Err(
+                    "a nullable function-value conversion that does not capture its one function"
+                        .into(),
+                );
+            };
             self.code
                 .local_get(saved[0])
                 .ref_is_null()
