@@ -224,7 +224,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         floating_point_text_at_run_time: _,
         string_length_at_run_time: _,
         null_receiver_is_unchecked: _,
-        native_primitive_bound_crashes: _,
+        primitive_bound_crashes: _,
         file_annotations: _,
         file_annotations_attached: _,
         functions: _,

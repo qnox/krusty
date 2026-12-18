@@ -339,6 +339,14 @@ impl Backend for WasmBackend {
             decline(state, "a `main` that takes its arguments".to_string());
             return Vec::new();
         }
+        if let Some(message) = krusty::backend::kotlinc_crashes::failed_lowering(
+            &file.ir,
+            krusty::backend::kotlinc_crashes::KlibCompiler::Wasm,
+        ) {
+            state.declined = true;
+            diags.error(krusty::diag::Span::new(0, 0), message.to_string());
+            return Vec::new();
+        }
         krusty::backend::construction_entries::publish_constructors(
             &mut file.ir,
             (file.module_name, file.classifiers.module()),

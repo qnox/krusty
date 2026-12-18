@@ -1635,7 +1635,11 @@ fn outcome(
                 let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
                 let reproduced =
                     lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
-                if !dies_before_answering(&reproduced) {
+                // kotlinc-wasm's own module the host refuses to compile is a program never built:
+                // krusty rejects it, as it rejects what kotlinc-native cannot compile.
+                let unbuildable = error.contains("CompileError: WebAssembly.Module()")
+                    && matches!(reproduced, Outcome::Frontend(_));
+                if !dies_before_answering(&reproduced) && !unbuildable {
                     return Outcome::Harness(format!(
                         "without its quirk keys, krusty's program must die as {compiler}'s does \
                          ({error}), got {reproduced:?}"

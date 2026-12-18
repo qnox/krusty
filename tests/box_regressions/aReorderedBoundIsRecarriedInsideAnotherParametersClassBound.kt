@@ -1,4 +1,4 @@
-// FIX_KOTLINC_DEFECTS: NativePrimitiveBoundAfterInterfaceBoundCrashes
+// FIX_KOTLINC_DEFECTS: PrimitiveBoundAfterInterfaceBoundCrashes
 interface Marker
 open class Box<T>(val value: T)
 class IntBox : Box<Int>(41), Marker
