@@ -81,6 +81,10 @@ impl IrFile {
         let unchecked_parameter_cast =
             IrKlibChecks::reproducing(profile, Quirk::NullCastToNonNullTypeParameterIsUnchecked);
         let unbox_traps = IrKlibChecks::reproducing(profile, Quirk::NullablePrimitiveUnboxTraps);
+        self.native_primitive_bound_crashes = profile.has_on(
+            Quirk::NativePrimitiveBoundAfterInterfaceBoundCrashes,
+            KotlincPlatform::Native,
+        );
         self.null_receiver_is_unchecked =
             IrKlibChecks::reproducing(profile, Quirk::NullReceiverIsNotChecked);
         self.equality_receiver_is_unchecked =
