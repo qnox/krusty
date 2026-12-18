@@ -286,8 +286,8 @@ const FLOATING_POINT_TEMPLATE_TEXT: &str =
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
-/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`. The
-/// `do`/`while` form `afterDoBreak` pins that the defect belongs to `while` alone.
+/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`, and the
+/// `do`/`while` form `afterDoBreak`, which kotlinc-native answers the same way before 2.5.
 const WHILE_BREAK_FALSE_EDGE: &str = "fun afterDoBreak(x: Any): String {\n\
     do { break } while (x !is String)\n\
     return (x as? String) ?: \"kept\"\n\
@@ -897,7 +897,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         }),
         Quirk::InlineObjectRenamedFieldRepeatsADeclaredName => Some(Defect {
             fixed_on: &[],
-            source: include_str!("kotlinc_defects/inlineObjectOuterInstanceNameTaken.kt"),
+            source: include_str!("box_regressions/aRenamedOuterInstanceSkipsEveryFieldNameTheObjectDeclares.kt"),
             java: &[],
             separate_fragments: false,
             with_defect: Outcome::Answer(
@@ -948,7 +948,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: WHILE_BREAK_FALSE_EDGE,
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("1/kept".to_string()),
+            with_defect: Outcome::Answer("1/1".to_string()),
             fixed: Outcome::Answer("kept/kept".to_string()),
             wasm: None,
             otherwise: &[],
