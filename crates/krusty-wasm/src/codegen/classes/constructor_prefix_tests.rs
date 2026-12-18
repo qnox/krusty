@@ -1172,7 +1172,8 @@ fn proven_context_lambda_and_callable_receivers_are_ordinary_references() {
     type_parameter.classes[class as usize].fields[field as usize].ty = bound;
     assert_eq!(check_supported(&type_parameter, class), Ok(()));
 
-    // A type parameter bounded by a scalar class is read at that scalar, not held as a reference.
+    // A type parameter bounded by a scalar class is still an erased reference field, boxed and
+    // read at the scalar where it is used.
     let mut scalar_bounded = copy_transport(&unchecked);
     let owner = scalar_bounded.add_fun(krusty::ir::IrFunction {
         name: "boxed".to_owned(),
@@ -1207,7 +1208,7 @@ fn proven_context_lambda_and_callable_receivers_are_ordinary_references() {
         .unwrap();
     scalar_bounded.classes[class as usize].ctor_args[parameter as usize].ty = bounded;
     scalar_bounded.classes[class as usize].fields[field as usize].ty = bounded;
-    assert_eq!(check_supported(&scalar_bounded, class), expected);
+    assert_eq!(check_supported(&scalar_bounded, class), Ok(()));
 
     let mut unregistered = copy_transport(&callable);
     unregistered
