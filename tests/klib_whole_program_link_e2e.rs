@@ -48,7 +48,10 @@ fn link_edgeless_fixture(directory: &str, main: &str) {
         );
         return;
     };
-    let (owner, caller) = (fixture(directory, "owner.klib"), fixture(directory, "caller.klib"));
+    let (owner, caller) = (
+        fixture(directory, "owner.klib"),
+        fixture(directory, "caller.klib"),
+    );
     let caller_archive = krusty::klib::KlibArchive::open(&caller).expect("the caller archive");
     assert_eq!(
         caller_archive
