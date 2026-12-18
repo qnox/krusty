@@ -41,6 +41,7 @@ pub(super) enum T {
     Int,
     IntArray,
     Double,
+    Float,
     Boolean,
     String,
     Unit,
@@ -65,6 +66,8 @@ pub(super) enum T {
     ComparableNullableAny,
     /// The type parameter `P : Any?` of a generic `demo` function.
     P,
+    /// A nullable use of the same type parameter as `P`.
+    NullableP,
     /// `Array<P>`.
     ArrayP,
     /// `Array<out String>`.
@@ -100,6 +103,8 @@ pub(super) enum T {
     Function1AnyUnit,
     /// `CharSequence?`.
     NullableCharSequence,
+    /// `(() -> Int)?`, serialized as `kotlin.Function0<Int>?`.
+    NullableFunction0Int,
 }
 
 /// A generic `demo` function's type parameter: its spelling, metadata identity, serialized
@@ -120,6 +125,7 @@ impl T {
             T::Int => "Int",
             T::IntArray => "IntArray",
             T::Double => "Double",
+            T::Float => "Float",
             T::Boolean => "Boolean",
             T::String => "String",
             T::Unit => "Unit",
@@ -142,9 +148,9 @@ impl T {
             | T::ArrayPBoundingR
             | T::ArrayPBesideS => "Array",
             T::CharSequence | T::NullableCharSequence => "CharSequence",
-            T::Function0Int => "Function0",
+            T::Function0Int | T::NullableFunction0Int => "Function0",
             T::Function1CharSequenceUnit | T::Function1AnyUnit => "Function1",
-            T::P | T::Q | T::PBoundingR | T::R | T::PBesideS | T::S => {
+            T::P | T::NullableP | T::Q | T::PBoundingR | T::R | T::PBesideS | T::S => {
                 unreachable!("a type parameter is not a class")
             }
         }
@@ -175,7 +181,7 @@ impl T {
             T::ArrayOutInt => &[T::Int],
             T::ArrayPBoundingR => &[T::PBoundingR],
             T::ArrayPBesideS => &[T::PBesideS],
-            T::Function0Int => &[T::Int],
+            T::Function0Int | T::NullableFunction0Int => &[T::Int],
             T::Function1CharSequenceUnit => &[T::CharSequence, T::Unit],
             T::Function1AnyUnit => &[T::Any, T::Unit],
             _ => &[],
@@ -193,7 +199,7 @@ impl T {
     /// The type parameter this type is.
     fn formal(self) -> Option<Formal> {
         match self {
-            T::P => Some(Formal {
+            T::P | T::NullableP => Some(Formal {
                 name: "P",
                 id: 0,
                 slot: 900,
@@ -257,6 +263,8 @@ impl T {
                 | T::NullableString
                 | T::NullableNothing
                 | T::NullableCharSequence
+                | T::NullableFunction0Int
+                | T::NullableP
         )
     }
 
@@ -265,7 +273,7 @@ impl T {
             return KotlinType::Param {
                 name: formal.name.to_owned(),
                 id: KotlinTypeParameterId(formal.id),
-                nullable: false,
+                nullable: self.nullable(),
             };
         }
         KotlinType::Class {
@@ -523,7 +531,11 @@ impl Body {
         if let Some(formal) = ty.formal() {
             let id = self.arena.push_type(KlibIrType::Simple {
                 classifier: type_parameter_symbol(&formal),
-                nullability: KlibIrNullability::NotSpecified,
+                nullability: if ty.nullable() {
+                    KlibIrNullability::MarkedNullable
+                } else {
+                    KlibIrNullability::NotSpecified
+                },
                 arguments: Vec::new(),
                 annotations: Vec::new(),
                 abbreviation: None,

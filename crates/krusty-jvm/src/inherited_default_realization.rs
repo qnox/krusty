@@ -35,7 +35,7 @@ pub(crate) fn inherited_member_jvm_name(
     let physical_name = match &default.body {
         krusty::fir::InheritedDefaultBody::DependencyInterfaceMethod(declaration)
         | krusty::fir::InheritedDefaultBody::DependencyHolder(declaration) => callables
-            .callable(*declaration)
+            .callable_declaration(*declaration)
             .expect("an inherited dependency default has frozen backend facts")
             .physical_name
             .as_deref(),
@@ -102,7 +102,7 @@ pub(crate) fn forwarder_realization<'a>(
         (InheritedDefaultBody::DependencyHolder(declaration), _) => {
             Some(ForwarderRealization::DependencyHolder(
                 callables
-                    .callable(*declaration)
+                    .callable_declaration(*declaration)
                     .and_then(|callable| callable.nonvirtual_realization.as_deref())
                     .expect("a dependency holder default has frozen nonvirtual facts"),
             ))
@@ -123,33 +123,19 @@ pub(crate) fn forwarder_realization<'a>(
     }
 }
 
-/// The erased bridges class `cid` needs for the forwarders a specializing supertype gives it: each
-/// carries the inherited declaration's descriptor and delegates to the typed forwarder, as kotlinc
-/// writes `Object f(Object)` beside `String f(String)` for `I<String>`. A suspend member keeps its
-/// declared CPS shape and needs none.
+/// Derive the erased bridges for `defaults` realized under a class's effective `jvm_default`:
+/// each carries the inherited declaration's descriptor and delegates to the typed forwarder, as
+/// kotlinc writes `Object f(Object)` beside `String f(String)` for `I<String>`. A suspend member
+/// keeps its declared CPS shape and needs none.
 pub(crate) fn inherited_default_bridges(
     ir: &IrFile,
-    cid: usize,
     callables: &krusty::backend::CheckedBackendCallables,
+    defaults: &[krusty::fir::ResolvedInheritedDefault],
     jvm_default: JvmDefaultMode,
 ) -> Vec<Bridge> {
-    let class = &ir.classes[cid];
-    if class.is_interface {
-        return Vec::new();
-    }
-    let Some(defaults) = ir.inherited_defaults.get(&class.fq_name) else {
-        return Vec::new();
-    };
     let mut bridges = Vec::new();
     for default in defaults {
-        if default.suspend
-            || forwarder_realization(
-                default,
-                callables,
-                crate::declared_jvm_default::of_class(class, jvm_default),
-            )
-            .is_none()
-        {
+        if default.suspend || forwarder_realization(default, callables, jvm_default).is_none() {
             continue;
         }
         let declared = crate::value_classes::forwarded_member_types(ir, callables, default);

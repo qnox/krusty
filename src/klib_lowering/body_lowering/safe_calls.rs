@@ -10,7 +10,10 @@ use crate::types::Ty;
 /// A read whose non-null proof is in scope where it is lowered.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum NullProvenRead {
-    /// A safe-call temporary, inside the selector its `null` test guards.
+    /// A safe-call temporary inside the selector its `null` test guards.
+    SafeCallTemporary(crate::metadata::klib_ir::KlibIrSymbol),
+    /// A stable value inside the code a `null` test of it guards
+    /// ([`BodyLowering::condition_proofs`]).
     Value(crate::metadata::klib_ir::KlibIrSymbol),
     /// A field read on a value, in the `else` of a compiler-generated `when` testing the same read
     /// against `null`. A generated data or value class member reads the field it tested without
@@ -22,11 +25,14 @@ pub(super) enum NullProvenRead {
 }
 
 impl NullProvenRead {
-    /// The proof a `read` names, when it is a field read on a value.
-    fn field_read(
+    /// The proof a `read` names, when it is a field read on a value or a read of a value.
+    fn from_read(
         arena: &crate::metadata::klib_ir::tree::KlibIrArena,
         read: KlibIrExprId,
     ) -> Option<Self> {
+        if let KlibIrExprKind::GetValue { symbol, .. } = &arena.expr(read).kind {
+            return Some(Self::Value(symbol.clone()));
+        }
         let KlibIrExprKind::GetField {
             symbol,
             super_qualifier: None,
@@ -130,7 +136,7 @@ impl BodyLowering<'_> {
             self.ir
                 .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_read, null));
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
-        let proof = NullProvenRead::Value(symbol.clone());
+        let proof = NullProvenRead::SafeCallTemporary(symbol.clone());
         self.null_proven.insert(proof.clone());
         let selector = self.expression(present.result);
         self.null_proven.remove(&proof);
@@ -166,7 +172,7 @@ impl BodyLowering<'_> {
         };
         if !self
             .null_proven
-            .contains(&NullProvenRead::Value(symbol.clone()))
+            .contains(&NullProvenRead::SafeCallTemporary(symbol.clone()))
             || target.is_nullable()
         {
             return Ok(None);
@@ -202,43 +208,41 @@ impl BodyLowering<'_> {
         ) {
             return None;
         }
-        NullProvenRead::field_read(self.arena, read)
+        match NullProvenRead::from_read(self.arena, read) {
+            proof @ Some(NullProvenRead::Field { .. }) => proof,
+            _ => None,
+        }
     }
 
     /// `read`, already lowered as `lowered` of the nullable `actual`, as a value of the non-null
-    /// `expected`, when a generated `when` proved this exact field read non-null: the smart cast
+    /// `expected`, when a null proof of this exact read is in scope: the smart cast
     /// checked FIR lowering places, to the definitely-non-null form of `actual` (`String` for
     /// `String?`, `T & Any` for a `T` whose bound admits `null`), which is then a value of each
     /// non-null supertype `expected` of that form.
-    pub(super) fn null_proven_field(
+    pub(super) fn null_proven_read(
         &mut self,
         read: KlibIrExprId,
         lowered: ExprId,
         actual: Ty,
         expected: Ty,
-    ) -> Option<ExprId> {
-        let proof = NullProvenRead::field_read(self.arena, read)?;
-        if !self.null_proven.contains(&proof) {
-            return None;
+    ) -> Lowered<Option<ExprId>> {
+        // A safe-call temporary is read afresh under the cast its null test proves.
+        if let Some(cast) = self.null_proven_receiver(read, expected)? {
+            return Ok(Some(cast));
         }
-        self.definitely_non_null_view(lowered, actual, expected)
-    }
-
-    /// `lowered`, of a nullable type parameter's type `actual` (`T?`), as a value of the non-null
-    /// `expected`: the declaring compilation's smart cast to `T & Any`, which kotlinc does not
-    /// serialize. kotlinc writes the `IMPLICIT_CAST` of a smart cast to a concrete type (`s` of
-    /// `String?` passed as `Any`) but none to a type parameter's definitely-non-null form, as
-    /// `compareValues` passes its `b: T?` to `Comparable<Any>.compareTo` after `if (b == null)`.
-    pub(super) fn type_parameter_smart_cast(
-        &mut self,
-        lowered: ExprId,
-        actual: Ty,
-        expected: Ty,
-    ) -> Option<ExprId> {
-        if !actual.is_nullable() || !actual.non_null().is_ty_param() {
-            return None;
+        let Some(proof) = NullProvenRead::from_read(self.arena, read) else {
+            return Ok(None);
+        };
+        let proven = self.null_proven.contains(&proof)
+            || matches!(
+                &proof,
+                NullProvenRead::Value(symbol)
+                    if self.null_proven.contains(&NullProvenRead::SafeCallTemporary(symbol.clone()))
+            );
+        if !proven {
+            return Ok(None);
         }
-        self.definitely_non_null_view(lowered, actual, expected)
+        Ok(self.definitely_non_null_view(lowered, actual, expected))
     }
 
     /// `lowered`, of the nullable `actual`, under the smart cast checked FIR lowering places to
@@ -258,9 +262,12 @@ impl BodyLowering<'_> {
         if !(super::is_value_of(proven, expected) || self.is_supertype_of(expected, proven)) {
             return None;
         }
-        let cast = self
-            .ir
-            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, lowered, proven));
+        let op = IrTypeOp::smart_cast(proven);
+        let cast = self.ir.add_expr(
+            IrExpr::type_op(op, lowered, proven).with_same_erased_upper_bound(
+                op == IrTypeOp::Cast && self.linker.same_erased_upper_bound(actual, proven),
+            ),
+        );
         let cast = self.typed(cast, proven);
         if super::is_value_of(proven, expected) {
             return Some(cast);

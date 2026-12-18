@@ -5,6 +5,7 @@
 
 use super::lists::RuntimeEntry;
 use super::*;
+use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
 
 /// One interface-member call: the receiver, the arguments, the answer the site asked for, and the
 /// member's realized parameter types. Those four travel together from the call site into the
@@ -60,6 +61,7 @@ pub(super) struct ImplementorArm {
     descriptor: DataId,
     slot: u32,
     params: Vec<ParameterBoundary>,
+    declared_ret: Ty,
     ret: Ty,
 }
 
@@ -71,6 +73,7 @@ pub(super) struct ImplementorArm {
 pub(super) struct ParameterBoundary {
     pub(super) declared: Ty,
     pub(super) implementation: Ty,
+    pub(super) check: BridgeArgumentCheck,
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
@@ -120,18 +123,25 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if declaration.params.len() != declared.len() {
             return None;
         }
+        let checks = ir.override_bridge_checks(self.file.classifiers, edge, Some(function));
         let params = declared
             .iter()
             .zip(&declaration.params)
-            .map(|(&declared, &implementation)| ParameterBoundary {
+            .enumerate()
+            .map(|(index, (&declared, &implementation))| ParameterBoundary {
                 declared,
                 implementation,
+                check: checks
+                    .get(index)
+                    .copied()
+                    .unwrap_or(BridgeArgumentCheck::None),
             })
             .collect();
         Some(ImplementorArm {
             descriptor: self.file.classes[class as usize].descriptor,
             slot,
             params,
+            declared_ret: edge.declared_result,
             ret: declaration.ret,
         })
     }
@@ -148,7 +158,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let target = krusty::fir::ResolvedPropertyOverrideTarget::External(overridden);
         let ir = self.file.ir;
         let mut at = Some(class);
-        let implementation = loop {
+        let (declared_ret, implementation) = loop {
             let id = at?;
             if let Some(edge) = ir
                 .property_overrides
@@ -157,7 +167,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .flatten()
                 .find(|edge| edge.overridden == target)
             {
-                break edge.implementation_type;
+                break (edge.declared_type, edge.implementation_type);
             }
             at = self.file.model.layout(id).superclass;
         };
@@ -169,6 +179,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             descriptor: self.file.classes[class as usize].descriptor,
             slot,
             params: Vec::new(),
+            declared_ret,
             ret: implementation,
         })
     }
@@ -216,6 +227,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             descriptor,
             slot,
             params: Vec::new(),
+            declared_ret: declared,
             ret: result,
         }))
     }
@@ -923,17 +935,32 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(crossing) = self.convert(value, source, boundary.declared)? else {
                     return Ok(None);
                 };
-                let Some(converted) =
-                    self.convert(crossing, Some(boundary.declared), boundary.implementation)?
+                // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
+                let Some(converted) = self.convert(
+                    crossing,
+                    Some(boundary.declared),
+                    parameter_slot(boundary.implementation),
+                )?
                 else {
                     return Ok(None);
                 };
                 operands.push(converted);
             }
-            let params: Vec<Ty> = arm.params.iter().map(|p| p.implementation).collect();
+            let params: Vec<Ty> = arm
+                .params
+                .iter()
+                .map(|p| parameter_slot(p.implementation))
+                .collect();
             let produced = self.dispatch(object, arm.slot, &params, arm.ret, &operands)?;
             let produced = match produced {
-                Some(value) => self.convert(value, Some(arm.ret), answer)?,
+                Some(value) if arm.ret == answer => Some(value),
+                Some(value) if arm.ret == arm.declared_ret || arm.declared_ret == answer => {
+                    self.convert(value, Some(arm.ret), answer)?
+                }
+                Some(value) => match self.convert(value, Some(arm.ret), arm.declared_ret)? {
+                    Some(crossing) => self.convert(crossing, Some(arm.declared_ret), answer)?,
+                    None => self.unit_where_wanted(answer)?,
+                },
                 None => self.unit_where_wanted(answer)?,
             };
             self.jump_to_merge(merge, carried, produced);
@@ -962,17 +989,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let (Some((value, source)), Some(boundary)) = (arguments.first(), params.first()) else {
             return Ok(false);
         };
-        if boundary.implementation.non_null() == boundary.declared.non_null()
-            || !boundary.implementation.is_reference()
-        {
+        let BridgeArgumentCheck::SpecialReject {
+            tested,
+            rejects_null,
+        } = boundary.check
+        else {
+            return Ok(false);
+        };
+        if source.is_some_and(|ty| {
+            tested.is_none_or(|want| ty.non_null() == want.non_null())
+                && (!rejects_null || !ty.is_nullable())
+        }) {
             return Ok(false);
         }
-        if source.is_none_or(|ty| self.carrier(ty) != Carrier::Ref) {
-            let rejected = self.bridge_rejection(answer);
-            self.jump_to_merge(merge, carried, rejected);
-            return Ok(true);
-        }
-        let Some((accepted, rejected)) = self.bridge_argument_guard(*value, boundary)? else {
+        let Some(boxed) = self.convert(*value, *source, any())? else {
+            return Ok(false);
+        };
+        let Some((accepted, rejected)) = self.bridge_argument_guard(boxed, tested, rejects_null)?
+        else {
             return Ok(false);
         };
         self.continue_in(rejected);
@@ -984,27 +1018,37 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(false)
     }
 
-    /// The branch of a collection special bridge on one erased reference argument: it goes to the
-    /// first block when the argument is an instance of the override's parameter type (a `null` the
-    /// type admits too), and to the second, which the caller fills with the bridge's rejection,
-    /// when it is not. A primitive parameter is asked through its box, so a `null` and a value of
-    /// another type are rejected rather than unboxed. `None` where the override's parameter is the
-    /// declared one, or has no type descriptor to test, so there is nothing to bridge.
+    /// Emit the branch of a collection special bridge on one erased reference argument: go to the
+    /// first block when the argument is an instance of `tested` (and `null` unless
+    /// `rejects_null`), and to the second, which the caller fills with the bridge's rejection,
+    /// when it is not. `None` when nothing remains to guard.
     pub(super) fn bridge_argument_guard(
         &mut self,
         value: Value,
-        boundary: &ParameterBoundary,
+        tested: Option<Ty>,
+        rejects_null: bool,
     ) -> Result<Option<(Block, Block)>, Unsupported> {
-        let descriptor = if boundary.implementation.non_null() == boundary.declared.non_null() {
-            None
-        } else {
-            self.file.type_descriptor(boundary.implementation)?
+        if tested.is_some_and(|ty| ty.non_null() == Ty::Nothing) {
+            let accepted = self.builder.create_block();
+            let rejected = self.builder.create_block();
+            if rejects_null {
+                // Non-null `Nothing` has no runtime instance, so every call misses the guard.
+                self.builder.ins().jump(rejected, &[]);
+            } else {
+                // `Nothing?` admits only `null`.
+                let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0);
+                self.builder
+                    .ins()
+                    .brif(absent, accepted, &[], rejected, &[]);
+            }
+            return Ok(Some((accepted, rejected)));
+        }
+        let descriptor = match tested {
+            Some(ty) => self.file.type_descriptor(ty)?,
+            None => None,
         };
         let Some(descriptor) = descriptor else {
-            // No type to test (the same reference on both sides, or `Any`, which every non-null
-            // value is): only a `null` the override's type excludes is rejected, as the erased
-            // bridge answers it.
-            if boundary.implementation.upper_bound_admits_null() {
+            if !rejects_null {
                 return Ok(None);
             }
             let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0);
@@ -1024,7 +1068,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 &[value, type_address],
             )?
             .expect("`kt_is_instance` returns a Boolean");
-        if boundary.implementation.admits_null() {
+        if !rejects_null {
             let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0);
             matches = self.builder.ins().bor(matches, absent);
         }
@@ -1070,5 +1114,54 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 self.builder.ins().jump(merge, &[]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krusty::compilation_target::CompilationTarget;
+    use krusty::diag::DiagSink;
+    use krusty::features::{LangFeatures, Session};
+    use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::KotlinVersion;
+    use krusty::language_version::LanguageVersion;
+
+    fn assert_compiles_for_native(source: &str) {
+        let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
+            .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Native,
+        )])
+        .expect("open Native stdlib");
+        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
+        let features = LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang);
+        let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
+        let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
+        let mut diags = DiagSink::new();
+        let analysis = analyze_source_set_streaming(
+            &inputs,
+            platform,
+            &Session::new(features, "sample"),
+            &mut diags,
+        );
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        let stems = vec!["Sample".to_string()];
+        let backend = crate::CraneliftBackend::new(target)
+            .with_entry(crate::Entry::Main)
+            .verified();
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        assert!(artifacts.iter().any(|(name, _)| name.ends_with(".o")));
+    }
+
+    #[test]
+    fn renamed_special_function_bridges_fixture_compiles_for_native() {
+        let source =
+            include_str!("../../../../../tests/box_regressions/renamedSpecialFunctionBridges.kt")
+                .replace("OPTIONAL_JVM_INLINE_ANNOTATION\n", "");
+        assert_compiles_for_native(&source);
     }
 }

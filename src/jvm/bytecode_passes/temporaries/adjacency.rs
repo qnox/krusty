@@ -62,6 +62,7 @@ impl Body {
             handlers.insert(block.handler);
             arrivals.extend([block.start, block.end, block.handler]);
         }
+        arrivals.extend(method.dead_arrival_labels.iter().copied());
         let mut local_marks = HashSet::default();
         for local in &method.local_variables {
             marks.extend([local.start, local.end]);

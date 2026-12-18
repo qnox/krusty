@@ -9,6 +9,7 @@ pub(crate) struct ClassCaptureBinding {
     pub(crate) owner: DeclarationId,
     pub(crate) field: u32,
     pub(crate) ty: ResolvedTy,
+    pub(crate) declared_ty: ResolvedTy,
     pub(crate) shared_cell: bool,
     pub(crate) enclosing_depth: u32,
     /// Receiver-tower coordinate used by member bodies of this classifier when this binding is a

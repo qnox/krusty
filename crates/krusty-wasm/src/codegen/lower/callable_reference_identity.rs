@@ -97,6 +97,14 @@ impl Body<'_> {
                     Declaration::Dependency(identity.clone())
                 }
                 None => match &property.target {
+                    // A property a plugin emits is read through its generated getter, which this
+                    // file declares.
+                    krusty::fir::FirPropertyReferenceTarget::Emitted { getter, .. } => {
+                        Declaration::Local {
+                            file: self.reference_file,
+                            function: *getter,
+                        }
+                    }
                     krusty::fir::FirPropertyReferenceTarget::Classifier {
                         owner,
                         property: krusty::fir::FirClassifierProperty::EnumEntries,

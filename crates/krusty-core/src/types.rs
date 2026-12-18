@@ -570,7 +570,7 @@ impl Ty {
                 formal_bound,
                 Ty::Nothing,
             ),
-            TyKind::OutProjection(upper) => (projection, upper, Ty::Nothing),
+            TyKind::OutProjection(up) => (projection, Ty::out_upper(up, formal_bound), Ty::Nothing),
             TyKind::InProjection(lower) => (projection, formal_bound, lower),
             _ => return projection,
         };
@@ -1463,21 +1463,34 @@ impl Ty {
                 platform_upper_bound,
             )
         };
+        // A builtin keeps its simple name unless the diagnostic also names a different classifier
+        // spelled the same (`java.lang.String` beside `kotlin.String`).
+        let builtin = |simple: &str| {
+            let identity = type_name(&format!("kotlin/{simple}"));
+            if context
+                .iter()
+                .any(|ty| ty.contains_distinct_classifier_with_segment(identity))
+            {
+                format!("kotlin.{simple}")
+            } else {
+                simple.to_string()
+            }
+        };
         match self.kind() {
-            TyKind::INT => "Int".to_string(),
-            TyKind::BYTE => "Byte".to_string(),
-            TyKind::SHORT => "Short".to_string(),
-            TyKind::LONG => "Long".to_string(),
-            TyKind::FLOAT => "Float".to_string(),
-            TyKind::DOUBLE => "Double".to_string(),
-            TyKind::BOOLEAN => "Boolean".to_string(),
-            TyKind::CHAR => "Char".to_string(),
-            TyKind::UBYTE => "UByte".to_string(),
-            TyKind::USHORT => "UShort".to_string(),
-            TyKind::UINT => "UInt".to_string(),
-            TyKind::ULONG => "ULong".to_string(),
-            TyKind::STRING => "String".to_string(),
-            TyKind::Unit => "Unit".to_string(),
+            TyKind::INT => builtin("Int"),
+            TyKind::BYTE => builtin("Byte"),
+            TyKind::SHORT => builtin("Short"),
+            TyKind::LONG => builtin("Long"),
+            TyKind::FLOAT => builtin("Float"),
+            TyKind::DOUBLE => builtin("Double"),
+            TyKind::BOOLEAN => builtin("Boolean"),
+            TyKind::CHAR => builtin("Char"),
+            TyKind::UBYTE => builtin("UByte"),
+            TyKind::USHORT => builtin("UShort"),
+            TyKind::UINT => builtin("UInt"),
+            TyKind::ULONG => builtin("ULong"),
+            TyKind::STRING => builtin("String"),
+            TyKind::Unit => builtin("Unit"),
             TyKind::Obj(n, args) => {
                 let base = classifier(n).unwrap_or_else(|| {
                     if context

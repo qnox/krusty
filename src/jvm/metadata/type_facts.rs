@@ -6,7 +6,7 @@ use crate::metadata::decode::{parse_type_node, Pb};
 
 /// The Compose runtime's type annotation on a function type, whose values are compiled with the
 /// composer and `$changed` parameters after their own.
-pub(super) const COMPOSABLE_ANNOTATION: &str = "androidx/compose/runtime/Composable";
+pub(in crate::jvm) const COMPOSABLE_ANNOTATION: &str = "androidx/compose/runtime/Composable";
 
 /// The declaration facts carried directly by one Kotlin metadata `Type` message.
 ///

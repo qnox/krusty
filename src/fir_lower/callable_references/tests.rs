@@ -738,7 +738,7 @@ fn a_local_reference_coerces_substituted_arguments_to_declared_slots() {
 }
 
 #[test]
-fn adapted_reference_arguments_keep_checked_target_coercions() {
+fn adapted_reference_arguments_keep_declared_parameter_types() {
     let ir = lower_single_source(
         r#"
             fun collect(vararg values: Any) {}
@@ -748,7 +748,7 @@ fn adapted_reference_arguments_keep_checked_target_coercions() {
                 val widened: (Int) -> Unit = ::consume
             }
         "#,
-        "AdaptedReferenceCoercions",
+        "AdaptedReferenceDeclaredParameters",
     );
 
     let packed = ir
@@ -764,14 +764,16 @@ fn adapted_reference_arguments_keep_checked_target_coercions() {
         })
         .expect("collected Any vararg");
     assert_eq!(packed.len(), 2);
-    assert!(packed.iter().all(|element| matches!(
-        ir.expr(*element),
-        IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            type_operand,
-            ..
-        } if *type_operand == Ty::obj("kotlin/Any")
-    )));
+    let refs = semantic_references(&ir);
+    assert_eq!(refs.len(), 2);
+    assert!(matches!(
+        refs[0].function_type.kind(),
+        TyKind::Fun(sig) if sig.params == [Ty::obj("kotlin/Any"), Ty::obj("kotlin/Any")]
+    ));
+    assert!(matches!(
+        refs[1].function_type.kind(),
+        TyKind::Fun(sig) if sig.params == [Ty::obj("kotlin/Any")]
+    ));
     assert_eq!(
         ir.exprs
             .iter()
@@ -784,23 +786,28 @@ fn adapted_reference_arguments_keep_checked_target_coercions() {
                 } if *type_operand == Ty::obj("kotlin/Any")
             ))
             .count(),
-        3,
-        "two collected values and one ordinary adapted parameter cross the checked Any boundary"
+        0,
+        "reference parameters stay at the declaration's Any type without an adapter coercion"
     );
 }
 
 #[test]
-fn unbound_extension_reference_keeps_checked_receiver_coercion() {
+fn unbound_extension_reference_keeps_declared_receiver_type() {
     let ir = lower_single_source(
         r#"
             fun Any.describe(): String = "OK"
             fun reference(): Int.() -> String = Any::describe
         "#,
-        "UnboundExtensionReferenceReceiverCoercion",
+        "UnboundExtensionReferenceDeclaredReceiver",
     );
 
-    assert_eq!(semantic_references(&ir).len(), 1);
-    assert!(ir.exprs.iter().any(|expression| matches!(
+    let refs = semantic_references(&ir);
+    assert_eq!(refs.len(), 1);
+    assert!(matches!(
+        refs[0].function_type.kind(),
+        TyKind::Fun(sig) if sig.params == [Ty::obj("kotlin/Any")] && sig.ret == Ty::String
+    ));
+    assert!(ir.exprs.iter().all(|expression| !matches!(
         expression,
         IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -811,17 +818,22 @@ fn unbound_extension_reference_keeps_checked_receiver_coercion() {
 }
 
 #[test]
-fn unadapted_reference_argument_keeps_checked_parameter_coercion() {
+fn unadapted_reference_argument_keeps_declared_parameter_type() {
     let ir = lower_single_source(
         r#"
             fun consume(value: Any): String = "OK"
             fun reference(): (Int) -> String = ::consume
         "#,
-        "UnadaptedReferenceParameterCoercion",
+        "UnadaptedReferenceDeclaredParameter",
     );
 
-    assert_eq!(semantic_references(&ir).len(), 1);
-    assert!(ir.exprs.iter().any(|expression| matches!(
+    let refs = semantic_references(&ir);
+    assert_eq!(refs.len(), 1);
+    assert!(matches!(
+        refs[0].function_type.kind(),
+        TyKind::Fun(sig) if sig.params == [Ty::obj("kotlin/Any")] && sig.ret == Ty::String
+    ));
+    assert!(ir.exprs.iter().all(|expression| !matches!(
         expression,
         IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -850,7 +862,7 @@ fn adapted_generic_extension_reference_consumes_published_substitution() {
         ir.functions[wrapper as usize].params,
         [
             Ty::Int,
-            Ty::obj_args("kotlin/Array", &[Ty::String]),
+            Ty::obj_args("kotlin/Array", &[Ty::out_projection(Ty::String)]),
             Ty::Int,
         ]
     );
@@ -1823,7 +1835,7 @@ fn expression_contains_enum_value_of(ir: &IrFile, expression: crate::ir::ExprId)
 }
 
 #[test]
-fn function_typed_enum_value_of_reference_stays_a_lambda() {
+fn function_typed_enum_value_of_reference_is_a_classifier_reference() {
     let ir = lower_single_source(
         "enum class E { ENTRY }\n\
          fun apply(f: (String) -> E, name: String): E = f(name)\n\
@@ -1831,21 +1843,32 @@ fn function_typed_enum_value_of_reference_stays_a_lambda() {
         "EnumValueOfFunction",
     );
 
-    assert!(
-        semantic_references(&ir).is_empty(),
-        "a function-typed enum valueOf reference is a lambda, not a reflective carrier"
-    );
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        IrExpr::Lambda { captures, .. } if captures.is_empty()
-    )));
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        IrExpr::EnumValueOf {
-            declaration: crate::ir::EnumValueOfDeclaration::Member,
-            ..
-        }
-    )));
+    let references = semantic_references(&ir);
+    let [reference] = references.as_slice() else {
+        panic!("one semantic classifier callable-reference value")
+    };
+    assert!(matches!(
+        reference.target,
+        crate::ir::IrCallableReferenceTarget::Classifier {
+            classifier,
+            operation: crate::ir::IrClassifierCallable::EnumValueOf,
+        } if classifier == crate::types::type_name("E")
+    ));
+    assert_common_ir_has_no_jvm_reference_carrier(&ir);
+    let value_of_id = ir
+        .exprs
+        .iter()
+        .position(|expression| {
+            matches!(
+                expression,
+                IrExpr::EnumValueOf {
+                    declaration: crate::ir::EnumValueOfDeclaration::Member,
+                    ..
+                }
+            )
+        })
+        .expect("synthesized enum valueOf call") as u32;
+    assert_eq!(ir.checked_type(value_of_id), Some(Ty::obj("E")));
 }
 
 #[test]

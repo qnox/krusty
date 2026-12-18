@@ -40,6 +40,8 @@ use std::cell::RefCell;
 pub(super) enum StaticAccessor {
     /// `access$<name>`, forwarding to a private static function.
     Function(u32),
+    /// `access$<name>$default`, forwarding to a private declaration's `$default` bridge.
+    DefaultBridge(u32),
     /// `access$get<X>$p`, reading static storage `index`.
     Getter(u32),
     /// `access$set<X>$p`, writing static storage `index`.
@@ -1169,14 +1171,13 @@ impl Walk<'_> {
                 // so another class reaches a private inline function without an accessor, as
                 // kotlinc's `SyntheticAccessorLowering` leaves an inline callee alone.
                 StaticAccessor::Function(function) => {
-                    (ir.compiled_inline_call(expression).is_none()
-                        && routes_through_accessor(
+                    ir.compiled_inline_call(expression).is_none()
+                        && (routes_through_accessor(
                             ir,
                             self.helper_access,
                             context == owner,
                             function,
-                        ))
-                        || inline_exports_private_call(ir, export_private, function)
+                        ) || inline_exports_private_call(ir, export_private, function))
                 }
                 StaticAccessor::MemberGetter { .. } | StaticAccessor::MemberSetter { .. } => {
                     context != owner
@@ -1206,6 +1207,9 @@ impl Walk<'_> {
                 StaticAccessor::Protected(_)
                 | StaticAccessor::PrivateMember(_)
                 | StaticAccessor::Constructor { .. } => true,
+                StaticAccessor::DefaultBridge(function) => {
+                    inline_exports_private_call(ir, export_private, function)
+                }
             };
             if needed {
                 uses.push(Use {
@@ -1226,15 +1230,18 @@ impl Walk<'_> {
             } if let Callee::Local(function) = &**call_callee
                 && self.helper_access.foreign_owner(*function).is_none() =>
             {
-                self.ir
-                    .class_static_local_functions
-                    .get(function)
-                    .copied()
-                    .map(StaticOwner::Class)
-                    .or_else(|| {
-                        (!self.class_member_fids.contains(function)).then_some(StaticOwner::Facade)
-                    })
+                self.local_function_owner(*function)
                     .map(|owner| (owner, StaticAccessor::Function(*function)))
+            }
+            IrExpr::Call {
+                callee: call_callee,
+                ..
+            } if let Callee::LocalDefault(function)
+            | Callee::LocalWithDefaults { function, .. } = &**call_callee
+                && self.helper_access.foreign_owner(*function).is_none() =>
+            {
+                self.local_function_owner(*function)
+                    .map(|owner| (owner, StaticAccessor::DefaultBridge(*function)))
             }
             IrExpr::Call {
                 callee: call_callee,
@@ -1243,6 +1250,29 @@ impl Walk<'_> {
                 StaticOwner::Class(*owner),
                 StaticAccessor::Function(*function),
             )),
+            IrExpr::Call {
+                callee: call_callee,
+                ..
+            } if let Callee::ClassStaticDefault { owner, function }
+            | Callee::ClassStaticWithDefaults {
+                owner, function, ..
+            } = &**call_callee =>
+            {
+                Some((
+                    StaticOwner::Class(*owner),
+                    StaticAccessor::DefaultBridge(*function),
+                ))
+            }
+            IrExpr::MethodCall {
+                class, index, args, ..
+            } if args.iter().any(Option::is_none) => {
+                let owner_class = self.ir.classes.get(*class as usize)?;
+                let function = *owner_class.methods.get(*index as usize)?;
+                Some((
+                    StaticOwner::Class(owner_class.fq_name),
+                    StaticAccessor::DefaultBridge(function),
+                ))
+            }
             IrExpr::GetStatic(index) => bridged_getter_read(self.ir, *index, expression)
                 .or_else(|| declared_backing_getter(self.ir, *index))
                 .map(|storage| (storage.owner, StaticAccessor::Getter(*index)))
@@ -1272,6 +1302,17 @@ impl Walk<'_> {
                 .or_else(|| self.cross_class_member_property(expression, false)),
             _ => None,
         }
+    }
+
+    fn local_function_owner(&self, function: u32) -> Option<StaticOwner> {
+        self.ir
+            .class_static_local_functions
+            .get(&function)
+            .copied()
+            .map(StaticOwner::Class)
+            .or_else(|| {
+                (!self.class_member_fids.contains(&function)).then_some(StaticOwner::Facade)
+            })
     }
 
     /// The `$cp` accessor a read or write of a private companion property uses when its field
@@ -1563,6 +1604,7 @@ fn emit_selected(
         }
         match *planned {
             StaticAccessor::Function(function) => accessor.function(function, cw),
+            StaticAccessor::DefaultBridge(function) => accessor.default_bridge(function, cw),
             StaticAccessor::Getter(index) => accessor.getter(index, cw),
             StaticAccessor::Setter(index) => accessor.setter(index, cw),
             StaticAccessor::PrivateMember(function) => accessor.private_member(function, cw),
@@ -2182,6 +2224,92 @@ impl Accessor<'_> {
         // one, as kotlinc's accessor keeps it (`access$describe$count(String...)`).
         let flags = self.flags | super::method_access::varargs_access(ir, function);
         cw.add_method(flags, &name, &descriptor, &code);
+        cw.set_method_debug(&name, &descriptor, None, &locals);
+    }
+
+    /// `access$<name>$default`, forwarding to a private declaration's `$default` bridge when an
+    /// inline function exports a default-argument call of it.
+    fn default_bridge(&self, function: u32, cw: &mut ClassWriter) {
+        let ir = self.ir;
+        let target = &ir.functions[function as usize];
+        let singleton = super::jvm_static_members::singleton_static_owner(ir, function);
+        let takes_dispatch_receiver = matches!(self.owner, StaticOwner::Class(_))
+            && !target.is_static
+            && !ir.class_static_local_functions.contains_key(&function)
+            && singleton.is_none();
+        let owner_ty = Ty::obj(&self.owner.internal_name(self.facade));
+        let real_params = jvm_function_params(ir, function);
+        let ret = jvm_declared_ty(&target.ret);
+        let mask_count = if target.is_static
+            || matches!(self.owner, StaticOwner::Facade)
+            || ir.class_static_local_functions.contains_key(&function)
+        {
+            super::method_defaults::default_stub_mask_count(ir, function)
+        } else {
+            let receiver_offset = usize::from(ir.extension_receiver_fns.contains(&function));
+            let logical_param_count = real_params
+                .len()
+                .checked_sub(receiver_offset)
+                .expect("an extension receiver is a leading physical parameter");
+            super::default_mask_count(logical_param_count)
+        };
+        let marker = if !takes_dispatch_receiver && singleton.is_none() {
+            super::method_defaults::static_default_stub_marker(ir, function)
+        } else {
+            Ty::obj("java/lang/Object")
+        };
+
+        let mut parameters = Vec::new();
+        let mut locals = Vec::new();
+        let mut slot = 0u16;
+        if takes_dispatch_receiver {
+            parameters.push(owner_ty);
+            locals.push(("$this".to_string(), type_descriptor(owner_ty), slot));
+            slot += slot_words(owner_ty);
+        }
+        let names = crate::parameter_names::access_bridge_locals(ir, function, &real_params);
+        for (ordinal, &physical) in real_params.iter().enumerate() {
+            let ty = super::method_defaults::stub_parameter_type(ir, function, ordinal, physical);
+            parameters.push(ty);
+            if let Some(local) = names
+                .as_ref()
+                .and_then(|names| names.get(ordinal).cloned().flatten())
+            {
+                locals.push((local, type_descriptor(ty), slot));
+            }
+            slot += slot_words(ty);
+        }
+        for mask in 0..mask_count {
+            parameters.push(Ty::Int);
+            locals.push((format!("$mask{mask}"), "I".to_string(), slot));
+            slot += 1;
+        }
+        parameters.push(marker);
+        locals.push(("$handler".to_string(), type_descriptor(marker), slot));
+        slot += slot_words(marker);
+
+        let stub_name = format!("{}$default", target.name);
+        let name = format!("access${stub_name}");
+        let descriptor = method_descriptor(&parameters, ret);
+        if cw.declares_method(&name, &descriptor) {
+            return;
+        }
+        reserve_signature(cw, &name, &descriptor);
+        let mut code = CodeBuilder::new(slot);
+        let mut load_slot = 0u16;
+        for &ty in &parameters {
+            load(ty, load_slot, &mut code);
+            load_slot += slot_words(ty);
+        }
+        if self.declaration_line != 0 {
+            code.mark_line(self.declaration_line);
+        }
+        let method = static_methodref(cw, ir, self.facade, self.owner, &stub_name, &descriptor);
+        code.invokestatic(method, slot as i32, slot_words(ret) as i32);
+        emit_return(ret, &mut code);
+        code.ensure_locals(slot);
+        code.link();
+        cw.add_method(self.flags, &name, &descriptor, &code);
         cw.set_method_debug(&name, &descriptor, None, &locals);
     }
 }

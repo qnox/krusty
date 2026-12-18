@@ -20,15 +20,23 @@ impl BodyLowering<'_> {
             "a property reference without its accessors",
         ))?;
         let bound = match &reference.kind {
+            // A receiver the reference leaves out is the one its invocation supplies: the
+            // reference is unbound, as the one a property delegate receives.
             KlibIrExprKind::PropertyReference { access, .. } => super::calls::arguments(access)
                 .into_iter()
-                .collect::<Option<Vec<_>>>()
-                .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a property reference leaving a receiver to its invocation",
-                ))?,
+                .flatten()
+                .collect::<Vec<_>>(),
             KlibIrExprKind::RichPropertyReference { bound_values, .. } => bound_values.clone(),
             _ => unreachable!("reflected accessors belong to a property reference"),
         };
+        if let KlibIrSignature::Accessor(signature) = &accessors.getter.signature {
+            if let Some(emitted) = self.linker.link_emitted_property(self.ir, signature)? {
+                if accessors.setter.is_some() {
+                    return unsupported("a reference to a mutable property of an emitted class");
+                }
+                return self.emitted_property_reference(&emitted, &bound, ty);
+            }
+        }
         let getter = self.reflected_accessor(accessors.getter, false)?;
         let setter = accessors
             .setter
@@ -100,6 +108,56 @@ impl BodyLowering<'_> {
                 substitutions: Vec::new(),
                 adaptation: None,
                 function_type: Some(Ty::fun(unbound, property_type)),
+            },
+        )));
+        Ok(self.typed(reference, ty))
+    }
+
+    /// The `KProperty` value a reference to a read-only property of an emitted class is: the
+    /// property named by its declared spelling, read by calling the emitted getter.
+    fn emitted_property_reference(
+        &mut self,
+        emitted: &EmittedProperty,
+        bound: &[KlibIrExprId],
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let resolved = |ty: Ty| {
+            ResolvedTy::new(ty).map_err(|_| mismatch("a property reference has an unresolved type"))
+        };
+        let (binding, receiver_value, unbound) = match bound {
+            [] => (
+                FirCallableReferenceBinding::Unbound,
+                None,
+                vec![emitted.owner],
+            ),
+            &[value] => (
+                FirCallableReferenceBinding::Bound,
+                Some(self.operand(value, emitted.owner)?),
+                Vec::new(),
+            ),
+            _ => {
+                return Err(mismatch(
+                    "a property reference binds other receivers than its property declares",
+                ))
+            }
+        };
+        let reference = self.ir.add_expr(IrExpr::Checked(Box::new(
+            IrCheckedOperation::PropertyReference {
+                target: FirPropertyReferenceTarget::Emitted {
+                    reflection_owner: resolved(emitted.owner)?,
+                    name: emitted.name.clone(),
+                    getter: emitted.getter,
+                    property_type: resolved(emitted.ret)?,
+                },
+                delegated: false,
+                binding,
+                dispatch_receiver: receiver_value,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                mutable: false,
+                substitutions: Vec::new(),
+                adaptation: None,
+                function_type: Some(Ty::fun(unbound, emitted.ret)),
             },
         )));
         Ok(self.typed(reference, ty))
