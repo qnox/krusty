@@ -32,14 +32,7 @@ bridges/test24.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
-casts/kt65197.kt
 casts/kt80795.kt
-casts/mutableCollections/asWithMutable.kt
-casts/mutableCollections/isWithMutable.kt
-casts/mutableCollections/reifiedAsWithMutable.kt
-casts/mutableCollections/reifiedIsWithMutable.kt
-casts/mutableCollections/reifiedSafeAsWithMutable.kt
-casts/mutableCollections/safeAsWithMutable.kt
 classDelegation/multipleModules.kt
 classes/kt2566_2.kt
 collections/clashWithInternalMapMethod.kt
@@ -103,7 +96,6 @@ coroutines/tryCatchWithHandleResult.kt
 coroutines/tryFinallyInsideInlineLambda.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
-delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
