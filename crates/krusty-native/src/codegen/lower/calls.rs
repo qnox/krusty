@@ -1085,6 +1085,9 @@ impl BodyLowering<'_, '_, '_> {
                                     );
                                 }
                             }
+                            // Any one of the interface members it overrides names an equivalent stub:
+                            // an object of the class implements every one of those interfaces, and
+                            // each stub reaches the same final member through that object's table.
                             // A final class member that implements an interface member answers for
                             // every receiver of the class through that interface member's stub: an
                             // object a class of this file, of another unit or of another module
