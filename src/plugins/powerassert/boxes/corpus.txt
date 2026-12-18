@@ -27,7 +27,6 @@ upstream = plugins/power-assert/power-assert-compiler/testData/codegen/property
 support = plugins/power-assert/power-assert-compiler/testData/helpers/utils.kt
 support = plugins/power-assert/power-assert-compiler/testData/helpers/InfixDispatch.kt
 support = plugins/power-assert/power-assert-compiler/testData/helpers/InfixExtension.kt
-runtime = maven-kotlin:org.jetbrains.kotlin:kotlin-power-assert-runtime-jvm
 runtime = maven:org.junit.jupiter:junit-jupiter-api:5.10.2
 runtime = maven:org.junit.platform:junit-platform-commons:1.10.2
 runtime = maven:org.opentest4j:opentest4j:1.3.0
