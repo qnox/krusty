@@ -63,6 +63,9 @@ pub(super) struct Settings<'a> {
 pub(super) struct LambdaTaker {
     pub(super) function: FunId,
     pub(super) parameters: Vec<(usize, u32)>,
+    /// Whether the function returns a composable function value, which the transform types as the
+    /// function it is called as too.
+    pub(super) returns_lambda: bool,
     /// The `@ComposableInferredTarget` scheme kotlinc infers from the functions it passes them to.
     pub(super) inferred_target: Option<String>,
 }
@@ -293,6 +296,10 @@ pub(super) fn record(
             package_functions.contains(&function)
                 && composable_arity(ir, function, index, composable).is_some()
         },
+        |function| {
+            package_functions.contains(&function)
+                && composable_return_arity(ir, function, composable).is_some()
+        },
         rejections,
     );
     property_reads::call_composable_getters(ir, source, composable, rejections);
@@ -312,8 +319,10 @@ pub(super) fn record(
     // A function that takes a composable lambda is retyped even in a file without a composable
     // call.
     let takes_lambdas = ir.package_functions.iter().any(|declaration| {
-        (0..declaration.params.len())
-            .any(|index| composable_arity(ir, declaration.function, index, composable).is_some())
+        composable_return_arity(ir, declaration.function, composable).is_some()
+            || (0..declaration.params.len()).any(|index| {
+                composable_arity(ir, declaration.function, index, composable).is_some()
+            })
     });
     if composable_functions.is_empty() && calls.is_empty() && !takes_lambdas {
         return;
@@ -565,9 +574,14 @@ refusal: true,
             include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
             continue;
         }
-        if let Some(what) =
-            unsupported_lambda_use(ir, source, body.block, &direct, &lambdas, composable)
-        {
+        if let Some(what) = unsupported_lambda_use(
+            ir,
+            source,
+            body.block,
+            &direct,
+            (&lambdas, None),
+            composable,
+        ) {
             rejections.push(PluginRejection {
                 refusal: true,
                 span,
@@ -816,6 +830,7 @@ refusal: true,
         let arities = (0..declaration.params.len())
             .map(|index| composable_arity(ir, declaration.function, index, composable))
             .collect::<Vec<_>>();
+        let returned = composable_return_arity(ir, declaration.function, composable);
         let direct = function_body(ir, declaration.function)
             .map(|body| body.statements)
             .unwrap_or_default()
@@ -831,7 +846,9 @@ refusal: true,
             .collect::<Vec<_>>();
         if let Some(what) = ir.functions[declaration.function as usize]
             .body
-            .and_then(|root| unsupported_lambda_use(ir, source, root, &direct, &frame, composable))
+            .and_then(|root| {
+                unsupported_lambda_use(ir, source, root, &direct, (&frame, returned), composable)
+            })
         {
             rejections.push(PluginRejection {
                 refusal: true,
@@ -910,9 +927,13 @@ refusal: true,
                     appliers: Vec::new(),
                 },
             );
+        }
+        let returns_lambda = returned.is_some();
+        if !parameters.is_empty() || returns_lambda {
             lambda_takers.push(LambdaTaker {
                 function: declaration.function,
                 parameters,
+                returns_lambda,
                 inferred_target: None,
             });
         }
@@ -2476,13 +2497,14 @@ impl BodyScope<'_> {
 }
 
 /// A use of a composable `() -> Unit` parameter the transform does not handle yet: anything but
-/// calling it, or passing it to a composable lambda parameter, as a statement of the body.
+/// calling it, passing it to a composable lambda parameter as a statement of the body, or returning
+/// it from a function whose return type is the composable function type of its own arity.
 fn unsupported_lambda_use(
     ir: &IrFile,
     source: &PluginSourceView<'_>,
     block: ExprId,
     direct: &[ExprId],
-    lambdas: &[Option<u32>],
+    (lambdas, returned): (&[Option<u32>], Option<u32>),
     composable: TypeName,
 ) -> Option<&'static str> {
     let mut covered = crate::fx_hash::HashSet::default();
@@ -2503,6 +2525,13 @@ fn unsupported_lambda_use(
     }
     let mut pending = vec![block];
     while let Some(expression) = pending.pop() {
+        if let IrExpr::Return(Some(result)) = ir.exprs[expression as usize] {
+            if let IrExpr::GetValue(index) = ir.exprs[result as usize] {
+                if returned.is_some() && lambdas.get(index as usize) == Some(&returned) {
+                    covered.insert(result);
+                }
+            }
+        }
         if let IrExpr::GetValue(index) = ir.exprs[expression as usize] {
             if lambdas.get(index as usize).is_some_and(Option::is_some)
                 && !covered.contains(&expression)
@@ -2543,14 +2572,35 @@ fn composable_arity(
     let &ty = ir.functions[function as usize]
         .params
         .get(index + receiver)?;
-    let TyKind::Fun(signature) = ty.kind() else {
-        return None;
-    };
     let spelled = ir
         .facts(function)
         .declared_spellings
         .as_ref()
         .and_then(|spellings| spellings.params.get(index))?;
+    composable_function_arity(ty, spelled, composable)
+}
+
+/// The values the `invoke` of the result of `function` takes before the composer, when its declared
+/// return type is a composable function type the transform implements.
+fn composable_return_arity(ir: &IrFile, function: FunId, composable: TypeName) -> Option<u32> {
+    let spelled = ir
+        .facts(function)
+        .declared_spellings
+        .as_ref()
+        .map(|spellings| &spellings.ret)?;
+    composable_function_arity(ir.functions[function as usize].ret, spelled, composable)
+}
+
+/// The values the `invoke` of a value of type `ty`, spelled `spelled`, takes before the composer,
+/// when it is a composable function type returning `Unit` that the transform implements.
+fn composable_function_arity(
+    ty: Ty,
+    spelled: &crate::ir::Spelled,
+    composable: TypeName,
+) -> Option<u32> {
+    let TyKind::Fun(signature) = ty.kind() else {
+        return None;
+    };
     (matches!(signature.ret.kind(), TyKind::Unit)
         && signature.context_count == 0
         && !signature.suspend
@@ -2859,13 +2909,14 @@ fn reject_composable_types(
     ir: &IrFile,
     composable: TypeName,
     admitted: impl Fn(FunId, usize) -> bool,
+    admitted_return: impl Fn(FunId) -> bool,
     rejections: &mut Vec<PluginRejection>,
 ) {
     let names_composable = |spelled: &crate::ir::Spelled| spelled_mentions(spelled, composable);
     let functions = ir
         .declared_spelling_functions()
         .filter(|&(function, spellings)| {
-            names_composable(&spellings.ret)
+            (names_composable(&spellings.ret) && !admitted_return(function))
                 || names_composable(&spellings.receiver)
                 || (0..)
                     .zip(&spellings.params)
