@@ -1565,6 +1565,20 @@ static void kt_string_builder_reserve(KRef self, kt_int additional) {
     builder->storage = replacement;
 }
 
+/* An append added `added` units to a builder whose count was known: extend it. A count that would
+   reach INT32_MAX units cannot be encoded with the sentinel (see `kt_string_length`), so it is left
+   unknown instead. */
+static void kt_builder_units_grew(KStringBuilder *builder, kt_int added) {
+    if (builder->units_plus_one == 0) {
+        return;
+    }
+    if (added > INT32_MAX - builder->units_plus_one) {
+        builder->units_plus_one = 0;
+        return;
+    }
+    builder->units_plus_one += added;
+}
+
 /* The text was replaced or cut rather than appended to: what was known about it is stale. */
 static void kt_builder_text_replaced(KStringBuilder *builder) {
     builder->units_plus_one = 0;
@@ -1698,9 +1712,7 @@ static void kt_string_builder_append_bytes(KRef self, const char *bytes, kt_int 
     }
     memcpy(storage + at, bytes, (size_t)length);
     builder->byte_length = at + length;
-    if (builder->units_plus_one != 0) {
-        builder->units_plus_one += appended_units;
-    }
+    kt_builder_units_grew(builder, appended_units);
 }
 
 KRef kt_string_builder_append(KRef self, KRef value) {
@@ -1736,9 +1748,7 @@ KRef kt_string_builder_append_line(KRef self, KRef value) {
     KStringBuilder *builder = (KStringBuilder *)self;
     kt_bytes_of((KByteArray *)builder->storage)[builder->byte_length] = '\n';
     builder->byte_length += 1;
-    if (builder->units_plus_one != 0) {
-        builder->units_plus_one += 1;
-    }
+    kt_builder_units_grew(builder, 1);
     return self;
 }
 
@@ -1761,9 +1771,7 @@ KRef kt_string_builder_append_new_line(KRef self) {
     KStringBuilder *builder = (KStringBuilder *)self;
     kt_bytes_of((KByteArray *)builder->storage)[builder->byte_length] = '\n';
     builder->byte_length += 1;
-    if (builder->units_plus_one != 0) {
-        builder->units_plus_one += 1;
-    }
+    kt_builder_units_grew(builder, 1);
     return self;
 }
 
