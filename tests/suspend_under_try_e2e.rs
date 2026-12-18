@@ -172,6 +172,7 @@ fun box(): String {\n\
     return if (a == 7 && b == -1 && log == \"fcf\") \"OK\" else \"F:$a:$b:$log\"\n\
 }\n";
     common::expect_box_ok_with_stdlib(src, "SuspendUnderTryResume");
+    common::expect_native_box_as_kotlinc(src, "SuspendUnderTryResume");
 }
 
 // Each point really suspends: a `catch` body and a `finally` body resume where they left off, the

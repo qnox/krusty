@@ -2,9 +2,11 @@
 //! it at its suspension points, as the JVM's coroutine lowering runs them on its own bodies.
 
 use crate::fx_hash::{HashMap, HashSet};
-use crate::ir::{ExprId, IrConst, IrFile, IrTypeParameter};
+use crate::ir::{ExprId, IrConst, IrExpr, IrFile, IrTypeParameter};
 use crate::types::Ty;
 
+use super::control_flow::stmt_diverges;
+use super::statement_normalization::demote_block_value_to_statement;
 use super::{
     desugar_value_try, desugar_value_when, function_value_types, hoist_suspensions,
     normalize_statement_try_results, splice_return_blocks, CoroutineRepresentation,
@@ -67,6 +69,7 @@ pub(super) fn normalize(
     owned_type_parameters: &[IrTypeParameter],
 ) {
     splice_return_blocks(ir, body);
+    demote_diverging_tail(ir, body);
     // Every function's declared result, before the continuation pass gave a suspend one `Any?`.
     let orig_rets = (0..ir.functions.len() as u32)
         .map(|callee| {
@@ -102,6 +105,21 @@ pub(super) fn normalize(
         &function_result,
     );
     normalize_statement_try_results(ir, body, true);
+}
+
+/// A body's terminal `when` or `try` that always returns or throws completes the function by
+/// itself, so it is the last statement of the body and is normalized like any other: its branches'
+/// suspensions are hoisted and its arms are split at the suspension points.
+fn demote_diverging_tail(ir: &mut IrFile, body: ExprId) {
+    let IrExpr::Block {
+        value: Some(value), ..
+    } = ir.exprs[body as usize]
+    else {
+        return;
+    };
+    if stmt_diverges(ir, value) {
+        demote_block_value_to_statement(ir, body);
+    }
 }
 
 #[cfg(test)]
