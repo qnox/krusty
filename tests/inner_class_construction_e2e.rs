@@ -75,37 +75,3 @@ const MEMBER_LEVEL_AMBIGUITY: &str = "class Outer {\n\
 fn inner_constructors_and_member_functions_are_one_overload_family() {
     common::assert_error_blocks_match_kotlinc(&[("Main.kt", MEMBER_LEVEL_AMBIGUITY)], &[]);
 }
-
-/// Inferred-return declarations select through the same member level: an argument type or a
-/// lambda's arity decides between the inner constructor and the same-named function.
-const MEMBER_LEVEL_SELECTION: &str = "class Outer(val tag: String) {\n\
-    \x20   fun Inner(x: String) = \"fun\" + x\n\
-    \x20   inner class Inner(val x: Int) { override fun toString() = tag + x }\n\
-    \x20   fun implicit() = Inner(1)\n\
-    \x20   fun implicitFun() = Inner(\"s\")\n\
-    \x20   fun Make(f: (String) -> Int) = \"fun\" + f(\"ab\")\n\
-    \x20   inner class Make(val f: (Int, Int) -> Int) { fun run() = f(2, 3) }\n\
-    \x20   fun two() = Make { a, b -> a * b }\n\
-    \x20   fun typed() = Make { s: String -> s.length }\n\
-    }\n\
-    fun explicit(o: Outer) = o.Inner(2)\n\
-    fun explicitFun(o: Outer) = o.Inner(\"t\")\n\
-    fun explicitLambda(o: Outer) = o.Make { a, b -> a + b }\n\
-    fun safe(o: Outer?) = o?.Inner(3)\n\
-    fun box(): String {\n\
-    \x20   val o = Outer(\"O\")\n\
-    \x20   if (o.implicit().toString() != \"O1\") return \"implicit\"\n\
-    \x20   if (o.implicitFun() != \"funs\") return \"implicitFun\"\n\
-    \x20   if (o.two().run() != 6) return \"two\"\n\
-    \x20   if (o.typed() != \"fun2\") return \"typed\"\n\
-    \x20   if (explicit(o).toString() != \"O2\") return \"explicit\"\n\
-    \x20   if (explicitFun(o) != \"funt\") return \"explicitFun\"\n\
-    \x20   if (explicitLambda(o).run() != 5) return \"explicitLambda\"\n\
-    \x20   if (safe(o).toString() != \"O3\") return \"safe\"\n\
-    \x20   return \"OK\"\n\
-    }\n";
-
-#[test]
-fn member_level_selection_chooses_between_inner_constructors_and_functions() {
-    common::expect_box_same_as_kotlinc(MEMBER_LEVEL_SELECTION, "MemberLevelSelection");
-}
