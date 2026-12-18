@@ -178,7 +178,8 @@ fun box(): String {\n\
 // Each point really suspends: a `catch` body and a `finally` body resume where they left off, the
 // `finally` body runs once on a normal and on an exceptional exit, and two points in one protected
 // range and points in nested ranges each resume inside their handlers.
-const RESUMES: &str = include_str!("box_regressions/suspensionsInCatchFinallyAndNestedRangesResumeOnce.kt");
+const RESUMES: &str =
+    include_str!("box_regressions/suspensionsInCatchFinallyAndNestedRangesResumeOnce.kt");
 
 #[test]
 fn suspensions_in_catch_finally_and_nested_ranges_resume_once() {
@@ -189,7 +190,8 @@ fn suspensions_in_catch_finally_and_nested_ranges_resume_once() {
 // A suspending `finally` of a `Unit` function that returns from its protected region, a second
 // `catch` clause that suspends, and a clause that does not match and lets the exception pass: each
 // resumes inside its handler once, and a returning region still runs its `finally` first.
-const HANDLER_SHAPES: &str = include_str!("box_regressions/suspendingHandlersOfEveryShapeResumeInsideTheirClause.kt");
+const HANDLER_SHAPES: &str =
+    include_str!("box_regressions/suspendingHandlersOfEveryShapeResumeInsideTheirClause.kt");
 
 #[test]
 fn suspending_handlers_of_every_shape_resume_inside_their_clause() {
