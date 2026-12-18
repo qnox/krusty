@@ -331,7 +331,6 @@ coroutines/featureIntersection/inlineSuspendFinally.kt
 coroutines/featureIntersection/suspendDestructuringInLambdas.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
-coroutines/featureIntersection/tailrec/infixRecursiveCall.kt
 coroutines/featureIntersection/tailrec/kt38920_localTailrec.kt
 coroutines/featureIntersection/tailrec/realStringEscape.kt
 coroutines/featureIntersection/tailrec/whenWithIs.kt
@@ -521,7 +520,6 @@ delegation/smartCastedDelegation.kt
 destructuringDeclInLambdaParam/withIndexed.kt
 devirtualization/anonymousObject.kt
 diagnostics/functions/tailRecursion/checkStackDepth.kt
-diagnostics/functions/tailRecursion/infixRecursiveCall.kt
 diagnostics/functions/tailRecursion/kt47084_lambdaInDefaultArgument.kt
 diagnostics/functions/tailRecursion/labeledThisReferences.kt
 diagnostics/functions/tailRecursion/recursiveCallInInlineLambda.kt
