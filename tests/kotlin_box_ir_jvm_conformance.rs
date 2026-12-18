@@ -1773,6 +1773,33 @@ fn kotlin_codegen_box_conformance() {
                         modern.and_then(|_| jdk.home().map(|(home, _)| home.to_path_buf()));
                     let jdk_modules = jdk.classpath_root();
 
+                    // A program naming a JVM quirk fix has no `OK` from kotlinc to require. It must
+                    // still be kotlinc that fails, and krusty must fail the same way without the
+                    // keys, so the fix is what makes the program answer `OK`.
+                    if jvm_defect {
+                        assert!(
+                            box_reference_classes::checked_prepared_box(&src, &stem).is_err(),
+                            "{stem} names a JVM quirk fix, but kotlinc answers OK"
+                        );
+                        let unfixed = compile_box_case(
+                            &krusty::kotlin_version::QuirkFixes::without_test_directives(&src),
+                            &stem,
+                            &compile_cp,
+                            jdk_modules,
+                            &|_| {},
+                        );
+                        if let Ok(unfixed) = unfixed {
+                            let entry = unfixed.box_class().unwrap_or_else(|| {
+                                panic!("{stem}: the unfixed program emitted no box()")
+                            });
+                            assert_ne!(
+                                common::run_box(&unfixed.flat, &entry, &compile_cp).as_deref(),
+                                Some("OK"),
+                                "{stem}: without its quirk keys krusty must fail as kotlinc does"
+                            );
+                        }
+                    }
+
                     // Box outcome and krusty's module-qualified classes (`None` when krusty emitted
                     // nothing). The reference compile and scoring run after, so a failed box still
                     // scores against the reference denominator.
