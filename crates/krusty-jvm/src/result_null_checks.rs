@@ -131,12 +131,9 @@ fn generic_property_read_slot(
 fn is_value_class_or_unsigned(ir: &IrFile, ty: Ty) -> bool {
     let base = ty.non_null();
     base.is_unsigned()
-        || base.obj_internal().is_some_and(|name| {
-            ir.classes
-                .iter()
-                .any(|class| class.is_value && class.fq_name == name)
-                || ir.has_external_value_class_name(name)
-        })
+        || base
+            .obj_internal()
+            .is_some_and(|name| ir.is_value_class_name(name))
 }
 
 /// The `Object` slot read from a captured `Ref$ObjectRef.element` before smart-cast narrowing
