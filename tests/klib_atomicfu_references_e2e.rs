@@ -59,7 +59,7 @@ const PRIVATE_CLASS_PARAMETER: &str = include_str!(
 );
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
-const DELEGATED: &str = include_str!("platform_regressions/atomicfuDependencyDelegatedProperty.kt");
+const DELEGATED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
 const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
 const PRIVATE_CLASS_INLINE: &str =
