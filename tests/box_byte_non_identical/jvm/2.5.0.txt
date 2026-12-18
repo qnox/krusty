@@ -366,12 +366,7 @@ coroutines/inlineSuspendFunction.kt
 coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
 coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
-coroutines/intrinsicSemantics/coroutineContext.kt
-coroutines/intrinsicSemantics/coroutineContextReceiver.kt
-coroutines/intrinsicSemantics/coroutineContextReceiverNotIntrinsic.kt
 coroutines/intrinsicSemantics/intercepted.kt
-coroutines/intrinsicSemantics/releaseIntercepted.kt
-coroutines/intrinsicSemantics/startCoroutine.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturn.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/intrinsicSemantics/startCoroutineWithCallerContinuation.kt
@@ -397,7 +392,6 @@ coroutines/kt89901.kt
 coroutines/localCallableRef.kt
 coroutines/localDelegate.kt
 coroutines/localFunctions/named/defaultArgument.kt
-coroutines/localFunctions/named/insideLambda.kt
 coroutines/localFunctions/named/stateMachine.kt
 coroutines/multiModule/inlineCrossModule.kt
 coroutines/multiModule/inlineMultiModule.kt
@@ -425,7 +419,6 @@ coroutines/suspendFunctionAsCoroutine/handleException.kt
 coroutines/suspendFunctionAsCoroutine/inline.kt
 coroutines/suspendFunctionAsCoroutine/inlineTwoReceivers.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
-coroutines/suspendFunctionAsSupertypeCall.kt
 coroutines/suspendInlineReference.kt
 coroutines/suspendLambdaInInterface.kt
 coroutines/suspendLambdaWithFieldShadowingCoroutineImplField.kt
@@ -966,7 +959,6 @@ operatorConventions/kt14201.kt
 operatorConventions/kt14201_2.kt
 operatorConventions/operatorSetLambda.kt
 operatorConventions/overloadedSet.kt
-operatorConventions/suspendOperators.kt
 optimizations/kt20844.kt
 platformTypes/primitives/dec.kt
 platformTypes/primitives/equals.kt

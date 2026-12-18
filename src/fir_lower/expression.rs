@@ -968,10 +968,8 @@ impl BodyLowering<'_> {
                 });
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());
-                } else {
-                    immediate_splice =
-                        super::inlining::splice_immediate_lambda(self, invoke, origin)?;
                 }
+                immediate_splice = super::inlining::splice_immediate_lambda(self, invoke, origin)?;
                 invoke
             }
             FirExprKind::ExtensionFunctionBinding {
@@ -1489,7 +1487,11 @@ impl BodyLowering<'_> {
             }
         }
         if immediate_splice {
+            let empty_unit_block = self.ir.is_unit_only_scaffolding(lowered);
             self.ir.clear_position(lowered);
+            if empty_unit_block && debug.source != 0 {
+                self.ir.set_source_line(lowered, debug.source);
+            }
             if debug.end != 0 {
                 self.ir.set_end_line(lowered, debug.end);
             }
