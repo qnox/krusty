@@ -8,7 +8,7 @@
 //! over its own class; a sealed class's is a `SealedClassSerializer` over its subclasses. None has
 //! a generated `$serializer` class.
 
-use super::{class_ty, declare_runtime_call};
+use super::class_ty;
 use crate::ir::{Callee, ClassId, ExprId, FunId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
 use crate::libraries::InlineKind;
 use crate::types::{type_name, Ty, TypeName};
@@ -151,30 +151,7 @@ pub(super) fn add_cached_serializer_delegate(
         None,
         Ty::obj_args(super::KSERIALIZER_FQ, &[class_ty("kotlin/Any")]),
     );
-    let mode = ir.add_expr(IrExpr::EnumEntry {
-        classifier: type_name("kotlin/LazyThreadSafetyMode"),
-        name: "PUBLICATION".into(),
-    });
-    let lazy = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlin/LazyKt"),
-            name: "lazy".to_string(),
-            descriptor:
-                "(Lkotlin/LazyThreadSafetyMode;Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy;"
-                    .to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![mode, block],
-    });
-    declare_runtime_call(
-        ir,
-        lazy,
-        &[
-            class_ty("kotlin/LazyThreadSafetyMode"),
-            class_ty("kotlin/jvm/functions/Function0"),
-        ],
-    );
+    let lazy = lazy_publication(ir, block);
     ir.statics.push(crate::ir::IrStatic {
         name: CACHED_SERIALIZER_DELEGATE.to_string(),
         ty: lazy_ty,
@@ -692,4 +669,19 @@ mod tests {
         ));
         assert!(ir.call_declared_params.is_empty());
     }
+}
+
+/// `lazy(LazyThreadSafetyMode.PUBLICATION, supplier)`, the cell every cached serializer lives in.
+pub(super) fn lazy_publication(ir: &mut IrFile, supplier: ExprId) -> ExprId {
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    let mode = ir.add_expr(IrExpr::EnumEntry {
+        classifier: type_name(super::runtime_bindings::LAZY_THREAD_SAFETY_MODE),
+        name: "PUBLICATION".into(),
+    });
+    super::runtime_bindings::SerializationRuntime::call(
+        ir,
+        &runtime.lazy,
+        None,
+        vec![mode, supplier],
+    )
 }

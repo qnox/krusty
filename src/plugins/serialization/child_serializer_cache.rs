@@ -12,13 +12,13 @@
 //! classes may hold collections of each other — so the cache cannot be built while the loop that
 //! creates those classes is still running.
 use super::{
-    class_ty, declare_runtime_call,
+    class_ty,
     element_serializer::{
         child_cache_element_plan, contextual_property_plan, emit_cached_element_serializer,
         ElementSerializerPlan, UnderivableChildCacheElement,
     },
-    kserializer_of, type_name, Callee, ClassId, ExprId, InlineKind, IrConst, IrExpr, IrFile,
-    IrFunction, IrTypeOp, PluginContext, Ty, TypeName,
+    kserializer_of, type_name, Callee, ClassId, ExprId, IrConst, IrExpr, IrFile, IrFunction,
+    IrTypeOp, PluginContext, Ty, TypeName,
 };
 
 /// One slot of the `Lazy[]` cache: a `Lazy<KSerializer<Any>>`, nullable because a property whose
@@ -135,15 +135,16 @@ fn read_cached_slot(ir: &mut IrFile, cache_local: u32, k: usize) -> ExprId {
         dispatch_receiver: Some(cache),
         args: vec![index],
     });
-    ir.add_expr(IrExpr::Call {
-        callee: Box::new(super::virtual_iface(
-            "kotlin/Lazy",
-            "getValue",
-            "()Ljava/lang/Object;",
-        )),
-        dispatch_receiver: Some(slot),
-        args: vec![],
-    })
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    let value = super::runtime_bindings::SerializationRuntime::call(
+        ir,
+        &runtime.lazy_value,
+        Some(slot),
+        Vec::new(),
+    );
+    ir.dispatch_classes
+        .insert(value, type_name(super::runtime_bindings::LAZY));
+    value
 }
 
 /// What one class's `$childSerializers` cache IS, published by the pass that builds it.
@@ -358,31 +359,7 @@ pub(super) fn add_child_serializer_cache(
                 Some("$childSerializers"),
                 Ty::obj_args(super::KSERIALIZER_FQ, &[element_arg]),
             );
-            let mode = ir.add_expr(IrExpr::ExternalStaticField {
-                owner: type_name("kotlin/LazyThreadSafetyMode"),
-                name: "PUBLICATION".to_string(),
-                descriptor: "Lkotlin/LazyThreadSafetyMode;".to_string(),
-            });
-            let lazy = ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::Static {
-                    owner: type_name("kotlin/LazyKt"),
-                    name: "lazy".to_string(),
-                    descriptor:
-                        "(Lkotlin/LazyThreadSafetyMode;Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy;"
-                            .to_string(),
-                    inline: InlineKind::None,
-                }),
-                dispatch_receiver: None,
-                args: vec![mode, supplier],
-            });
-            declare_runtime_call(
-                ir,
-                lazy,
-                &[
-                    class_ty("kotlin/LazyThreadSafetyMode"),
-                    class_ty("kotlin/jvm/functions/Function0"),
-                ],
-            );
+            let lazy = super::cached_serializer::lazy_publication(ir, supplier);
             elems.push(lazy);
         }
         let arr = ir.add_expr(IrExpr::Vararg {
