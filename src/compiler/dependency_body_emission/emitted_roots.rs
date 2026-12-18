@@ -917,18 +917,23 @@ fn synthetic_accessor_owner(
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
-    let (_, declaring) = declaring_class(bodies, identity)?;
-    platform.klib_body_class_contract(declaring)
+    platform.klib_body_class_contract(declaring_class(bodies, identity)?.classifier)
 }
 
-/// The serialized class that declares the member `identity`, with its classifier.
+/// The serialized class that declares a member, with the public signature it is serialized under
+/// and the classifier that signature names. A class without a public signature (a local class, or
+/// one private to its file) is not a declaring class.
+struct DeclaringClass<'b> {
+    class: &'b crate::metadata::klib_ir::tree::KlibIrClass,
+    signature: &'b crate::metadata::id_signature::KlibPublicIdSignature,
+    classifier: crate::types::TypeName,
+}
+
+/// The serialized class that declares the member `identity`.
 fn declaring_class<'b>(
     bodies: &'b KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
-) -> Option<(
-    &'b crate::metadata::klib_ir::tree::KlibIrClass,
-    crate::types::TypeName,
-)> {
+) -> Option<DeclaringClass<'b>> {
     let crate::klib_libraries::LocatedMember::One { class, .. } = bodies.member_owner(identity)
     else {
         return None;
@@ -937,7 +942,11 @@ fn declaring_class<'b>(
     else {
         return None;
     };
-    Some((class, crate::klib_lowering::object_classifier(signature)?))
+    Some(DeclaringClass {
+        class,
+        signature,
+        classifier: crate::klib_lowering::object_classifier(signature)?,
+    })
 }
 
 /// The contract of the class declaring `identity`, an internal member or a member of an internal
@@ -951,8 +960,12 @@ fn unpublished_member_class(
     if is_private_member(bodies, identity) {
         return None;
     }
-    let (_, declaring) = declaring_class(bodies, identity)?;
-    unpublished_class_contract(platform, bodies, identity, declaring)
+    unpublished_class_contract(
+        platform,
+        bodies,
+        identity,
+        declaring_class(bodies, identity)?,
+    )
 }
 
 /// Whether the serialized member `identity` is declared private, so only its class calls it.
@@ -969,26 +982,20 @@ fn unpublished_class_contract(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
-    declaring: crate::types::TypeName,
+    declaring: DeclaringClass<'_>,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
-    let (class, _) = declaring_class(bodies, identity)?;
-    let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &class.base.symbol.signature
-    else {
-        return None;
-    };
     // A class a compiler plugin added to the library's IR is declared by its serialized
     // declaration alone; any other class by the library's metadata, which a provider records.
-    let contract =
-        if crate::klib_lowering::is_plugin_added_class(bodies, &identity.module, signature) {
-            crate::klib_lowering::serialized_class_contract(
-                bodies,
-                &identity.module,
-                signature,
-                declaring,
-            )
-        } else {
-            platform.klib_body_class_contract(declaring)
-        };
+    let contract = if declaring.class.base.generated_by_plugin() {
+        crate::klib_lowering::serialized_class_contract(
+            bodies,
+            &identity.module,
+            declaring.signature,
+            declaring.classifier,
+        )
+    } else {
+        platform.klib_body_class_contract(declaring.classifier)
+    };
     contract.filter(|class| crate::klib_lowering::is_private_class_member(bodies, identity, class))
 }
 
@@ -1005,17 +1012,18 @@ fn private_member_class(
     if crate::klib_lowering::is_private_class_member(bodies, identity, &caller) {
         return Some(caller);
     }
-    let (class, declaring) = declaring_class(bodies, identity)?;
+    let declaring = declaring_class(bodies, identity)?;
     // An internal member, or a member of an internal class, is called by any body of its library,
     // not only inside its declaring class.
     if !is_private_member(bodies, identity) {
         return unpublished_class_contract(platform, bodies, identity, declaring);
     }
-    let scope = if crate::metadata::semantic::class_is_companion(class.base.flags) {
-        declaring.nested_owner()?
+    let scope = if crate::metadata::semantic::class_is_companion(declaring.class.base.flags) {
+        declaring.classifier.nested_owner()?
     } else {
-        declaring
+        declaring.classifier
     };
+    let declaring = declaring.classifier;
     std::iter::successors(Some(caller.classifier), |class| class.nested_owner())
         .any(|class| class == scope)
         .then(|| platform.klib_body_class_contract(declaring))
