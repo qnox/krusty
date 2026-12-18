@@ -18,11 +18,12 @@
 //! An `indices` range is `0 until size`, its size read from the `indices` receiver as kotlinc's
 //! `IndicesHandler` reads it.
 
+use crate::assignable::{is_subtype, NullOracle, TyCtx};
 use crate::fir::FirRangeOperation;
 use crate::ir::{
     Callee, ExprId, IrBinOp, IrConst, IrExpr, IrIntrinsic, IrRuntimeFunction, IrTypeOp,
 };
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 use super::header::Direction;
 use super::membership_calls::{ComparableMembership, IndicesBound, IndicesMembership};
@@ -399,20 +400,42 @@ impl Realizer<'_> {
         }
     }
 
+    /// Whether `operand` is a subtype of `target` as the hierarchy-free check proves it, or as
+    /// any of the bounds the declaration of a type parameter lists for it does.
+    fn is_upcast(&self, operand: Ty, target: Ty) -> bool {
+        if is_subtype(&TyCtx::new(), &NullOracle, operand, target) {
+            return true;
+        }
+        let TyKind::TyParam(name, _) = operand.non_null().kind() else {
+            return false;
+        };
+        self.ir
+            .type_parameter_declaration(name)
+            .is_some_and(|declaration| {
+                declaration
+                    .bounds
+                    .iter()
+                    .any(|&(bound, _)| bound != operand && self.is_upcast(bound, target))
+            })
+    }
+
     /// `canHaveSideEffects`: anything but a constant or a read of a value.
     fn has_side_effects(&self, expression: ExprId) -> bool {
         match self.ir.expr(expression) {
             IrExpr::Const(_) | IrExpr::GetValue(_) => false,
-            // A coercion from a type variable (bounded by `Int`) to its bound reads the same local.
-            // Any other coercion (a number widened, a smart cast) is stored first, as kotlinc does.
+            // kotlinc inserts no cast for an upcast, so a coercion whose operand type is already a
+            // subtype of its target (a type variable read at its bound) reads the same value and
+            // has the side effects of the operand. A numeric conversion or a smart cast is not an
+            // upcast: it is a real operation, and keeps its temporary.
             IrExpr::TypeOp {
                 op: IrTypeOp::ImplicitCoercion,
                 arg,
+                type_operand,
                 ..
             } if self
                 .ir
                 .checked_type(*arg)
-                .is_some_and(|ty| ty.is_ty_param()) =>
+                .is_some_and(|operand| self.is_upcast(operand, *type_operand)) =>
             {
                 self.has_side_effects(*arg)
             }

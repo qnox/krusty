@@ -380,6 +380,100 @@ struct krusty_record *krusty_fixture_record(void) {
 }
 ";
 
+const POINTED_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.structs.krusty_fixture_record
+import fixture.structs.krusty_record
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toLong
+
+fun addressRoundTrips(): Boolean {
+    val record: CPointer<krusty_record> = krusty_fixture_record()!!
+    return record.pointed.ptr.toLong() == record.toLong()
+}
+";
+
+const POINTED_CONSUMER: &str = "\
+import lib.addressRoundTrips
+
+fun box(): String = if (addressRoundTrips()) \"OK\" else \"fail\"
+";
+
+#[test]
+fn an_official_library_body_takes_the_address_of_an_interop_struct() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(library) = official_library(
+        &scratch.0,
+        POINTED_PRODUCER,
+        &["-l".to_owned(), structs.display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(structs),
+            KlibLibraryInput::dependency(library),
+        ],
+        POINTED_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        RECORD_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "the struct's address is the pointer it was read through"
+    );
+}
+
+const POINTED_SOURCE_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.interpretPointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toCPointer
+import kotlinx.cinterop.toLong
+
+fun box(): String {
+    val raw = 4096L.toCPointer<LongVar>()!!
+    val pointed = interpretPointed<LongVar>(raw.rawValue)
+    val address = pointed.ptr.toLong()
+    return if (address == 4096L) \"OK\" else \"wrong address: $address\"
+}
+";
+
+#[test]
+fn a_source_call_passes_a_carried_class_to_a_type_parameter_bounded_by_its_ancestor_as_its_address()
+{
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let objects = compile_consumer(target, &[stdlib], POINTED_SOURCE_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`T.ptr` receives the address of the struct it was called on"
+    );
+}
+
 #[test]
 fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
     let Some(target) = host() else { return };
@@ -415,5 +509,93 @@ fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "the library body reads and writes the C record in place"
+    );
+}
+
+const GENERIC_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.structs.krusty_fixture_record
+import fixture.structs.krusty_record
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toLong
+import kotlinx.cinterop.reinterpret
+
+fun <T> identity(value: T): T = value
+
+fun viaList(): Int {
+    val record = krusty_fixture_record()!!.pointed
+    val held: List<krusty_record> = listOf(record)
+    val same = held[0].ptr.toLong() == record.ptr.toLong()
+    return held[0].count + if (same) 1000 else 0
+}
+
+fun viaIdentity(): Int {
+    val record = krusty_fixture_record()!!.pointed
+    val back = identity(record)
+    back.count = 91
+    return record.count + if (back.ptr.toLong() == record.ptr.toLong()) 1000 else 0
+}
+
+fun viaReinterpret(): Int = krusty_fixture_record()!!.pointed.reinterpret<krusty_record>().count
+
+fun boxedIsAnObject(): Boolean {
+    val record = krusty_fixture_record()!!.pointed
+    val any: Any = record
+    return any is krusty_record && any !is String
+}
+";
+
+const GENERIC_CONSUMER: &str = "\
+import lib.boxedIsAnObject
+import lib.viaIdentity
+import lib.viaList
+import lib.viaReinterpret
+
+fun box(): String {
+    if (viaList() != 1040) return \"wrong list: ${viaList()}\"
+    if (viaIdentity() != 1091) return \"wrong identity: ${viaIdentity()}\"
+    if (viaReinterpret() != 91) return \"wrong reinterpret: ${viaReinterpret()}\"
+    return if (boxedIsAnObject()) \"OK\" else \"wrong is-check\"
+}
+";
+
+#[test]
+fn an_official_library_body_carries_an_interop_struct_through_a_type_parameter() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(library) = official_library(
+        &scratch.0,
+        GENERIC_PRODUCER,
+        &["-l".to_owned(), structs.display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(structs),
+            KlibLibraryInput::dependency(library),
+        ],
+        GENERIC_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        RECORD_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a struct held at a type parameter keeps its address and its class"
     );
 }

@@ -60,6 +60,14 @@ pub fn native_pointed_carrier(
     classifiers: &dyn BackendClassifierSource,
     classifier: TypeName,
 ) -> Option<Ty> {
+    native_pointed_class(classifiers, classifier).map(|class| class.underlying)
+}
+
+/// [`native_pointed_carrier`], with the classes the class directly extends.
+pub fn native_pointed_class(
+    classifiers: &dyn BackendClassifierSource,
+    classifier: TypeName,
+) -> Option<super::value_classes::CarriedClass> {
     let root = type_name(NATIVE_POINTED);
     let declared_by_stdlib = |fact: &super::BackendClassifierFact| {
         fact.kind == TypeKind::Class
@@ -78,7 +86,10 @@ pub fn native_pointed_carrier(
     (fact.kind == TypeKind::Class
         && fact.value_underlying.is_none()
         && classifiers.is_subclassifier(classifier, root))
-    .then(|| Ty::obj_name(type_name(ADDRESS)))
+    .then(|| super::value_classes::CarriedClass {
+        underlying: Ty::obj_name(type_name(ADDRESS)),
+        ancestors: fact.supertypes.to_vec(),
+    })
 }
 
 /// The pointer classes `classifiers` declares, each with the type of the address it wraps.
