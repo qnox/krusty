@@ -197,6 +197,33 @@ fn a_composable_function_is_declared_as_kotlinc_declares_it() {
     assert_kotlinc_headers(LIBRARY, "compose-klib-leaf");
 }
 
+const CALLBACKS: &str = "package lib
+
+import androidx.compose.runtime.Composable
+
+val log = ArrayList<String>()
+
+@Composable
+fun Leaf(name: String) {
+    log.add(\"Leaf($name)\")
+}
+
+@Composable
+fun Host(content: @Composable () -> Unit) {
+    content()
+}
+
+@Composable
+fun HostWithReceiver(label: String, content: @Composable String.() -> Unit) {
+    label.content()
+}
+";
+
+#[test]
+fn a_composable_callback_parameter_is_declared_as_kotlinc_declares_it() {
+    assert_kotlinc_headers(CALLBACKS, "compose-klib-callbacks");
+}
+
 /// `line` with each `|<description or hash>[` of a signature written `|[`: kotlinc's debug table
 /// names a signature by its mangled description and a library without one by its hash, and the
 /// consumer test proves each signature links.
