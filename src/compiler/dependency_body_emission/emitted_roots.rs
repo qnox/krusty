@@ -365,8 +365,14 @@ pub(super) fn declarations(
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             continue;
         }
+        // A private member the provider published (the storage a target lays out itself, or an
+        // external its runtime implements) is not emitted from its body: its declaration is the
+        // leaf the walk records below.
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
+            && platform
+                .external_callable_by_dependency(&identity)
+                .is_none()
         {
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
             state.pending.extend(

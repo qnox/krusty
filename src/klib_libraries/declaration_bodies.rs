@@ -1345,7 +1345,9 @@ impl KlibDeclarationBodies {
     }
 
     /// Whether `identity` is a member its class declares `private`. A class publishes no private
-    /// member, so no provider declaration exists for one; the bodies of its own library call it.
+    /// member to source, so none has a provider declaration unless the class keeps it for exact
+    /// joins (an external its runtime implements, or storage a target lays out itself); the
+    /// bodies of its own library call it.
     fn is_private_member(&self, identity: &KlibDependencyCallable) -> bool {
         self.function(identity).is_some_and(|(_, function)| {
             function.dispatch_receiver.is_some()
