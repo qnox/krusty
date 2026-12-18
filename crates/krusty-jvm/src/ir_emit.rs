@@ -2547,15 +2547,6 @@ fn ref_class(elem: &Ty) -> (&'static str, &'static str) {
     crate::shared_captures::holder_class(elem)
 }
 
-fn throw_assertion_error(cw: &mut ClassWriter, code: &mut CodeBuilder) {
-    let ae = cw.class_ref("java/lang/AssertionError");
-    code.new_obj(ae);
-    code.dup();
-    let init = cw.methodref("java/lang/AssertionError", "<init>", "()V");
-    code.invokespecial(init, 0, 0);
-    code.athrow();
-}
-
 fn finish_code<const ACCESS: u16>(
     cw: &mut ClassWriter,
     name: &str,
@@ -5913,7 +5904,7 @@ fn emit_return(t: Ty, code: &mut CodeBuilder) {
         Ty::Double => code.dreturn(),
         Ty::Float => code.freturn(),
         t if is_jvm_int_category(t) => code.ireturn(),
-        Ty::Unit | Ty::Nothing => code.ret_void(),
+        Ty::Unit => code.ret_void(),
         _ => code.areturn(),
     }
 }

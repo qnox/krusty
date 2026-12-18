@@ -9,9 +9,17 @@ use std::rc::Rc;
 
 use super::super::layout::DEFAULT_ATTRIBUTE_ALIGNMENT;
 use super::super::lexer::Kind;
-use super::super::model::{IntRank, Signedness, Type, TypeId};
+use super::super::model::{FloatKind, IntRank, Signedness, Type, TypeId};
 use super::parser::Parser;
 use super::ParseError;
+
+/// What a `__mode__ (…)` attribute names: an integer width, or a floating or complex type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    Int(IntRank),
+    Float(FloatKind),
+    Complex(FloatKind),
+}
 
 /// The attributes one declaration, declarator or record carries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,8 +27,8 @@ pub(super) struct Attributes {
     /// In bytes; the largest when several are given, as GCC takes it.
     pub(super) aligned: Option<u64>,
     pub(super) packed: bool,
-    /// `__mode__ (…)`: the integer type to use in place of the declared one.
-    pub(super) mode: Option<IntRank>,
+    /// `__mode__ (…)`: the scalar type to use in place of the declared one.
+    pub(super) mode: Option<Mode>,
     /// `vector_size (n)`: the declared type is the element of an `n`-byte vector.
     pub(super) vector_size: Option<u64>,
     pub(super) noreturn: bool,
@@ -86,11 +94,17 @@ impl Parser<'_> {
                 self.expect("(")?;
                 let mode = self.identifier()?;
                 let rank = match mode.text.trim_start_matches("__").trim_end_matches("__") {
-                    "QI" | "byte" => IntRank::Char,
-                    "HI" => IntRank::Short,
-                    "SI" => IntRank::Int,
-                    "DI" | "word" | "pointer" => IntRank::Long,
-                    "TI" => IntRank::Int128,
+                    "QI" | "byte" => Mode::Int(IntRank::Char),
+                    "HI" => Mode::Int(IntRank::Short),
+                    "SI" => Mode::Int(IntRank::Int),
+                    "DI" | "word" | "pointer" => Mode::Int(IntRank::Long),
+                    "TI" => Mode::Int(IntRank::Int128),
+                    "SF" => Mode::Float(FloatKind::Float),
+                    "DF" => Mode::Float(FloatKind::Double),
+                    "TF" => Mode::Float(FloatKind::Float128),
+                    "SC" => Mode::Complex(FloatKind::Float),
+                    "DC" => Mode::Complex(FloatKind::Double),
+                    "TC" => Mode::Complex(FloatKind::Float128),
                     other => {
                         return Err(self.error(&format!("unsupported mode '{other}'")));
                     }
@@ -172,16 +186,26 @@ impl Parser<'_> {
         attributes: &Attributes,
     ) -> Result<TypeId, ParseError> {
         let mut ty = ty;
-        if let Some(rank) = attributes.mode {
+        if let Some(mode) = attributes.mode {
             let canonical = self.declarations.canonical(ty);
-            let Type::Int { signedness, .. } = *self.declarations.ty(canonical) else {
-                return Err(self.error("the mode attribute applies only to an integer type"));
+            ty = match (mode, self.declarations.ty(canonical).clone()) {
+                (Mode::Int(rank), Type::Int { signedness, .. }) => {
+                    let signedness = match signedness {
+                        Signedness::Unsigned => Signedness::Unsigned,
+                        Signedness::Signed | Signedness::Plain => Signedness::Signed,
+                    };
+                    self.int_type(rank, signedness)
+                }
+                (Mode::Float(kind), Type::Float(_)) => self.declarations.intern(Type::Float(kind)),
+                (Mode::Complex(kind), Type::Complex(_)) => {
+                    self.declarations.intern(Type::Complex(kind))
+                }
+                _ => {
+                    return Err(self.error(
+                        "the mode attribute names a type of another kind than the declared one",
+                    ))
+                }
             };
-            let signedness = match signedness {
-                Signedness::Unsigned => Signedness::Unsigned,
-                Signedness::Signed | Signedness::Plain => Signedness::Signed,
-            };
-            ty = self.int_type(rank, signedness);
         }
         if let Some(size) = attributes.vector_size {
             ty = self.declarations.intern(Type::Vector { element: ty, size });

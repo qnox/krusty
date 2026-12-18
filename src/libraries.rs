@@ -45,6 +45,7 @@ mod member_flags;
 mod member_handle;
 mod member_records;
 mod metadata_normalization;
+mod native_memory;
 mod param_flags;
 pub mod physical_parameter_plan;
 mod platform_abi;
@@ -172,6 +173,7 @@ pub(crate) use metadata_normalization::{
     FunctionParameterIdentities, PropertyAccessorNames, PropertyParameterIdentities,
     TypeParameterIdentities,
 };
+pub use native_memory::{NativeMemoryAccess, NativeMemoryScalar, NativeMemoryType};
 pub use scalar_instruction::{ScalarClass, ScalarComparison, ScalarInstruction};
 use std::borrow::Cow;
 
@@ -518,6 +520,13 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
     }
 
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {
+        None
+    }
+
+    /// The first serialized declaration of a dependency that failed to decode when a compilation
+    /// asked for it. A dependency decodes a declaration the first time one is needed, so this is
+    /// only complete once the compilation has asked for everything it needs.
+    fn dependency_decode_failure(&self) -> Option<String> {
         None
     }
 

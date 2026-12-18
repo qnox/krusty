@@ -227,22 +227,24 @@ impl Emitter<'_> {
         expression: krusty::ir::ExprId,
         code: &mut CodeBuilder,
     ) -> Ty {
-        if let IrExpr::Vararg {
-            array_type,
-            elements,
-            spreads,
-            ..
-        } = self.ir.expr(expression).clone()
-        {
-            if let Some(physical) = super::vararg::emit_consumed_reference_copy(
-                self,
-                &array_type,
-                &elements,
-                &spreads,
-                code,
-            ) {
-                return physical;
-            }
+        if matches!(
+            self.ir.expr(expression),
+            IrExpr::Vararg {
+                array_type,
+                elements,
+                spreads,
+                ..
+            } if super::vararg::produces_erased_reference_spread(
+                self.ir,
+                array_type,
+                elements,
+                spreads,
+            )
+        ) {
+            self.erased_results.insert(expression);
+            self.emit_value(expression, code);
+            self.erased_results.remove(&expression);
+            return Ty::obj_args("kotlin/Array", &[Ty::obj("java/lang/Object")]);
         }
         match self.erased_reference_result(expression) {
             Some(ErasedResult::Coerced { call, slot }) => {

@@ -41,7 +41,12 @@ impl KlibDeclarationBodies {
         // ones its declared supertypes provide.
         let class = match self.member_class(body_module, declaration) {
             Ok(Some((arena, class, _))) => Some((arena, class)),
-            Ok(None) if language_function_supertypes(declaration).is_empty() => {
+            Ok(None)
+                if language_function_supertypes(declaration).is_empty()
+                    && self
+                        .metadata_class_supertypes(body_module, declaration)
+                        .is_empty() =>
+            {
                 return KlibCalleeOrigin::Missing
             }
             Ok(None) => None,
@@ -66,6 +71,41 @@ impl KlibDeclarationBodies {
                 }
             }
         }
+    }
+
+    /// Whether a library of the producer graph declares the class `class` in its metadata alone.
+    fn is_metadata_class(&self, body_module: &str, class: &KlibPublicIdSignature) -> bool {
+        let key = class.declaration_path();
+        self.body_provider_modules(body_module)
+            .iter()
+            .filter_map(|module| self.modules.get(module))
+            .any(|&library| self.metadata_classes[library].contains_key(&key))
+    }
+
+    /// The direct supertypes of the class a member `declaration` belongs to, when a library of the
+    /// producer graph declares that class in its metadata alone.
+    fn metadata_class_supertypes(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+    ) -> Vec<KlibPublicIdSignature> {
+        let Some(member) = declaring_member(declaration) else {
+            return Vec::new();
+        };
+        let Some(owner) = member.owner_path() else {
+            return Vec::new();
+        };
+        let key = owner;
+        let mut supertypes = Vec::new();
+        for module in self.body_provider_modules(body_module) {
+            let Some(&library) = self.modules.get(&module) else {
+                continue;
+            };
+            if let Some(found) = self.metadata_classes[library].get(&key) {
+                supertypes.extend(found.iter().cloned());
+            }
+        }
+        supertypes
     }
 
     /// The declarations a serialized override edge of a body in `body_module` overrides: the
@@ -184,15 +224,22 @@ impl KlibDeclarationBodies {
                     KlibDeclarationSignature::Public(member)
                         if is_function_classifier_member(member)
                 );
-                pending.extend(
-                    language_function_supertypes(&declaration)
-                        .into_iter()
-                        .filter_map(|supertype| {
-                            as_member_of(&declaration, &supertype).map(|inherited| {
-                                (inherited, applied_member::Application::default())
-                            })
-                        }),
-                );
+                // A class no tree serializes states its supertypes elsewhere: the language for
+                // a function classifier, the library's metadata for an interop struct.
+                let supertypes = language_function_supertypes(&declaration)
+                    .into_iter()
+                    .chain(self.metadata_class_supertypes(body_module, &declaration));
+                pending.extend(supertypes.filter_map(|supertype| {
+                    let inherited = as_member_of(&declaration, &supertype)?;
+                    // A supertype an interop library declares keeps the interop flag its members
+                    // are signed with; any other serialized its members without it.
+                    let inherited = if self.is_metadata_class(body_module, &supertype) {
+                        inherited
+                    } else {
+                        outside_interop_library(&inherited)
+                    };
+                    Some((inherited, applied_member::Application::default()))
+                }));
                 continue;
             };
             let application = application.rooted_at(class);
@@ -547,7 +594,7 @@ impl KlibDeclarationBodies {
         };
         // A member function names its class through its own identity; an accessor through its
         // property's.
-        let owner = match member {
+        let owner = match &member {
             KlibDeclarationSignature::Public(function) => function,
             KlibDeclarationSignature::Accessor(accessor) => accessor.property(),
             KlibDeclarationSignature::FileLocal { .. } => return Ok(None),
@@ -557,7 +604,7 @@ impl KlibDeclarationBodies {
         };
         Ok(library
             .file_private_class_at(*file, &owner)
-            .map(|(arena, class)| (arena, class, member.clone())))
+            .map(|(arena, class)| (arena, class, member)))
     }
 
     /// The public identity the class private to its file `signature` of `body_module` has.
@@ -751,5 +798,18 @@ fn as_member_of(
             ))
         }
         KlibDeclarationSignature::FileLocal { .. } => None,
+    }
+}
+
+/// `declaration` as a library that is not a Native interop library serializes it.
+fn outside_interop_library(declaration: &KlibDeclarationSignature) -> KlibDeclarationSignature {
+    match declaration {
+        KlibDeclarationSignature::Public(signature) => {
+            KlibDeclarationSignature::Public(signature.outside_interop_library())
+        }
+        KlibDeclarationSignature::Accessor(accessor) => {
+            KlibDeclarationSignature::Accessor(accessor.outside_interop_library())
+        }
+        KlibDeclarationSignature::FileLocal { .. } => declaration.clone(),
     }
 }

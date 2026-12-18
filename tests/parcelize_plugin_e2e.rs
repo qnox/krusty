@@ -1134,7 +1134,7 @@ fn krusty_classes(
     let stems = ["Tagged".to_string()];
     let mut diags = krusty::diag::DiagSink::new();
     let outputs = common::on_compiler_thread(|| {
-        let cp = common::cached_classpath(&jars, Some(common::jdk_modules().as_path()));
+        let cp = common::fresh_classpath(&jars, Some(common::jdk_modules().as_path()));
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"),
         );
