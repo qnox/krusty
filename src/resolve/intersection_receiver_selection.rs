@@ -469,6 +469,11 @@ impl Checker<'_> {
             .collect::<Vec<_>>();
         match matching.as_slice() {
             [bound] => Some(*bound),
+            // Several constituents expose one declaration (`W : X` inherits `X.foo`): kotlinc
+            // dispatches through the constituent that declares it.
+            [_, _, ..] if declaring_constituent(&matching, selected).is_some() => {
+                declaring_constituent(&matching, selected)
+            }
             // A synthetic intersection override can own the selected candidate even though the
             // declaration identity exposed by an individual constituent differs. Selection has
             // already committed at this point; use the complete candidate families only to recover
@@ -708,4 +713,18 @@ impl Checker<'_> {
         let found = overriding.next()?;
         overriding.next().is_none().then_some(found)
     }
+}
+
+/// The one constituent of `matching` that is the class declaring the `selected` member.
+fn declaring_constituent(matching: &[Ty], selected: &crate::libraries::FunctionInfo) -> Option<Ty> {
+    let declaring = selected
+        .callable
+        .declaration_owner
+        .map_or(selected.callable.owner, |owner| owner.name());
+    let mut declared = matching
+        .iter()
+        .copied()
+        .filter(|bound| matches!(bound.kind(), TyKind::Obj(class, _) if class == declaring));
+    let only = declared.next()?;
+    declared.next().is_none().then_some(only)
 }
