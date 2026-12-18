@@ -743,11 +743,10 @@ fn header(
     };
     let private_member_class = match purpose {
         HeaderPurpose::PrivateClassMember(class, class_visibility) => {
-            let visibility = crate::metadata::semantic::declaration_visibility(function.base.flags);
-            let unpublished = matches!(
-                visibility,
-                crate::types::Visibility::Private | crate::types::Visibility::Internal
-            ) || class_visibility == crate::types::Visibility::Internal;
+            let unpublished = super::class_headers::is_unpublished(
+                crate::metadata::semantic::declaration_visibility(function.base.flags),
+                class_visibility,
+            );
             if selected.is_some() || !unpublished {
                 return Err(mismatch(
                     "a class member without a provider record is neither private nor internal"
