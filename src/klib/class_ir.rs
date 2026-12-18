@@ -83,6 +83,9 @@ struct PreparedConstructor {
     signature: KlibPublicIdSignature,
     flags: u64,
     parameters: Vec<(String, Ty)>,
+    /// The position and element type of the `vararg` parameter, whose type in `parameters` is the
+    /// array Kotlin declares it as.
+    vararg: Option<(usize, Ty)>,
     /// Each parameter's default value, parallel to `parameters`.
     defaults: Vec<Option<ParameterDefault>>,
     /// Whether this is the primary constructor, whose parameters the properties' backing fields
@@ -163,8 +166,28 @@ fn prepared_class(
     let primary_parameters = class
         .ctor_args
         .iter()
-        .map(|argument| Some((argument.name.clone()?, argument.ty)))
+        .map(|argument| {
+            let ty = if argument.is_vararg {
+                argument.ty.declared_vararg()?
+            } else {
+                argument.ty
+            };
+            Some((argument.name.clone()?, ty))
+        })
         .collect::<Option<Vec<_>>>()?;
+    let primary_vararg = match class
+        .ctor_args
+        .iter()
+        .enumerate()
+        .filter(|(_, argument)| argument.is_vararg)
+        .map(|(at, argument)| Some((at, vararg_element(argument.ty)?)))
+        .collect::<Option<Vec<_>>>()?
+        .as_slice()
+    {
+        [] => None,
+        [vararg] => Some(*vararg),
+        _ => return None,
+    };
     if !primary_parameters
         .iter()
         .all(|(_, ty)| supported_type(*ty, class_parameters))
@@ -206,8 +229,10 @@ fn prepared_class(
                 ir.class_ctor_defaults_name(class.fq_name_id())
                     .map(Vec::as_slice),
                 primary_parameters.len(),
+                class.is_annotation,
             )?,
             parameters: primary_parameters.clone(),
+            vararg: primary_vararg,
             primary: true,
             body: if class.is_enum {
                 enum_constructor_body(body_target, self_type, class.fq_name)
@@ -326,8 +351,14 @@ fn prepared_class(
                 },
             )?)?,
             flags,
-            defaults: parameter_defaults(&scope, Some(&constructor.defaults), parameters.len())?,
+            defaults: parameter_defaults(
+                &scope,
+                Some(&constructor.defaults),
+                parameters.len(),
+                false,
+            )?,
             parameters,
+            vararg: None,
             primary: false,
             body: constructor_body(
                 &scope,
@@ -465,12 +496,18 @@ fn prepared_class(
 
 const VISIBILITY_BITS: u64 = 0b1110;
 
+/// The element type of a reference `vararg` parameter whose recorded type is the array `ty`.
+fn vararg_element(ty: Ty) -> Option<Ty> {
+    ty.is_reference_array().then(|| ty.array_elem()).flatten()
+}
+
 /// The default values of a constructor's `count` parameters, which `defaults` lists parallel to
 /// them when any is declared, translated in the constructor's `scope`.
 fn parameter_defaults(
     scope: &BodyScope<'_>,
     defaults: Option<&[Option<crate::ir::ExprId>]>,
     count: usize,
+    annotation_class: bool,
 ) -> Option<Vec<Option<ParameterDefault>>> {
     let Some(defaults) = defaults else {
         return Some(vec![None; count]);
@@ -482,6 +519,9 @@ fn parameter_defaults(
         .iter()
         .map(|default| match default {
             None => Some(None),
+            Some(default) if annotation_class => {
+                ParameterDefault::of_annotation_element(scope, *default).map(Some)
+            }
             Some(default) => ParameterDefault::of(scope, *default).map(Some),
         })
         .collect()
@@ -541,7 +581,7 @@ fn ordinary_class(class: &IrClass) -> bool {
         && class
             .ctor_args
             .iter()
-            .all(|argument| !argument.is_vararg && argument.capture.is_none())
+            .all(|argument| argument.capture.is_none())
         // Every field backs a property: a property that stores nothing has none.
         && class.fields.len()
             == class
@@ -752,7 +792,10 @@ pub(super) fn constructor_signature_with_vararg(
 fn public(target: CallTarget) -> Option<KlibPublicIdSignature> {
     match target {
         CallTarget::Public(signature) => Some(signature),
-        CallTarget::Accessor(_) | CallTarget::FilePrivate(_) | CallTarget::Module { .. } => None,
+        CallTarget::Accessor(_)
+        | CallTarget::FilePrivate(_)
+        | CallTarget::Module { .. }
+        | CallTarget::ModuleConstructor { .. } => None,
     }
 }
 
@@ -835,7 +878,11 @@ fn prepared_property(
         }
     };
     let getter_signature = accessor(false)?;
-    let ty = property.ty;
+    // A property a `vararg` parameter declares has the array type that parameter has.
+    let ty = match parameter {
+        Some(parameter) if class.ctor_args[parameter].is_vararg => property.ty.declared_vararg()?,
+        _ => property.ty,
+    };
     if !supported_type(ty, scope.type_parameters) {
         return None;
     }
@@ -1112,9 +1159,10 @@ fn overridden_accessors(
             };
             match target {
                 CallTarget::Accessor(signature) => Some(signature),
-                CallTarget::Public(_) | CallTarget::FilePrivate(_) | CallTarget::Module { .. } => {
-                    None
-                }
+                CallTarget::Public(_)
+                | CallTarget::FilePrivate(_)
+                | CallTarget::Module { .. }
+                | CallTarget::ModuleConstructor { .. } => None,
             }
         };
         let names = super::inline_ir::inherited_names(ir, facts, class, edge.overridden_owner)?;
@@ -1146,15 +1194,16 @@ impl PreparedClass {
 
     /// Whether the bodies of the class's members link to the module's other files.
     pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
-        self.members.iter().all(|member| match member {
-            PreparedMember::Constructor(constructor) => constructor.body.links(module),
-            PreparedMember::Property(property) => property.links(module),
-            PreparedMember::Function(function) => function.links(module),
-            PreparedMember::Initializer(body) => body.links(module),
-            PreparedMember::Class(nested) => nested.links(module),
-            PreparedMember::EnumEntry(entry) => entry.initializer.links(module),
-            PreparedMember::EnumMembers(_) => true,
-        })
+        super::annotation_ir::all_link(&self.annotations, module)
+            && self.members.iter().all(|member| match member {
+                PreparedMember::Constructor(constructor) => constructor.body.links(module),
+                PreparedMember::Property(property) => property.links(module),
+                PreparedMember::Function(function) => function.links(module),
+                PreparedMember::Initializer(body) => body.links(module),
+                PreparedMember::Class(nested) => nested.links(module),
+                PreparedMember::EnumEntry(entry) => entry.initializer.links(module),
+                PreparedMember::EnumMembers(_) => true,
+            })
     }
 }
 
@@ -1312,6 +1361,10 @@ impl<'w> ClassWriter<'w> {
         }
         for (index, (name, ty)) in constructor.parameters.iter().enumerate() {
             let mut parameter = self.parameter(name, *ty, slots[index + 1], "DEFINED");
+            if let Some((_, element)) = constructor.vararg.filter(|(at, _)| *at == index) {
+                let element = self.writer.tables.ty(element, &[]);
+                parameter.field_varint(3, u64::from(element));
+            }
             if let Some(default) = &constructor.defaults[index] {
                 let default =
                     self.writer
