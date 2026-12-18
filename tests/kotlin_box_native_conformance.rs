@@ -483,6 +483,23 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_interface_private_member_called_by_a_default_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyInterfacePrivateMemberCalledByDefault.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyInterfacePrivateMemberCalledByDefault",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyInterfacePrivateMemberCalledByDefault"),
+        Outcome::Pass,
+        "a private member of a library interface must run as the member itself"
+    );
+}
+
+#[test]
 fn native_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
