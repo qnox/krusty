@@ -1249,8 +1249,14 @@ fn changed_argument(
     let mut forwarded = Vec::new();
     for (slot, argument) in (0u32..).zip(arguments) {
         match *argument {
-            ArgumentState::Static => constant |= bits_for_slot(STATIC, slot),
-            ArgumentState::Uncertain | ArgumentState::Omitted => {}
+            ArgumentState::Static | ArgumentState::Uncertain | ArgumentState::Omitted => {
+                if *argument == ArgumentState::Static {
+                    constant |= bits_for_slot(STATIC, slot);
+                }
+                // A computed argument's own type may be one whose stability only the running
+                // code decides: the callee compares it, and the call hands it the class's flag.
+                forwarded.extend(stable_reads(ir, stability, slot));
+            }
             ArgumentState::Forwarded(parent) => {
                 let dirty = caller
                     .dirty_int(parent / SLOTS_PER_INT as u32)
@@ -1272,20 +1278,7 @@ fn changed_argument(
                     }
                 };
                 let masked = ir.add_arithmetic(IrBinOp::BitAnd, mask, shifted, Ty::Int);
-                let reads = stability.get(slot as usize).map_or(&[][..], Vec::as_slice);
-                let mut stable = None;
-                for &class in reads {
-                    let mut read = read_stable(ir, class);
-                    if slot != 0 {
-                        let distance = (slot * BITS_PER_SLOT) as i32;
-                        let distance = ir.add_expr(IrExpr::Const(IrConst::Int(distance)));
-                        read = ir.add_arithmetic(IrBinOp::Shl, read, distance, Ty::Int);
-                    }
-                    stable = Some(match stable {
-                        None => read,
-                        Some(combined) => or(ir, combined, read),
-                    });
-                }
+                let stable = stable_reads(ir, stability, slot);
                 let bits = match stable {
                     None => masked,
                     Some(stable) => or(ir, stable, masked),
@@ -1304,6 +1297,26 @@ fn changed_argument(
         }
     };
     operands.fold(first, |combined, next| or(ir, combined, next))
+}
+
+/// The `$stable` reads of the classes whose stability the callee decides at run time for the
+/// argument in `slot`, each moved to the slot's stability bit and combined.
+fn stable_reads(ir: &mut IrFile, stability: &[Vec<TypeName>], slot: u32) -> Option<ExprId> {
+    let reads = stability.get(slot as usize).map_or(&[][..], Vec::as_slice);
+    let mut stable = None;
+    for &class in reads {
+        let mut read = read_stable(ir, class);
+        if slot != 0 {
+            let distance = (slot * BITS_PER_SLOT) as i32;
+            let distance = ir.add_expr(IrExpr::Const(IrConst::Int(distance)));
+            read = ir.add_arithmetic(IrBinOp::Shl, read, distance, Ty::Int);
+        }
+        stable = Some(match stable {
+            None => read,
+            Some(combined) => or(ir, combined, read),
+        });
+    }
+    stable
 }
 
 fn or(ir: &mut IrFile, lhs: ExprId, rhs: ExprId) -> ExprId {
