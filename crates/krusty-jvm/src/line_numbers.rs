@@ -89,9 +89,11 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         | IrExpr::While { .. }
         | IrExpr::BottomValue { .. }
         | IrExpr::InlineFrameMarker
-        // `visitClassReference` marks no line: a class literal leaves its line to the next operand
-        // that marks one.
+        // `visitClassReference` marks no line: an unbound class literal and a reified
+        // `T::class` leave their line to the next operand or consumer that marks one; `T::class.java`
+        // (`kclass: false`) is `JavaClassProperty` and marks where it starts.
         | IrExpr::KClassLiteral { value: None, .. }
+        | IrExpr::ReifiedClassMarker { kclass: true, .. }
         // An `invokedynamic` concatenation has no constructor to mark. The `StringBuilder` form
         // marks its own `new`; the first operand marks an indy concatenation.
         | IrExpr::StringConcat(..) => false,
@@ -227,4 +229,35 @@ fn opens_inline_frame(ir: &IrFile, expression: ExprId) -> bool {
 fn has_unsigned_result(ir: &IrFile, expression: ExprId) -> bool {
     ir.logical_type(expression)
         .is_some_and(|ty| ty.canonical_semantic().non_null().is_unsigned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::marks_line_at_start;
+    use krusty::ir::{IrExpr, IrFile};
+    use krusty::types::type_name;
+
+    #[test]
+    fn reified_kclass_marker_leaves_line_to_consumer_unlike_java_class_token() {
+        let mut ir = IrFile::default();
+        let unbound_kclass = ir.add_expr(IrExpr::KClassLiteral {
+            classifier: None,
+            value: None,
+            type_argument: false,
+        });
+        let reified_kclass = ir.add_expr(IrExpr::ReifiedClassMarker {
+            name: "T".to_string(),
+            erased: type_name("java/lang/Object"),
+            kclass: true,
+        });
+        let reified_java_class = ir.add_expr(IrExpr::ReifiedClassMarker {
+            name: "T".to_string(),
+            erased: type_name("java/lang/Object"),
+            kclass: false,
+        });
+
+        assert!(!marks_line_at_start(&ir, unbound_kclass));
+        assert!(!marks_line_at_start(&ir, reified_kclass));
+        assert!(marks_line_at_start(&ir, reified_java_class));
+    }
 }
