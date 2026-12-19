@@ -16,7 +16,9 @@ use super::class_vtable::{
     interface_keys, register_inherited_interface_members, register_interface_keys,
     same_representation,
 };
-use super::members::{function_key, overridden_functions};
+use super::members::{
+    function_key, instance_methods, overridden_functions, require_runtime_method,
+};
 use super::module_interfaces::ModuleInterfaces;
 use super::module_slots::{PlanKey, PlannedSlot, PlannedTable};
 use super::{AnyMember, ClassTable, Representation, Slot, SlotKey, TabledClass, Unsupported};
@@ -53,15 +55,17 @@ pub(super) fn planned_class_table(
     let elsewhere = |slot: usize| laid_out.is_some_and(|(_, table)| (slot as u32) < table.slots);
     let lowered = |callable: CallableId| ir.checked_callable_functions.get(&callable).copied();
     let function = |callable: CallableId| {
-        lowered(callable)
-            .ok_or_else(|| format!("a planned member this file did not lower (`{qualified}`)"))
+        let fid = lowered(callable)
+            .ok_or_else(|| format!("a planned member this file did not lower (`{qualified}`)"))?;
+        require_runtime_method(ir, fid)
     };
-    let method = |fid: FunId| {
-        if ir.has_implementation(fid) {
+    let method = |fid: FunId| -> Result<Slot, Unsupported> {
+        let fid = require_runtime_method(ir, fid)?;
+        Ok(if ir.has_implementation(fid) {
             Slot::Function(fid)
         } else {
             Slot::Abstract
-        }
+        })
     };
     let accessor = |property: PropertyId, setter: bool| -> Result<Slot, Unsupported> {
         match ir.local_property_layouts.get(&property) {
@@ -76,7 +80,7 @@ pub(super) fn planned_class_table(
                     if setter { *setter_function } else { *getter },
                     backing_field,
                 ) {
-                    (Some(fid), _) => method(fid),
+                    (Some(fid), _) => method(fid)?,
                     (None, Some(field)) if setter => Slot::FieldSetter {
                         class: *class,
                         field: *field,
@@ -97,7 +101,7 @@ pub(super) fn planned_class_table(
             } else {
                 Some(*getter)
             } {
-                Some(fid) => Ok(method(fid)),
+                Some(fid) => method(fid),
                 None => Err(format!(
                     "a planned setter with no accessor in this file (`{qualified}`)"
                 )),
@@ -117,9 +121,9 @@ pub(super) fn planned_class_table(
                 return Err("an opaque producer slot without its laid-out superclass".into())
             }
             PlannedSlot::Member(PlanKey::Callable(callable)) => match lowered(callable) {
-                Some(fid) => method(fid),
+                Some(fid) => method(fid)?,
                 None if elsewhere(slot) => Slot::Inherited { slot: slot as u32 },
-                None => method(function(callable)?),
+                None => method(function(callable)?)?,
             },
             PlannedSlot::Member(PlanKey::Getter(property) | PlanKey::Setter(property))
                 if elsewhere(slot) && !ir.local_property_layouts.contains_key(&property) =>
@@ -128,7 +132,7 @@ pub(super) fn planned_class_table(
             }
             PlannedSlot::Member(PlanKey::Forwarder { class, ordinal }) => {
                 match forwarder(ir, class, ordinal) {
-                    Some(fid) => method(fid),
+                    Some(fid) => method(fid)?,
                     None if elsewhere(slot) => Slot::Inherited { slot: slot as u32 },
                     None => {
                         return Err(format!(
@@ -145,7 +149,7 @@ pub(super) fn planned_class_table(
             PlannedSlot::Member(
                 PlanKey::DependencyCallable(member) | PlanKey::DependencyGetter(member),
             ) => match ir.dependency_methods.get(&member) {
-                Some(&fid) => method(fid),
+                Some(&fid) => method(fid)?,
                 None if elsewhere(slot) => Slot::Inherited { slot: slot as u32 },
                 None => {
                     return Err(format!(
@@ -250,7 +254,7 @@ pub(super) fn planned_class_table(
             }
             PlanKey::Callable(callable) => SlotKey::Function(function(callable)?),
             PlanKey::Forwarder { class, ordinal } => match forwarder(ir, class, ordinal) {
-                Some(fid) => SlotKey::Function(fid),
+                Some(fid) => SlotKey::Function(require_runtime_method(ir, fid)?),
                 // A forwarder of the superclass another file laid out.
                 None => continue,
             },
@@ -261,13 +265,13 @@ pub(super) fn planned_class_table(
                 SlotKey::Setter(ResolvedPropertyOverrideTarget::Module(property))
             }
             PlanKey::DependencyCallable(member) => match ir.dependency_methods.get(&member) {
-                Some(&fid) => SlotKey::Function(fid),
+                Some(&fid) => SlotKey::Function(require_runtime_method(ir, fid)?),
                 // As for a member of a superclass another file laid out.
                 None => continue,
             },
             // A support unit emits a dependency property's dispatched accessor as a method.
             PlanKey::DependencyGetter(property) => match ir.dependency_methods.get(&property) {
-                Some(&fid) => SlotKey::Function(fid),
+                Some(&fid) => SlotKey::Function(require_runtime_method(ir, fid)?),
                 None => SlotKey::Getter(ResolvedPropertyOverrideTarget::External(property)),
             },
             PlanKey::DependencySetter(property) => {
@@ -286,9 +290,17 @@ pub(super) fn planned_class_table(
         .copied()
         .collect::<HashSet<_>>();
     let mut direct_methods = HashSet::default();
-    for &fid in &class.methods {
+    for fid in instance_methods(ir, class) {
         let function = &ir.functions[fid as usize];
-        if function.dispatch_receiver.is_none() || function.is_static {
+        if ir.inline_only_fns.contains(&fid) {
+            if overridden.contains_key(&fid)
+                || class
+                    .installed_interface_overrides
+                    .iter()
+                    .any(|edge| edge.implementation == fid)
+            {
+                require_runtime_method(ir, fid)?;
+            }
             continue;
         }
         let key = function_key(ir, id, fid);

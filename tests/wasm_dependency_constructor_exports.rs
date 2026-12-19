@@ -404,26 +404,142 @@ fn wasm_dependency_binds_an_inherited_member_to_its_original_receiver() {
     std::fs::remove_dir_all(work).expect("remove the bound member fixture directory");
 }
 
-/// Kotlin/Wasm 2.0.0 writes ordinary member and extension iterator loops with unmarked calls.
+// PLATFORM-SPECIFIC: both Wasm compilers link the shared consumer against the old archive.
 #[test]
-fn wasm_dependency_preserves_defined_iterator_loop_binding() {
-    let source = include_str!("fixtures/klib_defined_iterator_binding/Main.kt");
-    let producer = include_str!("fixtures/klib_defined_iterator_binding/Producer.kt");
-    let archive = include_bytes!("fixtures/klib_defined_iterator_binding/iteratorLoop.klib");
+fn wasm_legacy_dependency_expands_an_inherited_inline_member() {
+    let program = include_str!("box_regressions/multimodule/dependencyInheritedInlineMember.kt");
+    let modules = krusty::conformance::split_modules(program).expect("a two-module regression");
+    let [_, consumer] = modules.as_slice() else {
+        panic!("one producer and one consumer");
+    };
+    let [(_, main)] = consumer.files.as_slice() else {
+        panic!("the complete consumer is in one file");
+    };
+    let source = &format!("{main}\nfun main() {{ println(box()) }}\n");
+    let archive =
+        include_bytes!("fixtures/klib_legacy_inherited_inline_member/inheritedInlineMember.klib");
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
-    if !focused_wasm_lane_available(&lane, "definedIteratorLoop") {
+    if !focused_wasm_lane_available(&lane, "legacyInheritedInlineMember") {
         return;
     }
     let backend = lane
         .backend(source)
         .expect("the Wasm compiler options")
         .with_entry(Entry::Main);
-    let work = crate::common::scratch_dir().expect("allocate the iterator-loop fixture directory");
+    let work =
+        crate::common::scratch_dir().expect("allocate the inherited inline fixture directory");
+    let entry = work.join("Main.kt");
+    let library = work.join("inheritedInlineMember.klib");
+    std::fs::write(&entry, source).expect("write the shared consumer");
+    std::fs::write(&library, archive).expect("write the Kotlin/Wasm 2.0.0 archive");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program_with_libraries(
+        backend.compilation_target(),
+        &work,
+        &[entry],
+        &[],
+        std::slice::from_ref(&library),
+    )
+    .expect("the exact Wasm reference compiler is provisioned")
+    .expect("the inherited inline reference program runs");
+    assert_eq!(reference, "OK\n");
+
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_dependency_consumer(library, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let mut node = Command::new("node");
+    node.arg("--no-warnings").arg(work.join("box.mjs"));
+    let run = crate::reference_recording_support::run_program_bounded(node);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), reference.as_bytes());
+    std::fs::remove_dir_all(work).expect("remove the inherited inline fixture directory");
+}
+
+/// Kotlin/Wasm 2.0.0 writes ordinary member and extension iterator loops with unmarked calls.
+#[test]
+fn wasm_dependency_preserves_defined_iterator_loop_binding() {
+    compare_archived_wasm_dependency(
+        "definedIteratorLoop",
+        include_str!("fixtures/klib_defined_iterator_binding/Producer.kt"),
+        include_str!("fixtures/klib_defined_iterator_binding/Main.kt"),
+        include_bytes!("fixtures/klib_defined_iterator_binding/iteratorLoop.klib"),
+    );
+}
+
+#[test]
+fn wasm_legacy_dependency_splices_field_backed_shared_captures() {
+    compare_shared_archived_wasm_dependency(
+        "legacyInlineSharedField",
+        include_str!("box_regressions/multimodule/dependencyKlibClosureSharedField.kt"),
+        include_bytes!("fixtures/klib_legacy_inline_shared_field/inlineSharedField.klib"),
+    );
+}
+
+#[test]
+fn wasm_legacy_dependency_resumes_field_backed_shared_captures() {
+    compare_shared_archived_wasm_dependency(
+        "legacySuspendInlineSharedField",
+        include_str!("box_regressions/multimodule/dependencyKlibClosureSuspendSharedField.kt"),
+        include_bytes!(
+            "fixtures/klib_legacy_suspend_inline_shared_field/suspendInlineSharedField.klib"
+        ),
+    );
+}
+
+#[test]
+fn wasm_legacy_dependency_retains_crossinline_capture_in_a_returned_closure() {
+    compare_shared_archived_wasm_dependency(
+        "escapingCrossinlineCapture",
+        include_str!("box_regressions/multimodule/dependencyKlibClosureEscapingCrossinline.kt"),
+        include_bytes!("fixtures/klib_escaping_crossinline_capture/crossinlineClosure.klib"),
+    );
+}
+
+fn compare_shared_archived_wasm_dependency(name: &str, program: &str, archive: &[u8]) {
+    let modules = krusty::conformance::split_modules(program).expect("a two-module regression");
+    let [producer, consumer] = modules.as_slice() else {
+        panic!("one producer and one consumer");
+    };
+    let ([(_, producer)], [(_, consumer)]) = (producer.files.as_slice(), consumer.files.as_slice())
+    else {
+        panic!("one source in each module");
+    };
+    let main = format!("{consumer}\nfun main() {{ check(box() == \"OK\"); println(\"OK\") }}\n");
+    compare_archived_wasm_dependency(name, producer, &main, archive);
+}
+
+fn compare_archived_wasm_dependency(name: &str, producer: &str, source: &str, archive: &[u8]) {
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, name) {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let work =
+        crate::common::scratch_dir().expect("allocate the archived dependency fixture directory");
     let producer_path = work.join("Producer.kt");
     let consumer_path = work.join("Main.kt");
-    let library_path = work.join("iteratorLoop.klib");
+    let library_path = work.join(format!("{name}.klib"));
     std::fs::write(&producer_path, producer).expect("write the reference producer");
     std::fs::write(&consumer_path, source).expect("write the reference consumer");
     std::fs::write(&library_path, archive).expect("write the Kotlin/Wasm 2.0.0 archive");
@@ -433,7 +549,7 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
         &[producer_path, consumer_path],
     )
     .expect("the exact Wasm reference compiler is provisioned")
-    .expect("the iterator-loop reference program runs");
+    .expect("the archived dependency reference program runs");
     assert_eq!(reference, "OK\n");
 
     let stems = ["Main".to_owned()];
@@ -462,7 +578,7 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
     );
     assert_eq!(run.stderr.as_slice(), b"");
     assert_eq!(run.stdout.as_slice(), reference.as_bytes());
-    std::fs::remove_dir_all(work).expect("remove the iterator-loop fixture directory");
+    std::fs::remove_dir_all(work).expect("remove the archived dependency fixture directory");
 }
 
 /// A Kotlin/Wasm library whose manifest lists no `depends` edge to the library that declares the
